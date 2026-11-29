@@ -16,6 +16,7 @@ import {
   Loader2,
   RefreshCw,
   Satellite,
+  Search,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -124,30 +125,32 @@ function SourceRow({
   return (
     <button
       type="button"
-      className="research-data-row"
+      className="dc-cell"
       onClick={onOpen}
     >
-      <span
-        className="research-data-icon"
-        aria-hidden="true"
-      >
-        {icon}
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className="research-data-title-line">
-          <strong>{title}</strong>
-          {badges}
-        </span>
-        <span className="research-data-desc">{description}</span>
-        <span className="research-data-meta">{meta}</span>
-      </span>
-      <span className="research-data-open">
-        {actionLabel}
-        <ArrowRight
-          className="size-4"
+      <span className="dc-cell-top">
+        <span
+          className="dc-cell-icon"
           aria-hidden="true"
-        />
+        >
+          {icon}
+        </span>
+        <span className="dc-cell-heading">
+          <span className="research-data-title-line">
+            <strong>{title}</strong>
+            {badges}
+          </span>
+        </span>
+        <span className="dc-cell-open">
+          {actionLabel}
+          <ArrowRight
+            className="size-3.5"
+            aria-hidden="true"
+          />
+        </span>
       </span>
+      <span className="dc-cell-desc">{description}</span>
+      <span className="dc-cell-meta">{meta}</span>
     </button>
   );
 }
@@ -155,23 +158,28 @@ function SourceRow({
 function SourceGroup({
   title,
   count,
+  subtitle,
   children,
 }: {
   title: string;
   count: number;
+  subtitle?: string;
   children: ReactNode;
 }) {
   if (count === 0) return null;
   return (
     <section
-      className="research-data-section"
+      className="dc-section"
       aria-labelledby={`${title}-heading`}
     >
-      <div className="research-data-section-heading">
-        <h3 id={`${title}-heading`}>{title}</h3>
-        <span>{count} 项</span>
+      <div className="dc-section-bar">
+        <div className="dc-section-title">
+          <h3 id={`${title}-heading`}>{title}</h3>
+          {subtitle && <span className="dc-section-sub">{subtitle}</span>}
+        </div>
+        <span className="dc-section-count font-mono">{count} 项</span>
       </div>
-      <div className="research-data-list">{children}</div>
+      <div className="dc-grid">{children}</div>
     </section>
   );
 }
@@ -399,6 +407,8 @@ function FeedDetail({ feed }: { feed: KbLiteratureFeed }) {
   );
 }
 
+type CategoryFilter = "all" | "local" | "online" | "feeds";
+
 export function DataCenter() {
   const [sources, setSources] = useState<ObservationalDataSource[] | null>(
     null
@@ -408,6 +418,8 @@ export function DataCenter() {
   const [feedsError, setFeedsError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [selection, setSelection] = useState<Selection | null>(null);
+  const [category, setCategory] = useState<CategoryFilter>("all");
+  const [query, setQuery] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -476,10 +488,72 @@ export function DataCenter() {
       (sources ?? []).filter((source) => source.query_mode !== "local_dataset"),
     [sources]
   );
-  const literatureFeeds = feeds ?? [];
+  const literatureFeeds = useMemo(() => feeds ?? [], [feeds]);
   const ingestedCount = localDatasets.filter((source) =>
     Boolean(source.registration)
   ).length;
+  const totalCount = (sources ?? []).length + literatureFeeds.length;
+
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const matchSource = useCallback(
+    (source: ObservationalDataSource) => {
+      if (!normalizedQuery) return true;
+      return [
+        source.title_zh,
+        source.provider,
+        source.description ?? "",
+        source.id,
+        source.query_mode,
+      ]
+        .join(" ")
+        .toLocaleLowerCase()
+        .includes(normalizedQuery);
+    },
+    [normalizedQuery]
+  );
+  const matchFeed = useCallback(
+    (feed: KbLiteratureFeed) => {
+      if (!normalizedQuery) return true;
+      return [feed.title_zh, feed.query, feed.id, ...feed.providers]
+        .join(" ")
+        .toLocaleLowerCase()
+        .includes(normalizedQuery);
+    },
+    [normalizedQuery]
+  );
+
+  const visibleLocal = useMemo(
+    () =>
+      category === "all" || category === "local"
+        ? localDatasets.filter(matchSource)
+        : [],
+    [category, localDatasets, matchSource]
+  );
+  const visibleOnline = useMemo(
+    () =>
+      category === "all" || category === "online"
+        ? onlineSources.filter(matchSource)
+        : [],
+    [category, matchSource, onlineSources]
+  );
+  const visibleFeeds = useMemo(
+    () =>
+      category === "all" || category === "feeds"
+        ? literatureFeeds.filter(matchFeed)
+        : [],
+    [category, literatureFeeds, matchFeed]
+  );
+
+  const filterTabs: Array<{
+    id: CategoryFilter;
+    label: string;
+    count: number;
+  }> = [
+    { id: "all", label: "全部", count: totalCount },
+    { id: "local", label: "太阳观测数据集", count: localDatasets.length },
+    { id: "online", label: "在线观测与档案服务", count: onlineSources.length },
+    { id: "feeds", label: "文献订阅", count: literatureFeeds.length },
+  ];
 
   if (selectedDataset || selectedFeed) {
     return (
@@ -504,33 +578,78 @@ export function DataCenter() {
     );
   }
 
+  const visibleTotal =
+    visibleLocal.length + visibleOnline.length + visibleFeeds.length;
+
   return (
-    <div className="research-data-center">
-      <div
-        className="research-data-count"
-        aria-label="数据源统计"
-      >
-        <strong>
-          {formatCount((sources ?? []).length + literatureFeeds.length)}
-          <span> 个数据源</span>
-        </strong>
-        <span>{ingestedCount} 个本地数据集已接入</span>
-        <span>{onlineSources.length} 个在线服务</span>
-        <span>{literatureFeeds.length} 个文献订阅</span>
-        <button
-          type="button"
-          className="research-icon-action research-data-refresh"
-          aria-label="刷新数据源"
-          title="刷新数据源"
-          disabled={loading}
-          onClick={() => void load()}
+    <div className="research-data-center dc-root">
+      <header className="dc-command">
+        <div className="dc-command-top">
+          <div
+            className="dc-stats"
+            aria-label="数据源统计"
+          >
+            <strong className="dc-stats-total font-mono">
+              {formatCount(totalCount)}
+              <span> 个数据源</span>
+            </strong>
+            <span className="dc-stat-pill">
+              <em className="font-mono not-italic">{ingestedCount}</em> 个本地数据集已接入
+            </span>
+            <span className="dc-stat-pill">
+              <em className="font-mono not-italic">{onlineSources.length}</em> 个在线服务
+            </span>
+            <span className="dc-stat-pill">
+              <em className="font-mono not-italic">{literatureFeeds.length}</em> 个文献订阅
+            </span>
+          </div>
+          <div className="dc-command-actions">
+            <label className="dc-search">
+              <Search
+                className="size-3.5 shrink-0"
+                aria-hidden="true"
+              />
+              <input
+                aria-label="搜索数据源"
+                placeholder="筛选名称、机构或协议…"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+            </label>
+            <button
+              type="button"
+              className="research-icon-action dc-refresh"
+              aria-label="刷新数据源"
+              title="刷新数据源"
+              disabled={loading}
+              onClick={() => void load()}
+            >
+              <RefreshCw
+                className={cn("size-3.5", loading && "animate-spin")}
+                aria-hidden="true"
+              />
+            </button>
+          </div>
+        </div>
+        <div
+          className="dc-filter-bar"
+          role="group"
+          aria-label="数据源分类筛选"
         >
-          <RefreshCw
-            className={cn("size-4", loading && "animate-spin")}
-            aria-hidden="true"
-          />
-        </button>
-      </div>
+          {filterTabs.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className="dc-filter-pill"
+              aria-pressed={category === item.id}
+              onClick={() => setCategory(item.id)}
+            >
+              <span>{item.label}</span>
+              <span className="dc-filter-count font-mono">{item.count}</span>
+            </button>
+          ))}
+        </div>
+      </header>
 
       {loading && !sources && !feeds ? (
         <div
@@ -557,12 +676,13 @@ export function DataCenter() {
 
           <SourceGroup
             title="太阳观测数据集"
-            count={localDatasets.length}
+            subtitle="内置可离线复现序列与极值档案"
+            count={visibleLocal.length}
           >
-            {localDatasets.map((source) => (
+            {visibleLocal.map((source) => (
               <SourceRow
                 key={source.id}
-                icon={<Database className="size-4" />}
+                icon={<Database className="size-3.5" />}
                 title={source.title_zh}
                 description={source.description || "官方太阳活动观测数据集。"}
                 meta={datasetRowMeta(source)}
@@ -575,12 +695,13 @@ export function DataCenter() {
 
           <SourceGroup
             title="在线观测与档案服务"
-            count={onlineSources.length}
+            subtitle="公共天文台与空间天气实时查询接口"
+            count={visibleOnline.length}
           >
-            {onlineSources.map((source) => (
+            {visibleOnline.map((source) => (
               <SourceRow
                 key={source.id}
-                icon={<Satellite className="size-4" />}
+                icon={<Satellite className="size-3.5" />}
                 title={source.title_zh}
                 description={source.description || "公共在线数据服务。"}
                 meta={datasetRowMeta(source)}
@@ -593,12 +714,13 @@ export function DataCenter() {
 
           <SourceGroup
             title="文献订阅"
-            count={literatureFeeds.length}
+            subtitle="定期追踪主题论文进入知识库候选层"
+            count={visibleFeeds.length}
           >
-            {literatureFeeds.map((feed) => (
+            {visibleFeeds.map((feed) => (
               <SourceRow
                 key={feed.id}
-                icon={<FileText className="size-4" />}
+                icon={<FileText className="size-3.5" />}
                 title={feed.title_zh}
                 description={feed.query}
                 meta={feedRowMeta(feed)}
@@ -609,14 +731,17 @@ export function DataCenter() {
             ))}
           </SourceGroup>
 
-          {!sourcesError &&
-            !feedsError &&
-            (sources ?? []).length === 0 &&
-            literatureFeeds.length === 0 && (
-              <div className="research-detail-empty">
-                后端尚未返回任何内置数据源。
-              </div>
-            )}
+          {!sourcesError && !feedsError && totalCount === 0 && (
+            <div className="research-detail-empty">
+              后端尚未返回任何内置数据源。
+            </div>
+          )}
+
+          {totalCount > 0 && visibleTotal === 0 && (
+            <div className="research-detail-empty">
+              没有匹配「{query}」的数据源。
+            </div>
+          )}
         </>
       )}
     </div>
