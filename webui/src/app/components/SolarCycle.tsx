@@ -13,7 +13,6 @@ const noaa = "https://services.swpc.noaa.gov/json/solar-cycle/observed-solar-cyc
 const monthGap = 45 * 86_400_000;
 const blue = "#0369a1";
 const amber = "#b45309";
-const section = "border-t border-slate-300 pt-5";
 
 function observations(rows: [string, number | null][], start?: string, end?: string): SolarPoint[] {
   return rows.filter(([month]) => (!start || month >= start) && (!end || month < end))
@@ -46,16 +45,16 @@ function CycleCharts({ archive }: { archive: CycleArchive }) {
   const archiveStart = archive.monthly[0]?.[0];
   const interval = selected ? (end ? `起于 ${start} · 下一周起于 ${end}` : `起于 ${start} · 截至 ${lastMonth}`) : `${archiveStart} — ${lastMonth}`;
 
-  return <>
-    <section aria-labelledby="cycle-sunspots" className={section}>
-      <div className="flex flex-wrap items-center justify-between gap-3">
+  return <div className="solar-cycle-sheet">
+    <section aria-labelledby="cycle-sunspots" className="solar-cycle-zone">
+      <div className="solar-cycle-zone-head">
         <div>
-          <h3 id="cycle-sunspots" className="text-xl font-semibold tracking-tight">国际太阳黑子数</h3>
-          <p className="mt-1 text-sm text-slate-600">{interval}{selected?.peakAt && ` · SILSO 峰值 ${selected.peakAt}（${selected.peak}）`}</p>
+          <h3 id="cycle-sunspots">国际太阳黑子数</h3>
+          <p>{interval}{selected?.peakAt && ` · SILSO 峰值 ${selected.peakAt}（${selected.peak}）`}</p>
         </div>
-        <label className="flex items-center gap-2 text-sm text-slate-700">
-          活动周
-          <select className="rounded border-slate-300 bg-white py-1.5 pl-2 pr-7 text-sm"
+        <label className="solar-zone-picker">
+          <span>活动周</span>
+          <select
             value={cycle ?? "all"} onChange={(event) => setCycle(event.target.value === "all" ? null : Number(event.target.value))}>
             <option value="all">全部历史</option>
             {archive.cycles.slice().reverse().map(({ number, start }) => (
@@ -64,42 +63,54 @@ function CycleCharts({ archive }: { archive: CycleArchive }) {
           </select>
         </label>
       </div>
-      <div className="mx-auto mt-1 max-w-6xl">
+      <div className="solar-cycle-chart-body">
         <SolarSeriesChart key={`sunspots-${cycle}`} title="国际太阳黑子数月均与 13 个月平滑曲线"
           unit="国际黑子数" series={series} formatTime={selected ? yearMonth : year} formatDetailTime={yearMonth} maxGap={monthGap} zero minZoomSpan={365 * 86_400_000} />
       </div>
-      <p className="mt-3 text-xs leading-5 text-slate-600">
+      <p className="solar-cycle-source">
         最新月份可能为临时值，记录末端未发布的平滑值留空。
         {" "}<SolarSourceLink href={silso}>WDC-SILSO · 比利时皇家天文台 · V2.0</SolarSourceLink>
         {" · "}<SolarSourceLink href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</SolarSourceLink>
       </p>
     </section>
 
-    <div className="mt-7 grid gap-7 xl:grid-cols-2">
-      <section aria-labelledby="cycle-peaks" className={`min-w-0 ${section}`}>
-        <h3 id="cycle-peaks" className="text-xl font-semibold tracking-tight">各活动周的峰值强度</h3>
-        <p className="mt-1 text-sm text-slate-600">以 13 个月平滑黑子数峰值比较。</p>
-        <SolarSeriesChart title="各太阳活动周的平滑黑子数峰值" unit="国际黑子数"
-          series={[
-            { label: "SILSO 已公布峰值", color: blue, points: confirmed },
-            { label: "进行中活动周 · 截至档案最高", color: amber, points: ongoing },
-          ]} formatTime={(number) => `第 ${Math.round(number)} 周`}
-          maxGap={0.55} zero bars />
-        <p className="mt-3 text-xs leading-5 text-slate-600"><SolarSourceLink href={extrema}>WDC-SILSO 活动周极值表</SolarSourceLink></p>
+    <div className="solar-cycle-pair">
+      <section aria-labelledby="cycle-peaks" className="solar-cycle-zone min-w-0">
+        <div className="solar-cycle-zone-head">
+          <div>
+            <h3 id="cycle-peaks">各活动周的峰值强度</h3>
+            <p>以 13 个月平滑黑子数峰值比较。</p>
+          </div>
+        </div>
+        <div className="solar-cycle-chart-body">
+          <SolarSeriesChart title="各太阳活动周的平滑黑子数峰值" unit="国际黑子数"
+            series={[
+              { label: "SILSO 已公布峰值", color: blue, points: confirmed },
+              { label: "进行中活动周 · 截至档案最高", color: amber, points: ongoing },
+            ]} formatTime={(number) => `第 ${Math.round(number)} 周`}
+            maxGap={0.55} zero bars />
+        </div>
+        <p className="solar-cycle-source"><SolarSourceLink href={extrema}>WDC-SILSO 活动周极值表</SolarSourceLink></p>
       </section>
 
-      <section aria-labelledby="cycle-radio" className={`min-w-0 ${section}`}>
-        <h3 id="cycle-radio" className="text-xl font-semibold tracking-tight">历史 F10.7 月均通量</h3>
-        <p className="mt-1 text-sm text-slate-600">随活动周筛选，使用实际观测覆盖。</p>
-        <SolarSeriesChart key={`radio-${cycle}`} title="历史 F10.7 月均通量" unit="sfu"
-          series={[{ label: "月均 F10.7", color: amber, points: observations(archive.f107, start, end) }]}
-          formatTime={selected ? yearMonth : year} formatDetailTime={yearMonth} maxGap={monthGap} />
-        <p className="mt-3 text-xs leading-5 text-slate-600">
+      <section aria-labelledby="cycle-radio" className="solar-cycle-zone min-w-0">
+        <div className="solar-cycle-zone-head">
+          <div>
+            <h3 id="cycle-radio">历史 F10.7 月均通量</h3>
+            <p>随活动周筛选，使用实际观测覆盖。</p>
+          </div>
+        </div>
+        <div className="solar-cycle-chart-body">
+          <SolarSeriesChart key={`radio-${cycle}`} title="历史 F10.7 月均通量" unit="sfu"
+            series={[{ label: "月均 F10.7", color: amber, points: observations(archive.f107, start, end) }]}
+            formatTime={selected ? yearMonth : year} formatDetailTime={yearMonth} maxGap={monthGap} />
+        </div>
+        <p className="solar-cycle-source">
           档案覆盖 {archive.f107[0]?.[0]} — {archive.f107.at(-1)?.[0]} · <SolarSourceLink href={noaa}>NOAA SWPC 观测指数</SolarSourceLink>
         </p>
       </section>
     </div>
-  </>;
+  </div>;
 }
 
 export function SolarCycle() {
@@ -108,21 +119,45 @@ export function SolarCycle() {
     shouldRetryOnError: false,
     revalidateOnFocus: false,
   });
-  return <>
-    <p className="mb-5 text-sm text-slate-600">
-      历史档案{data && ` · 冻结于 ${beijingDay(new Date(data.frozenAt))}`}
-    </p>
+  return <div className="solar-cycle-root">
+    <div className="solar-live-bar">
+      <div className="solar-live-bar-meta">
+        <span className="solar-live-pill">历史档案</span>
+        <span className="solar-live-updated">
+          {data ? `冻结于 ${beijingDay(new Date(data.frozenAt))}` : "WDC-SILSO 黑子数与 NOAA F10.7 长期序列"}
+        </span>
+        {data && (
+          <div className="solar-live-summary">
+            <span>覆盖 <strong className="font-mono">{data.monthly[0]?.[0]} — {data.monthly.at(-1)?.[0]}</strong></span>
+            <span>活动周 <strong className="font-mono">{data.cycles.length}</strong></span>
+            <span>月度点 <strong className="font-mono">{data.monthly.length}</strong></span>
+          </div>
+        )}
+      </div>
+    </div>
+
     {data
       ? <CycleCharts archive={data} />
-      : <p role="status" className={`${section} text-sm text-slate-700`}>
-        {isLoading ? "正在读取本地历史档案…" : error ? "历史档案暂不可读取。" : "暂无本地历史档案。"}
-      </p>}
-    <details className={`mt-8 ${section}`} onToggle={(event) => setShowOverview(event.currentTarget.open)}>
-      <summary className="cursor-pointer text-sm font-medium text-sky-800">查询权威数据表</summary>
-      {showOverview && <AuthoritativeSolarOverview />}
+      : <div className="solar-cycle-empty">
+        <p role="status" className="solar-cycle-empty-title">
+          {isLoading ? "正在读取本地历史档案…" : error ? "历史档案暂不可读取。" : "暂无本地历史档案。"}
+        </p>
+        {!isLoading && (
+          <p className="solar-cycle-empty-hint">
+            可在项目根目录运行 <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-700">python scripts/refresh_solar_cycle.py</code> 生成长期周期曲线，或直接展开下方「查询权威数据表」浏览后端实时同步的月度黑子数与极值表。
+          </p>
+        )}
+      </div>}
+
+    <details className="solar-cycle-disclosure" onToggle={(event) => setShowOverview(event.currentTarget.open)}>
+      <summary>查询权威数据表</summary>
+      <div className="solar-cycle-disclosure-body">
+        {showOverview && <AuthoritativeSolarOverview />}
+      </div>
     </details>
-    <footer className={`mt-8 ${section} text-xs text-slate-600`}>
+
+    <footer className="solar-console-footer">
       栏目参考 <SolarSourceLink href="https://www.spaceweatherlive.com/zh-cn/tai-yang-huo-dong/tai-yang-zhou-qi.html">SpaceWeatherLive 太阳周期</SolarSourceLink>
     </footer>
-  </>;
+  </div>;
 }

@@ -29,31 +29,35 @@ const HOUR = 3_600_000;
 
 type ImageSection = SolarLiveOverview["images"][LiveImageKey];
 
-function Section({ id, icon, title, aside, children, note }: {
+function Section({ id, icon, title, aside, toolbar, children, note }: {
   id: string;
   icon: ReactNode;
   title: string;
   aside?: ReactNode;
+  toolbar?: ReactNode;
   children: ReactNode;
   note?: ReactNode;
 }) {
   return (
-    <section aria-labelledby={id} className="min-w-0">
-      <header className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-        <h3 id={id} className="inline-flex items-center gap-2 text-lg font-semibold tracking-tight text-slate-900">
-          {icon}
-          {title}
-        </h3>
-        {aside && <div className="text-xs text-slate-500">{aside}</div>}
+    <section aria-labelledby={id} className="solar-stage-section min-w-0">
+      <header className="solar-stage-header">
+        <div className="solar-stage-title-row">
+          <h3 id={id} className="solar-stage-title">
+            <span className="solar-stage-icon" aria-hidden="true">{icon}</span>
+            {title}
+          </h3>
+          {toolbar}
+        </div>
+        {aside && <div className="solar-stage-aside">{aside}</div>}
       </header>
-      <div className="mt-3">{children}</div>
-      {note && <p className="mt-2 text-xs leading-5 text-slate-500">{note}</p>}
+      <div className="solar-stage-body">{children}</div>
+      {note && <p className="solar-stage-note">{note}</p>}
     </section>
   );
 }
 
 function Unavailable({ children }: { children: ReactNode }) {
-  return <p role="status" className="py-6 text-sm text-slate-500">{children}</p>;
+  return <p role="status" className="solar-unavailable">{children}</p>;
 }
 
 function SolarImage({ imageKey, section, alt, zone, overlay, wide, large, history }: {
@@ -67,20 +71,24 @@ function SolarImage({ imageKey, section, alt, zone, overlay, wide, large, histor
   history?: { src: string; caption: string } | null;
 }) {
   const [failed, setFailed] = useState<string | null>(null);
-  if (!history && section.status !== "ok") return <div className="grid aspect-square place-items-center bg-slate-950 text-sm text-slate-400">图像暂不可用</div>;
+  if (!history && section.status !== "ok") {
+    return <div className="solar-disk-frame grid aspect-square place-items-center text-sm text-slate-400">图像暂不可用</div>;
+  }
   const meta = section.status === "ok" ? section : null;
   const src = history ? history.src : meta ? liveImageUrl(imageKey, meta) : "";
   return (
-    <figure className={cn(wide ? "max-w-3xl" : large ? "max-w-2xl" : "max-w-xl")}>
-      <div className={cn("relative bg-black", wide ? "aspect-[1024/960]" : "aspect-square")}>
-        {failed === src ? (
-          <div className="grid h-full place-items-center text-sm text-slate-400">图像暂不可用</div>
-        ) : (
-          <img src={src} alt={alt} className="absolute inset-0 h-full w-full object-contain" onError={() => setFailed(src)} />
-        )}
+    <figure className={cn("min-w-0", wide ? "max-w-2xl" : large ? "max-w-xl" : "max-w-lg")}>
+      <div className={cn("solar-disk-frame relative", wide ? "aspect-[1024/960]" : "aspect-square")}>
+        <div className="absolute inset-0 overflow-hidden rounded-[11px]">
+          {failed === src ? (
+            <div className="grid h-full place-items-center text-sm text-slate-400">图像暂不可用</div>
+          ) : (
+            <img src={src} alt={alt} className="absolute inset-0 h-full w-full object-contain" onError={() => setFailed(src)} />
+          )}
+        </div>
         {failed !== src && overlay}
       </div>
-      <figcaption className="flex flex-wrap justify-between gap-x-3 gap-y-1 pt-1.5 text-xs text-slate-500">
+      <figcaption className="solar-disk-caption">
         {history ? (
           <>
             <span>{meta?.instrument ?? "SDO"} · {meta?.label ?? ""} · {history.caption}</span>
@@ -156,43 +164,84 @@ function SunspotSection({ data, zone, hist }: { data: SolarLiveOverview; zone: s
   const [grid, setGrid] = useState(false);
   const regions = data.regions;
   const visible = regions.status === "ok" ? regions.rows.filter((row) => row.disk.visible) : [];
+  const totalSpots = visible.reduce((sum, row) => sum + (row.spots ?? 0), 0);
+  const maxC = visible.reduce((best, row) => Math.max(best, row.c_probability ?? 0), 0);
+  const maxM = visible.reduce((best, row) => Math.max(best, row.m_probability ?? 0), 0);
   return (
     <Section id="live-sunspots" icon={<Sun className="size-4 text-amber-500" aria-hidden="true" />} title="太阳黑子区域"
       aside={!hist && regions.status === "ok" && `NOAA 报告 ${regions.report_date}`}
-      note={!hist && regions.status === "ok" && <>位置按较差自转推算到图像时刻 · 数据 <SourceLink href={regions.source_url}>NOAA SWPC Solar Region Summary</SourceLink></>}>
-      {!hist && (
-        <div className="mb-2 flex flex-wrap gap-1.5" role="group" aria-label="日面叠加">
+      toolbar={!hist && (
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label="日面叠加">
           <Toggle pressed={labels} onClick={() => setLabels(!labels)}>活动区编号</Toggle>
           <Toggle pressed={grid} onClick={() => setGrid(!grid)}>日面经纬网</Toggle>
         </div>
       )}
-      <SolarImage imageKey="hmi" section={data.images.hmi} zone={zone} large alt="SDO/HMI 连续谱太阳圆面与活动区标注" history={hist}
-        overlay={!hist && regions.status === "ok" && <RegionOverlay rows={regions.rows} b0={regions.b0_deg} labels={labels} grid={grid} />} />
-      {hist ? <Unavailable>历史活动区报告（NOAA SRS 档案）接入中，当前仅展示历史图像。</Unavailable> : regions.status !== "ok" ? <Unavailable>活动区报告暂不可读取。</Unavailable> : (
-        <div className="mt-4 overflow-x-auto border-t border-slate-200">
-          <table className="w-full whitespace-nowrap text-left text-sm">
-            <caption className="sr-only">日面可见活动区</caption>
-            <thead className="text-xs text-slate-600">
-              <tr>{["活动区", "黑子数", "磁类型", "McIntosh", "位置", "C / M / X 概率"].map((label) => <th key={label} scope="col" className="border-b border-slate-200 px-2 py-2 font-medium first:pl-0">{label}</th>)}</tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 tabular-nums">
-              {visible.map((row) => (
-                <tr key={row.number}>
-                  <th scope="row" className="px-2 py-2 pl-0">
-                    <span className={cn("rounded px-1.5 py-0.5 font-mono text-xs font-semibold text-white", regionTone(row.mag_class))}>{row.number}</span>
-                  </th>
-                  <td className="px-2 py-2">{row.spots ?? "—"}</td>
-                  <td className="px-2 py-2 font-medium">{magneticLabel(row.mag_class) ?? "—"}</td>
-                  <td className="px-2 py-2">{row.spot_class ?? "—"}</td>
-                  <td className="px-2 py-2 font-mono text-xs text-slate-600">{row.location}</td>
-                  <td className="px-2 py-2 text-slate-600">{[row.c_probability, row.m_probability, row.x_probability].map((value) => value === null ? "—" : `${value}%`).join(" / ")}</td>
-                </tr>
-              ))}
-              {!visible.length && <tr><td colSpan={6} className="px-2 py-4 pl-0 text-slate-500">当前日面无编号活动区。</td></tr>}
-            </tbody>
-          </table>
+      note={!hist && regions.status === "ok" && <>位置按较差自转推算到图像时刻 · 数据 <SourceLink href={regions.source_url}>NOAA SWPC Solar Region Summary</SourceLink></>}>
+      <div className="solar-split-stage">
+        <SolarImage imageKey="hmi" section={data.images.hmi} zone={zone} large alt="SDO/HMI 连续谱太阳圆面与活动区标注" history={hist}
+          overlay={!hist && regions.status === "ok" && <RegionOverlay rows={regions.rows} b0={regions.b0_deg} labels={labels} grid={grid} />} />
+        <div className="solar-split-data min-w-0">
+          {hist ? (
+            <Unavailable>历史活动区报告（NOAA SRS 档案）接入中，当前仅展示历史图像。</Unavailable>
+          ) : regions.status !== "ok" ? (
+            <Unavailable>活动区报告暂不可读取。</Unavailable>
+          ) : (
+            <>
+              <dl className="solar-kpi-strip">
+                <div>
+                  <dt>可见活动区</dt>
+                  <dd className="font-mono">{visible.length}</dd>
+                </div>
+                <div>
+                  <dt>黑子总数</dt>
+                  <dd className="font-mono">{totalSpots}</dd>
+                </div>
+                <div>
+                  <dt>日面倾角 B₀</dt>
+                  <dd className="font-mono">{regions.b0_deg >= 0 ? "+" : ""}{regions.b0_deg.toFixed(1)}°</dd>
+                </div>
+                <div>
+                  <dt>最高 C / M 概率</dt>
+                  <dd className="font-mono">{maxC}% / {maxM}%</dd>
+                </div>
+              </dl>
+              <div className="solar-table-box">
+                <div className="solar-table-box-head">
+                  <h4>日面可见活动区</h4>
+                  <span className="font-mono">{visible.length} 组</span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full whitespace-nowrap text-left text-xs sm:text-[13px]">
+                    <caption className="sr-only">日面可见活动区</caption>
+                    <thead className="bg-slate-50/80 text-[11px] text-slate-500">
+                      <tr>{["活动区", "黑子数", "磁类型", "McIntosh", "位置", "C / M / X 概率"].map((label) => <th key={label} scope="col" className="border-b border-slate-200/70 px-3 py-2 font-medium">{label}</th>)}</tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 tabular-nums">
+                      {visible.map((row) => (
+                        <tr key={row.number} className="hover:bg-sky-50/40">
+                          <th scope="row" className="px-3 py-2.5">
+                            <span className={cn("rounded px-1.5 py-0.5 font-mono text-xs font-semibold text-white", regionTone(row.mag_class))}>{row.number}</span>
+                          </th>
+                          <td className="px-3 py-2.5 font-mono">{row.spots ?? "—"}</td>
+                          <td className="px-3 py-2.5 font-medium text-slate-900">{magneticLabel(row.mag_class) ?? "—"}</td>
+                          <td className="px-3 py-2.5 font-mono text-slate-700">{row.spot_class ?? "—"}</td>
+                          <td className="px-3 py-2.5 font-mono text-xs text-slate-600">{row.location}</td>
+                          <td className="px-3 py-2.5 font-mono text-slate-600">{[row.c_probability, row.m_probability, row.x_probability].map((value) => value === null ? "—" : `${value}%`).join(" / ")}</td>
+                        </tr>
+                      ))}
+                      {!visible.length && <tr><td colSpan={6} className="px-3 py-5 text-slate-500">当前日面无编号活动区。</td></tr>}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+              <p className="solar-side-tip">
+                <strong>磁类型判读</strong>
+                α（单极）与 β（双极）通常对应较低耀斑风险；若出现 βγ 或 δ 结构，磁剪切增强，M/X 级耀斑概率显著升高。
+              </p>
+            </>
+          )}
         </div>
-      )}
+      </div>
     </Section>
   );
 }
@@ -317,74 +366,153 @@ function FlareSection({ data, zone, hist }: { data: SolarLiveOverview; zone: str
     <Section id="live-flares" icon={<Zap className="size-4 text-red-500" aria-hidden="true" />} title="太阳耀斑"
       aside={xray.status === "ok" && `GOES 更新 ${observationTime(xray.latest_at, zone)}`}
       note={xray.status === "ok" && <>0.1–0.8 nm 软 X 射线 · 数据 <SourceLink href={xray.source_url}>NOAA SWPC / GOES XRS</SourceLink></>}>
-      <SolarImage imageKey="aia131" section={data.images.aia131} zone={zone} alt="SDO/AIA 131 Å 太阳圆面" history={hist} />
-      {hist ? <Unavailable>历史 X 射线流量曲线与耀斑清单（NOAA NCEI 档案）接入中，当前仅展示历史图像。</Unavailable> : xray.status !== "ok" || !chart ? <Unavailable>GOES X 射线数据暂不可读取。</Unavailable> : (
-        <div className="mt-5">
-          <LogTimeChart title="过去两小时的太阳活动" zone={zone} maxGap={3 * 60_000}
-            series={[{ label: "0.1–0.8 nm", color: "#047857", points: xray.points, colorAt: (value) => flareColor[flareLetter(Math.floor(Math.log10(value)))] ?? "#047857" }]}
-            start={chart.start} end={chart.end} floor={chart.floor} ceiling={chart.ceiling} yLabel={flareLetter}
-            ticks={alignedTicks(chart.start, chart.end, HOUR / 2, zone)} tickLabel={(time) => observationTime(time, zone, false)}
-            formatValue={(value) => `${value.toExponential(2)} W/m²`} />
-          <dl className="mt-4 grid grid-cols-3 gap-x-4 border-t border-slate-200 pt-3">
-            {([["当前值", xray.current], ["2 小时最大值", xray.max_2h], ["24 小时最大值", xray.max_24h]] as const).map(([label, level]) => (
-              <div key={label}>
-                <dt className="text-xs text-slate-500">{label}</dt>
-                <dd className={cn("mt-0.5 text-2xl font-semibold tabular-nums tracking-tight", flareTone(level.class))}>{level.class ?? "—"}</dd>
-              </div>
-            ))}
-          </dl>
-          {flares.status === "ok" && flares.events.length > 0 && (
-            <div className="mt-4 border-t border-slate-200 pt-3">
-              <h4 className="text-xs font-medium text-slate-700">最近耀斑（7 天）</h4>
-              <ul className="mt-1 divide-y divide-slate-100 text-sm">
-                {flares.events.slice(0, 5).map((event) => (
-                  <li key={event.begin_at} className="flex items-center justify-between gap-3 py-1.5 tabular-nums">
-                    <span className={cn("w-12 font-semibold", flareTone(event.class))}>{event.class}</span>
-                    <span className="text-xs text-slate-500">峰值 {event.peak_at ? observationTime(event.peak_at, zone) : "—"}</span>
-                    <span className="text-xs text-slate-500">{observationTime(event.begin_at, zone, false)} – {event.end_at ? observationTime(event.end_at, zone, false) : "进行中"}</span>
-                  </li>
+      <div className="solar-split-stage solar-split-stage-flare">
+        <SolarImage imageKey="aia131" section={data.images.aia131} zone={zone} alt="SDO/AIA 131 Å 太阳圆面" history={hist} />
+        <div className="solar-split-data min-w-0">
+          {hist ? (
+            <Unavailable>历史 X 射线流量曲线与耀斑清单（NOAA NCEI 档案）接入中，当前仅展示历史图像。</Unavailable>
+          ) : xray.status !== "ok" || !chart ? (
+            <Unavailable>GOES X 射线数据暂不可读取。</Unavailable>
+          ) : (
+            <>
+              <dl className="solar-kpi-strip solar-kpi-strip-3">
+                {([["当前值", xray.current], ["2 小时最大值", xray.max_2h], ["24 小时最大值", xray.max_24h]] as const).map(([label, level]) => (
+                  <div key={label}>
+                    <dt>{label}</dt>
+                    <dd className={cn("font-mono", flareTone(level.class))}>{level.class ?? "—"}</dd>
+                  </div>
                 ))}
-              </ul>
-            </div>
+              </dl>
+              <div className="solar-chart-well">
+                <LogTimeChart title="过去两小时的太阳活动" zone={zone} maxGap={3 * 60_000}
+                  series={[{ label: "0.1–0.8 nm", color: "#047857", points: xray.points, colorAt: (value) => flareColor[flareLetter(Math.floor(Math.log10(value)))] ?? "#047857" }]}
+                  start={chart.start} end={chart.end} floor={chart.floor} ceiling={chart.ceiling} yLabel={flareLetter}
+                  ticks={alignedTicks(chart.start, chart.end, HOUR / 2, zone)} tickLabel={(time) => observationTime(time, zone, false)}
+                  formatValue={(value) => `${value.toExponential(2)} W/m²`} />
+              </div>
+              {flares.status === "ok" && flares.events.length > 0 && (
+                <div className="solar-table-box">
+                  <div className="solar-table-box-head">
+                    <h4>最近耀斑（7 天）</h4>
+                    <span className="font-mono">{flares.events.length} 次记录</span>
+                  </div>
+                  <ul className="divide-y divide-slate-100 text-xs sm:text-[13px]">
+                    {flares.events.slice(0, 6).map((event) => (
+                      <li key={event.begin_at} className="flex items-center justify-between gap-3 px-3 py-2 tabular-nums hover:bg-sky-50/40">
+                        <span className={cn("w-12 font-mono font-semibold", flareTone(event.class))}>{event.class}</span>
+                        <span className="text-slate-600">峰值 {event.peak_at ? observationTime(event.peak_at, zone) : "—"}</span>
+                        <span className="font-mono text-xs text-slate-500">{observationTime(event.begin_at, zone, false)} – {event.end_at ? observationTime(event.end_at, zone, false) : "进行中"}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </>
           )}
         </div>
-      )}
+      </div>
     </Section>
   );
 }
 
 function CoronalHoleSection({ data, zone, hist }: { data: SolarLiveOverview; zone: string; hist?: { src: string; caption: string } | null }) {
+  const meta = data.images.aia193.status === "ok" ? data.images.aia193 : null;
+  const xrayClass = data.xray.status === "ok" ? data.xray.current.class : null;
   return (
     <Section id="live-coronal-holes" icon={<CircleDot className="size-4 text-sky-500" aria-hidden="true" />} title="日冕洞"
+      aside={!hist && meta?.observed_at && `观测时刻 ${observationTime(meta.observed_at, zone)}`}
       note="AIA 193 Å 图像中的大片暗区通常对应冕洞，是高速太阳风的源区。">
-      <SolarImage imageKey="aia193" section={data.images.aia193} zone={zone} alt="SDO/AIA 193 Å 太阳圆面" history={hist} />
+      <div className="solar-split-stage">
+        <SolarImage imageKey="aia193" section={data.images.aia193} zone={zone} alt="SDO/AIA 193 Å 太阳圆面" history={hist} />
+        <div className="solar-split-data min-w-0">
+          <dl className="solar-kpi-strip solar-kpi-strip-3">
+            <div>
+              <dt>观测波段</dt>
+              <dd className="font-mono text-sky-800">193 Å</dd>
+            </div>
+            <div>
+              <dt>特征温度</dt>
+              <dd className="font-mono">1.2 MK</dd>
+            </div>
+            <div>
+              <dt>当前背景 X 射线</dt>
+              <dd className={cn("font-mono", flareTone(xrayClass))}>{xrayClass ?? "—"}</dd>
+            </div>
+          </dl>
+          <div className="solar-brief-box">
+            <h4>波段与观测说明</h4>
+            <dl className="solar-meta-rows">
+              <div><dt>主发射线</dt><dd>Fe XII（1.2 MK）与耀斑态 Fe XXIV（20 MK）</dd></div>
+              <div><dt>探测仪器</dt><dd>{meta?.instrument ?? "SDO/AIA"}</dd></div>
+              <div><dt>空间天气意义</dt><dd>跨赤道或中低纬开放磁场冕洞过日面中心经线后，高速太阳风流通常在 2–4 天后抵达地球轨道，可能触发 G1–G2 级地磁扰动。</dd></div>
+            </dl>
+          </div>
+          <p className="solar-side-tip">
+            <strong>判读提示</strong>
+            暗区边界稳定且持续数日旋转的为冕洞；短时间变暗多与爆发后的日冕物质抛射（CME）相关，可切换至「日冕物质抛射」交叉核对。
+          </p>
+        </div>
+      </div>
     </Section>
   );
 }
 
 const coronagraphs = [
-  { key: "ccor1", label: "CCOR-1" },
-  { key: "ccor2", label: "CCOR-2" },
-  { key: "lasco", label: "LASCO C2" },
+  { key: "ccor1", label: "CCOR-1", desc: "GOES-19 业务化紧凑日冕仪" },
+  { key: "ccor2", label: "CCOR-2", desc: "SOLAR-1 业务化日冕仪" },
+  { key: "lasco", label: "LASCO C2", desc: "SOHO 广角日冕仪（2–6 R☉）" },
 ] as const;
 
 function CmeSection({ data, zone, hist }: { data: SolarLiveOverview; zone: string; hist?: boolean }) {
   const [active, setActive] = useState<(typeof coronagraphs)[number]["key"]>("ccor1");
   return (
     <Section id="live-cme" icon={<Orbit className="size-4 text-rose-500" aria-hidden="true" />} title="日冕物质抛射"
+      toolbar={!hist && (
+        <div role="tablist" aria-label="日冕仪" className="solar-segmented solar-segmented-compact">
+          {coronagraphs.map(({ key, label }) => (
+            <button key={key} type="button" role="tab" aria-selected={active === key} onClick={() => setActive(key)}
+              disabled={data.images[key].status !== "ok"}
+              className="solar-segmented-btn disabled:opacity-40">
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
       note="日冕仪遮挡日面，用于观察向外抛射的日冕物质；CCOR 为 NOAA 业务化日冕仪。">
-      {hist ? <Unavailable>SOHO/LASCO 历史日冕仪图像接入中（CCOR 系列 2024 年后才有观测）。</Unavailable> : <>
-      <div role="tablist" aria-label="日冕仪" className="mb-2 flex gap-1.5">
-        {coronagraphs.map(({ key, label }) => (
-          <button key={key} type="button" role="tab" aria-selected={active === key} onClick={() => setActive(key)}
-            disabled={data.images[key].status !== "ok"}
-            className="rounded-full border border-slate-200 px-3 py-1 text-sm font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900 disabled:opacity-40 aria-selected:border-sky-700 aria-selected:bg-sky-700 aria-selected:text-white">
-            {label}
-          </button>
-        ))}
-      </div>
-      <SolarImage key={active} imageKey={active} section={data.images[active]} zone={zone} wide={active !== "lasco"} alt={`${coronagraphs.find((item) => item.key === active)?.label} 日冕仪图像`} />
-      </>}
+      {hist ? <Unavailable>SOHO/LASCO 历史日冕仪图像接入中（CCOR 系列 2024 年后才有观测）。</Unavailable> : (
+        <div className="solar-split-stage solar-split-stage-cme">
+          <SolarImage key={active} imageKey={active} section={data.images[active]} zone={zone} wide={active !== "lasco"} alt={`${coronagraphs.find((item) => item.key === active)?.label} 日冕仪图像`} />
+          <div className="solar-split-data min-w-0">
+            <div className="solar-table-box">
+              <div className="solar-table-box-head">
+                <h4>日冕仪通道状态</h4>
+                <span className="font-mono">{coronagraphs.filter(({ key }) => data.images[key].status === "ok").length} / {coronagraphs.length} 在线</span>
+              </div>
+              <ul className="divide-y divide-slate-100 text-xs sm:text-[13px]">
+                {coronagraphs.map(({ key, label, desc }) => {
+                  const section = data.images[key];
+                  const ok = section.status === "ok";
+                  return (
+                    <li key={key} className={cn("flex items-center justify-between gap-3 px-3 py-2.5", active === key && "bg-sky-50/55")}>
+                      <div className="min-w-0">
+                        <strong className="font-semibold text-slate-900">{label}</strong>
+                        <p className="text-[11px] text-slate-500">{desc}</p>
+                      </div>
+                      <span className={cn("shrink-0 font-mono text-[11px]", ok ? "text-emerald-700" : "text-slate-400")}>
+                        {ok ? (section.observed_at ? observationTime(section.observed_at, zone) : "在线") : "暂不可用"}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+            <p className="solar-side-tip">
+              <strong>观测要点</strong>
+              重点留意围绕遮日盘四周扩展的全晕（Halo）或偏晕（Partial Halo）抛射结构；结合前两小时「太阳耀斑」峰值与「太阳黑子区域」位置，可初步判断是否为朝向地球的日面爆发。
+            </p>
+          </div>
+        </div>
+      )}
     </Section>
   );
 }
@@ -413,15 +541,35 @@ function ProtonSection({ data, zone, hist }: { data: SolarLiveOverview; zone: st
       aside={protons.status === "ok" && (protons.s_scale > 0 ? <span className="font-semibold text-red-600">太阳辐射风暴 S{protons.s_scale}</span> : "未达 S1 阈值")}
       note={protons.status === "ok" && <>积分通量 粒子 · cm⁻² · s⁻¹ · sr⁻¹ · S 级按 ≥10 MeV 判定 · 数据 <SourceLink href={protons.source_url}>NOAA SWPC / GOES</SourceLink></>}>
       {hist ? <Unavailable>历史质子通量曲线（NOAA NCEI 档案）接入中。</Unavailable> : protons.status !== "ok" || !chart ? <Unavailable>GOES 质子通量暂不可读取。</Unavailable> : (
-        <LogTimeChart title="过去三天积分质子通量" zone={zone} maxGap={15 * 60_000}
-          series={[
-            { label: "≥10 MeV", color: "#15803d", points: protons.series.gte10 },
-            { label: "≥50 MeV", color: "#1d4ed8", points: protons.series.gte50 },
-            { label: "≥100 MeV", color: "#c026d3", points: protons.series.gte100 },
-          ]}
-          start={chart.start} end={chart.end} floor={chart.floor} ceiling={6} yLabel={powerLabel} bands={protonBands}
-          ticks={alignedTicks(chart.start, chart.end, 24 * HOUR, zone)} tickLabel={(time) => dayLabel.format(time)}
-          formatValue={(value) => value.toPrecision(3)} />
+        <div className="space-y-3">
+          <dl className="solar-kpi-strip solar-kpi-strip-3">
+            <div>
+              <dt>≥10 MeV 最新通量</dt>
+              <dd className="font-mono">{protons.latest_gte10 == null ? "—" : Number(protons.latest_gte10.toPrecision(3))} <span className="text-xs font-normal text-slate-500">pfu</span></dd>
+            </div>
+            <div>
+              <dt>NOAA 辐射风暴等级</dt>
+              <dd className={cn("font-mono", protons.s_scale > 0 ? "text-red-600" : "text-emerald-700")}>
+                {protons.s_scale > 0 ? `S${protons.s_scale}` : "平静（< S1）"}
+              </dd>
+            </div>
+            <div>
+              <dt>监测通道与窗口</dt>
+              <dd className="font-mono text-slate-700">≥10 / 50 / 100 MeV · 3 天</dd>
+            </div>
+          </dl>
+          <div className="solar-chart-well">
+            <LogTimeChart title="过去三天积分质子通量" zone={zone} maxGap={15 * 60_000}
+              series={[
+                { label: "≥10 MeV", color: "#15803d", points: protons.series.gte10 },
+                { label: "≥50 MeV", color: "#1d4ed8", points: protons.series.gte50 },
+                { label: "≥100 MeV", color: "#c026d3", points: protons.series.gte100 },
+              ]}
+              start={chart.start} end={chart.end} floor={chart.floor} ceiling={6} yLabel={powerLabel} bands={protonBands}
+              ticks={alignedTicks(chart.start, chart.end, 24 * HOUR, zone)} tickLabel={(time) => dayLabel.format(time)}
+              formatValue={(value) => value.toPrecision(3)} />
+          </div>
+        </div>
       )}
     </Section>
   );
@@ -456,54 +604,87 @@ export function SolarLive({ zone }: { zone: string }) {
     flares: (overview) => <FlareSection data={overview} zone={zone} hist={history ? frameFor("aia131") : null} />,
     protons: (overview) => <ProtonSection data={overview} zone={zone} hist={Boolean(history)} />,
   };
+  const visibleCount = data?.regions.status === "ok" ? data.regions.rows.filter((row) => row.disk.visible).length : null;
+  const currentXray = data?.xray.status === "ok" ? data.xray.current.class : null;
+  const peak24h = data?.xray.status === "ok" ? data.xray.max_24h.class : null;
+  const protonVal = data?.protons.status === "ok" ? data.protons.latest_gte10 : null;
+  const sScale = data?.protons.status === "ok" ? data.protons.s_scale : null;
+
+  const railBadge = (id: LiveSectionId): { text: string; className?: string } | null => {
+    if (!data || history) return null;
+    if (id === "sunspots" && visibleCount != null) return { text: `${visibleCount} 区` };
+    if (id === "flares" && currentXray) return { text: currentXray, className: flareTone(currentXray) };
+    if (id === "protons" && sScale != null) return { text: sScale > 0 ? `S${sScale}` : "平静", className: sScale > 0 ? "text-red-600" : undefined };
+    return null;
+  };
+
   return (
-    <>
-      <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-slate-600">
-        <span>NOAA SWPC 与 NASA SDO 实时观测 · 每分钟自动更新{data && ` · 最近读取 ${observationTime(data.generated_at, zone)}`}</span>
-        <button type="button" onClick={() => void mutate()} disabled={isValidating} aria-label="刷新实时观测"
-          className="research-icon-action" title="刷新实时观测">
-          <RefreshCw className={cn("size-4", isValidating && "animate-spin")} aria-hidden="true" />
-        </button>
-      </div>
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        {history ? (
-          <>
-            <span className="inline-flex items-center gap-1.5 rounded bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-900">
+    <div className="solar-live-root">
+      <div className="solar-live-bar">
+        <div className="solar-live-bar-meta">
+          <span className="solar-live-pill">
+            <span className="workbench-live-dot" aria-hidden="true" />
+            NOAA SWPC · NASA SDO 实时观测
+          </span>
+          <span className="solar-live-updated">
+            每分钟自动更新{data && ` · 最近读取 ${observationTime(data.generated_at, zone)}`}
+          </span>
+          {!history && data && (
+            <div className="solar-live-summary" aria-label="实时概览指标">
+              {visibleCount != null && <span>活动区 <strong className="font-mono">{visibleCount}</strong></span>}
+              {currentXray && <span>GOES <strong className={cn("font-mono", flareTone(currentXray))}>{currentXray}</strong></span>}
+              {peak24h && <span>24h 峰值 <strong className={cn("font-mono", flareTone(peak24h))}>{peak24h}</strong></span>}
+              {protonVal != null && <span>质子 <strong className="font-mono">{Number(protonVal.toPrecision(3))} pfu</strong></span>}
+            </div>
+          )}
+        </div>
+        <div className="solar-live-bar-actions">
+          {history ? (
+            <>
+              <span className="inline-flex items-center gap-1.5 rounded-md bg-amber-100/90 px-2.5 py-1 text-xs font-semibold text-amber-900">
+                <CalendarDays className="size-3.5" aria-hidden="true" />
+                历史模式 · {history.date}
+              </span>
+              <button type="button" onClick={() => setEditing(!editing)}
+                className="solar-chip-btn">
+                {editing ? "收起时间选择" : "调整日期时刻"}
+              </button>
+              <button type="button" onClick={() => { setHistory(null); setEditing(false); }}
+                className="solar-chip-btn solar-chip-btn-accent">
+                <X className="size-3.5" aria-hidden="true" />
+                返回实时观测
+              </button>
+            </>
+          ) : (
+            <button type="button"
+              onClick={() => {
+                setHistory({ date: new Date(Date.now() - 86_400_000).toISOString().slice(0, 10), minutes: 12 * 60 });
+                setEditing(true);
+              }}
+              className="solar-chip-btn">
               <CalendarDays className="size-3.5" aria-hidden="true" />
-              历史模式 · {history.date}
-            </span>
-            <button type="button" onClick={() => setEditing(!editing)}
-              className="rounded-full border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:border-slate-300 hover:text-slate-900">
-              {editing ? "收起时间选择" : "调整日期时刻"}
+              查看历史观测
             </button>
-            <button type="button" onClick={() => { setHistory(null); setEditing(false); }}
-              className="inline-flex items-center gap-1 rounded-full border border-sky-700 px-2.5 py-1 text-xs font-medium text-sky-800 hover:bg-sky-50">
-              <X className="size-3.5" aria-hidden="true" />
-              返回实时观测
-            </button>
-          </>
-        ) : (
-          <button type="button"
-            onClick={() => {
-              setHistory({ date: new Date(Date.now() - 86_400_000).toISOString().slice(0, 10), minutes: 12 * 60 });
-              setEditing(true);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-full border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:border-slate-400 hover:text-slate-900">
-            <CalendarDays className="size-3.5" aria-hidden="true" />
-            查看历史观测
+          )}
+          <button type="button" onClick={() => void mutate()} disabled={isValidating} aria-label="刷新实时观测"
+            className="research-icon-action dc-refresh" title="刷新实时观测">
+            <RefreshCw className={cn("size-3.5", isValidating && "animate-spin")} aria-hidden="true" />
           </button>
-        )}
+        </div>
       </div>
+
       {history && editing && (
-        <div className="mt-3 border-y border-slate-200 py-4">
+        <div className="solar-history-drawer">
           <HistoryControls selection={history} onChange={setHistory}
             listing={listing.data} loading={listing.isLoading} loadError={listing.error} />
         </div>
       )}
-      <div className="mt-5 grid items-start gap-x-8 gap-y-4 lg:grid-cols-[12.5rem_minmax(0,1fr)]">
-          <div role="tablist" aria-label="实时观测" aria-orientation="vertical"
-            className="flex gap-1 overflow-x-auto max-lg:border-b max-lg:border-slate-200 max-lg:pb-2 lg:sticky lg:top-4 lg:flex-col lg:self-start">
-            {liveSections.map(({ id, text, icon: Icon }) => (
+
+      <div className="solar-console">
+        <div role="tablist" aria-label="实时观测" aria-orientation="vertical" className="solar-console-rail">
+          {liveSections.map(({ id, text, icon: Icon }) => {
+            const badge = railBadge(id);
+            return (
               <button key={id} type="button" role="tab" id={`live-tab-${id}`} aria-controls={`live-panel-${id}`} aria-selected={active === id}
                 tabIndex={active === id ? 0 : -1} onClick={() => setActive(id)}
                 onKeyDown={(event) => {
@@ -515,28 +696,30 @@ export function SolarLive({ zone }: { zone: string }) {
                   setActive(next);
                   document.getElementById(`live-tab-${next}`)?.focus();
                 }}
-                className={cn(
-                  "flex shrink-0 items-center gap-2.5 whitespace-nowrap rounded-md px-3 py-2 text-left text-sm font-medium transition",
-                  "text-slate-600 hover:bg-slate-100 hover:text-slate-900",
-                  "focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-700",
-                  active === id && "bg-sky-100 font-semibold text-sky-950",
-                )}>
-                <Icon className={cn("size-4 shrink-0", active === id ? "text-sky-800" : "text-slate-400")} aria-hidden="true" />
-                {text}
+                className="solar-rail-tab">
+                <Icon className="solar-rail-icon size-4 shrink-0" aria-hidden="true" />
+                <span className="solar-rail-label">{text}</span>
+                {badge && (
+                  <span aria-hidden="true" className={cn("solar-rail-badge font-mono", badge.className)}>
+                    {badge.text}
+                  </span>
+                )}
               </button>
-            ))}
-          </div>
-          <div key={active} id={`live-panel-${active}`} role="tabpanel" aria-labelledby={`live-tab-${active}`} className="min-w-0">
-            {data ? panels[active](data) : (
-              <p role="status" className="py-6 text-sm text-slate-600">
-                {isLoading ? "正在读取实时观测…" : error ? `实时观测暂不可读取：${error instanceof Error ? error.message : "未知错误"}` : "暂无实时观测。"}
-              </p>
-            )}
-          </div>
+            );
+          })}
         </div>
-      <footer className="mt-8 border-t border-slate-300 pt-3 text-xs text-slate-600">
+        <div key={active} id={`live-panel-${active}`} role="tabpanel" aria-labelledby={`live-tab-${active}`} className="solar-console-stage min-w-0">
+          {data ? panels[active](data) : (
+            <p role="status" className="solar-unavailable">
+              {isLoading ? "正在读取实时观测…" : error ? `实时观测暂不可读取：${error instanceof Error ? error.message : "未知错误"}` : "暂无实时观测。"}
+            </p>
+          )}
+        </div>
+      </div>
+
+      <footer className="solar-console-footer">
         栏目参考 <SourceLink href="https://www.spaceweatherlive.com/zh-cn/tai-yang-huo-dong.html">SpaceWeatherLive</SourceLink> · 数据与图像直接来自 NOAA SWPC、NASA SDO 与 ESA/NASA SOHO
       </footer>
-    </>
+    </div>
   );
 }
