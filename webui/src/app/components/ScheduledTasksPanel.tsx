@@ -45,6 +45,7 @@ import { MarkdownContent } from "@/app/components/MarkdownContent";
 import {
   archiveScheduledTask,
   createScheduledTask,
+  deleteArchivedScheduledTask,
   listScheduledTaskRuns,
   listUnassignedScheduledRuns,
   runScheduledTaskNow,
@@ -768,7 +769,8 @@ interface TaskDetailProps {
   tasks: ScheduledTask[];
   onBack: () => void;
   onEdit: () => void;
-  onDeleted: () => void;
+  onStopped: (task: ScheduledTask) => void;
+  onDeleted: (id: string) => void;
 }
 
 const RUN_STATUS_LABEL: Record<ScheduledTaskRun["status"], string> = {
@@ -991,12 +993,14 @@ function TaskDetail({
   tasks,
   onBack,
   onEdit,
+  onStopped,
   onDeleted,
 }: TaskDetailProps) {
   const [running, setRunning] = useState(false);
   const [runRefreshRevision, setRunRefreshRevision] = useState(0);
-  const [deleteOpen, setDeleteOpen] = useState(false);
-  const [deleting, setDeleting] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const actionLabel = task.archived ? "删除任务" : "停止调度";
   const nextRunTitle = formatLongDate(task.next_run_date, task.timezone);
 
   const handleRunNow = useCallback(async () => {
@@ -1014,21 +1018,27 @@ function TaskDetail({
     }
   }, [task]);
 
-  const handleDelete = useCallback(async () => {
-    setDeleting(true);
+  const handleConfirm = useCallback(async () => {
+    setSaving(true);
     try {
-      await archiveScheduledTask(task);
-      toast.success(`“${task.name}”已停止调度，历史结果已保留。`);
-      setDeleteOpen(false);
-      onDeleted();
+      if (task.archived) {
+        await deleteArchivedScheduledTask(task);
+        toast.success(`“${task.name}”已删除。`);
+        onDeleted(task.cron_id);
+      } else {
+        const stopped = await archiveScheduledTask(task);
+        toast.success(`“${task.name}”已停止调度，历史结果已保留。`);
+        onStopped(stopped);
+      }
+      setConfirmOpen(false);
     } catch (err) {
       toast.error(
-        err instanceof Error ? err.message : "删除任务失败。"
+        err instanceof Error ? err.message : `${actionLabel}失败。`
       );
     } finally {
-      setDeleting(false);
+      setSaving(false);
     }
-  }, [task, onDeleted]);
+  }, [actionLabel, task, onDeleted, onStopped]);
 
   return (
     <>
@@ -1142,62 +1152,63 @@ function TaskDetail({
             关闭浏览器不影响任务；关闭本地后端或电脑后将不会执行。
           </p>
           <div className="ml-auto flex items-center gap-2">
+            {!task.archived && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={onEdit}
+                aria-label={`编辑定时任务“${task.name}”`}
+              >
+                <Pencil className="size-3.5" />
+                编辑
+              </Button>
+            )}
             <Button
               variant="outline"
               size="sm"
-              onClick={onEdit}
-              disabled={task.archived}
-              aria-label={`编辑定时任务“${task.name}”`}
-            >
-              <Pencil className="size-3.5" />
-              编辑
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setDeleteOpen(true)}
-              disabled={task.archived}
-              aria-label={`删除定时任务“${task.name}”`}
+              onClick={() => setConfirmOpen(true)}
+              disabled={task.archived && task.enabled}
               className="text-destructive hover:border-destructive hover:text-destructive"
             >
-              <Trash2 className="size-3.5" />
-              停止调度
+              {task.archived ? <Trash2 className="size-3.5" /> : <Square className="size-3.5" />}
+              {actionLabel}
             </Button>
           </div>
         </div>
       </div>
 
       <Dialog
-        open={deleteOpen}
+        open={confirmOpen}
         onOpenChange={(open) => {
-          if (!deleting) setDeleteOpen(open);
+          if (!saving) setConfirmOpen(open);
         }}
       >
         <DialogContent className="sm:max-w-sm">
           <DialogHeader>
-            <DialogTitle>停止这项定时任务？</DialogTitle>
+            <DialogTitle>{task.archived ? "删除这项定时任务？" : "停止这项定时任务？"}</DialogTitle>
             <DialogDescription>
-              “{task.name}”将不再自动运行，已有执行记录会保留在“历史任务”中。
+              {task.archived
+                ? `“${task.name}”将从任务列表中移除。已有执行记录仍可在“未归属记录”中查看。`
+                : `“${task.name}”将不再自动运行，已有执行记录会保留在“历史任务”中。`}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button
               variant="outline"
               size="sm"
-              onClick={() => setDeleteOpen(false)}
-              disabled={deleting}
+              onClick={() => setConfirmOpen(false)}
+              disabled={saving}
             >
               取消
             </Button>
             <Button
               variant="destructive"
               size="sm"
-              onClick={handleDelete}
-              disabled={deleting}
-              aria-label={`确认删除定时任务“${task.name}”`}
+              onClick={handleConfirm}
+              disabled={saving}
             >
-              {deleting && <Loader2 className="size-3.5 animate-spin" />}
-              停止调度
+              {saving && <Loader2 className="size-3.5 animate-spin" />}
+              {actionLabel}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1249,7 +1260,7 @@ function UnassignedRunsDetail({
         <div className="min-w-0 flex-1">
           <h2 className="text-sm font-semibold">未归属记录</h2>
           <p className="text-xs text-muted-foreground">
-            提示词无法唯一对应任务的旧调度会话
+            已删除任务的执行记录与无法匹配任务的旧调度会话
           </p>
         </div>
         <button
@@ -1421,9 +1432,11 @@ export function ScheduledTasksPanel() {
     [refresh]
   );
 
-  const handleDeleted = useCallback(() => {
+  const handleDeleted = useCallback((id: string) => {
     refresh();
-    setRight({ kind: "empty" });
+    setRight((current) =>
+      current.kind === "detail" && current.task.cron_id === id ? { kind: "empty" } : current
+    );
   }, [refresh]);
 
   return (
@@ -1542,7 +1555,7 @@ export function ScheduledTasksPanel() {
                 </Button>
               </div>
             ) : tasks.length === 0 ? (
-              <div className="space-y-4 p-3">
+              <div className="p-3">
                 <div className="rounded-md border border-dashed border-border bg-[var(--color-surface)] px-3 py-5 text-center">
                   <Calendar
                     className="mx-auto size-7 text-muted-foreground/60"
@@ -1552,18 +1565,6 @@ export function ScheduledTasksPanel() {
                   <p className="mt-1 text-xs text-muted-foreground">
                     可从模板开始，或从头创建任务。
                   </p>
-                </div>
-                <div className="space-y-2">
-                  <p className="px-1 text-[11px] font-semibold uppercase text-muted-foreground">
-                    模板
-                  </p>
-                  {TEMPLATES.map((template) => (
-                    <TemplateButton
-                      key={template.label}
-                      template={template}
-                      onSelect={openCreate}
-                    />
-                  ))}
                 </div>
               </div>
             ) : filteredTasks.length === 0 ? (
@@ -1636,7 +1637,11 @@ export function ScheduledTasksPanel() {
                     </div>
                   </div>
                 )}
-                <div className="mt-3 border-t border-border pt-2">
+              </div>
+            )}
+            {!loading && !error && (
+              <div className="px-1.5">
+                <div className="border-t border-border pt-2">
                   <button
                     type="button"
                     onClick={() => setRight({ kind: "unassigned" })}
@@ -1650,21 +1655,23 @@ export function ScheduledTasksPanel() {
                     <ChevronRight className="size-3.5 text-muted-foreground" />
                   </button>
                 </div>
-                <div className="mt-3 space-y-2 border-t border-border px-1 py-3">
-                  <p className="px-1 text-[11px] font-semibold uppercase text-muted-foreground">
-                    模板
-                  </p>
-                  <div className="grid gap-1.5">
-                    {TEMPLATES.map((template) => (
-                      <TemplateButton
-                        key={template.label}
-                        template={template}
-                        onSelect={openCreate}
-                        compact
-                      />
-                    ))}
+                {(tasks.length === 0 || filteredTasks.length > 0) && (
+                  <div className="mt-3 space-y-2 border-t border-border px-1 py-3">
+                    <p className="px-1 text-[11px] font-semibold uppercase text-muted-foreground">
+                      模板
+                    </p>
+                    <div className="grid gap-1.5">
+                      {TEMPLATES.map((template) => (
+                        <TemplateButton
+                          key={template.label}
+                          template={template}
+                          onSelect={openCreate}
+                          compact={tasks.length > 0}
+                        />
+                      ))}
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
             )}
           </ScrollArea>
@@ -1732,10 +1739,12 @@ export function ScheduledTasksPanel() {
 
           {right.kind === "detail" && (
             <TaskDetail
+              key={right.task.cron_id}
               task={right.task}
               tasks={tasks}
               onBack={() => setRight({ kind: "empty" })}
               onEdit={() => openEdit(right.task)}
+              onStopped={handleSaved}
               onDeleted={handleDeleted}
             />
           )}

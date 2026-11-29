@@ -17,6 +17,7 @@ import {
 import { ThreadList } from "@/app/components/ThreadList";
 import { ChatProvider } from "@/providers/ChatProvider";
 import { ChatInterface } from "@/app/components/ChatInterface";
+import { ChatSurface } from "@/app/components/ChatDotBackground";
 import { SkillsMarketplace } from "@/app/components/SkillsMarketplace";
 import { MemoryPanel } from "@/app/components/MemoryPanel";
 import { KnowledgePanel } from "@/app/components/KnowledgePanel";
@@ -27,7 +28,6 @@ import { RealtimeActivityBridge } from "@/app/components/RealtimeActivityBridge"
 import { RealtimeActivityProvider } from "@/providers/RealtimeActivityProvider";
 import { setThreadAutoApprove } from "@/lib/autoApprove";
 import type { MainChatReporter } from "@/lib/asyncAgents";
-import { cn } from "@/lib/utils";
 import { useAsyncAgents } from "@/app/hooks/useAsyncAgents";
 import { AgentsPanel } from "@/app/components/AgentsPanel";
 import { InspectorPanel, type InspectorTab } from "@/app/components/InspectorPanel";
@@ -92,25 +92,20 @@ function HomePageInner({
   const [preferredHistoryWidth, setPreferredHistoryWidth] = useState<number | null>(null);
   const [preferredWorkspaceWidth, setPreferredWorkspaceWidth] = useState<number | null>(null);
   const isDesktopLayout = viewportWidth >= 768;
-  const workspaceOverlay = showAgentSidebar && isDesktopLayout;
-  const workspaceDocked = viewportWidth >= 1100 && !workspaceOverlay;
-  // Reserve the compact navigation rail, the chat and any running-agent sidebar.
-  const availableWidth = viewportWidth - 60 - 360 - (workspaceOverlay ? 300 : 0);
-  const reserveWorkspace = inspectorOpen && workspaceDocked;
+  const historyMaxWidth = Math.max(historyMinWidth,
+    Math.min(448, viewportWidth - 60 - 360 - (showAgentSidebar ? 300 : 0)));
   const historyDefault = fitWidth(Math.round(viewportWidth * 0.22), historyMinWidth, 272);
   const historyWidth = fitWidth(
     preferredHistoryWidth ?? historyDefault,
     historyMinWidth,
-    Math.min(448, availableWidth - (reserveWorkspace ? workspaceMinWidth : 0))
+    historyMaxWidth
   );
   const workspaceMaxWidth = Math.max(workspaceMinWidth,
-    Math.min(560, workspaceDocked ? availableWidth - historyWidth : viewportWidth - 48));
-  const workspaceDefault = workspaceDocked
+    Math.min(560, viewportWidth - 48));
+  const workspaceDefault = viewportWidth >= 1100
     ? fitWidth(Math.round(viewportWidth * 0.29), workspaceMinWidth, 416)
     : 352;
   const workspaceWidth = fitWidth(preferredWorkspaceWidth ?? workspaceDefault, workspaceMinWidth, workspaceMaxWidth);
-  const historyMaxWidth = Math.max(historyMinWidth,
-    Math.min(448, availableWidth - (reserveWorkspace ? workspaceWidth : 0)));
   const [chatSessionRevision, setChatSessionRevision] = useState(0);
   // "Submit a message on the main thread" — registered by ChatInterface while
   // it is mounted and used by the automatic running-agent panel to loop an
@@ -277,7 +272,15 @@ function HomePageInner({
                 <PlatformNavigation view={navigationView} onView={navigate} onClose={closeMobileSidebar} />
               </DialogContent>
             </Dialog>
-            <Image src="/jw-logo.jpg" alt="金乌" width={30} height={30} className="size-8 shrink-0 rounded-full object-cover" priority />
+            <button
+              type="button"
+              className="platform-brand-home shrink-0 rounded-full"
+              aria-label="返回工作台"
+              title="返回工作台"
+              onClick={() => navigate("home")}
+            >
+              <Image src="/jw-logo.jpg" alt="" width={30} height={30} className="size-8 rounded-full object-cover" priority />
+            </button>
             <h1 className="truncate text-sm font-semibold tracking-wide text-slate-900 sm:text-base">怀柔基地 · 金乌智能科研平台</h1>
           </div>
           <div className="flex shrink-0 items-center gap-1 sm:gap-2">
@@ -304,10 +307,16 @@ function HomePageInner({
               {isDesktopLayout && (
                 <>
                   <aside className="platform-primary-sidebar flex h-full shrink-0 flex-col border-r border-border bg-card" data-compact={compactNavigation}>
-                    <div className="platform-sidebar-brand">
-                      <Image src="/jw-logo.jpg" alt="金乌" width={26} height={26} className="size-7 shrink-0 rounded-full object-cover" priority />
+                    <button
+                      type="button"
+                      className="platform-sidebar-brand platform-brand-home"
+                      aria-label="返回工作台"
+                      title="返回工作台"
+                      onClick={() => navigate("home")}
+                    >
+                      <Image src="/jw-logo.jpg" alt="" width={26} height={26} className="size-7 shrink-0 rounded-full object-cover" priority />
                       <span className="platform-sidebar-brand-text">金乌智能科研平台</span>
-                    </div>
+                    </button>
                     <PlatformNavigation view={navigationView} compact={compactNavigation} onView={navigate} />
                     <div className="platform-sidebar-footer">
                       <HealthIndicator deploymentUrl={config.deploymentUrl} onReconnect={(url) => handleSaveConfig({ ...config, deploymentUrl: url })} />
@@ -344,29 +353,23 @@ function HomePageInner({
                   message-list rebuild, and any in-flight run keeps streaming
                   in the background. Cost is bounded: only the *current*
                   thread's state is held; no accumulation per switch. */}
-                <div
-                  className={cn(
-                    "relative isolate flex h-full min-h-0 flex-1 flex-col",
-                    !showChat && "hidden"
-                  )}
-                >
-                  <div className="chat-workspace-background" aria-hidden="true" />
-                  <ChatProvider
-                    key={chatSessionRevision}
-                    activeAssistant={assistant}
-                    onHistoryRevalidate={() => refreshThreads.current?.()}
-                  >
-                    <ChatInterface
-                      assistant={assistant}
-                      onNotifyReady={(fn) => setNotifyMainChat(() => fn)}
-                      onNavigate={handleDashboardNav}
-                      onOpenThread={selectThread}
-                      onToggleWorkspace={toggleWorkspace}
-                      workspaceOpen={inspectorOpen && activeInspectorTab === "workspace"}
-                    />
-                    <RealtimeActivityBridge />
-                  </ChatProvider>
-                </div>
+                <ChatSurface visible={showChat}>
+                    <ChatProvider
+                      key={chatSessionRevision}
+                      activeAssistant={assistant}
+                      onHistoryRevalidate={() => refreshThreads.current?.()}
+                    >
+                      <ChatInterface
+                        assistant={assistant}
+                        onNotifyReady={(fn) => setNotifyMainChat(() => fn)}
+                        onNavigate={handleDashboardNav}
+                        onOpenThread={selectThread}
+                        onToggleWorkspace={toggleWorkspace}
+                        workspaceOpen={inspectorOpen && activeInspectorTab === "workspace"}
+                      />
+                      <RealtimeActivityBridge />
+                    </ChatProvider>
+                </ChatSurface>
                 {view === "home" && <ResearchWorkbench onView={navigate} onNewResearch={startNewChat} onOpenThread={selectThread} />}
                 {view === "observatories" && <PlatformPlaceholder title="观测设施" description="仪器实时遥测与设施控制尚未接入。可在数据中心查看已配置的科学数据接口。" image="/platform/huairou-telescope.jpg" onChat={showResearch} />}
                 {view === "solar" && <SolarActivity tab={solarTab} onTab={setSolarTab} />}
@@ -405,7 +408,6 @@ function HomePageInner({
               {showChat && (
                 <InspectorPanel
                   open={inspectorOpen}
-                  overlay={workspaceOverlay}
                   tab={activeInspectorTab}
                   size={isDesktopLayout ? { width: workspaceWidth, minWidth: workspaceMinWidth, maxWidth: workspaceMaxWidth, onResize: setPreferredWorkspaceWidth } : undefined}
                   onTabChange={setInspectorTab}

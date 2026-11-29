@@ -183,8 +183,11 @@ body {
   width: var(--sidebar-collapsed-width);
 }
 
-.platform-sidebar-brand { display: flex; align-items: center; gap: 10px; padding: 15px 18px 10px; }
+.platform-sidebar-brand { display: flex; align-items: center; gap: 10px; padding: 15px 18px 10px; text-align: left; }
 .platform-sidebar-brand-text { overflow: hidden; font-size: 13px; font-weight: 650; letter-spacing: -.01em; color: #17232f; white-space: nowrap; text-overflow: ellipsis; }
+.platform-brand-home { cursor: pointer; }
+.platform-brand-home:hover img { box-shadow: 0 0 0 3px #dbeafe; }
+.platform-brand-home:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
 .platform-sidebar-footer { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: auto; border-top: 1px solid #e9edef; padding: 10px 12px; }
 .platform-primary-sidebar[data-compact="true"] .platform-sidebar-brand { justify-content: center; padding-inline: 0; }
 .platform-primary-sidebar[data-compact="true"] .platform-sidebar-brand-text { display: none; }
@@ -351,19 +354,59 @@ body {
   --tw-exit-scale: 1;
 }
 
-/* Anchor the scenery behind the scrolling chat and the composer. */
-.chat-workspace-background {
+.chat-surface {
+  --chat-sky: #ffffff;
+  background-color: var(--chat-sky);
+  color: hsl(var(--foreground));
+  color-scheme: light;
+}
+
+.chat-surface[data-chat-theme="dark"] {
+  --chat-sky: #0f131a;
+  --background: 218 26% 12%;
+  --foreground: 214 32% 93%;
+  --card: 218 24% 15%;
+  --card-foreground: 214 32% 93%;
+  --primary: 199 89% 77%;
+  --primary-foreground: 222 47% 11%;
+  --secondary: 218 22% 19%;
+  --secondary-foreground: 214 32% 93%;
+  --muted: 218 22% 19%;
+  --muted-foreground: 215 20% 73%;
+  --accent: 216 27% 23%;
+  --accent-foreground: 214 32% 93%;
+  --border: 216 19% 28%;
+  --ring: 199 89% 77%;
+  --sidebar: 218 24% 15%;
+  --color-text-primary: #e8eef6;
+  --color-text-secondary: #c4d0df;
+  --color-text-tertiary: #a5b5ca;
+  --color-surface: #1d2532;
+  --text-secondary: var(--color-text-secondary);
+  --text-tertiary: var(--color-text-tertiary);
+  --color-border: #3a4a60;
+  --color-border-light: #2f3d50;
+  --brand: #7dd3fc;
+  color-scheme: dark;
+}
+
+.chat-background-clip {
   position: absolute;
-  z-index: -1;
-  inset: auto 0 0;
-  height: min(40rem, 67%);
+  z-index: 0;
+  inset: 0;
+  clip-path: inset(0);
   pointer-events: none;
-  background-image:
-    linear-gradient(180deg, rgb(15 36 63 / 24%), rgb(15 36 63 / 63%)),
-    url("/platform/huairou-sunset.jpg");
-  background-position: center bottom;
-  background-size: cover;
-  mask-image: linear-gradient(to bottom, transparent, #000 66%);
+}
+
+.chat-workspace-background {
+  position: fixed;
+  inset: 0;
+}
+
+.chat-workspace-background canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
 .chat-user-message {
@@ -414,9 +457,9 @@ body {
 
 .chat-workspace-dock {
   --workspace-drawer-width: clamp(19rem, 29vw, 26rem);
-  position: relative;
+  position: absolute;
+  inset: 0 0 0 auto;
   z-index: 20;
-  flex: 0 0 auto;
   width: 0;
   transition-property: width;
   transition-timing-function: cubic-bezier(0.22, 0.68, 0.28, 1);
@@ -426,12 +469,7 @@ body {
   width: var(--workspace-drawer-width);
 }
 
-.chat-workspace-dock[data-overlay="true"] {
-  position: absolute;
-  inset: 0 0 0 auto;
-}
-
-.chat-workspace-dock[data-overlay="true"][data-open="true"] .chat-workspace-drawer {
+.chat-workspace-dock[data-open="true"] .chat-workspace-drawer {
   box-shadow: -12px 0 28px rgb(15 23 42 / 12%);
 }
 
@@ -455,15 +493,9 @@ body {
   transform: translateY(-50%);
 }
 
-@media (max-width: 1099px) {
+@media (max-width: 767px) {
   .chat-workspace-dock {
     --workspace-drawer-width: min(22rem, calc(100vw - 3rem));
-    position: absolute;
-    inset: 0 0 0 auto;
-  }
-
-  .chat-workspace-dock[data-open="true"] .chat-workspace-drawer {
-    box-shadow: -12px 0 28px rgb(15 23 42 / 12%);
   }
 }
 
