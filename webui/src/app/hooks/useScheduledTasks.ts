@@ -194,12 +194,13 @@ async function migrateTask(
 export async function listScheduledTasks(): Promise<ScheduledTask[]> {
   const client = makeClient();
   if (!client) return [];
-  const crons = (await client.crons.search({ limit: 200 })) as ExtendedCron[];
-  const ownCrons = crons.filter(
-    (cron) =>
-      (cron.metadata as Record<string, unknown>)?.run_kind ===
-      SCHEDULED_RUN_KIND
-  );
+  const ownCrons: ExtendedCron[] = [];
+  const pageSize = 200;
+  for (let offset = 0; ; offset += pageSize) {
+    const page = await client.crons.search({ limit: pageSize, offset });
+    ownCrons.push(...page.filter((cron) => cron.metadata?.run_kind === SCHEDULED_RUN_KIND));
+    if (page.length < pageSize) break;
+  }
   const timezone = browserTimezone();
   const tasks = await Promise.all(
     ownCrons.map((cron) => migrateTask(cron, timezone))
@@ -246,6 +247,11 @@ export async function archiveScheduledTask(
       archived: true,
     }),
   });
+}
+
+export async function deleteArchivedScheduledTask(task: ScheduledTask): Promise<void> {
+  if (!task.archived || task.enabled) throw new Error("请先停止这项定时任务。");
+  await cronRequest<void>(`/runs/crons/${encodeURIComponent(task.cron_id)}`, { method: "DELETE" });
 }
 
 export async function updateScheduledTask(params: {
@@ -426,8 +432,13 @@ export async function listUnassignedScheduledRuns(
     sortOrder: "desc",
   });
   const unassigned: Thread<SchedulerValues>[] = [];
+  const knownTaskKeys = new Set(tasks.map((task) => task.task_key));
   for (const thread of candidates) {
-    if (threadTaskKey(thread)) continue;
+    const taskKey = threadTaskKey(thread);
+    if (taskKey) {
+      if (!knownTaskKeys.has(taskKey)) unassigned.push(thread);
+      continue;
+    }
     let prompt = initialScheduledPrompt(thread.values);
     if (!prompt) {
       const runs = await client.runs.list(thread.thread_id, { limit: 1 });

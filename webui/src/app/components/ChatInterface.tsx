@@ -2556,7 +2556,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                     ? "输入后续消息，将在当前轮次完成后发送…"
                     : "向金乌提问……"
                 }
-                className="font-inherit max-h-[45vh] min-h-16 w-full flex-none resize-none overflow-y-auto border-0 bg-transparent px-3.5 pb-2.5 pt-3 text-sm leading-6 text-primary outline-none placeholder:text-tertiary disabled:cursor-not-allowed sm:px-4"
+                className="font-inherit max-h-[45vh] min-h-16 w-full flex-none resize-none overflow-y-auto border-0 bg-transparent px-3.5 pb-2.5 pt-3 text-sm leading-6 text-foreground outline-none placeholder:text-tertiary disabled:cursor-not-allowed sm:px-4"
                 style={{ height: composerHeight }}
                 rows={2}
               />

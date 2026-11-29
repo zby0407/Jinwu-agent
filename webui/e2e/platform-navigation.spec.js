@@ -655,4 +655,94 @@ test("mobile platform navigation opens and closes", async ({ page }) => {
   await navigation.getByRole("button", { name: "观测设施" }).click();
   await expect(navigation).toBeHidden();
   await expect(page.getByRole("heading", { name: "观测设施" })).toBeVisible();
+  await page.getByRole("button", { name: "返回工作台" }).click();
+  await expect(page).toHaveURL(/view=home/);
+  await expect(page.getByRole("heading", { name: "科研工作台" })).toBeVisible();
+});
+
+test("a stopped scheduled task can be deleted while its results remain available", async ({ page }) => {
+  const taskId = "00000000-0000-4000-8000-000000000011";
+  const threadId = "00000000-0000-4000-8000-000000000012";
+  const date = "2026-11-28T00:00:00.000Z";
+  const taskName = "每日测试任务";
+  const result = "保留的定时任务执行结果";
+  let task = {
+    cron_id: taskId,
+    schedule: "0 9 * * *",
+    timezone: "Asia/Shanghai",
+    enabled: true,
+    on_run_completed: "keep",
+    created_at: date,
+    updated_at: date,
+    metadata: { run_kind: "scheduled_task", scheduled_task_key: taskId, name: taskName, prompt: "测试任务" },
+  };
+  let deleteAttempts = 0;
+  await page.route(`${config.deploymentUrl}/**`, route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    const headers = {
+      "access-control-allow-origin": "*",
+      "access-control-allow-methods": "GET, POST, PATCH, DELETE, OPTIONS",
+      "access-control-allow-headers": "content-type",
+    };
+    const json = (body, status = 200) => route.fulfill({ headers, status, json: body });
+    if (request.method() === "OPTIONS") return route.fulfill({ headers, status: 204 });
+    if (path === "/ok") return json({ ok: true });
+    if (path === "/runs/crons/search") return json(task ? [task] : []);
+    if (path === `/runs/crons/${taskId}` && request.method() === "PATCH") {
+      task = { ...task, ...request.postDataJSON() };
+      return json(task);
+    }
+    if (path === `/runs/crons/${taskId}` && request.method() === "DELETE") {
+      expect(task.enabled).toBe(false);
+      deleteAttempts++;
+      if (deleteAttempts === 1) return json({ detail: "暂时无法删除测试任务" }, 503);
+      task = null;
+      return route.fulfill({ headers, status: 204 });
+    }
+    if (path === "/threads/search") {
+      return json([{
+        thread_id: threadId,
+        created_at: date,
+        updated_at: date,
+        status: "idle",
+        metadata: { graph_id: "scheduler", scheduled_task_key: taskId, scheduled_trigger: "scheduled" },
+        values: { messages: [{ role: "assistant", content: result }] },
+      }]);
+    }
+    if (path === `/threads/${threadId}/runs`) return json([]);
+    return json([]);
+  });
+
+  await page.goto("/?view=schedule");
+  const row = page.getByRole("button", { name: new RegExp(taskName) });
+  await row.click();
+  const deleteButton = page.getByRole("button", { name: "删除任务", exact: true });
+  await expect(deleteButton).toHaveCount(0);
+  await page.getByRole("button", { name: "停止调度", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "停止调度", exact: true }).click();
+  await expect(page.getByText("历史任务 · 已停止调度")).toBeVisible();
+  await expect(row).toContainText("已停止调度");
+  await expect(page.getByText(result, { exact: true })).toBeVisible();
+
+  await deleteButton.click();
+  const dialog = page.getByRole("dialog", { name: "删除这项定时任务？" });
+  await dialog.getByRole("button", { name: "取消" }).click();
+  await expect(dialog).toBeHidden();
+  expect(deleteAttempts).toBe(0);
+  await deleteButton.click();
+  const confirm = dialog.getByRole("button", { name: "删除任务", exact: true });
+  await confirm.click();
+  await expect(page.getByText("暂时无法删除测试任务")).toBeVisible();
+  await expect(dialog).toBeVisible();
+  expect(task.metadata.archived).toBe(true);
+  await confirm.click();
+  await expect(dialog).toBeHidden();
+  await expect(row).toHaveCount(0);
+  expect(deleteAttempts).toBe(2);
+
+  await page.reload();
+  await page.getByRole("button", { name: "未归属记录" }).click();
+  await expect(row).toHaveCount(0);
+  await expect(page.getByText(result, { exact: true })).toBeVisible();
 });

@@ -21,14 +21,13 @@ export type InspectorTab = (typeof tabs)[number]["id"];
 
 interface InspectorPanelProps {
   open: boolean;
-  overlay: boolean;
   tab: InspectorTab;
   size?: SidebarSize;
   onTabChange: (tab: InspectorTab) => void;
   onToggle: () => void;
 }
 
-export function InspectorPanel({ open, overlay, tab, size, onTabChange, onToggle }: InspectorPanelProps) {
+export function InspectorPanel({ open, tab, size, onTabChange, onToggle }: InspectorPanelProps) {
   const [keepContent, setKeepContent] = useState(open);
   const [dragging, setDragging] = useState(false);
   const canResize = open && !!size;
@@ -56,7 +55,6 @@ export function InspectorPanel({ open, overlay, tab, size, onTabChange, onToggle
     <aside
       className="chat-workspace-dock"
       data-open={open}
-      data-overlay={overlay}
       style={dockStyle}
       aria-label="研究工具"
       onKeyDown={event => {

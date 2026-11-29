@@ -305,7 +305,7 @@ test("workbench filters recent sessions and opens the selected conversation", as
   await page.goto("/?view=home");
 
   const recent = page.getByRole("region", { name: "最近研究" });
-  const titles = recent.locator(".research-thread-row .truncate");
+  const titles = recent.locator(".workbench-thread-item strong");
   await expect(titles).toHaveText([threadTitle, "历史样例 1", "历史样例 2", "历史样例 3", "历史样例 4"]);
   const timestamps = recent.locator("time");
   await expect(timestamps).toHaveCount(5);
@@ -382,9 +382,14 @@ test("desktop research history, icon hints and the chat palette work with existi
   await expect(reply.getByRole("listitem")).toHaveCSS("color", "rgb(17, 24, 39)");
   await expect(reply.getByRole("cell", { name: "HMI" })).toHaveCSS("color", "rgb(17, 24, 39)");
   const background = page.locator(".chat-workspace-background");
-  await expect(background).toHaveCSS("background-image", /huairou-sunset\.jpg/);
-  await expect(background).toHaveCSS("position", "absolute");
+  const canvas = background.locator("canvas");
+  await expect(canvas).toBeVisible();
+  await expect(canvas).toHaveCSS("mask-image", "none");
+  await expect(background).toHaveCSS("background-image", "none");
+  await expect(background).toHaveCSS("position", "fixed");
+  await expect(background).toHaveCSS("top", "0px");
   await expect(background).toHaveCSS("bottom", "0px");
+  await expect(background).toHaveCSS("pointer-events", "none");
   const send = page.getByRole("button", { name: "发送消息", exact: true });
   await expect(send).toBeDisabled();
   await expect(send).toHaveCSS("background-color", "rgb(191, 219, 254)");
@@ -392,7 +397,8 @@ test("desktop research history, icon hints and the chat palette work with existi
   await expect(send).toBeEnabled();
   await expect(send).toHaveCSS("color", "rgb(255, 255, 255)");
 
-  await workbench.click();
+  await page.getByRole("button", { name: "返回工作台" }).press("Enter");
+  await expect(page.getByRole("heading", { name: "科研工作台" })).toBeVisible();
   await expect(nav).toHaveAttribute("data-compact", "false");
   await expect(sidebar).toBeHidden();
   await assistant.click();
@@ -454,8 +460,11 @@ test("mobile keeps the workspace arrow reachable and can open an old artifacts l
   await page.getByRole("button", { name: "收起右侧工作区" }).click();
   const open = page.getByRole("button", { name: "展开右侧工作区" });
   await expect(open).toBeInViewport();
+  const background = page.locator(".chat-workspace-background");
+  const backgroundBefore = await background.boundingBox();
   await open.click();
   await expect(page.getByRole("tablist", { name: "研究工作区" })).toBeInViewport();
+  expect(await background.boundingBox()).toEqual(backgroundBefore);
   await page.getByRole("tab", { name: "实时活动" }).press("Escape");
   await expect(open).toBeFocused();
   await expect(page.getByRole("tablist", { name: "研究工作区" })).toBeHidden();
@@ -471,6 +480,9 @@ test("desktop sidebar widths follow the mouse and keep room for the conversation
   const historyGrip = page.getByRole("separator", { name: "调整左侧会话栏宽度" });
   const workspaceGrip = page.getByRole("separator", { name: "调整右侧工作区宽度" });
   const drawer = page.locator(".chat-workspace-dock");
+  const chat = page.locator('[data-panel-id="chat"]');
+  const background = page.locator(".chat-workspace-background");
+  const composer = page.getByRole("textbox", { name: "消息", exact: true });
   const drag = async (grip, distance) => {
     const { x, y, width } = await grip.boundingBox();
     const startX = x + width / 2;
@@ -483,17 +495,27 @@ test("desktop sidebar widths follow the mouse and keep room for the conversation
 
   await expect(historyGrip).toBeVisible();
   const startingHistoryWidth = Number(await historyGrip.getAttribute("aria-valuenow"));
+  await expect(composer).toBeVisible();
+  const initialChat = await chat.boundingBox();
+  const initialBackground = await background.boundingBox();
+  const initialComposer = await composer.boundingBox();
   await open.click();
   const startingWorkspaceWidth = Number(await workspaceGrip.getAttribute("aria-valuenow"));
   await expect(drawer).toHaveCSS("width", `${startingWorkspaceWidth}px`);
+  expect(await chat.boundingBox()).toEqual(initialChat);
+  expect(await background.boundingBox()).toEqual(initialBackground);
+  expect(await composer.boundingBox()).toEqual(initialComposer);
 
   await drag(historyGrip, 72);
   await expect(history).toHaveCSS("width", `${startingHistoryWidth + 72}px`);
   await expect(drawer).toHaveCSS("width", `${startingWorkspaceWidth}px`);
 
+  const resizedChat = await chat.boundingBox();
   await drag(workspaceGrip, -80);
   await expect(drawer).toHaveCSS("width", `${startingWorkspaceWidth + 80}px`);
   await expect(history).toHaveCSS("width", `${startingHistoryWidth + 72}px`);
+  expect(await chat.boundingBox()).toEqual(resizedChat);
+  expect(await background.boundingBox()).toEqual(initialBackground);
   await drag(workspaceGrip, 34);
   const chosenWorkspaceWidth = startingWorkspaceWidth + 46;
   await expect(drawer).toHaveCSS("width", `${chosenWorkspaceWidth}px`);
@@ -512,11 +534,52 @@ test("desktop sidebar widths follow the mouse and keep room for the conversation
 
   await page.setViewportSize({ width: 1024, height: 800 });
   await expect(drawer).toHaveCSS("position", "absolute");
-  const chat = page.locator('[data-panel-id="chat"]');
   const narrowChatWidth = (await chat.boundingBox()).width;
   await drag(workspaceGrip, 24);
   await expect(drawer).toHaveCSS("width", `${chosenWorkspaceWidth - 24}px`);
   expect((await chat.boundingBox()).width).toBe(narrowChatWidth);
+});
+
+test.describe("chat daylight background", () => {
+  test.use({ timezoneId: "Asia/Shanghai", reducedMotion: "reduce" });
+
+  test("uses local 07:00 and 21:00 boundaries and redraws after returning", async ({ page, baseURL }) => {
+    await page.clock.install({ time: new Date("2026-11-29T06:59:50+08:00") });
+    await installBackend(page, baseURL, { projectPreview: true });
+    await page.goto("/");
+    const chat = page.locator(".chat-surface");
+    const canvas = page.locator(".chat-workspace-background canvas");
+    await expect(chat).toHaveAttribute("data-chat-theme", "dark");
+    await expect(canvas).toHaveAttribute("data-palette", "dark");
+    await expect(chat).toHaveCSS("background-color", "rgb(15, 19, 26)");
+    const composer = chat.locator("textarea");
+    await expect(composer).toHaveCSS("color", "rgb(231, 236, 243)");
+    await page.clock.fastForward(10_000);
+    await expect(chat).toHaveAttribute("data-chat-theme", "light");
+    await expect(canvas).toHaveAttribute("data-palette", "light");
+    await expect(chat).toHaveCSS("background-color", "rgb(255, 255, 255)");
+
+    await page.clock.setSystemTime(new Date("2026-11-29T20:59:50+08:00"));
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(chat).toHaveAttribute("data-chat-theme", "light");
+    await page.clock.fastForward(10_000);
+    await expect(chat).toHaveAttribute("data-chat-theme", "dark");
+
+    await page.clock.setSystemTime(new Date("2026-11-30T08:00:00+08:00"));
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await expect(chat).toHaveAttribute("data-chat-theme", "light");
+    const readCanvas = () => canvas.evaluate(element => element.toDataURL());
+    const still = await readCanvas();
+    expect(still).not.toBe(await canvas.evaluate(element => {
+      const blank = document.createElement("canvas");
+      blank.width = element.width;
+      blank.height = element.height;
+      return blank.toDataURL();
+    }));
+    await page.mouse.move(700, 550);
+    await page.clock.fastForward(500);
+    expect(await readCanvas()).toBe(still);
+  });
 });
 
 test("mobile research history opens separately and closes after selecting or starting a thread", async ({ page, baseURL }) => {
