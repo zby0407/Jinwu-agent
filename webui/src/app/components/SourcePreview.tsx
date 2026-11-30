@@ -7,12 +7,18 @@ import {
   FileText,
   Hash,
   Loader2,
+  Maximize2,
   Type,
 } from "lucide-react";
+import { DataPreviewTable } from "@/app/components/DataPreviewTable";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { detectTextLanguage, type LanguageGuess } from "@/lib/language";
 import {
+  fetchDataSourcePage,
   fetchDataSourcePreview,
+  type DataSourcePage,
   type DataSourcePreview,
   type DataSourcePreviewSeries,
 } from "@/lib/dataSources";
@@ -23,16 +29,6 @@ const SERIES_COLORS = ["var(--brand)", "#8fb4dc"];
 /* ------------------------------------------------------------------ */
 /* 观测数据预览                                                          */
 /* ------------------------------------------------------------------ */
-
-function formatCell(value: string | number | null): string {
-  if (value === null) return "—";
-  if (typeof value === "number") {
-    return Number.isInteger(value)
-      ? value.toLocaleString("en-US")
-      : String(value);
-  }
-  return value;
-}
 
 function SeriesChart({ series }: { series: DataSourcePreviewSeries[] }) {
   const width = 640;
@@ -206,92 +202,88 @@ function PreviewStatTiles({ preview }: { preview: DataSourcePreview }) {
   );
 }
 
-function PreviewTableRow({
-  columns,
-  cells,
-}: {
-  columns: DataSourcePreview["columns"];
-  cells: Array<string | number | null>;
-}) {
-  return (
-    <tr className="border-b border-border/40 last:border-b-0">
-      {columns.map((column, index) => {
-        const value = cells[index] ?? null;
-        return (
-          <td
-            key={column.name}
-            className={cn(
-              "whitespace-nowrap px-2.5 py-1",
-              value === null && "text-muted-foreground/50"
-            )}
-          >
-            {formatCell(value)}
-          </td>
-        );
-      })}
-    </tr>
-  );
-}
+function DatasetPreviewPages({ datasetId }: { datasetId: string }) {
+  const [page, setPage] = useState(1);
+  const [attempt, setAttempt] = useState(0);
+  const [data, setData] = useState<DataSourcePage | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-function PreviewTable({ preview }: { preview: DataSourcePreview }) {
-  const columns = preview.columns;
-  const headRows = preview.head_rows;
-  const tailRows = preview.tail_rows;
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchDataSourcePage(datasetId, page, controller.signal)
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        if (!result) throw new Error("当前后端未提供分页预览。");
+        const lastPage = Math.max(1, Math.ceil(result.row_count / result.page_size));
+        if (page > lastPage) {
+          setPage(lastPage);
+        } else {
+          setData(result);
+        }
+      })
+      .catch((cause: unknown) => {
+        if (!controller.signal.aborted) {
+          setError(cause instanceof Error ? cause.message : "读取数据失败。");
+        }
+      });
+    return () => controller.abort();
+  }, [datasetId, page, attempt]);
+
+  const current = data?.page === page ? data : null;
+  const pageCount = data ? Math.max(1, Math.ceil(data.row_count / data.page_size)) : 1;
+  const loading = !current && !error;
+  const offset = current ? (current.page - 1) * current.page_size : 0;
+  function goTo(nextPage: number) {
+    setError(null);
+    setPage(nextPage);
+  }
 
   return (
-    <div className="overflow-hidden rounded-md border border-border/70">
-      <div className="max-h-64 overflow-auto">
-        <table className="w-full border-collapse font-mono text-[11px] leading-4">
-          <thead className="sticky top-0 z-10 bg-card">
-            <tr>
-              {columns.map((column) => (
-                <th
-                  key={column.name}
-                  className="whitespace-nowrap border-b border-border/70 px-2.5 py-1.5 text-left font-medium text-muted-foreground"
-                >
-                  {column.name}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {headRows.map((cells, index) => (
-              <PreviewTableRow
-                key={`h${index}`}
-                columns={columns}
-                cells={cells}
-              />
-            ))}
-            {preview.omitted_rows > 0 && (
-              <tr>
-                <td
-                  colSpan={columns.length}
-                  className="border-b border-border/40 px-2.5 py-1 text-center text-[10px] text-muted-foreground/70"
-                >
-                  … 中间省略 {preview.omitted_rows.toLocaleString("en-US")} 行 …
-                </td>
-              </tr>
-            )}
-            {tailRows.map((cells, index) => (
-              <PreviewTableRow
-                key={`t${index}`}
-                columns={columns}
-                cells={cells}
-              />
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
+    <>
+      {error ? (
+        <div className="flex min-h-0 flex-1 items-center justify-center gap-2 text-sm">
+          <p role="alert" className="text-destructive">读取数据失败 · {error}</p>
+          <Button size="sm" variant="outline" onClick={() => { setError(null); setAttempt(attempt + 1); }}>重试</Button>
+        </div>
+      ) : current ? (
+        <DataPreviewTable
+          key={current.page}
+          columns={current.columns}
+          rows={current.rows}
+          label="本地完整数据"
+          offset={offset}
+          className="min-h-0 max-h-none flex-1"
+        />
+      ) : (
+        <p role="status" className="flex min-h-0 flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
+          <Loader2 className="size-4 animate-spin" aria-hidden="true" /> 正在读取第 {page} 页…
+        </p>
+      )}
+      <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+        <p aria-live="polite" className="text-xs tabular-nums text-muted-foreground">
+          第 {page} / {pageCount} 页
+          {current && current.rows.length > 0 && ` · 第 ${offset + 1}–${offset + current.rows.length} 行`}
+          {data && ` · 共 ${data.row_count.toLocaleString("zh-CN")} 行`}
+        </p>
+        <nav aria-label="数据分页" className="flex flex-wrap gap-1.5">
+          <Button size="sm" variant="outline" disabled={loading || page <= 1} onClick={() => goTo(1)}>首页</Button>
+          <Button size="sm" variant="outline" disabled={loading || page <= 1} onClick={() => goTo(page - 1)}>上一页</Button>
+          <Button size="sm" variant="outline" disabled={loading || page >= pageCount} onClick={() => goTo(page + 1)}>下一页</Button>
+          <Button size="sm" variant="outline" disabled={loading || page >= pageCount} onClick={() => goTo(pageCount)}>末页</Button>
+        </nav>
+      </footer>
+    </>
   );
 }
 
 export function DatasetPreview({
   datasetId,
   ingested,
+  tableOnly = false,
 }: {
   datasetId: string;
   ingested: boolean;
+  tableOnly?: boolean;
 }) {
   const [preview, setPreview] = useState<DataSourcePreview | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -343,14 +335,22 @@ export function DatasetPreview({
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-          数据预览 · {preview.file}
-        </p>
-        <p className="font-mono text-[10px] text-muted-foreground/70">
-          {preview.row_count.toLocaleString("en-US")} 行 ·{" "}
-          {preview.columns.length} 列
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs text-muted-foreground">{preview.file} · {preview.columns.length} 列</p>
+        <Dialog>
+          <DialogTrigger asChild>
+            <Button variant="outline" size="sm">
+              <Maximize2 className="size-4" aria-hidden="true" /> 查看完整数据
+            </Button>
+          </DialogTrigger>
+          <DialogContent className="flex h-[min(48rem,calc(100dvh-2rem))] flex-col overflow-hidden p-4 sm:max-w-6xl sm:p-5">
+            <DialogHeader className="shrink-0 pr-8">
+              <DialogTitle>完整数据预览</DialogTitle>
+              <DialogDescription>{preview.file} · 每页 200 行</DialogDescription>
+            </DialogHeader>
+            <DatasetPreviewPages datasetId={datasetId} />
+          </DialogContent>
+        </Dialog>
       </div>
 
       {!preview.registered && (
@@ -359,11 +359,16 @@ export function DatasetPreview({
         </p>
       )}
 
-      {preview.series.length > 0 && <SeriesChart series={preview.series} />}
+      <DataPreviewTable
+        columns={preview.columns.map((column) => column.name)}
+        rows={[...preview.head_rows, ...preview.tail_rows]}
+        label="本地数据样例"
+        tailStart={preview.omitted_rows > 0 ? { index: preview.head_rows.length, omitted: preview.omitted_rows } : undefined}
+      />
 
-      {preview.stats.length > 0 && <PreviewStatTiles preview={preview} />}
-
-      <div className="flex flex-wrap items-center gap-1.5">
+      {!tableOnly && preview.series.length > 0 && <SeriesChart series={preview.series} />}
+      {!tableOnly && preview.stats.length > 0 && <PreviewStatTiles preview={preview} />}
+      {!tableOnly && <div className="flex flex-wrap items-center gap-1.5">
         {preview.columns.map((column) => (
           <span
             key={column.name}
@@ -384,9 +389,7 @@ export function DatasetPreview({
             {column.name}
           </span>
         ))}
-      </div>
-
-      <PreviewTable preview={preview} />
+      </div>}
     </div>
   );
 }

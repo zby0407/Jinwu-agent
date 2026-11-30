@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { readFile } from "node:fs/promises";
 
 const config = { deploymentUrl: "http://127.0.0.1:1", assistantId: "JW" };
 
@@ -298,6 +299,24 @@ test("data center lists built-in sources and opens preview and query panels", as
     fetched_at: "2026-11-27T00:00:00Z",
     source_url: onlineSource.authority_url,
   } }));
+  await page.route(`${config.deploymentUrl}/api/data-sources/silso-monthly-total-v2/preview?page=*`, route => {
+    const page = Number(new URL(route.request().url()).searchParams.get("page"));
+    const offset = (page - 1) * 200;
+    return route.fulfill({ json: {
+      status: "ok",
+      page: {
+        columns: ["year", "month", "sunspot_number"],
+        rows: Array.from({ length: Math.min(200, 405 - offset) }, (_, index) => [1749, 1, offset + index + 1]),
+        row_count: 405,
+        page,
+        page_size: 200,
+      },
+    } });
+  });
+  await page.route(`${config.deploymentUrl}/api/data-sources/silso-monthly-total-v2/download`, route => route.fulfill({
+    contentType: "text/csv",
+    body: ["year,month,sunspot_number", ...Array.from({ length: 405 }, (_, index) => `1749,1,${index + 1}`)].join("\n"),
+  }));
   await page.route(`${config.deploymentUrl}/api/kb/literature/feeds`, route => route.fulfill({ json: { status: "ok", schema_version: "literature-feed-catalog-v1", total_sources: 1, feeds: [feed] } }));
   await page.route(`${config.deploymentUrl}/api/kb/sources*`, route => route.fulfill({ json: [{
     source_id: "src-1",
@@ -331,16 +350,50 @@ test("data center lists built-in sources and opens preview and query panels", as
   await expect(page.getByRole("button", { name: /NOAA GOES XRS/ })).toBeVisible();
   await expect(page.getByRole("button", { name: /太阳活动周预测与前兆/ })).toBeVisible();
 
+  const toolbar = page.locator(".dc-command");
+  await expect(page.getByRole("main", { name: "数据中心" })).toHaveCSS("scrollbar-gutter", "stable");
+  const allBounds = await toolbar.boundingBox();
+  await page.getByRole("button", { name: /^太阳观测数据集/ }).click();
+  expect(await toolbar.boundingBox()).toEqual(allBounds);
   await page.getByRole("button", { name: /SILSO 月度总黑子数/ }).click();
   await expect(page.getByRole("heading", { name: "SILSO 月度总黑子数 V2.0" })).toBeVisible();
   await expect(page.getByText("覆盖范围")).toBeVisible();
-  await expect(page.getByText("96.7")).toBeVisible();
+  const sample = page.getByRole("table", { name: "本地数据样例" });
+  await expect(sample.getByRole("columnheader", { name: "sunspot_number" })).toBeVisible();
+  await expect(sample.getByRole("cell", { name: "96.7" })).toBeVisible();
+  const downloadButton = page.getByRole("button", { name: "下载 CSV", exact: true });
+  const authority = page.getByRole("link", { name: "权威来源" });
+  expect((await downloadButton.boundingBox()).x).toBeLessThan((await authority.boundingBox()).x);
+  const downloadPromise = page.waitForEvent("download");
+  await downloadButton.click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toBe("silso-monthly-total-v2.csv");
+  const records = (await readFile(await download.path(), "utf8")).split("\n");
+  expect(records).toHaveLength(406);
+  expect(records.at(-1)).toBe("1749,1,405");
+  await page.getByRole("button", { name: "查看完整数据" }).click();
+  const dialog = page.getByRole("dialog", { name: "完整数据预览" });
+  const fullTable = dialog.getByRole("table", { name: "本地完整数据" });
+  await expect(fullTable.locator("tbody tr")).toHaveCount(200);
+  await expect(dialog.getByRole("button", { name: "上一页" })).toBeDisabled();
+  await dialog.getByRole("button", { name: "下一页" }).click();
+  await expect(fullTable.getByRole("rowheader", { name: "201", exact: true })).toBeAttached();
+  await expect(fullTable.locator("tbody tr")).toHaveCount(200);
+  await dialog.getByRole("button", { name: "末页" }).click();
+  await expect(fullTable.locator("tbody tr")).toHaveCount(5);
+  await expect(fullTable.getByRole("rowheader", { name: "405", exact: true })).toBeAttached();
+  await expect(dialog.getByRole("button", { name: "下一页" })).toBeDisabled();
+  await dialog.getByRole("button", { name: "首页" }).click();
+  await expect(fullTable.getByRole("rowheader", { name: "1", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
   await page.getByRole("button", { name: "返回数据源目录" }).click();
+  await page.getByRole("button", { name: /^全部/ }).click();
 
   await page.getByRole("button", { name: /NOAA GOES XRS/ }).click();
   await expect(page.getByRole("heading", { name: "NOAA GOES XRS 近一天" })).toBeVisible();
   await page.getByRole("button", { name: "查询" }).click();
-  await expect(page.getByText("2026-11-27 00:00Z")).toBeVisible();
+  await expect(page.getByRole("table", { name: "在线查询结果" }).getByRole("cell", { name: "2026-11-27 00:00Z" })).toBeVisible();
   await page.getByRole("button", { name: "返回数据源目录" }).click();
 
   await page.getByRole("button", { name: /太阳活动周预测与前兆/ }).click();

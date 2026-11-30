@@ -4,9 +4,9 @@ The WebUI's data-source settings dialog uses these helpers to show what an
 ingested dataset actually looks like: column structure, head/tail sample
 rows, numeric statistics, and a downsampled series suitable for a sparkline.
 
-All previews are bounded: parsing stops after ``_MAX_PARSE_LINES`` lines and
-series are downsampled to at most ``_MAX_SERIES_POINTS`` points, so the REST
-response stays small even for centennial monthly series.
+The summary caps parsed rows and downsamples its series. Paginated previews
+scan the entire dataset for the row count and column layout, then return no
+more than ``_PAGE_SIZE`` rows in source order.
 """
 
 from __future__ import annotations
@@ -14,6 +14,10 @@ from __future__ import annotations
 import csv
 import json
 import math
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from io import StringIO
+from itertools import chain, islice
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +27,7 @@ _HEAD_ROWS = 8
 _TAIL_ROWS = 8
 _MAX_PARSE_LINES = 200_000
 _MAX_SERIES_POINTS = 240
+_PAGE_SIZE = 200
 
 _MISSING_TOKENS = {"", "NaN", "nan", "NA", "N/A", "-1", "-1.0", "XXX"}
 
@@ -112,7 +117,7 @@ def _coerce(raw: str) -> float | str | None:
         value = float(token)
     except ValueError:
         return token
-    if math.isnan(value):
+    if not math.isfinite(value):
         return None
     return value
 
@@ -136,24 +141,19 @@ def _sniff_delimiter(sample_lines: list[str]) -> str | None:
     return None
 
 
-def _parse_text_rows(
-    text: str,
-) -> tuple[list[list[str]], str | None]:
+def _parse_text_rows(lines: Iterable[str]) -> Iterator[list[str]]:
     """Split raw text into field rows, skipping blanks and ``#`` comments."""
 
-    lines = [
-        line
-        for line in text.splitlines()
-        if line.strip() and not line.strip().startswith("#")
-    ]
-    if not lines:
-        return [], None
-    delimiter = _sniff_delimiter(lines)
+    content = (
+        line for line in lines if line.strip() and not line.strip().startswith("#")
+    )
+    sample = list(islice(content, 20))
+    delimiter = _sniff_delimiter(sample)
+    remaining = chain(sample, content)
     if delimiter:
-        rows = [row for row in csv.reader(lines, delimiter=delimiter) if row]
+        yield from (row for row in csv.reader(remaining, delimiter=delimiter) if row)
     else:
-        rows = [line.split() for line in lines]
-    return rows, delimiter
+        yield from (line.split() for line in remaining)
 
 
 def _looks_like_header(row: list[str]) -> bool:
@@ -171,19 +171,22 @@ def _looks_like_header(row: list[str]) -> bool:
     return numeric < max(1, len(row) // 2)
 
 
-def _build_table(
-    dataset_id: str,
-    header: list[str] | None,
-    body: list[list[Any]],
-) -> dict[str, Any]:
-    width = max((len(row) for row in body), default=0)
+def _column_labels(dataset_id: str, header: list[str] | None, width: int) -> list[str]:
     labels = list(_COLUMN_LABELS.get(dataset_id) or [])
     if header:
         labels = [cell.strip() or f"col_{i + 1}" for i, cell in enumerate(header)]
     while len(labels) < width:
         labels.append(f"col_{len(labels) + 1}")
-    labels = labels[:width]
+    return labels[:width]
 
+
+def _build_table(
+    dataset_id: str,
+    header: list[str] | None,
+    body: list[list[Any]],
+) -> dict[str, Any]:
+    width = max(len(header or []), max((len(row) for row in body), default=0))
+    labels = _column_labels(dataset_id, header, width)
     columns: list[dict[str, Any]] = []
     stats: list[dict[str, Any]] = []
     for index, name in enumerate(labels):
@@ -296,68 +299,113 @@ def _table_preview(
         "stats": table["stats"],
         "row_count": len(body),
         "head_rows": body[:_HEAD_ROWS],
-        "tail_rows": body[-_TAIL_ROWS:] if len(body) > _HEAD_ROWS else [],
+        "tail_rows": body[max(_HEAD_ROWS, len(body) - _TAIL_ROWS) :],
         "omitted_rows": max(0, len(body) - _HEAD_ROWS - _TAIL_ROWS),
         "series": _build_series(dataset_id, table["labels"], body),
     }
 
 
-def _preview_from_rows(
-    dataset_id: str,
-    rows: list[list[str]],
-    *,
-    file_name: str,
-) -> dict[str, Any]:
-    # Skip leading prose/header lines (e.g. SILSO's "Cycle Minimum Maximum"
-    # banner or the polar-field CSV's column names). Explicit per-dataset
-    # labels take precedence over whatever the file calls its columns.
-    header: list[str] | None = None
-    body_rows = rows
-    while body_rows and _looks_like_header(body_rows[0]):
-        if header is None and not _COLUMN_LABELS.get(dataset_id):
-            header = body_rows[0]
-        body_rows = body_rows[1:]
-    body: list[list[Any]] = [[_coerce(cell) for cell in row] for row in body_rows]
-    return _table_preview(dataset_id, header, body, file_name=file_name)
-
-
-def build_dataset_preview(dataset_id: str, path: Path) -> dict[str, Any]:
-    """Build a bounded JSON-safe preview for a registered dataset file."""
-
-    suffix = path.suffix.lower()
-    if suffix == ".json":
+@contextmanager
+def _dataset_rows(
+    dataset_id: str, path: Path
+) -> Iterator[tuple[list[str] | None, Iterable[list[Any]]]]:
+    if path.suffix.lower() == ".json":
         payload = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(payload, list) or not all(
             isinstance(item, dict) for item in payload
         ):
             raise ValueError("JSON dataset is not an array of objects")
-        rows = [[str(key) for key in payload[0].keys()]] + [
-            [str(item.get(key, "")) for key in payload[0].keys()] for item in payload
-        ]
-        return _preview_from_rows(dataset_id, rows, file_name=path.name)
+        keys = list(dict.fromkeys(key for item in payload for key in item))
+        if not _COLUMN_LABELS.get(dataset_id):
+            header = keys
+        else:
+            header = None
+        yield (
+            header,
+            (
+                [
+                    _coerce(str(item[key])) if item.get(key) is not None else None
+                    for key in keys
+                ]
+                for item in payload
+            ),
+        )
+        return
 
     if dataset_id == "wso-current-polar-field-v1":
-        records = _wso_current_rows(path.read_bytes())[:_MAX_PARSE_LINES]
-        body = [
-            [
-                record["date"],
-                record["north"],
-                record["south"],
-                record["average"],
-                record["north_filtered"],
-                record["south_filtered"],
-                record["average_filtered"],
-            ]
-            for record in records
-        ]
-        return _table_preview(dataset_id, None, body, file_name=path.name)
+        records = _wso_current_rows(path.read_bytes())
+        yield (
+            None,
+            (
+                [
+                    record["date"],
+                    record["north"],
+                    record["south"],
+                    record["average"],
+                    record["north_filtered"],
+                    record["south_filtered"],
+                    record["average_filtered"],
+                ]
+                for record in records
+            ),
+        )
+        return
 
-    text = path.read_text(encoding="utf-8", errors="replace")
-    rows, _delimiter = _parse_text_rows(text)
-    rows = rows[:_MAX_PARSE_LINES]
-    if not rows:
-        raise ValueError("dataset file contains no parseable rows")
-    return _preview_from_rows(dataset_id, rows, file_name=path.name)
+    with path.open(encoding="utf-8-sig", errors="replace", newline="") as file:
+        rows = _parse_text_rows(file)
+        first = next(rows, None)
+        if first is None:
+            raise ValueError("dataset file contains no parseable rows")
+        # Skip leading prose and headers in the curated text formats.
+        header = None
+        while first is not None and _looks_like_header(first):
+            if header is None and dataset_id not in _COLUMN_LABELS:
+                header = first
+            first = next(rows, None)
+        body_rows = chain([first], rows) if first is not None else ()
+        yield header, ([_coerce(cell) for cell in row] for row in body_rows)
 
 
-__all__ = ["build_dataset_preview"]
+def build_dataset_preview(dataset_id: str, path: Path) -> dict[str, Any]:
+    """Build a bounded summary for a registered dataset file."""
+    with _dataset_rows(dataset_id, path) as (header, rows):
+        body = list(islice(rows, _MAX_PARSE_LINES))
+    return _table_preview(dataset_id, header, body, file_name=path.name)
+
+
+def build_dataset_page(dataset_id: str, path: Path, page: int) -> dict[str, Any]:
+    """Return all columns and a single 200-row page in source order."""
+    if page < 1:
+        raise ValueError("page must be a positive integer")
+    start = (page - 1) * _PAGE_SIZE
+    current_rows: list[list[Any]] = []
+    row_count = 0
+    with _dataset_rows(dataset_id, path) as (header, rows):
+        width = len(header or [])
+        for row_count, row in enumerate(rows, start=1):
+            width = max(width, len(row))
+            if start < row_count <= start + _PAGE_SIZE:
+                current_rows.append(row)
+    return {
+        "columns": _column_labels(dataset_id, header, width),
+        "rows": current_rows,
+        "row_count": row_count,
+        "page": page,
+        "page_size": _PAGE_SIZE,
+    }
+
+
+def build_dataset_csv(dataset_id: str, path: Path) -> str:
+    """Export all rows and columns using the same parsing as the preview."""
+    with _dataset_rows(dataset_id, path) as (header, rows):
+        body = list(rows)
+    width = max(len(header or []), max((len(row) for row in body), default=0))
+    output = StringIO(newline="")
+    output.write("\ufeff")
+    writer = csv.writer(output)
+    writer.writerow(_column_labels(dataset_id, header, width))
+    writer.writerows(chain(row, [None] * (width - len(row))) for row in body)
+    return output.getvalue()
+
+
+__all__ = ["build_dataset_csv", "build_dataset_page", "build_dataset_preview"]

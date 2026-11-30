@@ -12,19 +12,20 @@ Blocking file IO is offloaded via ``asyncio.to_thread`` (blockbuster).
 from __future__ import annotations
 
 import asyncio
+import csv
 import json
 from pathlib import Path
 from typing import Any
 
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from jw.astronomy_data_sources import (
     describe_astronomy_data_sources,
     query_astronomy_data_source,
 )
-from jw.data_preview import build_dataset_preview
+from jw.data_preview import build_dataset_csv, build_dataset_page, build_dataset_preview
 from jw.data_source_settings import load_source_settings, set_source_enabled
 from jw.paths import WORKSPACE_ROOT
 from jw.solar_data_catalog import describe_solar_datasets
@@ -197,6 +198,8 @@ def _dataset_file_path(dataset_id: str) -> tuple[Path, bool] | None:
         ),
         None,
     )
+    if relative is None:
+        return None
     candidates: list[tuple[Path, bool]] = []
     registration = _latest_registrations().get(dataset_id)
     if registration and registration.get("data_path"):
@@ -207,11 +210,10 @@ def _dataset_file_path(dataset_id: str) -> tuple[Path, bool] | None:
                 WORKSPACE_ROOT / "projects" / project / "shared" / "data" / data_path
             )
         candidates.append((data_path, True))
-    if relative:
-        for projects_root in _project_data_roots():
-            for project_root in sorted(projects_root.glob("*")):
-                candidate = project_root / "shared" / "data" / relative
-                candidates.append((candidate, False))
+    for projects_root in _project_data_roots():
+        for project_root in sorted(projects_root.glob("*")):
+            candidate = project_root / "shared" / "data" / relative
+            candidates.append((candidate, False))
     for candidate, registered in candidates:
         try:
             resolved = candidate.expanduser().resolve()
@@ -222,7 +224,7 @@ def _dataset_file_path(dataset_id: str) -> tuple[Path, bool] | None:
     return None
 
 
-def _preview_data_source(dataset_id: str) -> dict[str, Any]:
+def _preview_data_source(dataset_id: str, page: int | None = None) -> dict[str, Any]:
     known = {str(dataset["id"]) for dataset in describe_solar_datasets()}
     if dataset_id not in known:
         return {"error": f"unknown dataset id: {dataset_id}", "status_code": 404}
@@ -235,6 +237,8 @@ def _preview_data_source(dataset_id: str) -> dict[str, Any]:
         }
     path, registered = resolved
     try:
+        if page is not None:
+            return {"status": "ok", "page": build_dataset_page(dataset_id, path, page)}
         preview = build_dataset_preview(dataset_id, path)
     except (OSError, ValueError, KeyError) as exc:
         return {
@@ -246,9 +250,42 @@ def _preview_data_source(dataset_id: str) -> dict[str, Any]:
 
 async def preview_data_source(request: Request) -> JSONResponse:
     dataset_id = request.path_params["dataset_id"]
-    result = await asyncio.to_thread(_preview_data_source, dataset_id)
+    page = None
+    if (raw_page := request.query_params.get("page")) is not None:
+        try:
+            page = int(raw_page)
+            if page < 1:
+                raise ValueError
+        except ValueError:
+            return _json({"error": "page must be a positive integer"}, status_code=400)
+    result = await asyncio.to_thread(_preview_data_source, dataset_id, page)
     status_code = int(result.pop("status_code", 200))
     return _json(result, status_code=status_code)
+
+
+def _download_data_source(dataset_id: str) -> Response:
+    resolved = _dataset_file_path(dataset_id)
+    if resolved is None:
+        return _json({"error": "local dataset file not found"}, status_code=404)
+    path, _registered = resolved
+    try:
+        content = build_dataset_csv(dataset_id, path)
+    except (OSError, ValueError, csv.Error):
+        return _json({"error": "could not export dataset"}, status_code=422)
+    return Response(
+        content,
+        media_type="text/csv",
+        headers={
+            **_NO_STORE,
+            "Content-Disposition": f'attachment; filename="{dataset_id}.csv"',
+        },
+    )
+
+
+async def download_data_source(request: Request) -> Response:
+    return await asyncio.to_thread(
+        _download_data_source, request.path_params["dataset_id"]
+    )
 
 
 DATA_SOURCE_ROUTES = [
@@ -256,6 +293,11 @@ DATA_SOURCE_ROUTES = [
     Route(
         "/api/data-sources/{dataset_id}/preview",
         preview_data_source,
+        methods=["GET"],
+    ),
+    Route(
+        "/api/data-sources/{dataset_id}/download",
+        download_data_source,
         methods=["GET"],
     ),
     Route(

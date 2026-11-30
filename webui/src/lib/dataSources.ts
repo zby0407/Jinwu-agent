@@ -50,7 +50,7 @@ export interface DataSourceQueryResult {
   source_url: string;
 }
 
-async function getJson<T>(path: string): Promise<T> {
+async function dataSourceRequest(path: string, signal?: AbortSignal): Promise<Response> {
   const cfg = getConfig();
   if (!cfg) throw new Error("尚未配置 Deployment URL。");
   const base = cfg.deploymentUrl.replace(/\/$/, "");
@@ -58,7 +58,11 @@ async function getJson<T>(path: string): Promise<T> {
   const apiKey =
     cfg.langsmithApiKey || process.env.NEXT_PUBLIC_LANGSMITH_API_KEY || "";
   if (apiKey) headers["X-Api-Key"] = apiKey;
-  const r = await fetch(`${base}${path}`, { headers, cache: "no-store" });
+  return fetch(`${base}${path}`, { headers, cache: "no-store", signal });
+}
+
+async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const r = await dataSourceRequest(path, signal);
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return (await r.json()) as T;
 }
@@ -97,6 +101,14 @@ export interface DataSourcePreview {
   series: DataSourcePreviewSeries[];
 }
 
+export interface DataSourcePage {
+  columns: string[];
+  rows: Array<Array<string | number | null>>;
+  row_count: number;
+  page: number;
+  page_size: number;
+}
+
 export async function fetchDataSources(): Promise<DataSourceCatalog> {
   return getJson<DataSourceCatalog>("/api/data-sources");
 }
@@ -108,6 +120,27 @@ export async function fetchDataSourcePreview(
     `/api/data-sources/${encodeURIComponent(datasetId)}/preview`
   );
   return result.preview;
+}
+
+export async function fetchDataSourcePage(
+  datasetId: string,
+  page: number,
+  signal?: AbortSignal
+): Promise<DataSourcePage> {
+  const result = await getJson<{ page: DataSourcePage }>(
+    `/api/data-sources/${encodeURIComponent(datasetId)}/preview?page=${page}`,
+    signal
+  );
+  return result.page;
+}
+
+export async function downloadDataSourceCsv(datasetId: string): Promise<Blob> {
+  const response = await dataSourceRequest(
+    `/api/data-sources/${encodeURIComponent(datasetId)}/download`
+  );
+  if (response.status === 404) throw new Error("找不到可下载的本地数据文件。");
+  if (!response.ok) throw new Error(`数据下载失败（HTTP ${response.status}）。`);
+  return response.blob();
 }
 
 export async function setDataSourceEnabled(
