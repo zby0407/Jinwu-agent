@@ -11,6 +11,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Database,
+  Download,
   ExternalLink,
   FileText,
   Loader2,
@@ -18,8 +19,10 @@ import {
   Satellite,
   Search,
 } from "lucide-react";
+import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import {
+  downloadDataSourceCsv,
   fetchDataSources,
   type ObservationalDataSource,
 } from "@/lib/dataSources";
@@ -277,8 +280,27 @@ function feedRowMeta(feed: KbLiteratureFeed): string {
 }
 
 function DatasetDetail({ source }: { source: ObservationalDataSource }) {
+  const [downloading, setDownloading] = useState(false);
   const registration = source.registration;
   const isLocal = source.query_mode === "local_dataset";
+
+  async function downloadCsv() {
+    setDownloading(true);
+    try {
+      const blob = await downloadDataSourceCsv(source.id);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${source.id}.csv`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 0);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "数据下载失败。");
+    } finally {
+      setDownloading(false);
+    }
+  }
+
   const rows: Array<[string, ReactNode]> = [
     ["ID", source.id],
     ["类型", isLocal ? "内置观测数据集" : "在线查询服务"],
@@ -331,10 +353,23 @@ function DatasetDetail({ source }: { source: ObservationalDataSource }) {
           </div>
           <p>{source.description || "系统内置数据源。"}</p>
         </div>
-        <ExternalAuthorityLink
-          url={source.authority_url}
-          label="权威来源"
-        />
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {isLocal && (
+            <button
+              type="button"
+              className="research-detail-link disabled:cursor-wait disabled:opacity-60"
+              onClick={downloadCsv}
+              disabled={downloading}
+            >
+              {downloading ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : <Download className="size-3.5" aria-hidden="true" />}
+              {downloading ? "正在下载…" : "下载 CSV"}
+            </button>
+          )}
+          <ExternalAuthorityLink
+            url={source.authority_url}
+            label="权威来源"
+          />
+        </div>
       </header>
       <MetaItems items={rows} />
       <div className="research-detail-body">
@@ -342,11 +377,13 @@ function DatasetDetail({ source }: { source: ObservationalDataSource }) {
           <>
             <div className="research-detail-body-heading">
               <h4>数据预览</h4>
-              <p>读取已接入文件的样例行、字段统计与序列走势。</p>
+              <p>浏览本地数据表格样例，或打开完整数据分页查看。</p>
             </div>
             <DatasetPreview
+              key={source.id}
               datasetId={source.id}
               ingested={Boolean(registration)}
+              tableOnly
             />
           </>
         ) : source.enabled ? (

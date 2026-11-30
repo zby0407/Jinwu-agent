@@ -373,7 +373,7 @@ function HomePageInner({
                 {view === "home" && <ResearchWorkbench onView={navigate} onNewResearch={startNewChat} onOpenThread={selectThread} />}
                 {view === "observatories" && <PlatformPlaceholder title="观测设施" description="仪器实时遥测与设施控制尚未接入。可在数据中心查看已配置的科学数据接口。" image="/platform/huairou-telescope.jpg" onChat={showResearch} />}
                 {view === "solar" && <SolarActivity tab={solarTab} onTab={setSolarTab} />}
-                {view === "data" && <main className="research-page h-full overflow-y-auto" aria-label="数据中心"><div className="research-page-inner"><DataCenter /></div></main>}
+                {view === "data" && <main className="research-page h-full overflow-y-auto [scrollbar-gutter:stable]" aria-label="数据中心"><div className="research-page-inner"><DataCenter /></div></main>}
                 {view === "models" && <main className="h-full overflow-y-auto" aria-label="模型管理"><ModelManagement /></main>}
                 {view === "tools" && <Connections />}
                 {view === "skills" && <SkillsMarketplace />}

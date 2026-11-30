@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Download, ExternalLink, Loader2, Search } from "lucide-react";
+import { DataPreviewTable } from "@/app/components/DataPreviewTable";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -30,6 +31,9 @@ export function AstronomyQueryPanel({
   const [loadingQuery, setLoadingQuery] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<DataSourceQueryResult | null>(null);
+  const columns = result?.columns.length
+    ? result.columns
+    : Object.keys(result?.rows[0] ?? {});
 
   useEffect(() => {
     setQuery(source.default_query ?? "");
@@ -69,9 +73,9 @@ export function AstronomyQueryPanel({
       return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
     };
     const content = [
-      result.columns.map(escape).join(","),
+      columns.map(escape).join(","),
       ...result.rows.map((row) =>
-        result.columns.map((column) => escape(row[column])).join(",")
+        columns.map((column) => escape(row[column])).join(",")
       ),
     ].join("\r\n");
     const url = URL.createObjectURL(
@@ -202,46 +206,11 @@ export function AstronomyQueryPanel({
             />
             下载 CSV
           </Button>
-          {result.columns.length > 0 ? (
-            <div className="max-h-80 overflow-auto rounded-md border border-border">
-              <table className="min-w-full border-collapse text-left text-[11px]">
-                <thead className="sticky top-0 bg-muted/90 text-muted-foreground">
-                  <tr>
-                    {result.columns.map((column) => (
-                      <th
-                        key={column}
-                        className="whitespace-nowrap border-b border-border px-2 py-1.5 font-medium"
-                      >
-                        {column}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {result.rows.slice(0, 50).map((row, index) => (
-                    <tr
-                      key={index}
-                      className="even:bg-muted/30"
-                    >
-                      {result.columns.map((column) => (
-                        <td
-                          key={column}
-                          className="max-w-64 whitespace-nowrap border-b border-border/50 px-2 py-1.5"
-                        >
-                          {String(row[column] ?? "—")}
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <pre className="max-h-80 overflow-auto rounded-md border border-border bg-muted/20 p-2 text-[11px] leading-5">
-              {result.rows.map((row) => String(row.line ?? "")).join("\n") ||
-                "没有命中记录。"}
-            </pre>
-          )}
+          <DataPreviewTable
+            columns={columns.map((column) => column === "line" ? "内容" : column)}
+            rows={result.rows.map((row) => columns.map((column) => row[column]))}
+            label="在线查询结果"
+          />
         </div>
       )}
     </div>

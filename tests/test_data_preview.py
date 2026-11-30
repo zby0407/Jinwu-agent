@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import csv
 import json
 from pathlib import Path
 
 import pytest
 
-from jw.data_preview import build_dataset_preview
+from jw import data_preview
+from jw.data_preview import build_dataset_csv, build_dataset_page, build_dataset_preview
 
 _REPO_DATASETS = Path(__file__).resolve().parents[1] / "projects" / "default"
 
@@ -104,6 +106,33 @@ def test_non_array_json_rejected(tmp_path: Path) -> None:
         build_dataset_preview("noaa-swpc-monthly-f107-v1", file_path)
 
 
+def test_full_table_paging_keeps_all_rows_in_source_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _write(
+        tmp_path / "full.csv",
+        "ordinal,value\n" + "".join(f"{i},{i * 10}\n" for i in range(1, 406)),
+    )
+    monkeypatch.setattr(data_preview, "_MAX_PARSE_LINES", 50)
+    assert build_dataset_preview("custom", path)["row_count"] == 50
+    pages = [build_dataset_page("custom", path, page) for page in range(1, 5)]
+    assert [len(page["rows"]) for page in pages] == [200, 200, 5, 0]
+    assert all(
+        page["row_count"] == 405
+        and page["page_size"] == 200
+        and page["columns"] == ["ordinal", "value"]
+        for page in pages
+    )
+    assert [row[0] for page in pages for row in page["rows"]] == list(range(1, 406))
+
+    export = build_dataset_csv("custom", path)
+    assert export.startswith("\ufeff")
+    records = list(csv.reader(export[1:].splitlines()))
+    assert records[0] == ["ordinal", "value"]
+    assert len(records) == 406
+    assert records[-1] == ["405.0", "4050.0"]
+
+
 @pytest.mark.skipif(
     not (_REPO_DATASETS / "shared" / "data" / "solar_cycle").is_dir(),
     reason="curated checkout datasets not present",
@@ -133,3 +162,7 @@ def test_checkout_curated_datasets_parse(dataset_id: str) -> None:
     assert preview["columns"]
     assert preview["series"], f"{dataset_id} should expose a preview series"
     assert len(preview["series"][0]["points"]) <= 240
+    first = build_dataset_page(dataset_id, path, 1)
+    assert first["columns"] == [column["name"] for column in preview["columns"]]
+    assert first["row_count"] == preview["row_count"]
+    assert first["rows"][: len(preview["head_rows"])] == preview["head_rows"]
