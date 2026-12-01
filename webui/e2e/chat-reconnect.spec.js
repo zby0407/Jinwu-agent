@@ -81,6 +81,8 @@ async function installBackend(
     empty = false,
     extraThreads = 0,
     threadTitle = "隔离回放测试",
+    managedModels = null,
+    dropFirstJoin = false,
   } = {}
 ) {
   const backendPrefix = "/__e2e_langgraph";
@@ -94,6 +96,7 @@ async function installBackend(
   };
   observations.set(page, observed);
   let persisted = false;
+  let streamCompleted = false;
   page.on("pageerror", (error) => observed.errors.push(error.message));
   page.on("console", (message) => {
     if (message.type() === "error") observed.errors.push(message.text());
@@ -176,9 +179,7 @@ async function installBackend(
         return json({
           run_id: RUN_ID,
           thread_id: THREAD_ID,
-          // Keep the polling fallback from clearing the resume marker for us:
-          // this test must finish by consuming the SDK stream successfully.
-          status: "running",
+          status: streamCompleted ? "success" : "running",
         });
       }
       if (
@@ -192,16 +193,25 @@ async function installBackend(
         // This is a completed server run with a buffered SSE tail. Rejoining
         // replays that tail, while later state/history reads see its persisted
         // answer, just as they do against LangGraph after normal completion.
-        persisted = true;
+        const chunksToSend =
+          dropFirstJoin && observed.joins.length === 1
+            ? CHUNKS.slice(0, 10)
+            : CHUNKS;
+        if (chunksToSend.length === CHUNKS.length) {
+          persisted = true;
+          streamCompleted = true;
+        }
         const body =
           `event: values\ndata: ${JSON.stringify(initialValues)}\n\n` +
-          CHUNKS.map(
-            (content, index) =>
-              `id: ${index}\nevent: messages\ndata: ${JSON.stringify([
-                { type: "AIMessageChunk", id: ANSWER.id, content },
-                { langgraph_node: "model", langgraph_checkpoint_ns: "" },
-              ])}\n\n`
-          ).join("");
+          chunksToSend
+            .map(
+              (content, index) =>
+                `id: ${index}\nevent: messages\ndata: ${JSON.stringify([
+                  { type: "AIMessageChunk", id: ANSWER.id, content },
+                  { langgraph_node: "model", langgraph_checkpoint_ns: "" },
+                ])}\n\n`
+            )
+            .join("");
         return route.fulfill({
           status: 200,
           contentType: "text/event-stream",
@@ -228,9 +238,33 @@ async function installBackend(
       });
     }
     if (path.startsWith("/api/")) {
-      if (method !== "GET") observed.mutations.push(`${method} ${path}`);
       if (method === "GET" && path === "/api/jw-config")
         return json({ desktopManaged: false });
+      if (method === "GET" && path === "/api/model-config")
+        return json({
+          ok: true,
+          available: true,
+          configured: Boolean(managedModels),
+          provider: managedModels?.provider ?? null,
+          model: managedModels?.model ?? null,
+          schema: managedModels
+            ? [{
+                id: managedModels.provider,
+                label: managedModels.provider,
+                defaultModel: managedModels.defaultModel,
+              }]
+            : [],
+          credentialProviders: managedModels ? [managedModels.provider] : [],
+        });
+      // This is a read-only provider query despite using POST because the
+      // draft credential travels in the request body.
+      if (method === "POST" && path === "/api/model-config/models")
+        return json({
+          ok: true,
+          provider: managedModels?.provider ?? null,
+          models: managedModels?.models ?? [],
+        });
+      if (method !== "GET") observed.mutations.push(`${method} ${path}`);
       if (
         projectPreview &&
         method === "GET" &&
@@ -676,6 +710,35 @@ test("reconnect replays 1000 message chunks without losing the report or creatin
   expect(backend.observed.errors).toEqual([]);
 });
 
+test("cleanly dropped SSE reconnects and replays the remaining run tail", async ({
+  page,
+  baseURL,
+}) => {
+  const backend = await installBackend(page, baseURL, {
+    replay: true,
+    dropFirstJoin: true,
+  });
+  await page.goto(`/?threadId=${THREAD_ID}&assistantId=JW`);
+
+  await expect(
+    page.getByText("回放完成（1000块）", { exact: true })
+  ).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (id) => sessionStorage.getItem(`lg:stream:${id}`),
+        THREAD_ID
+      )
+    )
+    .toBeNull();
+  expect(backend.observed.joins).toEqual([
+    { lastEventId: "-1" },
+    { lastEventId: "-1" },
+  ]);
+  expect(backend.observed.mutations).toEqual([]);
+  expect(backend.observed.errors).toEqual([]);
+});
+
 test("project inputs preserve their namespace and thread binding in read-only preview and download links", async ({
   page,
   baseURL,
@@ -798,6 +861,62 @@ test("editing and copying preserve their state across cancellation and version s
   await draft.press("Enter");
   await expect(draft).toHaveCount(0);
   expect(backend.observed.mutations).toEqual([]);
+  expect(backend.observed.unexpected).toEqual([]);
+  expect(backend.observed.errors).toEqual([]);
+});
+
+test("conversation model picker uses only model-management models", async ({
+  page,
+  baseURL,
+}) => {
+  const backend = await installBackend(page, baseURL, {
+    managedModels: {
+      provider: "ollama",
+      model: "qwen3:8b",
+      defaultModel: "qwen3:8b",
+      models: ["qwen3:8b", "llama3.2:3b"],
+    },
+  });
+  await page.goto(`/?threadId=${THREAD_ID}&assistantId=JW`);
+
+  const modelButton = page.getByRole("button", { name: "更改当前会话的模型" });
+  await modelButton.click();
+  const dialog = page.getByRole("dialog");
+  await expect(
+    dialog.getByRole("button", { name: /选择模型 qwen3:8b/ })
+  ).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: /选择模型 llama3\.2:3b/ })
+  ).toBeVisible();
+  await expect(dialog.getByPlaceholder("搜索模型")).toBeVisible();
+  await expect(dialog.getByText("仅对当前研究会话生效")).toBeVisible();
+  await expect(dialog.getByText("claude-sonnet-4-6")).toHaveCount(0);
+  await expect(dialog.getByText("/api/models", { exact: false })).toHaveCount(0);
+  await expect(dialog.getByText("精选模型", { exact: false })).toHaveCount(0);
+
+  const modelButtonBox = await modelButton.boundingBox();
+  const dialogBox = await dialog.boundingBox();
+  expect(modelButtonBox).not.toBeNull();
+  expect(dialogBox).not.toBeNull();
+  expect(dialogBox.y + dialogBox.height).toBeLessThanOrEqual(modelButtonBox.y);
+  expect(Math.abs(dialogBox.x - modelButtonBox.x)).toBeLessThanOrEqual(8);
+
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  const approvalButton = page.getByRole("button", { name: "手动批准", exact: true });
+  await approvalButton.click();
+  const approvalMenu = page.getByRole("menu", { name: "工具审批模式" });
+  await expect(approvalMenu.getByRole("menuitemradio", { name: /自动批准/ })).toBeVisible();
+  const approvalButtonBox = await approvalButton.boundingBox();
+  const approvalMenuBox = await approvalMenu.boundingBox();
+  expect(approvalButtonBox).not.toBeNull();
+  expect(approvalMenuBox).not.toBeNull();
+  expect(approvalMenuBox.y + approvalMenuBox.height).toBeLessThanOrEqual(approvalButtonBox.y);
+  expect(Math.abs(approvalMenuBox.x - approvalButtonBox.x)).toBeLessThanOrEqual(8);
+
+  await approvalMenu.getByRole("menuitemradio", { name: /自动批准/ }).click();
+  await expect(page.getByRole("button", { name: "自动批准", exact: true })).toBeVisible();
   expect(backend.observed.unexpected).toEqual([]);
   expect(backend.observed.errors).toEqual([]);
 });

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useStream } from "@langchain/langgraph-sdk/react";
 import {
   type Assistant,
@@ -10,7 +10,7 @@ import {
   type ThreadState,
 } from "@langchain/langgraph-sdk";
 import { v4 as uuidv4 } from "uuid";
-import type { UseStreamThread } from "@langchain/langgraph-sdk/react";
+import type { UseStream, UseStreamThread } from "@langchain/langgraph-sdk/react";
 import type { TodoItem } from "@/app/types/types";
 import { extractStringFromMessageContent } from "@/app/utils/utils";
 import { useClient, useRuntimeStatus } from "@/providers/ClientProvider";
@@ -24,13 +24,16 @@ import {
   parseSummarizationEvent,
 } from "@/lib/summarization";
 import { toast } from "sonner";
+import { getConfig } from "@/lib/config";
 import {
   MODEL_OVERRIDE_METADATA_KEY,
   type ModelOverride,
 } from "@/lib/modelCommand";
 import {
+  isActiveRunStatus,
   isTerminalRunStatus,
   resumableRunStorageKey,
+  streamReconnectDelayMs,
 } from "@/lib/runLifecycle";
 import {
   RECOVERY_LEDGER_STATES,
@@ -46,9 +49,14 @@ import {
   writeRecoveryLedger,
 } from "@/lib/runRecovery.js";
 import { setThreadModelOverride } from "@/app/hooks/useThreads";
+import { useCodexChat } from "@/app/hooks/useCodexChat";
 import { bindThreadWorkspace } from "@/lib/workspaceBinding.js";
 import { mergeStoppedMessages } from "@/lib/stoppedMessages.js";
 import { continuedTaskTurn } from "@/lib/taskTurn.js";
+import {
+  applyRunProgressEvent,
+  type ActiveRunProgress,
+} from "@/lib/runProgress.js";
 
 export type StateType = {
   task_turn_started_at_ms?: number;
@@ -475,7 +483,7 @@ export function useChat({
       setStreamThreadRecord(null);
       return;
     }
-    if (streamThreadId === threadId || !runtime.backendReady) return;
+    if (streamThreadId === threadId || !runtime.backendReady || runtime.agentRuntime === "codex") return;
 
     let cancelled = false;
     void client.threads
@@ -515,7 +523,7 @@ export function useChat({
     return () => {
       cancelled = true;
     };
-  }, [client, recoverMissingThread, streamThreadId, threadId, runtime.backendReady]);
+  }, [client, recoverMissingThread, streamThreadId, threadId, runtime.backendReady, runtime.agentRuntime]);
   const handleStreamThreadId = useCallback(
     (createdThreadId: string) => {
       setStreamThreadId(createdThreadId);
@@ -540,6 +548,9 @@ export function useChat({
   const [subAgentActivity, setSubAgentActivity] = useState<
     Record<string, SubAgentStep[]>
   >({});
+  const [runProgress, setRunProgress] = useState<
+    Record<string, ActiveRunProgress>
+  >({});
   const activeRunRef = useRef<{ run_id: string; thread_id: string } | null>(
     null
   );
@@ -547,6 +558,12 @@ export function useChat({
     run_id: string;
     thread_id: string;
   } | null>(null);
+  const streamJoinRef = useRef<UseStream<StateType>["joinStream"] | null>(null);
+  const streamReconnectInFlightRef = useRef<{
+    threadId: string;
+    runId: string;
+  } | null>(null);
+  const streamReconnectFailuresRef = useRef(0);
   const approvalAttemptRef = useRef<{ threadId: string; interrupt: any; failed: boolean } | null>(null);
   const streamStopRef = useRef<(() => Promise<void>) | null>(null);
   const stoppedMessagesRef = useRef<{
@@ -600,7 +617,7 @@ export function useChat({
     assistantId: activeAssistant?.assistant_id || "",
     client: client ?? undefined,
     reconnectOnMount: true,
-    threadId: streamThreadId,
+    threadId: runtime.agentRuntime === "codex" ? null : streamThreadId,
     onThreadId: handleStreamThreadId,
     defaultHeaders: { "x-auth-scheme": "langsmith" },
     // Regenerated answers are real LangGraph branches. The external progressive
@@ -615,15 +632,16 @@ export function useChat({
     onFinish: (_state, run) => {
       setFailure(null);
       transientModelRecoverySettledRef.current("succeeded", run, threadId);
-      if (!run || activeRunRef.current?.run_id === run.run_id) {
-        activeRunRef.current = null;
-      }
-      setActiveRun((current) =>
-        !run || current?.run_id === run.run_id ? null : current
-      );
+      // Do not treat SSE EOF itself as proof of server-side completion. A proxy
+      // or browser can close the reader cleanly while the resumable run is
+      // still active; the reconciliation loop owns clearing this identity only
+      // after `runs.get` reports a terminal status.
       onHistoryRevalidate?.();
     },
     onError: (error, run) => {
+      // A dropped SSE reader is not proof that the server-side run failed.
+      // Keep the run identity and latest progress while the reconciliation
+      // loop below checks the authoritative run status and rejoins if needed.
       const approval = approvalAttemptRef.current;
       if (!run && approval?.threadId === threadId) {
         approval.failed = true;
@@ -633,12 +651,6 @@ export function useChat({
         setServerPending(false);
       }
       if (run && run.thread_id === threadId) setFailure({ message: formatStreamError(error), error, run, recoverable: isRecoverableProviderError(error) });
-      if (!run || activeRunRef.current?.run_id === run.run_id) {
-        activeRunRef.current = null;
-      }
-      setActiveRun((current) =>
-        !run || current?.run_id === run.run_id ? null : current
-      );
       onHistoryRevalidate?.();
       if (hasHttpStatus(error, 404) && threadId) {
         recoverMissingThread(threadId);
@@ -654,6 +666,7 @@ export function useChat({
     },
     onCreated: (run) => {
       setFailure(null);
+      setRunProgress({});
       transientModelRecoveryCreatedRef.current(run);
       activeRunRef.current = run;
       setActiveRun(run);
@@ -685,14 +698,26 @@ export function useChat({
         }));
       });
     },
+    onCustomEvent: (data, options) => {
+      const namespace = options?.namespace?.join("|") ?? "";
+      queueMicrotask(() => {
+        setRunProgress((prev) =>
+          applyRunProgressEvent(prev, data, {
+            namespace,
+            receivedAtMs: Date.now(),
+          })
+        );
+      });
+    },
     experimental_thread: hydratedThread,
   });
   streamStopRef.current = stream.stop;
+  streamJoinRef.current = stream.joinStream;
 
   // `useStream` resumes a run from sessionStorage without firing `onCreated`,
   // so restore the exact run identity for the reconciliation loop below.
   useEffect(() => {
-    if (!stream.isLoading || !threadId || activeRun) return;
+    if (!threadId || activeRun) return;
     try {
       const runId = window.sessionStorage.getItem(
         resumableRunStorageKey(threadId)
@@ -706,7 +731,7 @@ export function useChat({
       // Restricted storage only disables reload recovery; newly created runs
       // are still tracked by `onCreated`.
     }
-  }, [activeRun, stream.isLoading, threadId]);
+  }, [activeRun, threadId]);
 
   // A resumable SSE connection can occasionally miss its terminal tail even
   // though LangGraph has already settled the run. In that case the SDK's local
@@ -822,6 +847,136 @@ export function useChat({
   const recoveryNeededRef = useRef(false);
   const recoveryThreadRef = useRef<string | null>(null);
 
+  const initialResumableRunId = useMemo(() => {
+    if (!threadId || typeof window === "undefined") return null;
+    try {
+      return window.sessionStorage.getItem(resumableRunStorageKey(threadId));
+    } catch {
+      return null;
+    }
+  }, [threadId]);
+
+  // Reconcile and rejoin resumable runs after the browser SSE reader drops.
+  // `joinStream` only observes the live server run; cancellation remains
+  // server-side and user-initiated stops still suppress recovery.
+  useEffect(() => {
+    if (stream.isLoading || !threadId || stopRequestedRef.current) return;
+
+    let storedRunId: string | null = null;
+    try {
+      storedRunId = window.sessionStorage.getItem(
+        resumableRunStorageKey(threadId)
+      );
+    } catch {
+      storedRunId = null;
+    }
+    const rememberedRunId =
+      activeRunRef.current?.thread_id === threadId
+        ? activeRunRef.current.run_id
+        : storedRunId ?? initialResumableRunId;
+    const rememberedRun = rememberedRunId
+      ? { run_id: rememberedRunId, thread_id: threadId }
+      : null;
+    if (!rememberedRun) return;
+
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearFinishedRun = () => {
+      try {
+        window.sessionStorage.removeItem(resumableRunStorageKey(threadId));
+      } catch {
+        // Storage is optional recovery metadata.
+      }
+      if (activeRunRef.current?.run_id === rememberedRun.run_id) {
+        activeRunRef.current = null;
+      }
+      setActiveRun((current) =>
+        current?.run_id === rememberedRun.run_id ? null : current
+      );
+      setRunProgress({});
+      setServerPending(false);
+    };
+
+    const reconcileAndJoin = async () => {
+      if (cancelled) return;
+      const inFlight = streamReconnectInFlightRef.current;
+      if (inFlight) {
+        // A join for the previous thread can outlive the thread switch. Do not
+        // start a competing StreamManager join, but do retry this thread after
+        // that promise settles instead of dropping recovery permanently.
+        if (
+          inFlight.threadId !== threadId ||
+          inFlight.runId !== rememberedRun.run_id
+        ) {
+          retryTimer = setTimeout(() => void reconcileAndJoin(), 1000);
+        }
+        return;
+      }
+      streamReconnectInFlightRef.current = {
+        threadId,
+        runId: rememberedRun.run_id,
+      };
+      try {
+        const persistedRun = await client.runs.get(
+          threadId,
+          rememberedRun.run_id
+        );
+        if (cancelled) return;
+        if (!isActiveRunStatus(persistedRun.status)) {
+          clearFinishedRun();
+          return;
+        }
+
+        activeRunRef.current = rememberedRun;
+        setActiveRun((current) =>
+          current?.run_id === rememberedRun.run_id ? current : rememberedRun
+        );
+        setServerPending(true);
+        setFailure(null);
+        const joinStream = streamJoinRef.current;
+        if (!joinStream) throw new Error("stream join unavailable");
+        await joinStream(rememberedRun.run_id, undefined, {
+          streamMode: ["updates", "custom", "messages-tuple", "values"],
+        });
+        streamReconnectFailuresRef.current = 0;
+      } catch (error) {
+        if (cancelled) return;
+        if (hasHttpStatus(error, 404)) {
+          // A missing run record does not prove that the thread is missing;
+          // the checkpoint recovery loop owns thread-level 404 handling.
+          clearFinishedRun();
+          return;
+        }
+        const failureCount = streamReconnectFailuresRef.current;
+        streamReconnectFailuresRef.current = failureCount + 1;
+        retryTimer = setTimeout(
+          () => void reconcileAndJoin(),
+          streamReconnectDelayMs(failureCount)
+        );
+      } finally {
+        if (
+          streamReconnectInFlightRef.current?.threadId === threadId &&
+          streamReconnectInFlightRef.current.runId === rememberedRun.run_id
+        ) {
+          streamReconnectInFlightRef.current = null;
+        }
+      }
+    };
+
+    retryTimer = setTimeout(() => void reconcileAndJoin(), 250);
+    return () => {
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+    };
+  }, [
+    client,
+    initialResumableRunId,
+    recoverMissingThread,
+    stream.isLoading,
+    threadId,
+  ]);
+
   // Per-thread model override. When set, gets folded into
   // `configurable.model` on every `stream.submit` — the backend's
   // `configurable_model` middleware
@@ -898,6 +1053,34 @@ export function useChat({
     },
     [threadId]
   );
+  useEffect(() => {
+    if (runtime.agentRuntime !== "codex" || !threadId) return;
+    let cancelled = false;
+    const base = getConfig()?.deploymentUrl?.replace(/\/+$/, "");
+    if (!base) return;
+    void fetch(`${base}/api/codex/threads/${encodeURIComponent(threadId)}`, { cache: "no-store" })
+      .then(async (response) => {
+        if (!response.ok) return null;
+        return response.json();
+      })
+      .then((snapshot) => {
+        if (cancelled || !snapshot) return;
+        const raw = snapshot.thread?.modelOverride;
+        if (raw && typeof raw === "object" && typeof raw.model === "string") {
+          setModelOverrideState({
+            model: raw.model,
+            model_provider: typeof raw.model_provider === "string" ? raw.model_provider : undefined,
+          });
+        } else if (!pendingOverrideRef.current) {
+          setModelOverrideState(null);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [runtime.agentRuntime, threadId]);
+
   const streamInterruptKey = interruptValueKey(stream.interrupt);
   useEffect(() => {
     if (!threadId || streamThreadId !== threadId) {
@@ -913,6 +1096,7 @@ export function useChat({
       stopRequestedRef.current = false;
       stoppedMessagesRef.current = null;
       stoppedCheckpointRef.current = null;
+      setRunProgress({});
       setStopState("idle");
       return;
     }
@@ -945,7 +1129,7 @@ export function useChat({
     let cancelled = false;
     let tries = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const MAX_TRIES = 15;
+    const FAST_RECOVERY_TRIES = 15;
     const attempt = async () => {
       tries += 1;
       try {
@@ -1022,10 +1206,11 @@ export function useChat({
           }
           return;
         }
-        // Keep polling only while the run is still working server-side; a
-        // finished run (next empty) won't produce anything more.
-        if (stillPending && tries < MAX_TRIES && !cancelled) {
-          timer = setTimeout(attempt, 1000);
+        // Keep polling while the run is still working server-side. Recover the
+        // first few seconds quickly, then settle into a cheap five-second cadence
+        // so hours-long delegated work remains recoverable after page reloads.
+        if (stillPending && !cancelled) {
+          timer = setTimeout(attempt, tries < FAST_RECOVERY_TRIES ? 1000 : 5000);
         }
       } catch (error) {
         // `langgraph dev` keeps threads in memory. After a backend restart the
@@ -1038,12 +1223,11 @@ export function useChat({
           recoverMissingThread(threadId);
           return;
         }
-        if (
-          !cancelled &&
-          recoveryRunRef.current === recoveryRunId &&
-          tries < MAX_TRIES
-        ) {
-          timer = setTimeout(attempt, 1000);
+        if (!cancelled && recoveryRunRef.current === recoveryRunId) {
+          timer = setTimeout(
+            attempt,
+            tries < FAST_RECOVERY_TRIES ? 1000 : 5000
+          );
         }
       }
     };
@@ -1362,7 +1546,7 @@ export function useChat({
           checkpoint: resumeCheckpoint,
           config: buildRunConfig(),
           streamSubgraphs: true,
-          streamMode: ["updates"],
+          streamMode: ["updates", "custom"],
           streamResumable: true,
           onDisconnect: "continue",
           multitaskStrategy: "reject",
@@ -1523,7 +1707,7 @@ export function useChat({
                   }
                 : undefined,
             streamSubgraphs: true,
-            streamMode: ["updates"],
+            streamMode: ["updates", "custom"],
             streamResumable: true,
             onDisconnect: "continue",
           }
@@ -1637,7 +1821,7 @@ export function useChat({
           },
           config: buildRunConfig(),
           streamSubgraphs: true,
-          streamMode: ["updates"],
+          streamMode: ["updates", "custom"],
           streamResumable: true,
           onDisconnect: "continue",
         });
@@ -1733,7 +1917,7 @@ export function useChat({
             optimisticValues: { messages: optimisticMessages },
             config: buildRunConfig(),
             streamSubgraphs: true,
-            streamMode: ["updates"],
+            streamMode: ["updates", "custom"],
             streamResumable: true,
             onDisconnect: "continue",
           }
@@ -1815,7 +1999,7 @@ export function useChat({
         command: { resume: value },
         config: buildRunConfig(),
         streamSubgraphs: true,
-        streamMode: ["updates"],
+        streamMode: ["updates", "custom"],
         streamResumable: true,
         onDisconnect: "continue",
       });
@@ -1926,6 +2110,7 @@ export function useChat({
     } finally {
       activeRunRef.current = null;
       setActiveRun(null);
+      setRunProgress({});
       setServerPending(false);
       setStopState("stopped");
       onHistoryRevalidate?.();
@@ -1937,6 +2122,23 @@ export function useChat({
     stream,
     threadId,
   ]);
+
+  const codexChat = useCodexChat({
+    enabled: runtime.agentRuntime === "codex",
+    threadId,
+    setThreadId,
+    modelOverride,
+    onHistoryRevalidate,
+  });
+  if (runtime.agentRuntime === "codex") {
+    return {
+      ...codexChat,
+      modelOverride,
+      setModelOverride,
+      runtime,
+      canSend: runtime.canSend,
+    };
+  }
 
   return {
     stream,
@@ -1965,6 +2167,7 @@ export function useChat({
     stopStream,
     resumeInterrupt,
     subAgentActivity,
+    runProgress,
     modelOverride,
     setModelOverride,
     canSend: runtime.canSend,

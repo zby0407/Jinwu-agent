@@ -1,0 +1,419 @@
+"""Integration helpers for JW-owned skills and MCP configuration in the isolated Codex runtime."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import sys
+from pathlib import Path
+
+
+def jw_repository_root() -> Path:
+    return Path(__file__).resolve().parents[2]
+
+
+def discover_jw_skill_dirs(repo_root: Path | None = None) -> list[Path]:
+    root = repo_root or jw_repository_root()
+    skills: list[Path] = []
+    for bundle_skills in sorted((root / "jw" / "subagents").glob("*/skills")):
+        if not bundle_skills.is_dir():
+            continue
+        for skill in sorted(bundle_skills.iterdir()):
+            if skill.is_dir() and (skill / "SKILL.md").is_file():
+                skills.append(skill)
+    return skills
+
+
+def sync_jw_skills(
+    codex_home: Path, repo_root: Path | None = None
+) -> dict[str, object]:
+    """Link JW-owned skills into Codex's isolated home without copying user skills."""
+    target_root = codex_home / "skills"
+    target_root.mkdir(parents=True, exist_ok=True)
+    linked: list[str] = []
+    skipped: list[str] = []
+    for source in discover_jw_skill_dirs(repo_root):
+        target = target_root / source.name
+        try:
+            if target.is_symlink():
+                if target.resolve() == source.resolve():
+                    linked.append(source.name)
+                    continue
+                target.unlink()
+            elif target.exists():
+                skipped.append(source.name)
+                continue
+            target.symlink_to(source, target_is_directory=True)
+            linked.append(source.name)
+        except OSError:
+            if target.exists():
+                skipped.append(source.name)
+                continue
+            shutil.copytree(source, target)
+            linked.append(source.name)
+    return {"count": len(linked), "linked": sorted(linked), "skipped": sorted(skipped)}
+
+
+def _toml_basic_string(value: str) -> str:
+    # JSON string escaping is a subset of TOML basic-string escaping for the
+    # control/unicode escapes json.dumps emits, and non-ASCII text is valid TOML.
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _skill_config_paths(codex_home: Path) -> list[Path]:
+    paths: list[Path] = []
+    roots = [codex_home / "skills", Path.home() / ".agents" / "skills"]
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for skill in sorted(root.iterdir()):
+            skill_file = skill / "SKILL.md"
+            if skill.is_dir() and skill_file.is_file():
+                paths.append(skill_file)
+    deduplicated: dict[str, Path] = {}
+    for path in paths:
+        deduplicated[str(path)] = path
+    return [deduplicated[key] for key in sorted(deduplicated)]
+
+
+def sync_jw_agents(
+    codex_home: Path, repo_root: Path | None = None
+) -> dict[str, object]:
+    """Generate Codex-native custom agent roles from JW's canonical YAML specs."""
+    root = repo_root or jw_repository_root()
+    from jw.tools import get_builtin_tool_registry, get_tool_bundles
+    from jw.utils import load_subagents
+
+    specs = load_subagents(
+        root / "jw" / "subagents",
+        tool_registry=get_builtin_tool_registry(),
+        tool_bundles=get_tool_bundles(),
+    )
+    exposed = {
+        "planner-agent",
+        "research-agent",
+        "code-agent",
+        "debug-agent",
+        "data-analysis-agent",
+        "writing-agent",
+        "scientific-data",
+        "research-influence",
+        "solar-planner",
+        "solar-data",
+        "solar-hypothesis",
+        "solar-experiment",
+        "solar-evidence",
+        "solar-knowledge",
+    }
+    agents_root = codex_home / "agents"
+    agents_root.mkdir(parents=True, exist_ok=True)
+    all_skill_paths = _skill_config_paths(codex_home)
+    written: list[str] = []
+    roles: dict[str, dict[str, str]] = {}
+    for spec in specs:
+        name = str(spec.get("name") or "")
+        if name not in exposed:
+            continue
+        tools = spec.get("tools") if isinstance(spec.get("tools"), list) else []
+        tool_lines = []
+        for tool in tools:
+            tool_name = str(getattr(tool, "name", "") or "")
+            if tool_name:
+                description = str(getattr(tool, "description", "") or "").splitlines()[
+                    0
+                ][:180]
+                tool_lines.append(f"- {tool_name}: {description}")
+        raw_assigned_skills = [
+            entry for entry in (spec.get("skills") or []) if isinstance(entry, str)
+        ]
+        assign_all_jw_skills = any(
+            entry.rstrip("/") == "/skills" for entry in raw_assigned_skills
+        )
+        assigned_skills = {
+            str(entry).removeprefix("/skills/") for entry in raw_assigned_skills
+        }
+        model_call_limit = spec.get("_model_call_limit")
+        contract = [
+            "",
+            "---",
+            "Jinwu native specialist adaptation contract:",
+            f"- You are the Jinwu specialist `{name}` running as a Codex-native custom sub-agent.",
+            "- Codex lifecycle hooks automatically inject the task workspace metadata, runtime inputs, memory context, and stage-aware Wiki context before your first response. Treat that injected context as authoritative; call `jw_agent_context` only if it is visibly absent or you need to refresh it.",
+            "- Before first using a specialist capability, call `jw_subagent_spec` for this exact agent name to inspect the authoritative tool argument schemas and operating contract.",
+            "- Invoke the specialist capabilities listed below through `jw_specialist_tool_call` with this exact agent name. The JW MCP bridge enforces this whitelist server-side.",
+            "- Use native Codex workspace/file tools only for ordinary workspace operations that are not specialist capabilities.",
+            "- Use JW memory and LLM-Wiki MCP tools for shared memory/knowledge: search relevant context before substantive work, and record durable reusable findings with the appropriate write/propose tool.",
+            "- Preserve provenance, distinguish canonical knowledge from single-source literature and inference, and keep generated artifacts inside the assigned workspace unless explicitly instructed otherwise.",
+        ]
+        if model_call_limit:
+            contract.append(
+                f"- Operating budget: plan to complete within {model_call_limit} model inference calls. This is a specialist contract inherited from the legacy runtime."
+            )
+        if spec.get("_restrict_tools"):
+            contract.append(
+                "- This specialist is capability-restricted. Do not use generic shell execution as a substitute for the whitelisted specialist tools."
+            )
+        if tool_lines:
+            contract.extend(["", "Whitelisted specialist capabilities:", *tool_lines])
+        instructions = (
+            str(spec.get("system_prompt") or "").rstrip()
+            + "\n"
+            + "\n".join(contract)
+            + "\n"
+        )
+        lines = [
+            "# Generated by JW from jw/subagents YAML. Do not edit by hand.",
+            f"name = {_toml_basic_string(name)}",
+            f"description = {_toml_basic_string(str(spec.get('description') or f'Jinwu {name} specialist'))}",
+            f"developer_instructions = {_toml_basic_string(instructions)}",
+        ]
+        if spec.get("_restrict_tools"):
+            lines.extend(["", "[features]", "shell_tool = false"])
+        disabled_skill_paths = []
+        for skill_file in all_skill_paths:
+            skill_name = skill_file.parent.name
+            # Personal ~/.agents skills are never part of the JW specialist contract.
+            is_personal = str(skill_file).startswith(
+                str(Path.home() / ".agents" / "skills")
+            )
+            if is_personal or (
+                not assign_all_jw_skills and skill_name not in assigned_skills
+            ):
+                disabled_skill_paths.append(skill_file)
+        for skill_file in disabled_skill_paths:
+            lines.extend(
+                [
+                    "",
+                    "[[skills.config]]",
+                    f"path = {_toml_basic_string(str(skill_file))}",
+                    "enabled = false",
+                ]
+            )
+        path = agents_root / f"{name}.toml"
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        written.append(name)
+        roles[name] = {
+            "path": str(path),
+            "description": str(spec.get("description") or f"Jinwu {name} specialist"),
+            "modelCallLimit": model_call_limit
+            if isinstance(model_call_limit, int)
+            else None,
+        }
+    metadata = {"count": len(written), "agents": sorted(written), "roles": roles}
+    (codex_home / "jw-agents.json").write_text(
+        json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return metadata
+
+
+def jw_custom_agent_config_overrides(codex_home: Path) -> list[str]:
+    """Register generated custom roles explicitly so project-config trust is irrelevant."""
+    try:
+        payload = json.loads(
+            (codex_home / "jw-agents.json").read_text(encoding="utf-8")
+        )
+    except Exception:
+        return []
+    roles = payload.get("roles") if isinstance(payload, dict) else None
+    if not isinstance(roles, dict):
+        return []
+    overrides: list[str] = []
+    for name in sorted(roles):
+        role = roles[name]
+        if not isinstance(role, dict):
+            continue
+        path = str(role.get("path") or "")
+        description = str(role.get("description") or "")
+        if not path or not Path(path).is_file():
+            continue
+        overrides.extend(
+            [
+                "-c",
+                f"agents.{name}.description={json.dumps(description)}",
+                "-c",
+                f"agents.{name}.config_file={json.dumps(path)}",
+            ]
+        )
+    return overrides
+
+
+JW_CODEX_DEVELOPER_INSTRUCTIONS_TEMPLATE = """You are embedded in the Jinwu (JW) research system, not a standalone generic Codex installation. Use the JW MCP bridge when the task needs Jinwu memory, LLM-Wiki knowledge, literature evidence, or curated data sources.
+
+Use Codex native sub-agents for substantial specialist work. Do not call the legacy jw_subagent_start/jw_subagent_wait tools unless the user explicitly asks for the legacy compatibility path.
+
+Route substantial specialist work instead of doing everything inline:
+- scientific-data: multi-source scientific data discovery, acquisition, extraction, integration, provenance, and data-quality packages. This is the default specialist for data-collection tasks such as astronomical/photometric/light-curve or other observational dataset collection.
+- planner-agent: domain-agnostic research planning and decomposition.
+- research-agent: broad web/literature/context research.
+- data-analysis-agent: analysis of already collected datasets.
+- writing-agent: substantial reports, papers, and reader-facing synthesis.
+- code-agent / debug-agent: substantial isolated implementation or debugging work that benefits from a specialist worker.
+- research-influence: paper influence, citation, reference-cohort, and bias analysis.
+- solar-planner / solar-data / solar-hypothesis / solar-experiment / solar-evidence / solar-knowledge: solar-cycle and space-weather research stages.
+
+When delegating, use the native Codex spawn_agent tool and pass `agent_type` exactly as the specialist name (for example `scientific-data` or `research-agent`). These are Codex-native custom agents generated from JW's canonical YAML definitions; do not manually copy or paraphrase their role instructions into the prompt. Start the child message with exactly `JINWU_SPECIALIST:<agent-name>` on the first line, then give it a self-contained task with the workspace path, inputs, constraints, and expected artifacts. The custom role already contains the specialist system prompt, tool contract, skill scoping, and memory/Wiki behavior. The child can call `jw_subagent_spec` when it needs exact specialist tool argument schemas, and must invoke whitelisted specialist capabilities through `jw_specialist_tool_call`; the bridge enforces the yaml tool whitelist server-side.
+
+Use forked context only when the child genuinely needs the parent conversation; otherwise use no forked context and put all needed facts in the child prompt. Wait with native wait_agent only when the result blocks the next critical-path step. Do not delegate trivial shell commands, simple file edits, simple factual questions, or work already nearly complete.
+
+For direct knowledge/memory/literature lookup, use the corresponding JW MCP tool yourself. For solar-cycle research, inspect the task data context; if required authoritative curated solar datasets are missing, acquire them through `jw_data_acquire_solar` before dispatching `solar-data`. When deterministic research routing reaches `prepare_release`, call `jw_research_release_prepare` with a coherent reader-facing draft and exact claim citations; after final-release acceptance, read it with `jw_research_release_get_accepted`. For an explicit current 24-hour flare forecast request, call `jw_flare_forecast_24h` exactly once and return only its verified delivery or explicit failure. Preserve provenance and distinguish canonical knowledge, single-source literature, and unverified inference."""
+
+
+def sync_jw_hook_trust(
+    codex_home: Path, hook_entries: list[dict[str, object]]
+) -> list[str]:
+    """Persist trust decisions for JW-generated hooks using Codex's config format.
+
+    Codex computes the current hook hash only after the app-server inventory is
+    loaded, so trust synchronization must happen in a second step.  This updater
+    rewrites only JW-owned hook state sections and preserves the rest of the
+    user-visible config file.
+    """
+    config_path = codex_home / "config.toml"
+    try:
+        text = config_path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        text = ""
+    changed: list[str] = []
+    lines = text.splitlines()
+    for entry in hook_entries:
+        key = str(entry.get("key") or "")
+        current_hash = str(entry.get("currentHash") or "")
+        source_path = str(entry.get("sourcePath") or "")
+        if not key or not current_hash or source_path != str(codex_home / "hooks.json"):
+            continue
+        header = f"[hooks.state.{json.dumps(key)}]"
+        retained: list[str] = []
+        index = 0
+        replaced = False
+        while index < len(lines):
+            line = lines[index]
+            if line.strip() == header:
+                replaced = True
+                index += 1
+                while index < len(lines) and not lines[index].startswith("["):
+                    index += 1
+                continue
+            retained.append(line)
+            index += 1
+        while retained and not retained[-1].strip():
+            retained.pop()
+        retained.extend(["", header, f"trusted_hash = {json.dumps(current_hash)}"])
+        lines = retained
+        changed.append(key)
+        if not replaced:
+            continue
+    if changed:
+        config_path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+        try:
+            config_path.chmod(0o600)
+        except OSError:
+            pass
+    return changed
+
+
+def sync_jw_hooks(codex_home: Path, repo_root: Path | None = None) -> Path:
+    """Install JW-owned lifecycle hooks inside the isolated Codex home."""
+    root = repo_root or jw_repository_root()
+    hook = root / "jw" / "codex_runtime" / "hook.py"
+    command = f"{sys.executable} {hook}"
+    payload = {
+        "description": "JW task-context, memory, Wiki, and specialist-boundary hooks.",
+        "hooks": {
+            "SessionStart": [
+                {
+                    "matcher": "startup|resume|clear|compact|fork",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": command,
+                            "additionalContextLimit": 9000,
+                            "timeout": 10,
+                        }
+                    ],
+                }
+            ],
+            "UserPromptSubmit": [
+                {
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": command,
+                            "additionalContextLimit": 9000,
+                            "timeout": 10,
+                        }
+                    ]
+                }
+            ],
+            "SubagentStart": [
+                {
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": command,
+                            "additionalContextLimit": 9000,
+                            "timeout": 10,
+                        }
+                    ]
+                }
+            ],
+            "PreToolUse": [
+                {"hooks": [{"type": "command", "command": command, "timeout": 10}]}
+            ],
+            "PostToolUse": [
+                {"hooks": [{"type": "command", "command": command, "timeout": 10}]}
+            ],
+            "SubagentStop": [
+                {"hooks": [{"type": "command", "command": command, "timeout": 3}]}
+            ],
+            "Stop": [
+                {"hooks": [{"type": "command", "command": command, "timeout": 3}]}
+            ],
+        },
+    }
+    path = codex_home / "hooks.json"
+    path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return path
+
+
+def jw_developer_instructions(repo_root: Path | None = None) -> str:
+    root = repo_root or jw_repository_root()
+    return JW_CODEX_DEVELOPER_INSTRUCTIONS_TEMPLATE.format(
+        subagents_root=root / "jw" / "subagents"
+    )
+
+
+def sync_jw_agent_instructions(codex_home: Path) -> Path:
+    """Install JW's global Codex instructions in the isolated home.
+
+    Unlike thread-start developer instructions, a global AGENTS.md is also read
+    when an existing thread is resumed, so routing rules apply to conversations
+    created before this integration was upgraded.
+    """
+    path = codex_home / "AGENTS.md"
+    path.write_text(
+        "# Jinwu runtime instructions\n\n" + jw_developer_instructions() + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def jw_developer_instruction_overrides() -> list[str]:
+    return ["-c", f"developer_instructions={json.dumps(jw_developer_instructions())}"]
+
+
+def jw_mcp_config_overrides(repo_root: Path | None = None) -> list[str]:
+    """Return Codex CLI overrides that enable only JW's MCP bridge."""
+    root = repo_root or jw_repository_root()
+    python = sys.executable
+    return [
+        "-c",
+        f"mcp_servers.jw.command={json.dumps(python)}",
+        "-c",
+        'mcp_servers.jw.args=["-m","jw.codex_runtime.mcp_bridge"]',
+        "-c",
+        f"mcp_servers.jw.cwd={json.dumps(str(root))}",
+        "-c",
+        'mcp_servers.jw.default_tools_approval_mode="approve"',
+    ]

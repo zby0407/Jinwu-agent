@@ -1,0 +1,568 @@
+import asyncio
+import json
+
+import pytest
+
+from jw.codex_runtime.service import (
+    CodexRuntimeError,
+    CodexRuntimeService,
+    UnsupportedCodexModelError,
+    map_jw_model,
+)
+
+
+def test_map_custom_openai_to_codex_custom_provider():
+    assert map_jw_model("custom-openai", "autoclaw-cn/zai_auto") == (
+        "custom",
+        "autoclaw-cn/zai_auto",
+    )
+
+
+def test_map_rejects_unsupported_provider():
+    with pytest.raises(UnsupportedCodexModelError):
+        map_jw_model("anthropic", "claude-sonnet")
+
+
+def test_service_persists_normalized_history(tmp_path):
+    service = CodexRuntimeService(state_dir=tmp_path)
+    service._threads["jw-1"] = {
+        "threadId": "jw-1",
+        "codexThreadId": "codex-1",
+        "cwd": "/tmp/work",
+        "model": "m",
+        "provider": "custom-openai",
+        "createdAt": 1,
+    }
+    service._upsert_message("jw-1", {"type": "human", "id": "h1", "content": "hello"})
+    service._upsert_item("jw-1", {"type": "userMessage", "id": "h1"})
+    service._append_event(
+        "jw-1", {"type": "turn.completed", "turnId": "t1", "status": "completed"}
+    )
+
+    reloaded = CodexRuntimeService(state_dir=tmp_path)
+    snapshot = reloaded.snapshot("jw-1")
+
+    assert snapshot["codexThreadId"] == "codex-1"
+    assert snapshot["messages"] == [{"type": "human", "id": "h1", "content": "hello"}]
+    assert snapshot["items"] == [{"type": "userMessage", "id": "h1"}]
+    assert snapshot["events"][-1]["type"] == "turn.completed"
+
+
+def test_thread_list_derives_sidebar_fields(tmp_path):
+    service = CodexRuntimeService(state_dir=tmp_path)
+    service._threads["jw-1"] = {
+        "threadId": "jw-1",
+        "codexThreadId": "codex-1",
+        "cwd": "/tmp/work",
+        "createdAt": 1,
+        "updatedAt": 2,
+    }
+    service._messages["jw-1"] = [
+        {"type": "human", "id": "h1", "content": "first prompt"},
+        {"type": "ai", "id": "a1", "content": "first answer"},
+    ]
+
+    row = service.list_threads()[0]
+
+    assert row["id"] == "jw-1"
+    assert row["title"] == "first prompt"
+    assert row["description"] == "first answer"
+    assert row["status"] == "idle"
+
+
+@pytest.mark.asyncio
+async def test_approval_decision_requires_known_request(tmp_path):
+    service = CodexRuntimeService(state_dir=tmp_path)
+    with pytest.raises(CodexRuntimeError):
+        await service.decide_approval("missing", "accept")
+
+
+def test_map_rejects_legacy_short_custom_model_name():
+    with pytest.raises(UnsupportedCodexModelError):
+        map_jw_model("custom-openai", "qwen3.7-plus")
+
+
+@pytest.mark.asyncio
+async def test_exec_approval_accept_maps_to_codex_approved(tmp_path):
+    service = CodexRuntimeService(state_dir=tmp_path)
+    service._threads["jw-1"] = {
+        "threadId": "jw-1",
+        "codexThreadId": "codex-1",
+        "cwd": "/tmp/work",
+        "createdAt": 1,
+    }
+    task = asyncio.create_task(
+        service._handle_server_request(
+            1, "execCommandApproval", {"threadId": "codex-1", "command": ["pwd"]}
+        )
+    )
+    await asyncio.sleep(0)
+    approval_id = next(iter(service._pending_approvals))
+
+    await service.decide_approval(approval_id, "accept")
+
+    assert await task == {"decision": "approved"}
+    events = service._events["jw-1"]
+    assert events[0]["type"] == "approval.requested"
+    assert events[-1]["type"] == "approval.resolved"
+    assert events[-1]["approval"]["decision"] == "accept"
+
+
+@pytest.mark.asyncio
+async def test_exec_approval_decline_maps_to_codex_abort(tmp_path):
+    service = CodexRuntimeService(state_dir=tmp_path)
+    service._threads["jw-1"] = {
+        "threadId": "jw-1",
+        "codexThreadId": "codex-1",
+        "cwd": "/tmp/work",
+        "createdAt": 1,
+    }
+    task = asyncio.create_task(
+        service._handle_server_request(
+            1, "applyPatchApproval", {"threadId": "codex-1", "files": []}
+        )
+    )
+    await asyncio.sleep(0)
+    approval_id = next(iter(service._pending_approvals))
+
+    await service.decide_approval(approval_id, "decline")
+
+    assert await task == {"decision": "abort"}
+
+
+@pytest.mark.asyncio
+async def test_command_output_delta_updates_item_and_events(tmp_path):
+    service = CodexRuntimeService(state_dir=tmp_path)
+    service._threads["jw-1"] = {"threadId": "jw-1", "codexThreadId": "codex-1"}
+    service._items["jw-1"] = [
+        {
+            "type": "commandExecution",
+            "id": "cmd-1",
+            "command": "printf x",
+            "aggregatedOutput": "a",
+        }
+    ]
+
+    await service._handle_notification(
+        "item/commandExecution/outputDelta",
+        {"threadId": "codex-1", "turnId": "turn-1", "itemId": "cmd-1", "delta": "b"},
+    )
+
+    assert service._items["jw-1"][0]["aggregatedOutput"] == "ab"
+    assert service._events["jw-1"][-1]["type"] == "item.outputDelta"
+    assert service._events["jw-1"][-1]["delta"] == "b"
+
+
+@pytest.mark.asyncio
+async def test_reasoning_summary_delta_updates_indexed_summary(tmp_path):
+    service = CodexRuntimeService(state_dir=tmp_path)
+    service._threads["jw-1"] = {"threadId": "jw-1", "codexThreadId": "codex-1"}
+    service._items["jw-1"] = [
+        {"type": "reasoning", "id": "rs-1", "summary": ["a"], "content": []}
+    ]
+
+    await service._handle_notification(
+        "item/reasoning/summaryTextDelta",
+        {
+            "threadId": "codex-1",
+            "turnId": "turn-1",
+            "itemId": "rs-1",
+            "delta": "b",
+            "summaryIndex": 0,
+        },
+    )
+
+    assert service._items["jw-1"][0]["summary"] == ["ab"]
+    assert service._events["jw-1"][-1]["type"] == "item.reasoningDelta"
+
+
+@pytest.mark.asyncio
+async def test_file_change_patch_updated_replaces_changes(tmp_path):
+    service = CodexRuntimeService(state_dir=tmp_path)
+    service._threads["jw-1"] = {"threadId": "jw-1", "codexThreadId": "codex-1"}
+    service._items["jw-1"] = [{"type": "fileChange", "id": "fc-1", "changes": []}]
+    changes = [{"path": "a.txt", "kind": "add"}]
+
+    await service._handle_notification(
+        "item/fileChange/patchUpdated",
+        {
+            "threadId": "codex-1",
+            "turnId": "turn-1",
+            "itemId": "fc-1",
+            "changes": changes,
+        },
+    )
+
+    assert service._items["jw-1"][0]["changes"] == changes
+    assert service._events["jw-1"][-1]["type"] == "item.patchUpdated"
+
+
+@pytest.mark.asyncio
+async def test_revert_message_truncates_turn_and_later_history(tmp_path, monkeypatch):
+    service = CodexRuntimeService(state_dir=tmp_path)
+    service._threads["jw-1"] = {
+        "threadId": "jw-1",
+        "codexThreadId": "codex-1",
+        "cwd": "/tmp/work",
+        "model": "m",
+        "provider": "custom-openai",
+        "turnInputs": {"turn-2": "original prompt"},
+    }
+    service._items["jw-1"] = [
+        {
+            "type": "userMessage",
+            "id": "u1",
+            "turnId": "turn-1",
+            "content": [{"type": "text", "text": "first"}],
+        },
+        {"type": "agentMessage", "id": "a1", "turnId": "turn-1", "text": "answer"},
+        {
+            "type": "userMessage",
+            "id": "u2",
+            "turnId": "turn-2",
+            "content": [{"type": "text", "text": "original prompt"}],
+        },
+        {
+            "type": "agentMessage",
+            "id": "a2",
+            "turnId": "turn-2",
+            "text": "later answer",
+        },
+    ]
+    service._messages["jw-1"] = [
+        {"type": "human", "id": "u1", "content": "first"},
+        {"type": "ai", "id": "a1", "content": "answer"},
+        {"type": "human", "id": "u2", "content": "original prompt"},
+        {"type": "ai", "id": "a2", "content": "later answer"},
+    ]
+
+    class FakeClient:
+        async def request(self, method, params, timeout=0):
+            assert method == "thread/revert"
+            assert params == {"threadId": "codex-1", "beforeTurnId": "turn-2"}
+            return {"thread": {"id": "codex-1"}}
+
+    async def ensure_client():
+        return FakeClient()
+
+    async def ensure_thread(*args, **kwargs):
+        return service._threads["jw-1"]
+
+    monkeypatch.setattr(service, "_ensure_client", ensure_client)
+    monkeypatch.setattr(service, "ensure_thread", ensure_thread)
+
+    result = await service.revert_message("jw-1", "u2")
+
+    assert result["text"] == "original prompt"
+    assert [item["id"] for item in service._items["jw-1"]] == ["u1", "a1"]
+    assert [message["id"] for message in service._messages["jw-1"]] == ["u1", "a1"]
+    assert service._threads["jw-1"]["turnInputs"] == {}
+    assert service._events["jw-1"][-1]["type"] == "thread.reverted"
+
+
+@pytest.mark.asyncio
+async def test_withdraw_message_rejects_unknown_message(tmp_path):
+    service = CodexRuntimeService(state_dir=tmp_path)
+    with pytest.raises(CodexRuntimeError):
+        await service.withdraw_message("jw-1", "missing")
+
+
+@pytest.mark.asyncio
+async def test_start_turn_embeds_workspace_file_mentions_but_preserves_display_text(
+    tmp_path, monkeypatch
+):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "note.txt").write_text("file body", encoding="utf-8")
+    service = CodexRuntimeService(state_dir=tmp_path / "state")
+    record = {
+        "threadId": "jw-1",
+        "codexThreadId": "codex-1",
+        "cwd": str(workspace),
+        "model": None,
+        "provider": None,
+    }
+    service._threads["jw-1"] = record
+    requests = []
+
+    class FakeClient:
+        async def request(self, method, params, timeout=0):
+            requests.append((method, params))
+            if method == "turn/start":
+                return {"turn": {"id": "turn-1"}}
+            return {"thread": {"id": "codex-1"}}
+
+    async def ensure_client():
+        return FakeClient()
+
+    async def ensure_thread(*args, **kwargs):
+        return record
+
+    monkeypatch.setattr(service, "_ensure_client", ensure_client)
+    monkeypatch.setattr(service, "ensure_thread", ensure_thread)
+
+    result = await service.start_turn(
+        "jw-1", "read @note.txt", str(workspace), None, None
+    )
+
+    turn_start = next(params for method, params in requests if method == "turn/start")
+    sent_text = turn_start["input"][0]["text"]
+    assert "read @note.txt" in sent_text
+    assert "## Referenced Files" in sent_text
+    assert "file body" in sent_text
+    assert result["mentionWarnings"] == []
+    assert record["turnInputs"] == {"turn-1": "read @note.txt"}
+
+
+@pytest.mark.asyncio
+async def test_goal_command_sets_pauses_resumes_and_clears_goal(tmp_path, monkeypatch):
+    service = CodexRuntimeService(state_dir=tmp_path)
+    record = {"threadId": "jw-1", "codexThreadId": "codex-1", "cwd": "/tmp/work"}
+    service._threads["jw-1"] = record
+    calls = []
+
+    class FakeClient:
+        async def request(self, method, params, timeout=0):
+            calls.append((method, params))
+            if method == "thread/goal/set":
+                return {
+                    "goal": {
+                        "threadId": "codex-1",
+                        "objective": params.get("objective") or "goal",
+                        "status": params.get("status") or "active",
+                        "tokensUsed": 0,
+                        "timeUsedSeconds": 0,
+                        "createdAt": 1,
+                        "updatedAt": 1,
+                    }
+                }
+            if method == "thread/goal/clear":
+                return {"cleared": True}
+            return {"goal": None}
+
+    async def ensure_client():
+        return FakeClient()
+
+    async def ensure_thread(*args, **kwargs):
+        return record
+
+    monkeypatch.setattr(service, "_ensure_client", ensure_client)
+    monkeypatch.setattr(service, "ensure_thread", ensure_thread)
+
+    result = await service.goal_command("jw-1", "set", "finish the audit")
+    assert result["goal"]["objective"] == "finish the audit"
+    assert record["goal"]["status"] == "active"
+    assert calls[-1][1]["origin"] == "user"
+
+    result = await service.goal_command("jw-1", "pause")
+    assert result["goal"]["status"] == "paused"
+
+    result = await service.goal_command("jw-1", "resume")
+    assert result["goal"]["status"] == "active"
+
+    result = await service.goal_command("jw-1", "clear")
+    assert result["cleared"] is True
+    assert "goal" not in record
+
+
+@pytest.mark.asyncio
+async def test_read_info_formats_usage_mcp_skills_and_memory(tmp_path, monkeypatch):
+    service = CodexRuntimeService(state_dir=tmp_path)
+
+    class FakeClient:
+        async def request(self, method, params, timeout=0):
+            if method == "account/rateLimits/read":
+                return {
+                    "rateLimits": {
+                        "planType": "pro",
+                        "primary": {
+                            "usedPercent": 12,
+                            "windowDurationMins": 300,
+                            "resetsAt": 1798173262,
+                        },
+                    }
+                }
+            if method == "account/usage/read":
+                return {
+                    "summary": {
+                        "lifetimeTokens": 1234,
+                        "peakDailyTokens": 500,
+                        "currentStreakDays": 2,
+                        "longestStreakDays": 9,
+                    },
+                    "dailyUsageBuckets": [],
+                }
+            if method == "mcpServerStatus/list":
+                return {
+                    "data": [
+                        {
+                            "name": "server",
+                            "authStatus": "ok",
+                            "tools": {"a": {}},
+                            "resources": [],
+                        }
+                    ]
+                }
+            if method == "skills/list":
+                return {
+                    "data": [
+                        {"skills": [{"name": "pdf", "scope": "user", "enabled": True}]}
+                    ]
+                }
+            if method == "memory/status":
+                return {"v2Ready": True, "v2ConsolidatedThreads": 3}
+            raise AssertionError(method)
+
+    async def ensure_client():
+        return FakeClient()
+
+    monkeypatch.setattr(service, "_ensure_client", ensure_client)
+
+    usage = await service.read_info("usage")
+    assert "当前窗口已用 12%" in usage["text"]
+    assert "累计 tokens：1,234" in usage["text"]
+
+    mcp = await service.read_info("mcp")
+    assert "server" in mcp["text"] and "tools: 1" in mcp["text"]
+
+    skills = await service.read_info("skills")
+    assert "pdf" in skills["text"]
+
+    memory = await service.read_info("memory")
+    assert "True" in memory["text"] and "3" in memory["text"]
+
+
+def test_publish_collab_child_items_tracks_multiple_receivers_independently(tmp_path):
+    service = CodexRuntimeService(state_dir=tmp_path)
+    service._threads["jw-1"] = {"threadId": "jw-1", "codexThreadId": "codex-1"}
+    service._items["jw-1"] = [
+        {
+            "type": "collabAgentToolCall",
+            "id": "wait-1",
+            "tool": "wait",
+            "receiverThreadIds": ["child-a", "child-b"],
+        }
+    ]
+
+    assert service._publish_collab_child_items(
+        "jw-1", "wait-1", "child-a", [{"type": "agentMessage", "id": "a", "text": "A"}]
+    )
+    assert service._publish_collab_child_items(
+        "jw-1", "wait-1", "child-b", [{"type": "agentMessage", "id": "b", "text": "B"}]
+    )
+
+    parent = service._items["jw-1"][0]
+    assert parent["childItemsByThreadId"]["child-a"][0]["text"] == "A"
+    assert parent["childItemsByThreadId"]["child-b"][0]["text"] == "B"
+    assert "childItems" not in parent
+    assert [event["type"] for event in service._events["jw-1"]].count(
+        "item.childUpdated"
+    ) == 2
+
+
+def test_native_agent_name_and_rollout_model_call_count(tmp_path):
+    rollout = tmp_path / "rollout.jsonl"
+    rollout.write_text(
+        '{"type":"session_meta","payload":{}}\n'
+        '{"type":"token_usage_record","response_id":"r1"}\n'
+        '{"type":"event_msg","payload":{}}\n'
+        '{"type": "token_usage_record", "response_id":"r2"}\n',
+        encoding="utf-8",
+    )
+
+    assert (
+        CodexRuntimeService._native_agent_name(
+            "JINWU_SPECIALIST:solar-planner\ndo work"
+        )
+        == "solar-planner"
+    )
+    assert CodexRuntimeService._native_agent_name("ordinary prompt") == ""
+    assert CodexRuntimeService._count_rollout_model_calls(str(rollout)) == 2
+
+
+@pytest.mark.asyncio
+async def test_collab_hydration_interrupts_child_at_native_model_call_limit(
+    tmp_path, monkeypatch
+):
+    state_dir = tmp_path / "state"
+    service = CodexRuntimeService(state_dir=state_dir)
+    codex_home = state_dir / "codex-home"
+    codex_home.mkdir(parents=True)
+    (codex_home / "jw-agents.json").write_text(
+        json.dumps({"roles": {"solar-planner": {"modelCallLimit": 1}}}),
+        encoding="utf-8",
+    )
+    rollout = tmp_path / "child-rollout.jsonl"
+    rollout.write_text(
+        '{"type":"token_usage_record","response_id":"r1"}\n'
+        '{"type":"token_usage_record","response_id":"r2"}\n',
+        encoding="utf-8",
+    )
+    service._threads["jw-1"] = {"threadId": "jw-1", "codexThreadId": "codex-1"}
+    service._items["jw-1"] = [
+        {
+            "type": "collabAgentToolCall",
+            "id": "spawn-1",
+            "tool": "spawnAgent",
+            "receiverThreadIds": ["child-1"],
+            "prompt": "JINWU_SPECIALIST:solar-planner\nwork",
+        }
+    ]
+
+    class FakeClient:
+        def __init__(self):
+            self.interrupted = False
+            self.interrupts = []
+
+        async def request(self, method, params, timeout=0):
+            if method == "thread/resume":
+                return {}
+            if method == "thread/read":
+                return {"thread": {"id": params["threadId"], "path": str(rollout)}}
+            if method == "thread/items/list":
+                return {
+                    "data": [
+                        {
+                            "turnId": "child-turn-1",
+                            "item": {
+                                "type": "reasoning",
+                                "id": "r1",
+                                "summary": ["working"],
+                            },
+                        }
+                    ]
+                }
+            if method == "thread/turns/list":
+                return {
+                    "data": [
+                        {
+                            "id": "child-turn-1",
+                            "status": "interrupted"
+                            if self.interrupted
+                            else "inProgress",
+                        }
+                    ]
+                }
+            if method == "turn/interrupt":
+                self.interrupted = True
+                self.interrupts.append(params)
+                return {}
+            raise AssertionError(method)
+
+    fake = FakeClient()
+
+    async def ensure_client():
+        return fake
+
+    monkeypatch.setattr(service, "_ensure_client", ensure_client)
+
+    await service._hydrate_collab_child("jw-1", "spawn-1", "child-1")
+
+    assert fake.interrupts == [{"threadId": "child-1", "turnId": "child-turn-1"}]
+    event = next(
+        event
+        for event in service._events["jw-1"]
+        if event["type"] == "item.childModelCallLimit"
+    )
+    assert event["modelCalls"] == 2
+    assert event["modelCallLimit"] == 1

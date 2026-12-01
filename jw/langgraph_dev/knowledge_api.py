@@ -26,7 +26,6 @@ import json
 import os
 import re
 import sqlite3
-import sys
 import urllib.parse
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -37,11 +36,9 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from ..runtime_layout import PROJECT_ROOT as _REPO_ROOT
+from jw.domain import ensure_domain_source_path
 
-_SRC = _REPO_ROOT / "src"
-if _SRC.is_dir() and str(_SRC) not in sys.path:
-    sys.path.insert(0, str(_SRC))
+ensure_domain_source_path()
 
 try:
     from knowledge_base.store import default_db_path

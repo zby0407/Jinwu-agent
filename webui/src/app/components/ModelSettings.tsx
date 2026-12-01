@@ -31,7 +31,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { useAvailableModels } from "@/app/hooks/useAvailableModels";
+import { MODEL_MANAGEMENT_CHANGED_EVENT } from "@/app/hooks/useAvailableModels";
 import { cn } from "@/lib/utils";
 
 interface ProviderSpec {
@@ -230,7 +230,6 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
   credentialsRef.current = { apiKey, baseUrl };
   const providerRef = useRef(provider);
   providerRef.current = provider;
-  const { registry } = useAvailableModels();
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -300,16 +299,12 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
 
   const suggestions = useMemo(() => {
     const names = new Set<string>();
-    for (const entry of registry.entries) {
-      if (provider && entry.provider !== provider) continue;
-      if (entry.name) names.add(entry.name);
-    }
     if (currentSpec?.defaultModel) names.add(currentSpec.defaultModel);
     if (modelsProvider === provider) {
       for (const name of onlineModels) names.add(name);
     }
     return [...names].slice(0, 200);
-  }, [registry.entries, provider, currentSpec?.defaultModel, modelsProvider, onlineModels]);
+  }, [provider, currentSpec?.defaultModel, modelsProvider, onlineModels]);
 
   const visibleModelSuggestions = useMemo(() => {
     const query = model.trim().toLowerCase();
@@ -446,6 +441,7 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
             ? "已保存。服务空闲时会自动应用新配置。"
             : "已保存，正在重启后端以应用新配置；当前界面与草稿会保留。",
       });
+      window.dispatchEvent(new Event(MODEL_MANAGEMENT_CHANGED_EVENT));
       setStatus((prev) =>
         prev
           ? {

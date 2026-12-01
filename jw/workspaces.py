@@ -1043,6 +1043,18 @@ def project_id_from_config(config: Mapping[str, Any] | None) -> str:
     return DEFAULT_PROJECT_ID
 
 
+def _configured_base_workspace(config: Mapping[str, Any] | None) -> str | None:
+    if not isinstance(config, Mapping):
+        return None
+    for values in (config.get("metadata"), config.get("configurable")):
+        if not isinstance(values, Mapping):
+            continue
+        candidate = values.get("base_workspace_dir")
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate
+    return None
+
+
 def binding_from_config(
     config: Mapping[str, Any] | None,
     base_workspace: str | Path | None = None,
@@ -1054,6 +1066,8 @@ def binding_from_config(
     because those synchronous callbacks may execute on the async event loop.
     """
 
+    if base_workspace is None:
+        base_workspace = _configured_base_workspace(config)
     if base_workspace is None:
         from . import paths as paths_mod
 
@@ -1078,6 +1092,8 @@ def workspace_root_from_config(
     workspace behavior.
     """
 
+    if base_workspace is None:
+        base_workspace = _configured_base_workspace(config)
     if base_workspace is None:
         from . import paths as paths_mod
 

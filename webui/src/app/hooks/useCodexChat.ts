@@ -1,0 +1,438 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { v4 as uuidv4 } from "uuid";
+import type { Message } from "@langchain/langgraph-sdk";
+import type { TodoItem } from "@/app/types/types";
+import { bindThreadWorkspace } from "@/lib/workspaceBinding.js";
+import { getThreadAutoApprove } from "@/lib/autoApprove";
+import { getConfig } from "@/lib/config";
+import type { ModelOverride } from "@/lib/modelCommand";
+import { toast } from "sonner";
+
+function apiBase() {
+  return (getConfig()?.deploymentUrl || "http://127.0.0.1:6174").replace(/\/+$/, "");
+}
+
+function textOf(content: unknown): string {
+  if (!Array.isArray(content)) return "";
+  return content.map((x) => x && typeof x === "object" && (x as any).type === "text" ? String((x as any).text || "") : "").join("");
+}
+
+function syntheticMessages(items: any[], messages: Message[]): Message[] {
+  const out: Message[] = [];
+  for (const item of items) {
+    if (!item || typeof item !== "object") continue;
+    const id = String(item.id || uuidv4());
+    if (item.type === "userMessage") {
+      out.push({ type: "human", id, content: textOf(item.content) } as Message);
+      continue;
+    }
+    if (item.type === "agentMessage") {
+      const streamed = messages.find((m) => m.id === id);
+      out.push((streamed || { type: "ai", id, content: String(item.text || "") }) as Message);
+      continue;
+    }
+    if (item.type === "contextCompaction") continue;
+    const name = String(item.type || "item");
+    let args: Record<string, unknown> = {};
+    let output = "";
+    if (item.type === "commandExecution") {
+      args = { command: item.command || "", cwd: item.cwd || "" };
+      output = String(item.aggregatedOutput || "");
+    } else if (item.type === "fileChange") {
+      args = { changes: Array.isArray(item.changes) ? item.changes.length : 0 };
+      output = JSON.stringify(item.changes || [], null, 2);
+    } else if (item.type === "plan" || item.type === "reasoning") {
+      args = {};
+      output = String(item.text || (Array.isArray(item.summary) ? item.summary.join("\n") : ""));
+    } else {
+      output = JSON.stringify(item, null, 2).slice(0, 4000);
+    }
+    if ((item.type === "plan" || item.type === "reasoning") && !output.trim()) continue;
+    const callId = `${id}:call`;
+    out.push({ type: "ai", id: `${id}:action`, content: "", tool_calls: [{ id: callId, name, args }] } as Message);
+    out.push({ type: "tool", id: `${id}:result`, tool_call_id: callId, name, content: output || "(running)", status: item.status === "failed" ? "error" : "success" } as Message);
+  }
+  for (const message of messages) if (!out.some((m) => m.id === message.id)) out.push(message);
+  return out;
+}
+
+export function useCodexChat({
+  enabled,
+  threadId,
+  setThreadId,
+  modelOverride,
+  onHistoryRevalidate,
+}: {
+  enabled: boolean;
+  threadId: string | null;
+  setThreadId: (value: string | null) => void;
+  modelOverride: ModelOverride | null;
+  onHistoryRevalidate?: () => void;
+}) {
+  const [backendMessages, setBackendMessages] = useState<Message[]>([]);
+  const [items, setItems] = useState<any[]>([]);
+  const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
+  const [approvals, setApprovals] = useState<any[]>([]);
+  const [goal, setGoal] = useState<any | null>(null);
+  const [threadLoading, setThreadLoading] = useState(false);
+  const lastSeqRef = useRef(0);
+  const sourceRef = useRef<EventSource | null>(null);
+  const threadLoadSeqRef = useRef(0);
+  const historyRevalidateRef = useRef(onHistoryRevalidate);
+
+  useEffect(() => {
+    historyRevalidateRef.current = onHistoryRevalidate;
+  }, [onHistoryRevalidate]);
+
+  const applySnapshot = useCallback((snapshot: any) => {
+    setBackendMessages((snapshot.messages || []) as Message[]);
+    setItems(snapshot.items || []);
+    setActiveTurnId(snapshot.activeTurnId || null);
+    setApprovals(snapshot.pendingApprovals || []);
+    setGoal(snapshot.goal || null);
+    for (const event of snapshot.events || []) lastSeqRef.current = Math.max(lastSeqRef.current, Number(event.seq || 0));
+  }, []);
+
+  const refreshSnapshot = useCallback(async (id: string, showError = true) => {
+    try {
+      const response = await fetch(`${apiBase()}/api/codex/threads/${encodeURIComponent(id)}`, { cache: "no-store" });
+      if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || `HTTP ${response.status}`);
+      applySnapshot(await response.json());
+    } catch (error) {
+      if (showError) toast.error(error instanceof Error ? error.message : "无法加载 Codex 会话。");
+    }
+  }, [applySnapshot]);
+
+  useEffect(() => {
+    threadLoadSeqRef.current += 1;
+    const loadSeq = threadLoadSeqRef.current;
+    if (!enabled || !threadId) {
+      lastSeqRef.current = 0;
+      setBackendMessages([]);
+      setItems([]);
+      setApprovals([]);
+      setGoal(null);
+      setActiveTurnId(null);
+      setThreadLoading(false);
+      return;
+    }
+    let cancelled = false;
+    lastSeqRef.current = 0;
+    setBackendMessages([]);
+    setItems([]);
+    setApprovals([]);
+    setGoal(null);
+    setActiveTurnId(null);
+    setThreadLoading(true);
+    void refreshSnapshot(threadId).finally(() => {
+      if (!cancelled && threadLoadSeqRef.current === loadSeq) setThreadLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [enabled, refreshSnapshot, threadId]);
+
+  useEffect(() => {
+    if (!enabled || !threadId) return;
+    let closed = false;
+    let source: EventSource | null = null;
+    const connect = () => {
+      if (closed) return;
+      source?.close();
+      source = new EventSource(`${apiBase()}/api/codex/threads/${encodeURIComponent(threadId)}/events?after=${lastSeqRef.current}`);
+      sourceRef.current = source;
+      source.onopen = () => { void refreshSnapshot(threadId, false); };
+      source.onmessage = (message) => {
+        try {
+          const event = JSON.parse(message.data);
+          if (typeof event.seq === "number") lastSeqRef.current = Math.max(lastSeqRef.current, event.seq);
+          if (event.type === "message.delta") {
+            setBackendMessages((current) => {
+              const index = current.findIndex((m) => m.id === event.itemId);
+              if (index >= 0) {
+                const copy = [...current];
+                copy[index] = { ...copy[index], content: String(copy[index].content || "") + event.delta } as Message;
+                return copy;
+              }
+              return [...current, { type: "ai", id: event.itemId, content: event.delta } as Message];
+            });
+          } else if (event.type === "item.started" || event.type === "item.completed") {
+            const item = event.item;
+            setItems((current) => {
+              const index = current.findIndex((x) => x.id === item.id);
+              if (index >= 0) { const copy = [...current]; copy[index] = { ...copy[index], ...item }; return copy; }
+              return [...current, item];
+            });
+            if (event.type === "item.completed" && (item.type === "userMessage" || item.type === "agentMessage")) {
+              setBackendMessages((current) => {
+                const next: Message = item.type === "userMessage"
+                  ? { type: "human", id: item.id, content: textOf(item.content) } as Message
+                  : { type: "ai", id: item.id, content: String(item.text || "") } as Message;
+                const index = current.findIndex((m) => m.id === item.id);
+                if (index >= 0) { const copy = [...current]; copy[index] = next; return copy; }
+                return [...current, next];
+              });
+            }
+          } else if (event.type === "item.outputDelta") {
+            setItems((current) => current.map((item) => item.id === event.itemId
+              ? { ...item, aggregatedOutput: String(item.aggregatedOutput || "") + String(event.delta || "") }
+              : item));
+          } else if (event.type === "item.reasoningDelta" || event.type === "item.reasoningPartAdded" || event.type === "item.planDelta") {
+            setItems((current) => current.map((item) => {
+              if (item.id !== event.itemId) return item;
+              const next = { ...item };
+              if (event.type === "item.planDelta") {
+                next.text = String(next.text || "") + String(event.delta || "");
+              } else {
+                const field = event.field === "content" ? "content" : "summary";
+                const values = Array.isArray(next[field]) ? [...next[field]] : [];
+                const index = Number.isInteger(event.index) ? event.index : 0;
+                while (values.length <= index) values.push("");
+                values[index] = String(values[index] || "") + String(event.delta || "");
+                next[field] = values;
+              }
+              return next;
+            }));
+          } else if (event.type === "item.patchUpdated") {
+            setItems((current) => current.map((item) => item.id === event.itemId
+              ? { ...item, changes: event.changes || [] }
+              : item));
+          } else if (event.type === "item.progress") {
+            setItems((current) => current.map((item) => item.id === event.itemId
+              ? { ...item, progress: [...(Array.isArray(item.progress) ? item.progress : []), event.message] }
+              : item));
+          } else if (event.type === "item.childUpdated") {
+            setItems((current) => current.map((item) => {
+              if (item.id !== event.itemId) return item;
+              const childThreadId = String(event.childThreadId || "");
+              const childItemsByThreadId = { ...(item.childItemsByThreadId || {}) };
+              if (childThreadId) childItemsByThreadId[childThreadId] = event.childItems || [];
+              return { ...item, childThreadId, childItemsByThreadId, childItems: event.childItems || [] };
+            }));
+          } else if (event.type === "message.withdrawn") {
+            setItems((current) => current.map((item) => item.id === event.messageId && item.type === "userMessage" ? { ...item, withdrawn: true } : item));
+            setBackendMessages((current) => current.map((message) => message.id === event.messageId && message.type === "human" ? { ...message, withdrawn: true } as Message : message));
+          } else if (event.type === "goal.updated") {
+            setGoal(event.goal || null);
+          } else if (event.type === "goal.cleared") {
+            setGoal(null);
+          } else if (event.type === "thread.reverted") {
+            void refreshSnapshot(threadId, false);
+          } else if (event.type === "turn.started") {
+            setActiveTurnId(event.turnId || null);
+          } else if (event.type === "turn.completed") {
+            setActiveTurnId(null);
+            if (event.error) toast.error(`Codex 轮次失败：${typeof event.error === "string" ? event.error : event.error?.message || "未知错误"}`);
+            void refreshSnapshot(threadId, false);
+            historyRevalidateRef.current?.();
+          } else if (event.type === "approval.requested") {
+            setApprovals((current) => [...current.filter((x) => x.approvalId !== event.approval.approvalId), event.approval]);
+          } else if (event.type === "approval.resolved") {
+            setApprovals((current) => current.filter((x) => x.approvalId !== event.approval.approvalId));
+          } else if (event.type === "runtime.error") {
+            if (event.payload?.willRetry === false) {
+              toast.error(String(event.payload?.error?.message || event.payload?.message || "Codex 运行错误。"));
+            }
+          }
+        } catch { /* malformed event */ }
+      };
+      source.onerror = () => {
+        source?.close();
+        if (!closed) setTimeout(connect, 1500);
+      };
+    };
+    connect();
+    return () => { closed = true; source?.close(); sourceRef.current = null; };
+  }, [enabled, refreshSnapshot, threadId]);
+
+  const sendMessage = useCallback(async (content: string) => {
+    const id = threadId || uuidv4();
+    if (!threadId) void setThreadId(id);
+    const binding = await bindThreadWorkspace(id);
+    const cwd = binding?.workspace;
+    if (!cwd) throw new Error("无法确定任务工作区。");
+    const model = modelOverride?.model;
+    const provider = modelOverride?.model_provider;
+    const response = await fetch(`${apiBase()}/api/codex/turns`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ threadId: id, text: content, cwd, model, provider, approvalMode: getThreadAutoApprove(id) ? "auto" : "manual" }),
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(payload?.error || `HTTP ${response.status}`);
+    for (const warning of Array.isArray(payload?.mentionWarnings) ? payload.mentionWarnings : []) {
+      toast.warning(String(warning));
+    }
+    setActiveTurnId(payload.turnId || null);
+  }, [modelOverride, setThreadId, threadId]);
+
+  const stopStream = useCallback(async () => {
+    if (!threadId) return;
+    await fetch(`${apiBase()}/api/codex/interrupt`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ threadId, turnId: activeTurnId }),
+    });
+    setActiveTurnId(null);
+  }, [activeTurnId, threadId]);
+
+  const withdrawMessage = useCallback(async (messageId: string) => {
+    if (!threadId) throw new Error("当前会话尚未创建。");
+    const response = await fetch(`${apiBase()}/api/codex/messages/withdraw`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ threadId, messageId }),
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(payload?.error || `HTTP ${response.status}`);
+    await refreshSnapshot(threadId, false);
+    return payload;
+  }, [refreshSnapshot, threadId]);
+
+  const editUserMessage = useCallback(async (messageId: string, text: string) => {
+    if (!threadId) throw new Error("当前会话尚未创建。");
+    const binding = await bindThreadWorkspace(threadId);
+    const cwd = binding?.workspace;
+    if (!cwd) throw new Error("无法确定任务工作区。");
+    const response = await fetch(`${apiBase()}/api/codex/messages/edit`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        threadId,
+        messageId,
+        text,
+        cwd,
+        model: modelOverride?.model,
+        provider: modelOverride?.model_provider,
+        approvalMode: getThreadAutoApprove(threadId) ? "auto" : "manual",
+      }),
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(payload?.error || `HTTP ${response.status}`);
+    for (const warning of Array.isArray(payload?.mentionWarnings) ? payload.mentionWarnings : []) {
+      toast.warning(String(warning));
+    }
+    setActiveTurnId(payload.turnId || null);
+    await refreshSnapshot(threadId, false);
+    return payload;
+  }, [modelOverride, refreshSnapshot, threadId]);
+
+  const compactThread = useCallback(async () => {
+    if (!threadId) throw new Error("当前会话尚未创建。");
+    const response = await fetch(`${apiBase()}/api/codex/compact`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ threadId }),
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(payload?.error || `HTTP ${response.status}`);
+  }, [threadId]);
+
+  const readCodexInfo = useCallback(async (kind: "usage" | "mcp" | "skills" | "memory") => {
+    const response = await fetch(`${apiBase()}/api/codex/info`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind, threadId }),
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(payload?.error || `HTTP ${response.status}`);
+    return payload as { title?: string; text?: string };
+  }, [threadId]);
+
+  const goalCommand = useCallback(async (action: "get" | "set" | "pause" | "resume" | "clear", objective?: string) => {
+    let id = threadId;
+    if (!id && action === "set") {
+      id = uuidv4();
+      void setThreadId(id);
+      const binding = await bindThreadWorkspace(id);
+      const cwd = binding?.workspace;
+      if (!cwd) throw new Error("无法确定任务工作区。");
+      const threadResponse = await fetch(`${apiBase()}/api/codex/threads`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          threadId: id,
+          cwd,
+          model: modelOverride?.model,
+          provider: modelOverride?.model_provider,
+          approvalMode: getThreadAutoApprove(id) ? "auto" : "manual",
+        }),
+      });
+      const threadPayload = await threadResponse.json().catch(() => null);
+      if (!threadResponse.ok) throw new Error(threadPayload?.error || `HTTP ${threadResponse.status}`);
+    }
+    if (!id) throw new Error("当前会话还没有目标。");
+    const response = await fetch(`${apiBase()}/api/codex/goal`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ threadId: id, action, objective }),
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(payload?.error || `HTTP ${response.status}`);
+    setGoal(payload.goal || null);
+    await refreshSnapshot(id, false);
+    return payload;
+  }, [modelOverride, refreshSnapshot, setThreadId, threadId]);
+
+  const resumeInterrupt = useCallback((payload: any) => {
+    const explicitId = typeof payload?.approvalId === "string" ? payload.approvalId : null;
+    const explicitDecision = typeof payload?.decision === "string" ? payload.decision : null;
+    const batchDecision = payload?.decisions?.[0]?.type === "reject" ? "decline" : "accept";
+    const decision = explicitDecision || (payload?.status === "cancelled" ? "cancel" : batchDecision);
+    for (const approval of approvals) {
+      if (explicitId && approval.approvalId !== explicitId) continue;
+      void fetch(`${apiBase()}/api/codex/approvals`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ approvalId: approval.approvalId, decision }),
+      });
+    }
+    setApprovals((current) => explicitId ? current.filter((approval) => approval.approvalId !== explicitId) : []);
+    return true;
+  }, [approvals]);
+
+  const messages = useMemo(() => syntheticMessages(items, backendMessages), [backendMessages, items]);
+  const interrupt = useMemo(() => approvals.length ? {
+    value: {
+      action_requests: approvals.map((approval) => ({
+        id: approval.approvalId,
+        name: approval.method,
+        args: approval.params || {},
+      })),
+    },
+  } : undefined, [approvals]);
+  const stream = useMemo(() => ({
+    messages,
+    values: { messages, todos: [] as TodoItem[], files: {} },
+    isLoading: Boolean(activeTurnId),
+    isThreadLoading: threadLoading,
+    getMessagesMetadata: () => undefined,
+    stop: stopStream,
+  }), [activeTurnId, messages, stopStream, threadLoading]);
+
+  return {
+    stream,
+    todos: [],
+    files: {},
+    email: undefined,
+    asyncTasks: {},
+    summarizationEvent: null,
+    ui: undefined,
+    setFiles: () => undefined,
+    messages,
+    codexItems: items,
+    isLoading: Boolean(activeTurnId),
+    isStopping: false,
+    isThreadLoading: threadLoading,
+    interrupt,
+    sendMessage,
+    editUserMessage,
+    regenerateMessage: async () => { throw new Error("Codex runtime 暂不支持重新生成。"); },
+    selectBranch: async () => { throw new Error("Codex runtime 暂不支持分支切换。"); },
+    stopStream,
+    withdrawMessage,
+    compactThread,
+    goalCommand,
+    readCodexInfo,
+    codexGoal: goal,
+    resumeInterrupt,
+    subAgentActivity: {},
+    runProgress: {},
+    modelOverride,
+    setModelOverride: () => undefined,
+    canSend: true,
+    runtime: { backendReady: true, canSend: true, elapsedMs: 0 },
+    failure: null,
+    recoverFailedRun: () => undefined,
+  } as any;
+}

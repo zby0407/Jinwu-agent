@@ -49,7 +49,10 @@ from .qwen_compat import (
     is_qwen_model,
     validate_qwen_tool_schema,
 )
-from .research_review_orchestration import ResearchReviewOrchestrationMiddleware
+from jw.orchestration.review_driver import (
+    ResearchReviewDriver,
+    ResearchReviewOrchestrationMiddleware,
+)
 from .research_router import ResearchRouterMiddleware, ResearchRoutingState
 from .runtime_context import RuntimeContextMiddleware, create_runtime_context_middleware
 from .scheduler import (
@@ -82,6 +85,7 @@ __all__ = [
     "Question",
     "QwenToolCompatibilityMiddleware",
     "QwenToolSchemaError",
+    "ResearchReviewDriver",
     "ResearchReviewOrchestrationMiddleware",
     "ResearchRouterMiddleware",
     "ResearchRoutingState",

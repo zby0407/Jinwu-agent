@@ -809,6 +809,31 @@ class TestApplyConfigToEnv:
         apply_config_to_env(config)
         assert os.environ["DASHSCOPE_BASE_URL"] == "https://env.example/v1"
 
+    def test_config_owned_value_refreshes_on_later_apply(self, clean_env):
+        """A value originally installed from config follows later config reloads."""
+        apply_config_to_env(JWConfig(custom_openai_base_url="http://old.example/v1"))
+        assert os.environ["CUSTOM_OPENAI_BASE_URL"] == "http://old.example/v1"
+
+        apply_config_to_env(JWConfig(custom_openai_base_url="http://new.example/v1"))
+
+        assert os.environ["CUSTOM_OPENAI_BASE_URL"] == "http://new.example/v1"
+
+    def test_config_owned_value_is_removed_when_config_clears_it(self, clean_env):
+        apply_config_to_env(JWConfig(custom_openai_base_url="http://old.example/v1"))
+        assert os.environ["CUSTOM_OPENAI_BASE_URL"] == "http://old.example/v1"
+
+        apply_config_to_env(JWConfig())
+
+        assert os.environ.get("CUSTOM_OPENAI_BASE_URL") is None
+
+    def test_process_local_edit_stops_config_ownership(self, clean_env, monkeypatch):
+        apply_config_to_env(JWConfig(custom_openai_base_url="http://old.example/v1"))
+        monkeypatch.setenv("CUSTOM_OPENAI_BASE_URL", "http://process-local.example/v1")
+
+        apply_config_to_env(JWConfig(custom_openai_base_url="http://new.example/v1"))
+
+        assert os.environ["CUSTOM_OPENAI_BASE_URL"] == "http://process-local.example/v1"
+
 
 class TestAuxiliaryModelConfig:
     """auxiliary_model / auxiliary_provider config fields (plain str, optional)."""

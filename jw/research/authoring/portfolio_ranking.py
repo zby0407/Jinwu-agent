@@ -6,16 +6,13 @@ default. Cross-references and scientific release gates remain native checks.
 
 from __future__ import annotations
 
-import sys
 from typing import Any
 
 from jsonschema import Draft202012Validator, validators
 
-from jw.runtime_layout import PROJECT_ROOT
+from jw.domain import ensure_domain_source_path
 
-_SRC = PROJECT_ROOT / "src"
-if str(_SRC) not in sys.path:
-    sys.path.insert(0, str(_SRC))
+ensure_domain_source_path()
 
 from scientific_hypothesis.ranking import (  # noqa: E402
     CLAIM_TYPES,

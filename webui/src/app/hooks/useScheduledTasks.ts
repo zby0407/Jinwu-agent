@@ -453,7 +453,7 @@ export async function listUnassignedScheduledRuns(
   );
 }
 
-export function useScheduledTasks(): {
+export function useScheduledTasks(options?: { enabled?: boolean }): {
   tasks: ScheduledTask[];
   loading: boolean;
   error: string | null;
@@ -468,6 +468,14 @@ export function useScheduledTasks(): {
 
   useEffect(() => {
     let cancelled = false;
+    if (options?.enabled === false) {
+      setTasks([]);
+      setError(null);
+      setLoading(false);
+      return () => {
+        cancelled = true;
+      };
+    }
     setLoading(true);
     listScheduledTasks()
       .then((result) => {
@@ -490,7 +498,7 @@ export function useScheduledTasks(): {
     return () => {
       cancelled = true;
     };
-  }, [rev]);
+  }, [options?.enabled, rev]);
 
   return { tasks, loading, error, refresh };
 }

@@ -17,6 +17,7 @@ from typing import Any
 from . import sandbox_macos
 from .attempts import verify_attempt_immutable
 from .paths import output_inventory
+from .resources import automatic_experiment_resource
 from .state import (
     PROJECT_ROOT,
     atomic_write_json,
@@ -149,8 +150,8 @@ def _linux_runtime_files() -> dict[str, Any]:
     Git Bash can silently ignore CR characters. Only the selected Linux runtime's
     bash is authoritative, and no runner statement is executed by ``bash -n``.
     """
-    runner = PROJECT_ROOT / "src" / "automatic_experiment" / "sandbox_runner.sh"
-    worker = PROJECT_ROOT / "src" / "automatic_experiment" / "sandbox_worker.py"
+    runner = automatic_experiment_resource("sandbox_runner.sh", PROJECT_ROOT)
+    worker = automatic_experiment_resource("sandbox_worker.py", PROJECT_ROOT)
     syntax: dict[str, Any] = {
         "ready": False,
         "executed": False,
@@ -448,10 +449,10 @@ def execute_attempt(
         raise ExecutionError(
             "locked execution environment does not match requirements.lock"
         )
-    worker = PROJECT_ROOT / "src" / "automatic_experiment" / "sandbox_worker.py"
+    worker = automatic_experiment_resource("sandbox_worker.py", PROJECT_ROOT)
     if IS_MACOS:
         supervisor = (
-            PROJECT_ROOT / "src" / "automatic_experiment" / "sandbox_supervisor.py"
+            automatic_experiment_resource("sandbox_supervisor.py", PROJECT_ROOT)
         )
         for required in (supervisor, worker):
             if not required.is_file():
@@ -503,7 +504,7 @@ def execute_attempt(
             raise ExecutionError(
                 "execution runner failed Linux syntax or LF validation"
             )
-        runner = PROJECT_ROOT / "src" / "automatic_experiment" / "sandbox_runner.sh"
+        runner = automatic_experiment_resource("sandbox_runner.sh", PROJECT_ROOT)
         for required in (runner, worker):
             if not required.is_file():
                 raise ExecutionError(
@@ -759,9 +760,9 @@ def _doctor_macos() -> dict[str, Any]:
         "site_packages": site_packages,
         "diagnostic": package_diagnostic,
     }
-    supervisor = PROJECT_ROOT / "src" / "automatic_experiment" / "sandbox_supervisor.py"
-    worker = PROJECT_ROOT / "src" / "automatic_experiment" / "sandbox_worker.py"
-    backend = PROJECT_ROOT / "src" / "automatic_experiment" / "sandbox_macos.py"
+    supervisor = automatic_experiment_resource("sandbox_supervisor.py", PROJECT_ROOT)
+    worker = automatic_experiment_resource("sandbox_worker.py", PROJECT_ROOT)
+    backend = automatic_experiment_resource("sandbox_macos.py", PROJECT_ROOT)
     checks["runtime_files"] = {
         "ready": supervisor.is_file() and worker.is_file() and backend.is_file(),
         "supervisor_sha256": file_sha256(supervisor) if supervisor.is_file() else None,

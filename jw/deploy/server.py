@@ -87,6 +87,14 @@ def deploy(
 
         _configure_logging()
     apply_config_to_env(config)
+    agent_runtime = (
+        os.environ.get("JW_AGENT_RUNTIME", "codex").strip().lower() or "codex"
+    )
+    if agent_runtime not in {"codex", "deepagents"}:
+        console.print(
+            f"[red]Invalid JW_AGENT_RUNTIME '{agent_runtime}'. Use 'codex' or 'deepagents'.[/red]"
+        )
+        raise typer.Exit(1)
 
     # 2. Resolve workspace (CLI > config.default_workdir > cwd)
     if workdir:
@@ -186,30 +194,60 @@ def deploy(
             console.print(f"[red]ccproxy startup failed:[/red] {exc}")
             raise typer.Exit(1) from exc
 
-    # 7. Start langgraph dev (deploy mode → full MCP + async)
-    jobs_per_worker = int(getattr(config, "langgraph_dev_jobs_per_worker", 10))
-    file_persistence = bool(getattr(config, "langgraph_dev_file_persistence", True))
-    try:
-        with console.status(
-            "[dim]Starting langgraph dev (deploy mode: MCP + async)...[/dim]",
-            spinner="dots",
-        ):
-            proc = start_langgraph_dev(
-                workspace_dir=Path(ws),
-                port=effective_port,
-                file_persistence=file_persistence,
-                jobs_per_worker=jobs_per_worker,
-                deploy_mode=True,
-                tunnel=tunnel,
+    # 7. Start the selected agent runtime. Codex is the default execution
+    # harness; the LangGraph server remains only as an explicit fallback.
+    if agent_runtime == "codex":
+        if tunnel:
+            console.print(
+                "[red]--tunnel is not supported by the standalone Codex runtime yet.[/red]"
             )
-        atexit.register(stop_langgraph_dev, proc)
-    except Exception as exc:
-        console.print(f"[red]langgraph dev startup failed:[/red] {exc}")
-        raise typer.Exit(1) from exc
+            raise typer.Exit(1)
+        try:
+            from ..codex_runtime.host import (
+                runtime_host_paths,
+                start_codex_runtime_server,
+                stop_codex_runtime_server,
+            )
 
-    # start_langgraph_dev already health-polled before returning; if we got
-    # here, the subprocess is up.
-    console.print("[green]✓[/green] langgraph dev ready")
+            with console.status(
+                "[dim]Starting Codex runtime server...[/dim]", spinner="dots"
+            ):
+                proc = start_codex_runtime_server(
+                    workspace_dir=Path(ws), port=effective_port
+                )
+            atexit.register(stop_codex_runtime_server, proc)
+        except Exception as exc:
+            console.print(f"[red]Codex runtime startup failed:[/red] {exc}")
+            raise typer.Exit(1) from exc
+        console.print("[green]✓[/green] Codex runtime ready")
+        log_path = runtime_host_paths()["log"]
+        connect_label = "JW WebUI / Codex runtime API"
+    else:
+        jobs_per_worker = int(getattr(config, "langgraph_dev_jobs_per_worker", 10))
+        file_persistence = bool(getattr(config, "langgraph_dev_file_persistence", True))
+        try:
+            with console.status(
+                "[dim]Starting langgraph dev (deploy mode: MCP + async)...[/dim]",
+                spinner="dots",
+            ):
+                proc = start_langgraph_dev(
+                    workspace_dir=Path(ws),
+                    port=effective_port,
+                    file_persistence=file_persistence,
+                    jobs_per_worker=jobs_per_worker,
+                    deploy_mode=True,
+                    tunnel=tunnel,
+                )
+            atexit.register(stop_langgraph_dev, proc)
+        except Exception as exc:
+            console.print(f"[red]langgraph dev startup failed:[/red] {exc}")
+            raise typer.Exit(1) from exc
+
+        # start_langgraph_dev already health-polled before returning; if we got
+        # here, the subprocess is up.
+        console.print("[green]✓[/green] langgraph dev ready")
+        log_path = RUNTIME.log_file
+        connect_label = "any LangChain SDK / LangGraph-compatible UI"
 
     # 8b. Cloudflare tunnel URL — the local server is healthy, but cloudflared
     # establishes the public tunnel a few seconds later and prints the random
@@ -230,7 +268,7 @@ def deploy(
             )
 
     # 9. Ready banner
-    log_hint = _shorten(str(RUNTIME.log_file))
+    log_hint = _shorten(str(log_path))
     public_line = f"[bold]Public URL:[/bold]   {public_url}\n" if public_url else ""
     console.print(
         Panel(
@@ -239,8 +277,7 @@ def deploy(
                 f"http://localhost:{effective_port}\n"
                 f"{public_line}"
                 f"[bold]Assistant ID:[/bold] jw\n"
-                f"[bold]Connect via:[/bold]  any LangChain SDK / "
-                f"LangGraph-compatible UI\n"
+                f"[bold]Connect via:[/bold]  {connect_label}\n"
                 f"[bold]Logs:[/bold]         {log_hint}\n\n"
                 f"[dim]Press Ctrl+C to stop.[/dim]"
             ),

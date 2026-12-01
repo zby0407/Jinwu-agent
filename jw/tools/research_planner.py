@@ -11,7 +11,6 @@ import hashlib
 import json
 import os
 import re
-import sys
 import tempfile
 import time
 from copy import deepcopy
@@ -20,6 +19,7 @@ from pathlib import Path
 from threading import RLock
 from typing import Any
 
+from jw.domain import ensure_domain_source_path
 from jw.research.authoring.empirical_plan import (
     CompactEmpiricalPlanValidationError,
     EmpiricalPlanToolArguments,
@@ -28,9 +28,7 @@ from jw.research.authoring.empirical_plan import (
 )
 from jw.runtime_layout import PROJECT_ROOT as _PROJECT_ROOT
 
-_SRC = _PROJECT_ROOT / "src"
-if str(_SRC) not in sys.path:
-    sys.path.insert(0, str(_SRC))
+ensure_domain_source_path()
 
 from jsonschema import Draft202012Validator  # noqa: E402
 from langchain_core.runnables import RunnableConfig  # noqa: E402

@@ -239,7 +239,7 @@ def test_worker_output_guide_distinguishes_outputs_from_prior_artifacts():
 
 
 def test_runtime_planning_directive_prefers_compact_empirical_plan():
-    text = _read("jw/middleware/research_review_orchestration.py")
+    text = _read("jw/orchestration/review_driver.py")
     planning = text.split('"planning": (', 1)[1].split('    "data": (', 1)[0]
     assert "research_planner_create_empirical_plan" in planning
     assert "persist exactly one ordered section" not in planning
@@ -296,7 +296,7 @@ def test_experiment_agent_uses_protocol_owned_polar_forecast_mechanics():
 
 def test_experiment_result_prompts_state_scientific_payload_scalar_types():
     specialist = _read("jw/subagents/solar/solar_experiment.yaml")
-    orchestration = _read("jw/middleware/research_review_orchestration.py")
+    orchestration = _read("jw/orchestration/review_driver.py")
 
     for text in (specialist, orchestration):
         assert "estimate must be a finite number or null" in text
@@ -309,7 +309,7 @@ def test_experiment_result_prompts_state_scientific_payload_scalar_types():
 
 def test_experiment_result_prompts_finite_measurement_values():
     specialist = _read("jw/subagents/solar/solar_experiment.yaml")
-    orchestration = _read("jw/middleware/research_review_orchestration.py")
+    orchestration = _read("jw/orchestration/review_driver.py")
 
     for text in (specialist, orchestration):
         assert "measurement values must be finite numeric values" in text

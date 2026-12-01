@@ -15,7 +15,20 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+def project_root() -> Path:
+    """Return the root that owns versioned research and ``src`` resources."""
+
+    override = os.getenv("JW_PROJECT_ROOT", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    checkout_root = Path(__file__).resolve().parents[2]
+    if (checkout_root / "research").is_dir() and (checkout_root / "src").is_dir():
+        return checkout_root
+    return Path.cwd().resolve()
+
+
+PROJECT_ROOT = project_root()
 RESEARCH_ROOT = PROJECT_ROOT / "research"
 
 PLANNER_RESOURCE_ROOT = RESEARCH_ROOT / "planner"

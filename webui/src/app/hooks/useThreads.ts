@@ -2,6 +2,7 @@ import useSWRInfinite from "swr/infinite";
 import type { Thread } from "@langchain/langgraph-sdk";
 import { Client } from "@langchain/langgraph-sdk";
 import { getConfig } from "@/lib/config";
+import { useRuntimeStatus } from "@/providers/ClientProvider";
 
 export interface ThreadItem {
   id: string;
@@ -24,12 +25,15 @@ export function useThreads(props: {
   enabled?: boolean;
   status?: Thread["status"];
   limit?: number;
+  runtime?: string;
 }) {
   const pageSize = props.limit || DEFAULT_PAGE_SIZE;
+  const contextRuntime = useRuntimeStatus().agentRuntime;
+  const effectiveRuntime = props.runtime ?? contextRuntime;
 
   return useSWRInfinite(
     (pageIndex: number, previousPageData: ThreadItem[] | null) => {
-      if (props.enabled === false) return null;
+      if (props.enabled === false || effectiveRuntime == null) return null;
 
       const config = getConfig();
       const apiKey =
@@ -54,6 +58,7 @@ export function useThreads(props: {
         assistantId: config.assistantId,
         apiKey,
         status: props?.status,
+        runtime: effectiveRuntime,
       };
     },
     async ({
@@ -63,6 +68,7 @@ export function useThreads(props: {
       status,
       pageIndex,
       pageSize,
+      runtime,
     }: {
       kind: "threads";
       pageIndex: number;
@@ -71,7 +77,32 @@ export function useThreads(props: {
       assistantId: string;
       apiKey: string;
       status?: Thread["status"];
+      runtime?: string;
     }) => {
+      if (runtime === "codex") {
+        const params = new URLSearchParams({
+          limit: String(pageSize),
+          offset: String(pageIndex * pageSize),
+        });
+        if (status) params.set("status", status);
+        const response = await fetch(
+          `${deploymentUrl.replace(/\/+$/, "")}/api/codex/threads/list?${params}`,
+          { cache: "no-store" }
+        );
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const payload = (await response.json()) as { threads?: any[] };
+        return (payload.threads ?? []).map((row): ThreadItem => ({
+          id: String(row.id),
+          updatedAt: new Date(Number(row.updatedAt || 0) * 1000),
+          status: (row.status || "idle") as Thread["status"],
+          title: String(row.title || `任务 ${String(row.id).slice(0, 8)}`),
+          description: String(row.description || ""),
+          assistantId,
+          pinned: row.pinned === true,
+          needsUserInput: row.needsUserInput === true,
+        }));
+      }
+
       const client = new Client({
         apiUrl: deploymentUrl,
         defaultHeaders: apiKey ? { "X-Api-Key": apiKey } : {},
@@ -238,11 +269,42 @@ function makeThreadsClient(): Client | null {
   });
 }
 
+async function codexRuntimeBase(): Promise<string | null> {
+  const config = getConfig();
+  if (!config) return null;
+  const base = config.deploymentUrl.replace(/\/+$/, "");
+  try {
+    const response = await fetch(`${base}/api/runtime-status`, { cache: "no-store" });
+    const runtime = response.ok ? ((await response.json()) as { agentRuntime?: string }) : null;
+    return runtime?.agentRuntime === "codex" ? base : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Permanently delete a thread. Throws if no deployment is configured. */
 export async function deleteThread(id: string): Promise<void> {
+  const codexBase = await codexRuntimeBase();
+  if (codexBase) {
+    const response = await fetch(`${codexBase}/api/codex/threads/${encodeURIComponent(id)}/delete`, { method: "POST" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return;
+  }
   const client = makeThreadsClient();
   if (!client) throw new Error("尚未配置金乌部署。" );
   await client.threads.delete(id);
+}
+
+async function patchCodexThread(id: string, patch: Record<string, unknown>): Promise<boolean> {
+  const codexBase = await codexRuntimeBase();
+  if (!codexBase) return false;
+  const response = await fetch(`${codexBase}/api/codex/threads/${encodeURIComponent(id)}/metadata`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return true;
 }
 
 async function updateThreadMetadata(
@@ -264,6 +326,7 @@ async function updateThreadMetadata(
  * assistant_id filter keys.
  */
 export async function renameThread(id: string, title: string): Promise<void> {
+  if (await patchCodexThread(id, { title })) return;
   const client = makeThreadsClient();
   if (!client) throw new Error("尚未配置金乌部署。" );
   await updateThreadMetadata(client, id, { title });
@@ -274,6 +337,7 @@ export async function renameThread(id: string, title: string): Promise<void> {
  * the rest of the metadata for the same reason as `renameThread`.
  */
 export async function pinThread(id: string, pinned: boolean): Promise<void> {
+  if (await patchCodexThread(id, { pinned })) return;
   const client = makeThreadsClient();
   if (!client) throw new Error("尚未配置金乌部署。" );
   await updateThreadMetadata(client, id, { pinned });
@@ -289,6 +353,7 @@ export async function setThreadModelOverride(
   id: string,
   override: { model: string; model_provider?: string } | null
 ): Promise<void> {
+  if (await patchCodexThread(id, { modelOverride: override })) return;
   const client = makeThreadsClient();
   if (!client) throw new Error("尚未配置金乌部署。" );
   // Passing `null` here keeps the key present in metadata but explicitly
@@ -322,9 +387,17 @@ export async function exportThread(
   id: string,
   filenameHint?: string
 ): Promise<void> {
-  const client = makeThreadsClient();
-  if (!client) throw new Error("尚未配置金乌部署。" );
-  const thread = await client.threads.get(id);
+  let thread: unknown;
+  const codexBase = await codexRuntimeBase();
+  if (codexBase) {
+    const response = await fetch(`${codexBase}/api/codex/threads/${encodeURIComponent(id)}`, { cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    thread = await response.json();
+  } else {
+    const client = makeThreadsClient();
+    if (!client) throw new Error("尚未配置金乌部署。" );
+    thread = await client.threads.get(id);
+  }
   const blob = new Blob([JSON.stringify(thread, null, 2)], {
     type: "application/json",
   });

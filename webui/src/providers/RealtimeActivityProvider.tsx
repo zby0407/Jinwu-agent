@@ -3,6 +3,7 @@
 import { createContext, useContext, useState, ReactNode } from "react";
 import type { SubAgentStep } from "@/lib/subAgentActivity";
 import type { TodoItem } from "@/app/types/types";
+import type { ActiveRunProgress } from "@/lib/runProgress.js";
 
 export interface ActiveToolCall {
   id?: string;
@@ -22,6 +23,7 @@ export interface RealtimeActivityState {
   interruptType?: string;
   activeToolCalls: ActiveToolCall[];
   subAgents: ActiveSubAgent[];
+  runProgress: ActiveRunProgress[];
   todos: TodoItem[];
 }
 
@@ -40,6 +42,7 @@ export function RealtimeActivityProvider({
     hasInterrupt: false,
     activeToolCalls: [],
     subAgents: [],
+    runProgress: [],
     todos: [],
   });
   return (

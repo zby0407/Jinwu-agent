@@ -54,6 +54,7 @@
     "prepack": "npm run build"
   },
   "dependencies": {
+    "@assistant-ui/react": "0.15.38",
     "@changfenhuang/dsh-genui": "^0.15.0",
     "@deepseek-ai/dsh-client-store": "^0.2.2-alpha.2",
     "@deepseek-ai/dsh-client-ui-primitives": "^0.2.2-alpha.2",

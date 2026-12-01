@@ -134,8 +134,8 @@ export const ActionGroup = React.memo<ActionGroupProps>(function ActionGroup({
   const count = items.reduce((total, item) => total + item.toolCalls.length, 0);
   const toolName = lastToolName(items);
   const headerText = isStreaming
-    ? `${count} 个操作正在运行 — ${toolName}`
-    : `${count} 个操作 — 最近：${toolName}`;
+    ? `执行轨迹 · ${items.length} 个执行阶段 · 正在执行 ${toolName}`
+    : `执行轨迹 · ${items.length} 个执行阶段 / ${count} 个操作`;
 
   return (
     <div className="my-2">
@@ -198,15 +198,30 @@ export const ActionGroup = React.memo<ActionGroupProps>(function ActionGroup({
         );
       })()}
       {open && (
-        <div className="mt-2 space-y-2 border-l-2 border-border pl-3">
-          {items.map((item) => {
+        <div className="mt-2 space-y-3">
+          {items.map((item, itemIndex) => {
             const isLastOverall = item.message.id === lastMessageId;
             const messageUi = ui?.filter(
               (u) => u.metadata?.message_id === item.message.id
             );
             const showCompactionBefore = compactionAnchorId === item.message.id;
+            const toolSummary = Array.from(
+              new Set(item.toolCalls.map((toolCall) => toolCall.name || "tool"))
+            ).join(" / ");
             return (
-              <React.Fragment key={item.message.id}>
+              <section
+                key={item.message.id}
+                className="rounded-lg border border-border/70 bg-background/45 px-3 py-2"
+                aria-label={`执行 ${itemIndex + 1}`}
+              >
+                <div className="flex items-center gap-2 text-[11px] font-medium text-muted-foreground">
+                  <span className="shrink-0">执行 {itemIndex + 1}</span>
+                  {toolSummary && (
+                    <span className="truncate font-mono text-[10px] text-muted-foreground/75">
+                      {toolSummary}
+                    </span>
+                  )}
+                </div>
                 {showCompactionBefore && summarizationEvent && (
                   <CompactionSummary
                     content={summarizationEvent.content}
@@ -232,7 +247,7 @@ export const ActionGroup = React.memo<ActionGroupProps>(function ActionGroup({
                   subAgentSteps={subAgentSteps}
                   threadId={threadId}
                 />
-              </React.Fragment>
+              </section>
             );
           })}
           {/* Bottom collapse button — easy reach after scrolling through a long group. */}

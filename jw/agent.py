@@ -290,9 +290,9 @@ def set_active_config(cfg) -> None:
 def _apply_env_from_config(cfg) -> None:
     """Apply *cfg*'s API-key env vars without caching it as ``_config``.
 
-    ``apply_config_to_env`` is set-if-unset (guards on ``not
-    os.environ.get(...)``), so this is idempotent and safe to call on the pure
-    path, where no module globals may be written.
+    ``apply_config_to_env`` preserves shell-owned exports and refreshes only
+    config-owned values, so this is safe to call on the pure path where no
+    module globals may be written.
     """
     apply_config_to_env(cfg)
 
@@ -304,6 +304,29 @@ def _ensure_config(config=None):
     if _config is None:
         set_active_config(get_effective_config())
     return _config
+
+
+def reload_agent_configuration(config=None):
+    """Reload config from disk and invalidate cached model/agent objects.
+
+    The deployed graph is long-lived. Without an explicit invalidation path a
+    configuration fixed in model management never reaches a subprocess whose
+    first graph build failed: it keeps the old ``_config`` object and the
+    failed lazy graph state forever. This reload is intentionally explicit —
+    normal model calls keep using the cached config, while the runtime retry
+    endpoint uses this path before constructing the graph again.
+    """
+    global _chat_model, _chat_model_key
+    global _auxiliary_chat_model, _auxiliary_chat_model_key, _jw_agent
+
+    cfg = config if config is not None else get_effective_config()
+    set_active_config(cfg)
+    _chat_model = None
+    _chat_model_key = None
+    _auxiliary_chat_model = None
+    _auxiliary_chat_model_key = None
+    _jw_agent = None
+    return cfg
 
 
 def _build_chat_model(cfg):
@@ -514,6 +537,7 @@ def _inject_subagent_middleware(
         create_runtime_context_middleware,
         default_memory_scheduler,
     )
+    from .middleware.run_progress import RunProgressMiddleware
 
     cfg = cfg if cfg is not None else _ensure_config()
     memory_controls = MemoryControls.from_config(cfg)
@@ -536,6 +560,7 @@ def _inject_subagent_middleware(
             memory_scheduler=memory_scheduler,
         )
         middleware = [
+            RunProgressMiddleware(),
             TaskCancellationMiddleware(),
             FileToolArgumentsMiddleware(),
             *(
@@ -1226,7 +1251,7 @@ def _get_default_middleware(
         FileToolArgumentsMiddleware,
         ModelFallbackMiddleware,
         QwenToolCompatibilityMiddleware,
-        ResearchReviewOrchestrationMiddleware,
+        ResearchReviewDriver,
         ResearchRouterMiddleware,
         SkillReceiptMiddleware,
         TaskCancellationMiddleware,
@@ -1244,6 +1269,7 @@ def _get_default_middleware(
         default_memory_scheduler,
         load_fallback_chain,
     )
+    from .middleware.run_progress import RunProgressMiddleware
 
     cfg = cfg if cfg is not None else _ensure_config()
     if cfg.model_fallbacks:
@@ -1294,6 +1320,7 @@ def _get_default_middleware(
 
             tool_selector_model = get_chat_model(model=aux_model, provider=aux_provider)
     mw = [
+        RunProgressMiddleware(),
         TaskWorkspaceMiddleware(workspace_dir, backend_factory=backend_factory),
         *_call_limit_middleware(
             cfg,
@@ -1344,11 +1371,7 @@ def _get_default_middleware(
                 if not for_async_subagent
                 else []
             ),
-            *(
-                [ResearchReviewOrchestrationMiddleware()]
-                if not for_async_subagent
-                else []
-            ),
+            *([ResearchReviewDriver()] if not for_async_subagent else []),
             *(
                 [ClosedLoopOrchestrationGuardMiddleware()]
                 if not for_async_subagent

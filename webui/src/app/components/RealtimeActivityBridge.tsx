@@ -11,6 +11,8 @@ import type {
 } from "@/providers/RealtimeActivityProvider";
 import type { TodoItem } from "@/app/types/types";
 import { setResearchRunActive } from "@/lib/researchRunStatus";
+import { activeRunProgressList } from "@/lib/runProgress.js";
+import type { ActiveRunProgress } from "@/lib/runProgress.js";
 
 function getLatestToolCalls(
   messages: Message[],
@@ -71,6 +73,33 @@ function sameSubAgents(a: ActiveSubAgent[], b: ActiveSubAgent[]): boolean {
   );
 }
 
+function sameRunProgress(
+  a: ActiveRunProgress[],
+  b: ActiveRunProgress[]
+): boolean {
+  return (
+    a === b ||
+    (a.length === b.length &&
+      a.every((item, index) => {
+        const other = b[index];
+        return (
+          item.key === other?.key &&
+          item.namespace === other.namespace &&
+          item.phase === other.phase &&
+          item.operationId === other.operationId &&
+          item.elapsedMs === other.elapsedMs &&
+          item.emittedAtMs === other.emittedAtMs &&
+          item.updatedAtMs === other.updatedAtMs &&
+          item.lastEventStatus === other.lastEventStatus &&
+          item.modelName === other.modelName &&
+          item.toolName === other.toolName &&
+          item.toolCallId === other.toolCallId &&
+          item.subagentType === other.subagentType
+        );
+      }))
+  );
+}
+
 function sameTodos(a: TodoItem[], b: TodoItem[]): boolean {
   return (
     a === b ||
@@ -97,12 +126,13 @@ function sameActivityState(
     prev.interruptType === next.interruptType &&
     sameToolCalls(prev.activeToolCalls, next.activeToolCalls) &&
     sameSubAgents(prev.subAgents, next.subAgents) &&
+    sameRunProgress(prev.runProgress, next.runProgress) &&
     sameTodos(prev.todos, next.todos)
   );
 }
 
 export function RealtimeActivityBridge() {
-  const { isLoading, interrupt, messages, subAgentActivity, todos } =
+  const { isLoading, interrupt, messages, subAgentActivity, runProgress, todos } =
     useChatContext();
   const { state, setState } = useRealtimeActivity();
 
@@ -120,6 +150,11 @@ export function RealtimeActivityBridge() {
       latestStep: steps[steps.length - 1],
     }));
   }, [isLoading, subAgentActivity]);
+
+  const progressOperations = useMemo(
+    () => (isLoading ? activeRunProgressList(runProgress) : []),
+    [isLoading, runProgress]
+  );
 
   const visibleTodos = useMemo(
     () => (isLoading ? todos : []),
@@ -142,6 +177,7 @@ export function RealtimeActivityBridge() {
       interruptType,
       activeToolCalls,
       subAgents,
+      runProgress: progressOperations,
       todos: visibleTodos,
     };
     // Skip the dispatch itself during token replay. Returning prev inside an
@@ -153,6 +189,7 @@ export function RealtimeActivityBridge() {
     interruptType,
     activeToolCalls,
     subAgents,
+    progressOperations,
     visibleTodos,
     state,
     setState,

@@ -16,6 +16,7 @@ from typing import Any
 from research_layout import contract_inputs_root, contract_runs_root
 
 from .contracts import canonical_sha256
+from .resources import automatic_experiment_resource
 from .state import (
     PROJECT_ROOT,
     atomic_write_json,
@@ -529,7 +530,7 @@ def _scientific_profile(path: Path) -> dict[str, Any] | None:
         raise PathPolicyError(
             "scientific input exceeds the metadata-inspection size limit"
         )
-    inspector = PROJECT_ROOT / "src" / "automatic_experiment" / "metadata_inspector.py"
+    inspector = automatic_experiment_resource("metadata_inspector.py", PROJECT_ROOT)
     if os.name == "nt":
         try:
             site_probe = subprocess.run(

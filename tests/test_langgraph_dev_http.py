@@ -7,12 +7,19 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import pytest
+
 from starlette.testclient import TestClient
 
 from jw.config import JWConfig
 from jw.langgraph_dev.http import app
 
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def deepagents_runtime(monkeypatch):
+    monkeypatch.setenv("JW_AGENT_RUNTIME", "deepagents")
 
 
 def test_get_models_returns_entries_and_default():
@@ -151,3 +158,62 @@ def test_ollama_discovery_skipped_when_base_url_absent():
         {"name": n, "model_id": m, "provider": p}
         for n, m, p in list_models_by_provider()
     ]
+
+
+def test_runtime_retry_invokes_main_graph_factory_and_returns_status():
+    status = {
+        "version": 1,
+        "backendReady": True,
+        "canSend": True,
+        "agent": {"state": "ready", "elapsedMs": 10},
+        "maintenance": False,
+        "elapsedMs": 20,
+        "modelConnectivity": "untested",
+    }
+    calls = []
+
+    def fake_agent():
+        calls.append("agent")
+        return object()
+
+    with (
+        patch("jw.langgraph_dev.main_graph.jw_agent", new=fake_agent),
+        patch("jw.langgraph_dev.http.runtime_status", return_value=status),
+    ):
+        resp = client.post("/api/runtime/retry")
+
+    assert calls == ["agent"]
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": True, **status}
+    assert resp.headers["cache-control"] == "no-store"
+
+
+def test_runtime_retry_failure_stays_secret_free():
+    status = {
+        "version": 1,
+        "backendReady": True,
+        "canSend": False,
+        "agent": {
+            "state": "failed",
+            "errorType": "ValueError",
+            "message": "智能体初始化失败，请检查 API 配置及后台日志。",
+            "elapsedMs": 10,
+        },
+        "maintenance": False,
+        "elapsedMs": 20,
+        "modelConnectivity": "untested",
+    }
+
+    def failing_agent():
+        raise ValueError("secret-bearing provider detail must not cross the API")
+
+    with (
+        patch("jw.langgraph_dev.main_graph.jw_agent", new=failing_agent),
+        patch("jw.langgraph_dev.http.runtime_status", return_value=status),
+    ):
+        resp = client.post("/api/runtime/retry")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body == {"ok": False, **status}
+    assert "secret-bearing" not in resp.text
