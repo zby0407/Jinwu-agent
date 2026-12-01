@@ -1,13 +1,14 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { getConfig } from "@/lib/config";
+
+export const MODEL_MANAGEMENT_CHANGED_EVENT = "jw:model-management-changed";
 
 export interface ModelRegistryEntry {
-  /** Short name as the user types in `/model <name>`. */
+  /** Provider-native model ID shown by model management. */
   name: string;
-  /** Provider-specific model id (often equal to `name`). Informational only;
-   *  the WebUI doesn't pass it to the run config. */
+  /** Kept for compatibility with existing picker callers; identical to `name`
+   *  for managed provider-native entries. */
   model_id: string;
   /** Provider key the backend uses to route the call. */
   provider: string;
@@ -15,94 +16,101 @@ export interface ModelRegistryEntry {
 
 export interface ModelRegistry {
   entries: ReadonlyArray<ModelRegistryEntry>;
-  /** What `/model reset` would land on — the deployment-configured default.
-   *  May be null when the backend can't resolve a default (older deployments
-   *  without the endpoint, or a config that omitted the key). */
+  /** The deployment default saved in model management. */
   defaultEntry: { name: string; provider: string | null } | null;
 }
 
-interface RegistryResponse {
-  entries?: unknown;
-  default?: unknown;
+interface RegistryStatusResponse {
+  ok?: unknown;
+  available?: unknown;
+  configured?: unknown;
+  provider?: unknown;
+  model?: unknown;
+  schema?: unknown;
+  error?: unknown;
+}
+
+interface ProviderModelsResponse {
+  ok?: unknown;
+  models?: unknown;
+  error?: unknown;
 }
 
 const EMPTY: ModelRegistry = { entries: [], defaultEntry: null };
 
-// Module-level cache keyed by normalised deploymentUrl. The registry is static
-// between deployment restarts — one network round-trip per URL per page load
-// is enough regardless of how many times ChatInterface mounts/unmounts.
-// Failed fetches are evicted so the next mount retries.
-const cache = new Map<string, Promise<ModelRegistry>>();
+type ManagedRegistryResult = ModelRegistry & { warning: string | null };
 
-function fetchRegistry(
-  deploymentUrl: string,
-  apiKey: string
-): Promise<ModelRegistry> {
-  const key = deploymentUrl.replace(/\/$/, "");
-  const hit = cache.get(key);
-  if (hit) return hit;
+function errorMessage(value: unknown, fallback: string): string {
+  return typeof value === "string" && value.trim() ? value : fallback;
+}
 
-  const headers: Record<string, string> = {};
-  if (apiKey) headers["X-Api-Key"] = apiKey;
+function schemaDefaultModel(schema: unknown, provider: string): string {
+  if (!Array.isArray(schema)) return "";
+  for (const item of schema) {
+    if (!item || typeof item !== "object") continue;
+    const spec = item as Record<string, unknown>;
+    if (spec.id !== provider) continue;
+    return typeof spec.defaultModel === "string" ? spec.defaultModel.trim() : "";
+  }
+  return "";
+}
 
-  const p = fetch(`${key}/api/models`, { headers })
-    .then(async (r) => {
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const body = (await r.json()) as RegistryResponse;
-      const entries: ModelRegistryEntry[] = [];
-      if (Array.isArray(body.entries)) {
-        for (const raw of body.entries) {
-          if (!raw || typeof raw !== "object") continue;
-          const e = raw as {
-            name?: unknown;
-            model_id?: unknown;
-            provider?: unknown;
-          };
-          if (
-            typeof e.name === "string" &&
-            typeof e.provider === "string" &&
-            e.name &&
-            e.provider
-          ) {
-            entries.push({
-              name: e.name,
-              model_id: typeof e.model_id === "string" ? e.model_id : e.name,
-              provider: e.provider,
-            });
-          }
-        }
-      }
-      let defaultEntry: ModelRegistry["defaultEntry"] = null;
-      if (body.default && typeof body.default === "object") {
-        const d = body.default as { name?: unknown; provider?: unknown };
-        if (typeof d.name === "string" && d.name) {
-          defaultEntry = {
-            name: d.name,
-            provider:
-              typeof d.provider === "string" && d.provider ? d.provider : null,
-          };
-        }
-      }
-      return { entries, defaultEntry } as ModelRegistry;
-    })
-    .catch((err: unknown) => {
-      cache.delete(key);
-      throw err;
+async function fetchManagedRegistry(): Promise<ModelRegistry> {
+  const statusResponse = await fetch("/api/model-config", { cache: "no-store" });
+  const status = (await statusResponse.json().catch(() => ({}))) as RegistryStatusResponse;
+  if (!statusResponse.ok || status.ok === false || status.available === false) {
+    throw new Error(errorMessage(status.error, "模型管理不可用。"));
+  }
+
+  const provider = typeof status.provider === "string" ? status.provider.trim() : "";
+  const configuredModel = typeof status.model === "string" ? status.model.trim() : "";
+  if (!provider || status.configured !== true) {
+    return EMPTY;
+  }
+
+  let onlineModels: string[] = [];
+  let warning: string | null = null;
+  try {
+    const modelsResponse = await fetch("/api/model-config/models", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ provider }),
+      cache: "no-store",
     });
+    const payload = (await modelsResponse.json().catch(() => ({}))) as ProviderModelsResponse;
+    if (!modelsResponse.ok || payload.ok === false) {
+      warning = errorMessage(payload.error, "获取模型管理中的在线模型列表失败。");
+    } else if (Array.isArray(payload.models)) {
+      onlineModels = payload.models.filter(
+        (item): item is string => typeof item === "string" && Boolean(item.trim())
+      );
+    }
+  } catch (error) {
+    warning = error instanceof Error ? error.message : "获取模型管理中的在线模型列表失败。";
+  }
 
-  cache.set(key, p);
-  return p;
+  const names = new Set<string>();
+  if (configuredModel) names.add(configuredModel);
+  const providerDefaultModel = schemaDefaultModel(status.schema, provider);
+  if (providerDefaultModel) names.add(providerDefaultModel);
+  for (const item of onlineModels) names.add(item.trim());
+
+  return {
+    entries: [...names].map((name) => ({
+      name,
+      model_id: name,
+      provider,
+    })),
+    defaultEntry: configuredModel ? { name: configuredModel, provider } : null,
+    warning,
+  } satisfies ManagedRegistryResult;
 }
 
 /**
- * Fetch the backend's authoritative model registry from
- * `GET ${deploymentUrl}/api/models`. Results are cached at module level —
- * the registry is static between deployment restarts, so remounting
- * ChatInterface never triggers a redundant network request.
- *
- * Failures are non-fatal: the picker falls back to its curated
- * `COMMON_MODELS` list when `entries` is empty. Failed fetches are evicted
- * from the cache so the next mount retries.
+ * Load the only model list the WebUI exposes: the saved model, provider default
+ * and provider-native online models shown by model management. There is no static
+ * registry or curated fallback here; if model management is unavailable or unconfigured,
+ * the picker stays empty and asks the user to configure the provider first.
  */
 export function useAvailableModels(): {
   registry: ModelRegistry;
@@ -114,32 +122,33 @@ export function useAvailableModels(): {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const cfg = getConfig();
-    if (!cfg) {
-      setLoading(false);
-      return;
-    }
     let cancelled = false;
-    const apiKey =
-      cfg.langsmithApiKey || process.env.NEXT_PUBLIC_LANGSMITH_API_KEY || "";
+    let requestId = 0;
 
-    fetchRegistry(cfg.deploymentUrl, apiKey)
-      .then((result) => {
-        if (cancelled) return;
-        setRegistry(result);
-        setError(null);
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-      setError(err instanceof Error ? err.message : "加载模型失败。" );
-        setRegistry(EMPTY);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+    const loadRegistry = () => {
+      const currentRequest = ++requestId;
+      setLoading(true);
+      fetchManagedRegistry()
+        .then((result) => {
+          if (cancelled || currentRequest !== requestId) return;
+          setRegistry(result);
+          setError(result.warning);
+        })
+        .catch((err: unknown) => {
+          if (cancelled || currentRequest !== requestId) return;
+          setError(err instanceof Error ? err.message : "加载模型管理中的模型失败。");
+          setRegistry(EMPTY);
+        })
+        .finally(() => {
+          if (!cancelled && currentRequest === requestId) setLoading(false);
+        });
+    };
 
+    loadRegistry();
+    window.addEventListener(MODEL_MANAGEMENT_CHANGED_EVENT, loadRegistry);
     return () => {
       cancelled = true;
+      window.removeEventListener(MODEL_MANAGEMENT_CHANGED_EVENT, loadRegistry);
     };
   }, []);
 

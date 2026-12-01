@@ -1,0 +1,471 @@
+import type { Message } from "@langchain/langgraph-sdk";
+import type { ThreadMessageLike } from "@assistant-ui/react";
+
+type CodexItem = Record<string, unknown>;
+type JsonObject = Record<string, unknown>;
+
+function isObject(value: unknown): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function textFromUnknownContent(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((part) => {
+      if (!isObject(part)) return "";
+      if (part.type === "text" && typeof part.text === "string") return part.text;
+      return "";
+    })
+    .join("");
+}
+
+function messageText(message: Message | undefined): string {
+  if (!message) return "";
+  return textFromUnknownContent(message.content);
+}
+
+function jsonClone<T>(value: T): T {
+  if (value === undefined) return value;
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+function compactObject(value: JsonObject): JsonObject {
+  return Object.fromEntries(
+    Object.entries(value).filter(([, entry]) => entry !== undefined && entry !== null && entry !== "")
+  );
+}
+
+function reasoningText(item: CodexItem): string {
+  if (typeof item.text === "string" && item.text.trim()) return item.text;
+  if (Array.isArray(item.summary)) {
+    return item.summary.map((entry) => String(entry)).filter(Boolean).join("\n\n");
+  }
+  if (Array.isArray(item.content)) return textFromUnknownContent(item.content);
+  return "";
+}
+
+function itemStatus(item: CodexItem): "running" | "completed" | "failed" {
+  const status = typeof item.status === "string" ? item.status.toLowerCase() : "";
+  if (status === "failed" || status === "error") return "failed";
+  if (status === "completed" || typeof item.completedAtMs === "number") return "completed";
+  return "running";
+}
+
+function toolIO(item: CodexItem): { args: JsonObject; result: unknown } {
+  const type = String(item.type || "item");
+  if (type === "commandExecution") {
+    return {
+      args: compactObject({ command: item.command, cwd: item.cwd }),
+      result: compactObject({
+        output: typeof item.aggregatedOutput === "string" ? item.aggregatedOutput : undefined,
+        exitCode: item.exitCode,
+        status: item.status,
+      }),
+    };
+  }
+  if (type === "fileChange") {
+    return {
+      args: compactObject({
+        files: Array.isArray(item.changes) ? item.changes.length : undefined,
+      }),
+      result: compactObject({ changes: item.changes, status: item.status }),
+    };
+  }
+  if (type === "plan") {
+    return {
+      args: {},
+      result: compactObject({ text: item.text, steps: item.steps, status: item.status }),
+    };
+  }
+  if (type === "webSearch") {
+    return {
+      args: compactObject({ query: item.query }),
+      result: compactObject({ results: item.results, response: item.response, status: item.status }),
+    };
+  }
+  if (type === "jwSubagent") {
+    return {
+      args: compactObject({
+        agent: item.agent,
+        task: item.task,
+        workspace: item.workspace,
+        jobId: item.jobId,
+      }),
+      result: compactObject({
+        state: item.state,
+        result: item.result,
+        error: item.error,
+        progress: item.progress,
+        status: item.status,
+      }),
+    };
+  }
+  if (type === "mcpToolCall" || type === "collabToolCall" || type === "customToolCall") {
+    return {
+      args: isObject(item.input) ? jsonClone(item.input) : compactObject({ input: item.input }),
+      result: compactObject({ output: item.output, result: item.result, error: item.error, progress: item.progress, status: item.status }),
+    };
+  }
+  const args = compactObject({
+    command: item.command,
+    cwd: item.cwd,
+    path: item.path,
+    query: item.query,
+    input: item.input,
+  });
+  const result = compactObject({
+    output: item.output,
+    aggregatedOutput: item.aggregatedOutput,
+    result: item.result,
+    error: item.error,
+    progress: item.progress,
+    status: item.status,
+  });
+  return { args: jsonClone(args), result: jsonClone(result) };
+}
+
+function hasStreamingResult(result: JsonObject): boolean {
+  return Object.entries(result).some(([key, value]) => {
+    if (key === "status") return false;
+    if (typeof value === "string") return value.trim().length > 0;
+    if (Array.isArray(value)) return value.length > 0;
+    return value !== undefined && value !== null && value !== "";
+  });
+}
+
+function tracePart(item: CodexItem): NonNullable<Exclude<ThreadMessageLike["content"], string>[number]> | null {
+  const id = String(item.id || "");
+  if (!id) return null;
+  const type = String(item.type || "item");
+  if (type === "reasoning") {
+    const text = reasoningText(item);
+    return {
+      type: "reasoning",
+      id,
+      text,
+      unstable_redacted: !text.trim(),
+      parentId: typeof item.turnId === "string" ? item.turnId : undefined,
+    };
+  }
+  const status = itemStatus(item);
+  const { args, result } = toolIO(item);
+  return {
+    type: "tool-call",
+    toolCallId: id,
+    toolName: type,
+    args: jsonClone(args) as never,
+    argsText: JSON.stringify(args),
+    result: status === "running" && !hasStreamingResult(result) ? undefined : jsonClone(result),
+    isError: status === "failed",
+    isPreliminary: status === "running",
+    artifact: jsonClone(item),
+    parentId: typeof item.turnId === "string" ? item.turnId : undefined,
+  };
+}
+
+
+function mcpResultPayload(item: CodexItem): JsonObject | null {
+  if (!isObject(item.result)) return null;
+  const structured = item.result.structuredContent;
+  if (isObject(structured) && typeof structured.result === "string") {
+    try {
+      const parsed: unknown = JSON.parse(structured.result);
+      return isObject(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  const content = item.result.content;
+  if (Array.isArray(content)) {
+    for (const part of content) {
+      if (!isObject(part) || typeof part.text !== "string") continue;
+      try {
+        const parsed: unknown = JSON.parse(part.text);
+        if (isObject(parsed)) return parsed;
+      } catch {
+        // Try the next MCP content part.
+      }
+    }
+  }
+  return null;
+}
+
+
+function receiverThreadIds(item: JsonObject): string[] {
+  const ids = item.receiverThreadIds;
+  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string" && id.length > 0) : [];
+}
+
+function agentStateFor(item: JsonObject, receiverId: string): JsonObject | null {
+  const states = item.agentsStates;
+  if (!isObject(states)) return null;
+  const direct = states[receiverId];
+  if (isObject(direct)) return direct;
+  for (const value of Object.values(states)) {
+    if (isObject(value)) return value;
+  }
+  return null;
+}
+
+function nativeChildItemsFor(item: JsonObject, receiverId: string): unknown {
+  const byThread = item.childItemsByThreadId;
+  if (isObject(byThread) && Array.isArray(byThread[receiverId])) return byThread[receiverId];
+  return item.childItems;
+}
+
+function nativeSubagentName(prompt: string): string {
+  const first = prompt.split("\n", 1)[0] || "";
+  const match = /^JINWU_SPECIALIST:([^\s]+)/.exec(first.trim());
+  return match ? match[1] : "Codex subagent";
+}
+
+
+function compactJson(value: unknown, limit = 700): string {
+  if (typeof value === "string") return value.length > limit ? `${value.slice(0, limit - 1)}…` : value;
+  try {
+    const text = JSON.stringify(value, null, 0) || "";
+    return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
+  } catch {
+    return "";
+  }
+}
+
+function nativeChildProgress(items: unknown): JsonObject[] {
+  if (!Array.isArray(items)) return [];
+  const out: JsonObject[] = [];
+  for (const raw of items) {
+    if (!isObject(raw)) continue;
+    const type = String(raw.type || "");
+    if (type === "userMessage") continue;
+    if (type === "agentMessage") {
+      const phase = String(raw.phase || "");
+      if (phase === "final_answer") continue;
+      out.push({ type: "child_message", name: "子 Agent 消息", output: compactJson(raw.text || "") });
+      continue;
+    }
+    if (type === "reasoning") {
+      out.push({ type: "child_reasoning", name: "思考", output: compactJson(reasoningText(raw)) });
+      continue;
+    }
+    if (type === "commandExecution") {
+      const done = String(raw.status || "") === "completed";
+      out.push({
+        type: done ? "tool_end" : "tool_start",
+        name: "shell command",
+        input: compactJson(raw.command || ""),
+        output: compactJson(raw.aggregatedOutput || raw.error || ""),
+      });
+      continue;
+    }
+    if (type === "mcpToolCall") {
+      const done = String(raw.status || "") === "completed";
+      out.push({
+        type: done ? "tool_end" : "tool_start",
+        name: String(raw.tool || "MCP tool"),
+        input: compactJson(raw.arguments || {}),
+        output: compactJson(raw.error || raw.result || ""),
+      });
+      continue;
+    }
+    out.push({
+      type: "child_item",
+      name: type || "item",
+      output: compactJson(raw.aggregatedOutput || raw.text || raw.error || raw.status || ""),
+    });
+  }
+  return out.slice(-100);
+}
+
+function collapseSubagentToolItems(items: readonly unknown[]): unknown[] {
+  const out: unknown[] = [];
+  const jobs = new Map<string, JsonObject>();
+  for (const raw of items) {
+    if (isObject(raw) && raw.type === "collabAgentToolCall") {
+      const tool = typeof raw.tool === "string" ? raw.tool : "";
+      const receivers = receiverThreadIds(raw);
+      if ((tool === "spawnAgent" || tool === "spawn_agent") && receivers.length > 0) {
+        const prompt = typeof raw.prompt === "string" ? raw.prompt : "";
+        for (const receiverId of receivers) {
+          const state = agentStateFor(raw, receiverId);
+          const agent = nativeSubagentName(prompt);
+          const item: JsonObject = {
+            type: "jwSubagent",
+            id: `native-subagent-${receiverId}`,
+            jobId: receiverId,
+            agent,
+            task: prompt.replace(new RegExp("^JINWU_SPECIALIST:[^\\s]+\\n?"), ""),
+            state: typeof state?.status === "string" ? state.status : "running",
+            status: "inProgress",
+            progress: [{ type: "agent_start", agent, threadId: receiverId }, ...nativeChildProgress(nativeChildItemsFor(raw, receiverId))],
+            calls: [jsonClone(raw)],
+            native: true,
+            startedAtMs: raw.startedAtMs,
+            turnId: raw.turnId,
+          };
+          jobs.set(receiverId, item);
+          out.push(item);
+        }
+        continue;
+      }
+      if (receivers.some((receiverId) => jobs.has(receiverId))) {
+        for (const receiverId of receivers) {
+          const item = jobs.get(receiverId);
+          if (!item) continue;
+          const calls = item.calls;
+          if (Array.isArray(calls)) calls.push(jsonClone(raw));
+          const childItems = nativeChildItemsFor(raw, receiverId);
+          if (Array.isArray(childItems) && childItems.length > 0) {
+            item.progress = [{ type: "agent_start", agent: item.agent, threadId: receiverId }, ...nativeChildProgress(childItems)];
+          }
+          const state = agentStateFor(raw, receiverId);
+          if (state) {
+            if (typeof state.status === "string") item.state = state.status;
+            if (typeof state.message === "string" && state.message.trim()) {
+              item.result = { status: "ok", result: state.message };
+            }
+            if (state.status === "completed") {
+              item.status = "completed";
+              item.completedAtMs = raw.completedAtMs;
+            } else if (state.status === "failed" || state.status === "error") {
+              item.status = "failed";
+              item.error = typeof state.message === "string" ? state.message : "native subagent failed";
+              item.completedAtMs = raw.completedAtMs;
+            }
+          }
+        }
+        continue;
+      }
+    }
+    if (!isObject(raw) || raw.type !== "mcpToolCall" || raw.server !== "jw") {
+      out.push(raw);
+      continue;
+    }
+    const tool = typeof raw.tool === "string" ? raw.tool : "";
+    const args = isObject(raw.arguments) ? raw.arguments : {};
+    if (tool === "jw_subagent_start") {
+      const payload = mcpResultPayload(raw);
+      const jobId = payload && typeof payload.job_id === "string" ? payload.job_id : "";
+      if (!jobId) {
+        out.push(raw);
+        continue;
+      }
+      const item: JsonObject = {
+        type: "jwSubagent",
+        id: `jw-subagent-${jobId}`,
+        jobId,
+        agent: typeof args.agent === "string" ? args.agent : payload && typeof payload.agent === "string" ? payload.agent : "subagent",
+        task: typeof args.task === "string" ? args.task : "",
+        workspace: typeof args.workspace === "string" ? args.workspace : "",
+        state: "running",
+        status: "inProgress",
+        progress: [],
+        calls: [jsonClone(raw)],
+        startedAtMs: raw.startedAtMs,
+        turnId: raw.turnId,
+      };
+      jobs.set(jobId, item);
+      out.push(item);
+      continue;
+    }
+    if ((tool === "jw_subagent_status" || tool === "jw_subagent_wait") && typeof args.job_id === "string") {
+      const item = jobs.get(args.job_id);
+      if (!item) {
+        out.push(raw);
+        continue;
+      }
+      const payload = mcpResultPayload(raw);
+      const calls = item.calls;
+      if (Array.isArray(calls)) calls.push(jsonClone(raw));
+      if (payload) {
+        if (typeof payload.agent === "string") item.agent = payload.agent;
+        if (typeof payload.state === "string") item.state = payload.state;
+        if (Array.isArray(payload.progress)) item.progress = payload.progress;
+        if (payload.result !== undefined) item.result = payload.result;
+        if (typeof payload.error === "string") item.error = payload.error;
+        if (payload.state === "completed" || payload.state === "failed") {
+          item.status = payload.state === "completed" ? "completed" : "failed";
+          item.completedAtMs = raw.completedAtMs;
+        }
+      }
+      continue;
+    }
+    out.push(raw);
+  }
+  return out;
+}
+
+/** Convert persisted Codex app-server items into assistant-ui thread messages.
+ *
+ * Consecutive execution items are grouped into one assistant message so
+ * assistant-ui can render them as one coherent tool/reasoning trace, while user
+ * messages and final answers remain separate turns in their original order.
+ */
+export function codexItemsToThreadMessages(
+  items: readonly unknown[],
+  backendMessages: readonly Message[] = [],
+  activeRunId?: string | null
+): ThreadMessageLike[] {
+  items = collapseSubagentToolItems(items);
+  const streamedText = new Map<string, string>();
+  for (const message of backendMessages) {
+    if (message.id) streamedText.set(String(message.id), messageText(message));
+  }
+
+  const out: ThreadMessageLike[] = [];
+  let trace: CodexItem[] = [];
+
+  const flushTrace = () => {
+    if (trace.length === 0) return;
+    const parts = trace.map(tracePart).filter((part) => part !== null);
+    if (parts.length > 0) {
+      out.push({
+        id: `codex-trace-${String(trace[0].id)}`,
+        role: "assistant",
+        content: parts,
+        metadata: {
+          runId: typeof trace[0].turnId === "string" ? trace[0].turnId : undefined,
+          custom: { jwKind: "codex-trace" },
+        },
+      });
+    }
+    trace = [];
+  };
+
+  for (const raw of items) {
+    if (!isObject(raw)) continue;
+    const type = String(raw.type || "");
+    const id = String(raw.id || "");
+    if (!id) continue;
+    if (type === "userMessage") {
+      flushTrace();
+      out.push({
+        id,
+        role: "user",
+        content: [{ type: "text", id, text: textFromUnknownContent(raw.content) }],
+      });
+      continue;
+    }
+    if (type === "agentMessage") {
+      flushTrace();
+      const text = streamedText.get(id) || (typeof raw.text === "string" ? raw.text : "");
+      out.push({
+        id,
+        role: "assistant",
+        content: [{ type: "text", id, text }],
+        status: typeof raw.completedAtMs === "number"
+          ? { type: "complete", reason: "stop" }
+          : activeRunId && raw.turnId === activeRunId
+            ? { type: "running" }
+            : { type: "incomplete", reason: "other" },
+        metadata: {
+          runId: typeof raw.turnId === "string" ? raw.turnId : undefined,
+        },
+      });
+      continue;
+    }
+    trace.push(raw);
+  }
+  flushTrace();
+  return out;
+}

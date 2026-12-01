@@ -7,6 +7,7 @@ with the following priority (highest to lowest):
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 from dataclasses import asdict, dataclass, fields
@@ -930,69 +931,121 @@ def get_effective_config(
     return JWConfig(**data)
 
 
+_CONFIG_APPLIED_ENV_KEYS_VAR = "JW_CONFIG_APPLIED_ENV_KEYS"
+
+# Config fields copied into provider SDK environment variables. The env var
+# remains compatibility surface for LangChain/provider SDKs; the provenance
+# marker records which values came from config.yaml rather than the user's
+# shell so a later config reload may refresh them without overriding shell
+# exports.
+_CONFIG_ENV_FIELDS: tuple[tuple[str, str], ...] = (
+    ("anthropic_api_key", "ANTHROPIC_API_KEY"),
+    ("anthropic_base_url", "ANTHROPIC_BASE_URL"),
+    ("openai_api_key", "OPENAI_API_KEY"),
+    ("nvidia_api_key", "NVIDIA_API_KEY"),
+    ("google_api_key", "GOOGLE_API_KEY"),
+    ("minimax_api_key", "MINIMAX_API_KEY"),
+    ("minimax_base_url", "MINIMAX_BASE_URL"),
+    ("siliconflow_api_key", "SILICONFLOW_API_KEY"),
+    ("openrouter_api_key", "OPENROUTER_API_KEY"),
+    ("deepseek_api_key", "DEEPSEEK_API_KEY"),
+    ("zhipu_api_key", "ZHIPU_API_KEY"),
+    ("volcengine_api_key", "VOLCENGINE_API_KEY"),
+    ("dashscope_api_key", "DASHSCOPE_API_KEY"),
+    ("dashscope_base_url", "DASHSCOPE_BASE_URL"),
+    ("moonshot_api_key", "MOONSHOT_API_KEY"),
+    ("kimi_api_key", "KIMI_API_KEY"),
+    ("custom_openai_api_key", "CUSTOM_OPENAI_API_KEY"),
+    ("custom_openai_base_url", "CUSTOM_OPENAI_BASE_URL"),
+    ("custom_anthropic_api_key", "CUSTOM_ANTHROPIC_API_KEY"),
+    ("custom_anthropic_base_url", "CUSTOM_ANTHROPIC_BASE_URL"),
+    ("ollama_base_url", "OLLAMA_BASE_URL"),
+    ("tavily_api_key", "TAVILY_API_KEY"),
+    ("reasoning_effort", "JW_REASONING_EFFORT"),
+    ("use_responses_api", "JW_USE_RESPONSES_API"),
+)
+
+
+def _env_value_fingerprint(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _config_applied_env_entries() -> dict[str, str]:
+    raw = os.environ.get(_CONFIG_APPLIED_ENV_KEYS_VAR, "")
+    entries: dict[str, str] = {}
+    for part in raw.split(","):
+        if not part:
+            continue
+        key, separator, fingerprint = part.partition(":")
+        if key and separator:
+            entries[key] = fingerprint
+    return entries
+
+
+def _write_config_applied_env_entries(entries: dict[str, str]) -> None:
+    if entries:
+        os.environ[_CONFIG_APPLIED_ENV_KEYS_VAR] = ",".join(
+            f"{key}:{entries[key]}" for key in sorted(entries)
+        )
+    else:
+        os.environ.pop(_CONFIG_APPLIED_ENV_KEYS_VAR, None)
+
+
+def _apply_config_env_value(env_key: str, value: str) -> None:
+    """Apply one config-owned env value without overriding shell exports.
+
+    First application remains set-if-unset. Once a variable was installed from
+    config.yaml, later applications may update or remove it while the value is
+    byte-for-byte the one config installed. If a caller edits that env var in
+    the live process, ownership reverts to the caller and config will not
+    override the edit. Fingerprints — not secret values — are recorded in the
+    provenance list inherited by langgraph-dev subprocesses.
+    """
+    entries = _config_applied_env_entries()
+    original = dict(entries)
+    current = os.environ.get(env_key)
+    fingerprint = entries.get(env_key)
+    current_is_config_owned = (
+        fingerprint is not None
+        and current is not None
+        and _env_value_fingerprint(current) == fingerprint
+    )
+
+    if value:
+        if current is None or current_is_config_owned:
+            os.environ[env_key] = value
+            entries[env_key] = _env_value_fingerprint(value)
+        elif fingerprint is not None and current != value:
+            # The live value no longer matches what config installed: treat it
+            # as a deliberate process-local override and stop claiming ownership.
+            entries.pop(env_key, None)
+    elif fingerprint is not None:
+        if current is None or current_is_config_owned:
+            os.environ.pop(env_key, None)
+        entries.pop(env_key, None)
+
+    if entries != original:
+        _write_config_applied_env_entries(entries)
+
+
 def apply_config_to_env(config: JWConfig) -> None:
-    """Apply config API keys to environment variables if not already set.
+    """Apply config API keys to provider-SDK environment variables.
 
     This allows the config file to provide API keys that downstream
-    libraries (like langchain-anthropic) can pick up.
+    libraries (like langchain-anthropic) can pick up. Values first installed
+    from config remain config-owned and may be refreshed by a later apply;
+    values that already existed in the shell are never overridden.
 
     Args:
         config: Configuration to apply.
     """
-    if config.anthropic_api_key and not os.environ.get("ANTHROPIC_API_KEY"):
-        os.environ["ANTHROPIC_API_KEY"] = config.anthropic_api_key
-    if config.anthropic_base_url and not os.environ.get("ANTHROPIC_BASE_URL"):
-        os.environ["ANTHROPIC_BASE_URL"] = config.anthropic_base_url
-    if config.openai_api_key and not os.environ.get("OPENAI_API_KEY"):
-        os.environ["OPENAI_API_KEY"] = config.openai_api_key
-    if config.nvidia_api_key and not os.environ.get("NVIDIA_API_KEY"):
-        os.environ["NVIDIA_API_KEY"] = config.nvidia_api_key
-    if config.google_api_key and not os.environ.get("GOOGLE_API_KEY"):
-        os.environ["GOOGLE_API_KEY"] = config.google_api_key
-    if config.minimax_api_key and not os.environ.get("MINIMAX_API_KEY"):
-        os.environ["MINIMAX_API_KEY"] = config.minimax_api_key
-    if config.minimax_base_url and not os.environ.get("MINIMAX_BASE_URL"):
-        os.environ["MINIMAX_BASE_URL"] = config.minimax_base_url
-    if config.siliconflow_api_key and not os.environ.get("SILICONFLOW_API_KEY"):
-        os.environ["SILICONFLOW_API_KEY"] = config.siliconflow_api_key
-    if config.openrouter_api_key and not os.environ.get("OPENROUTER_API_KEY"):
-        os.environ["OPENROUTER_API_KEY"] = config.openrouter_api_key
-    if config.deepseek_api_key and not os.environ.get("DEEPSEEK_API_KEY"):
-        os.environ["DEEPSEEK_API_KEY"] = config.deepseek_api_key
-    if config.zhipu_api_key and not os.environ.get("ZHIPU_API_KEY"):
-        os.environ["ZHIPU_API_KEY"] = config.zhipu_api_key
-    if config.volcengine_api_key and not os.environ.get("VOLCENGINE_API_KEY"):
-        os.environ["VOLCENGINE_API_KEY"] = config.volcengine_api_key
-    if config.dashscope_api_key and not os.environ.get("DASHSCOPE_API_KEY"):
-        os.environ["DASHSCOPE_API_KEY"] = config.dashscope_api_key
-    if config.dashscope_base_url and not os.environ.get("DASHSCOPE_BASE_URL"):
-        os.environ["DASHSCOPE_BASE_URL"] = config.dashscope_base_url
-    if config.moonshot_api_key and not os.environ.get("MOONSHOT_API_KEY"):
-        os.environ["MOONSHOT_API_KEY"] = config.moonshot_api_key
-    if config.kimi_api_key and not os.environ.get("KIMI_API_KEY"):
-        os.environ["KIMI_API_KEY"] = config.kimi_api_key
-    if config.custom_openai_api_key and not os.environ.get("CUSTOM_OPENAI_API_KEY"):
-        os.environ["CUSTOM_OPENAI_API_KEY"] = config.custom_openai_api_key
-    if config.custom_openai_base_url and not os.environ.get("CUSTOM_OPENAI_BASE_URL"):
-        os.environ["CUSTOM_OPENAI_BASE_URL"] = config.custom_openai_base_url
-    if config.custom_anthropic_api_key and not os.environ.get(
-        "CUSTOM_ANTHROPIC_API_KEY"
-    ):
-        os.environ["CUSTOM_ANTHROPIC_API_KEY"] = config.custom_anthropic_api_key
-    if config.custom_anthropic_base_url and not os.environ.get(
-        "CUSTOM_ANTHROPIC_BASE_URL"
-    ):
-        os.environ["CUSTOM_ANTHROPIC_BASE_URL"] = config.custom_anthropic_base_url
-    if config.ollama_base_url and not os.environ.get("OLLAMA_BASE_URL"):
-        os.environ["OLLAMA_BASE_URL"] = config.ollama_base_url
-    if config.tavily_api_key and not os.environ.get("TAVILY_API_KEY"):
-        os.environ["TAVILY_API_KEY"] = config.tavily_api_key
-    if config.reasoning_effort and not os.environ.get("JW_REASONING_EFFORT"):
-        os.environ["JW_REASONING_EFFORT"] = config.reasoning_effort
-    if not config.openrouter_anthropic_prompt_cache and not os.environ.get(
-        "JW_OPENROUTER_ANTHROPIC_PROMPT_CACHE"
-    ):
-        os.environ["JW_OPENROUTER_ANTHROPIC_PROMPT_CACHE"] = "false"
+    for field, env_key in _CONFIG_ENV_FIELDS:
+        value = str(getattr(config, field, "") or "")
+        _apply_config_env_value(env_key, value)
+
+    prompt_cache_value = "" if config.openrouter_anthropic_prompt_cache else "false"
+    _apply_config_env_value("JW_OPENROUTER_ANTHROPIC_PROMPT_CACHE", prompt_cache_value)
+
     # Round-trip dangerous_mode to env so it survives a fresh get_effective_config()
     # (warning banner, run_in_background) and is inherited by the langgraph dev
     # subprocess — otherwise a --dangerous CLI flag (not persisted to file/env)
@@ -1003,5 +1056,3 @@ def apply_config_to_env(config: JWConfig) -> None:
         os.environ["JW_DANGEROUS_MODE"] = "true"
     else:
         os.environ.pop("JW_DANGEROUS_MODE", None)
-    if config.use_responses_api and not os.environ.get("JW_USE_RESPONSES_API"):
-        os.environ["JW_USE_RESPONSES_API"] = config.use_responses_api

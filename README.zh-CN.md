@@ -112,6 +112,14 @@ jw --resume                # 恢复会话
 
 默认配置保存在 `~/.config/jw/config.yaml`，运行数据保存在 `~/.jw/`。也可以参考 [`.env.example`](.env.example)，通过环境变量提供模型密钥。
 
+### Codex runtime 隔离
+
+默认 WebUI 运行时使用 JW 管理的独立 Codex app-server。它的 `CODEX_HOME` 默认是 `~/.config/jw/codex_runtime/codex-home`，不读取个人 `~/.codex/config.toml`、`auth.json` 或会话数据库；升级时只会把 JW 创建过的 Codex rollout 文件复制进独立 home，个人 Codex 目录不会被修改。
+
+JW 会把当前 Codex runtime bootstrap 到 `~/.config/jw/codex_runtime/bin/codex`，避免依赖个人 Codex 的安装位置。如需使用自行修改或编译的 Codex，可直接替换该文件及其 sibling binaries，或通过 `JW_CODEX_BINARY=/path/to/codex` 指定二进制。`JW_CODEX_HOME=/path/to/home` 可进一步覆盖独立状态目录。JW 会记录二进制的 mtime/size，在同一个路径重新编译后会自动重启 app-server。注意：上游 Codex 目前仍会扫描 `$HOME/.agents/skills` 作为用户技能目录，彻底移除这个隐式根需要修改 Codex 源码或使用补丁后的 binary。
+
+金乌 specialist 不再通过 legacy LangGraph 子图包装执行。启动时 JW 会从 `jw/subagents/**/*.yaml` 生成 Codex native custom agents（`codex-home/agents/*.toml`），并用 `agents.<name>.config_file` 显式注册；父 Agent 通过 native `spawn_agent(agent_type=...)` 调用。角色 system prompt、技能启用/禁用和受限 specialist 的 shell 禁用由 Codex custom agent 配置承载；金乌专业工具通过 `jw_specialist_tool_call` 调用，MCP bridge 会按 YAML tool bundle 在服务端拒绝越权工具。Codex lifecycle hooks 会在会话、用户请求和子 Agent 启动时注入任务工作区、记忆与 stage-aware Wiki 上下文；`PreToolUse` 会绑定 workspace/agent provenance、拦截 closed-contract specialist 的越权工具、重写 native spawn 输入并注入 deterministic research orchestration；`PostToolUse` 会把下一步 research routing 和 timeout 状态送回父 Agent；`SubagentStop` 会把 native producer 的最终输出 checkpoint 到 review store，并启动记忆整理 worker；`Stop` 会启动 turn memory worker 和后台 Wiki growth。数据阶段使用 legacy supervisor 的 deterministic data-context preflight，Evidence 阶段先尝试 persisted deterministic preflight verdict，final release 通过 `jw_research_release_prepare` / `jw_research_release_get_accepted` 走同一个 review gate。文献工具携带任务绑定运行；curated solar 数据既可由父 Agent 用 `jw_data_acquire_solar` 按 orchestrator 路径补采，也可由 `solar-data` 在严格项目隔离、URL 白名单和字节/请求预算内使用原生 acquisition 工具。`solar-planner` / `solar-hypothesis` 的 `model_call_limit` 由 runtime 监视 child rollout 的 `token_usage_record` 并 interrupt 超限线程；这是适配层的 best-effort 边界控制，不能像上游 `before_model` hook 那样 preempt 正在竞速中的下一次模型调用。若要求严格 preemptive enforcement，需要给 Codex upstream 增加 per-agent model-call-limit hook。
+
 ## 三种研究模式
 
 | 模式 | 适用场景 |

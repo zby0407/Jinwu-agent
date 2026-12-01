@@ -6,13 +6,19 @@ import React, {
   useCallback,
   useEffect,
   useMemo,
-  FormEvent,
   Fragment,
 } from "react";
+import {
+  AssistantRuntimeProvider,
+  ComposerPrimitive,
+  useAui,
+  useAuiState,
+} from "@assistant-ui/react";
 import { Button } from "@/components/ui/button";
 import {
   Square,
   ArrowUp,
+  Check,
   CheckCircle,
   Clock,
   Circle,
@@ -35,6 +41,28 @@ import {
   ActionGroup,
   type GroupedActionItem,
 } from "@/app/components/ActionGroup";
+import { RunProgressOverlay } from "@/app/components/RunProgressOverlay";
+import { CodexAssistantThread } from "@/app/components/CodexAssistantThread";
+import {
+  getAppendMessageText,
+  useCodexAssistantRuntime,
+} from "@/lib/useCodexAssistantRuntime";
+import { CodexApprovalCard } from "@/app/components/CodexApprovalCard";
+import {
+  ComposerCommandMenu,
+  type ComposerMenuItem,
+} from "@/app/components/ComposerCommandMenu";
+import {
+  getComposerTrigger,
+  replaceComposerRange,
+} from "@/lib/composerCommands";
+import {
+  filterWorkspaceMentionFiles,
+  formatFileSize,
+  formatWorkspaceFileMention,
+  type WorkspaceMentionFile,
+} from "@/lib/workspaceFileMentions";
+import { v4 as uuidv4 } from "uuid";
 import { GenuiProvider } from "@/app/components/GenuiProvider";
 import { CompactionSummary } from "@/app/components/CompactionSummary";
 import { ResearchDashboard } from "@/app/components/ResearchDashboard";
@@ -96,12 +124,13 @@ import { WorkspaceFileDialog } from "@/app/components/WorkspaceFileDialog";
 import { MemoryFileDialog } from "@/app/components/MemoryFileDialog";
 import { FILE_LINK_EVENT, type FileLinkEventDetail } from "@/lib/fileLink";
 import {
-  COMMON_MODELS,
   parseModelCommand,
   type ModelOverride,
 } from "@/lib/modelCommand";
 import { useAvailableModels } from "@/app/hooks/useAvailableModels";
+import { ModelPickerDialog, type ManagedModelOption } from "@/app/components/ModelPickerDialog";
 import { useClient } from "@/providers/ClientProvider";
+import { getConfig } from "@/lib/config";
 
 type DashboardNavTarget =
   | {
@@ -128,6 +157,28 @@ interface ChatInterfaceProps {
   // the Agents board can loop an async result back to the main agent. Returns
   // false if the main chat is mid-run (can't take a turn). Cleared on unmount.
   onNotifyReady?: (notify: MainChatReporter | null) => void;
+}
+
+function AssistantComposerTextBridge({
+  onTextChange,
+  registerSetText,
+}: {
+  onTextChange: (text: string) => void;
+  registerSetText: (setter: ((text: string) => void) | null) => void;
+}) {
+  const aui = useAui();
+  const text = useAuiState((state) => state.composer.text);
+
+  useEffect(() => {
+    onTextChange(text);
+  }, [onTextChange, text]);
+
+  useEffect(() => {
+    registerSetText((nextText) => aui.composer.setText(nextText));
+    return () => registerSetText(null);
+  }, [aui, registerSetText]);
+
+  return null;
 }
 
 const SUGGESTED_PROMPTS = [
@@ -285,6 +336,18 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     const [metaOpen, setMetaOpen] = useState<"tasks" | "files" | null>(null);
     const tasksContainerRef = useRef<HTMLDivElement | null>(null);
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+    const composerSetTextRef = useRef<((text: string) => void) | null>(null);
+    const registerComposerSetText = useCallback(
+      (setter: ((text: string) => void) | null) => {
+        composerSetTextRef.current = setter;
+      },
+      []
+    );
+    const setComposerText = useCallback((text: string) => {
+      setInput(text);
+      composerSetTextRef.current?.(text);
+    }, []);
+    const autoApproveMenuRef = useRef<HTMLDivElement | null>(null);
     const composerResizeRef = useRef<{
       pointerId: number;
       startY: number;
@@ -296,11 +359,17 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
 
     const [input, setInput] = useState("");
     const [composerHeight, setComposerHeight] = useState(64);
+    const [composerCaret, setComposerCaret] = useState(0);
+    const [commandMenuIndex, setCommandMenuIndex] = useState(0);
+    const [commandMenuClosedToken, setCommandMenuClosedToken] = useState<string | null>(null);
+    const [codexCommandResult, setCodexCommandResult] = useState<{ title: string; text: string } | null>(null);
     const [pendingFiles, setPendingFiles] = useState<UploadedWorkspaceFile[]>(
       []
     );
     const [isUploadingFiles, setIsUploadingFiles] = useState(false);
     const [workspaceDir, setWorkspaceDir] = useState<string | null>(null);
+    const [workspaceMentionFiles, setWorkspaceMentionFiles] = useState<WorkspaceMentionFile[]>([]);
+    const [workspaceMentionLoading, setWorkspaceMentionLoading] = useState(false);
 
     useEffect(() => {
       setWorkspaceDir(null);
@@ -369,66 +438,17 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     const [autoApprove, setAutoApproveState] = useState(() =>
       getThreadAutoApprove(threadId)
     );
-    const [autoApproveDialogOpen, setAutoApproveDialogOpen] = useState(false);
+    const [autoApproveMenuOpen, setAutoApproveMenuOpen] = useState(false);
+    const [retryingAgentInitialization, setRetryingAgentInitialization] = useState(false);
     const [regenerateMessageId, setRegenerateMessageId] = useState<
       string | null
     >(null);
     const [modelPickerOpen, setModelPickerOpen] = useState(false);
-    const [modelSearch, setModelSearch] = useState("");
-    // Reset the search box every time the picker opens — stale filter state
-    // surviving across opens would surprise the user.
-    useEffect(() => {
-      if (modelPickerOpen) setModelSearch("");
-    }, [modelPickerOpen]);
     const {
       registry: modelRegistry,
       loading: modelRegistryLoading,
       error: modelRegistryError,
     } = useAvailableModels();
-    // We're on the curated fallback list when the registry fetch settled
-    // (not loading) but produced no entries — either an explicit error from
-    // the backend's `/api/models` route, or a successful response that came
-    // back empty. We log once so dev tools surface the cause.
-    const isFallbackModelList =
-      !modelRegistryLoading && modelRegistry.entries.length === 0;
-    useEffect(() => {
-      if (isFallbackModelList) {
-        console.warn(
-          "[model picker] using curated fallback list — registry fetch failed or empty",
-          modelRegistryError ?? "(no error message)"
-        );
-      }
-    }, [isFallbackModelList, modelRegistryError]);
-    // Picker source: prefer the backend's authoritative registry; fall back
-    // to the curated short list when the endpoint isn't available (older
-    // deployment, network blip). Registry order is the rank the backend
-    // recommends — we don't re-sort.
-    const pickerModels = useMemo(() => {
-      if (modelRegistry.entries.length > 0) {
-        return modelRegistry.entries.map((e) => ({
-          model: e.name,
-          model_provider: e.provider,
-        }));
-      }
-      return COMMON_MODELS.map((m) => ({
-        model: m.model,
-        model_provider: m.model_provider,
-      }));
-    }, [modelRegistry.entries]);
-    // Case-insensitive substring filter on name + provider. Fuzzy match was
-    // discussed but punted — substring catches the common "I know roughly
-    // what I want" case and keeps the picker behavior predictable.
-    const filteredPickerModels = useMemo(() => {
-      const q = modelSearch.trim().toLowerCase();
-      if (!q) return pickerModels;
-      return pickerModels.filter((m) => {
-        const provider = m.model_provider ?? "";
-        return (
-          m.model.toLowerCase().includes(q) ||
-          provider.toLowerCase().includes(q)
-        );
-      });
-    }, [pickerModels, modelSearch]);
     const autoApprovedRef = useRef<unknown>(null);
     const previousThreadIdRef = useRef(threadId);
     const migrateAutoApproveForCreatedThreadRef = useRef(false);
@@ -451,6 +471,12 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       regenerateMessage,
       selectBranch,
       stopStream,
+      withdrawMessage,
+      editUserMessage,
+      compactThread,
+      goalCommand,
+      readCodexInfo,
+      codexGoal,
       resumeInterrupt,
       subAgentActivity,
       asyncTasks,
@@ -461,7 +487,27 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       runtime,
       failure,
       recoverFailedRun,
+      codexItems,
+      codexActiveTurnId,
     } = useChatContext();
+    // Picker source: only the provider-native models exposed by model
+    // management. There is deliberately no static registry or curated fallback.
+    const pickerModels = useMemo(() => {
+      return modelRegistry.entries
+        .filter((e) => {
+          if (runtime.agentRuntime !== "codex") return true;
+          const provider = e.provider.toLowerCase();
+          if (provider === "openai" || provider === "codex") return true;
+          if (provider === "custom-openai" || provider === "openai-compatible" || provider === "custom") {
+            return e.name.includes("/");
+          }
+          return false;
+        })
+        .map((e) => ({
+          model: e.name,
+          model_provider: e.provider,
+        }));
+    }, [modelRegistry.entries, runtime.agentRuntime]);
     const confirmRegenerate = useCallback(() => {
       if (!regenerateMessageId) return;
       const messageId = regenerateMessageId;
@@ -476,7 +522,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     // otherwise keep the pulse on forever. Only polls when tasks actually exist.
     const hasAsyncTasks = Object.keys(asyncTasks ?? {}).length > 0;
     const { tasks: liveAgentTasks } = useAsyncAgents(threadId, {
-      enabled: hasAsyncTasks,
+      enabled: hasAsyncTasks && runtime.agentRuntime !== "codex",
     });
     const runningAgents = useMemo(
       () => countRunning(liveAgentTasks),
@@ -634,14 +680,11 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     // of lingering on what just ran. Priority:
     //   1. Per-thread model override (`/model` command, picker) — the next
     //      run will use this verbatim.
-    //   2. The model registry endpoint's reported deployment default —
-    //      what the next run will use when no override is set.
+    //   2. Model management's saved deployment default — what the next run
+    //      will use when no override is set.
     //   3. The assistant's configured default from `assistant.config.configurable`.
     //   4. Last AI message's `response_metadata.model_name` — final fallback
-    //      when none of the above are available (older deployment without
-    //      `/api/models`).
-    // The endpoint's `default` can disagree with what the runtime actually
-    // boots with; that's a backend honesty problem and tracked separately.
+    //      when none of the above are available.
     // Token/context usage is intentionally NOT shown — the backend doesn't
     // persist usage_metadata, so it isn't reliably available here.
     const currentModel = useMemo(() => {
@@ -802,15 +845,33 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     const enableAutoApprove = useCallback(() => {
       setAutoApproveState(true);
       setThreadAutoApprove(threadId, true);
-      setAutoApproveDialogOpen(false);
+      setAutoApproveMenuOpen(false);
     }, [threadId]);
 
     const turnOffAutoApprove = useCallback(() => {
       setAutoApproveState(false);
       setThreadAutoApprove(threadId, false);
-      setAutoApproveDialogOpen(false);
+      setAutoApproveMenuOpen(false);
       autoApprovedRef.current = null;
     }, [threadId]);
+
+    useEffect(() => {
+      if (!autoApproveMenuOpen) return;
+      const handlePointerDown = (event: PointerEvent) => {
+        if (!autoApproveMenuRef.current?.contains(event.target as Node)) {
+          setAutoApproveMenuOpen(false);
+        }
+      };
+      const handleKeyDown = (event: KeyboardEvent) => {
+        if (event.key === "Escape") setAutoApproveMenuOpen(false);
+      };
+      document.addEventListener("pointerdown", handlePointerDown);
+      document.addEventListener("keydown", handleKeyDown);
+      return () => {
+        document.removeEventListener("pointerdown", handlePointerDown);
+        document.removeEventListener("keydown", handleKeyDown);
+      };
+    }, [autoApproveMenuOpen]);
 
     // Follow the thread: when the active thread changes, load THAT thread's saved
     // auto-approve instead of resetting. The null→real-id transition is the new
@@ -833,7 +894,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
 
       setAutoApproveState(getThreadAutoApprove(threadId));
       autoApprovedRef.current = null;
-      setAutoApproveDialogOpen(false);
+      setAutoApproveMenuOpen(false);
       setPendingFiles([]);
       migrateAutoApproveForCreatedThreadRef.current = false;
       previousThreadIdRef.current = threadId;
@@ -849,11 +910,15 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
         try {
           let taskThreadId = threadId;
           if (!taskThreadId) {
-            const created = await client.threads.create({
-              graphId: assistant?.graph_id,
-              metadata: { project_id: "default" },
-            });
-            taskThreadId = created.thread_id;
+            if (runtime.agentRuntime === "codex") {
+              taskThreadId = uuidv4();
+            } else {
+              const created = await client.threads.create({
+                graphId: assistant?.graph_id,
+                metadata: { project_id: "default" },
+              });
+              taskThreadId = created.thread_id;
+            }
             await setThreadId(taskThreadId);
           }
           const bindResponse = await fetch("/api/workspace/bind", {
@@ -902,7 +967,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
           setIsUploadingFiles(false);
         }
       },
-      [assistant?.graph_id, client, setThreadId, threadId]
+      [assistant?.graph_id, client, runtime.agentRuntime, setThreadId, threadId]
     );
 
     const removePendingFile = useCallback((filePath: string) => {
@@ -911,13 +976,94 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       );
     }, []);
 
+    const retryAgentInitialization = useCallback(async () => {
+      const config = getConfig();
+      if (!config) {
+        toast.error("未找到本地服务连接配置。");
+        return;
+      }
+      setRetryingAgentInitialization(true);
+      try {
+        const headers: Record<string, string> = {};
+        if (config.langsmithApiKey) headers["X-Api-Key"] = config.langsmithApiKey;
+        const response = await fetch(
+          `${config.deploymentUrl.replace(/\/+$/, "")}/api/runtime/retry`,
+          { method: "POST", headers, cache: "no-store" }
+        );
+        const body = (await response.json().catch(() => ({}))) as {
+          canSend?: unknown;
+          agent?: { errorType?: unknown };
+        };
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        if (body.canSend === true) {
+          toast.success("智能体初始化成功。");
+        } else {
+          const errorType =
+            body.agent && typeof body.agent.errorType === "string"
+              ? `（${body.agent.errorType}）`
+              : "";
+          toast.error(`智能体初始化仍然失败${errorType}，请检查模型连接或重启本地服务。`);
+        }
+      } catch (error) {
+        toast.error(
+          error instanceof Error
+            ? `重试初始化失败：${error.message}`
+            : "重试初始化失败，请稍后重试。"
+        );
+      } finally {
+        setRetryingAgentInitialization(false);
+      }
+    }, []);
+
+    const selectManagedModel = useCallback(
+      async (managed: ManagedModelOption): Promise<boolean> => {
+        try {
+          const next: ModelOverride = {
+            model: managed.model,
+            ...(managed.model_provider
+              ? { model_provider: managed.model_provider }
+              : {}),
+          };
+          await setModelOverride(next);
+          toast.success(
+            `模型已切换为 ${managed.model}${
+              managed.model_provider ? ` (${managed.model_provider})` : ""
+            }。`
+          );
+          return true;
+        } catch (err) {
+          toast.error(
+            err instanceof Error
+              ? `无法更新模型：${err.message}`
+              : "无法更新模型，请重试。"
+          );
+          return false;
+        }
+      },
+      [setModelOverride]
+    );
+
+    const resetManagedModel = useCallback(async (): Promise<boolean> => {
+      try {
+        await setModelOverride(null);
+        toast.success("已恢复使用默认模型。");
+        return true;
+      } catch (err) {
+        toast.error(
+          err instanceof Error
+            ? `恢复默认模型失败：${err.message}`
+            : "恢复默认模型失败，请重试。"
+        );
+        return false;
+      }
+    }, [setModelOverride]);
+
     // Apply a parsed `/model` command. Three forms:
     //   - show  → open the model picker dialog
     //   - reset → clear the per-thread override (revert to assistant default)
-    //   - set   → persist the new override and confirm via toast. Names that
-    //             aren't in our curated list are still accepted — the backend
-    //             accepts anything `init_chat_model` knows, and we'd rather
-    //             not block a power user on our curation lagging the registry.
+    //   - set   → persist a managed model override. Names outside model
+    //             management are rejected so the conversation cannot drift
+    //             back to the old static registry or arbitrary provider IDs.
     const applyModelCommand = useCallback(
       async (cmd: ReturnType<typeof parseModelCommand>) => {
         if (!cmd) return;
@@ -929,19 +1075,24 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
         // run; no threadId guard needed.
         try {
           if (cmd.kind === "reset") {
-            await setModelOverride(null);
-            toast.success("已恢复默认模型。");
+            await resetManagedModel();
           } else {
-            const next: ModelOverride = {
-              model: cmd.model,
-              ...(cmd.provider ? { model_provider: cmd.provider } : {}),
-            };
-            await setModelOverride(next);
-            toast.success(
-              `模型已切换为 ${cmd.model}${
-                cmd.provider ? ` (${cmd.provider})` : ""
-              }。`
+            if (modelRegistryLoading) {
+              toast.error("模型管理列表仍在加载，请稍后重试。");
+              return;
+            }
+            const managed = pickerModels.find(
+              (item) =>
+                item.model === cmd.model &&
+                (!cmd.provider || item.model_provider === cmd.provider)
             );
+            if (!managed) {
+              toast.error(
+                "该模型不在模型管理的可用模型列表中，请先在模型与 API 中配置。"
+              );
+              return;
+            }
+            await selectManagedModel(managed);
           }
         } catch (err) {
           toast.error(
@@ -951,18 +1102,117 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
           );
         }
       },
-      [setModelOverride]
+      [modelRegistryLoading, pickerModels, resetManagedModel, selectManagedModel]
     );
 
-    const handleSubmit = useCallback(
-      (e?: FormEvent) => {
-        if (e) {
-          e.preventDefault();
+    const executeCodexInfoCommand = useCallback(async (
+      kind: "usage" | "mcp" | "skills" | "memory" | "copy"
+    ): Promise<boolean> => {
+      if (kind === "copy") {
+        const latest = [...messages].reverse().find((message) => message.type === "ai");
+        const text = latest ? extractStringFromMessageContent(latest.content).trim() : "";
+        if (!text) {
+          toast.error("当前没有可复制的助手回复。");
+          return false;
         }
-        const messageText = input.trim();
+        try {
+          await navigator.clipboard.writeText(text);
+          toast.success("已复制最近一条助手回复。");
+          return true;
+        } catch {
+          toast.error("无法访问剪贴板。");
+          return false;
+        }
+      }
+      if (!readCodexInfo) {
+        toast.error("当前 runtime 不支持读取 Codex 信息。");
+        return false;
+      }
+      try {
+        const result = await readCodexInfo(kind);
+        setCodexCommandResult({
+          title: result.title || "Codex 信息",
+          text: result.text || "暂无内容。",
+        });
+        return true;
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "无法读取 Codex 信息。");
+        return false;
+      }
+    }, [messages, readCodexInfo]);
+
+    const goalStatusText = useCallback((status: unknown) => {
+      switch (status) {
+        case "active": return "运行中";
+        case "paused": return "已暂停";
+        case "blocked": return "受阻";
+        case "usageLimited": return "用量受限";
+        case "budgetLimited": return "预算耗尽";
+        case "complete": return "已完成";
+        default: return "未知";
+      }
+    }, []);
+
+    const executeGoalAction = useCallback(async (
+      action: "get" | "set" | "pause" | "resume" | "clear",
+      objective?: string
+    ): Promise<boolean> => {
+      if (!goalCommand) {
+        toast.error("当前 runtime 不支持 Codex 目标。");
+        return false;
+      }
+      try {
+        const result = await goalCommand(action, objective);
+        const goal = result?.goal;
+        if (action === "get") {
+          toast.info(goal?.objective
+            ? `当前目标（${goalStatusText(goal.status)}）：${goal.objective}`
+            : "当前会话没有目标。");
+        } else if (action === "set") {
+          toast.success("目标已设置，Codex 会在空闲时持续检查并推进。");
+        } else if (action === "pause") {
+          toast.success("目标已暂停。");
+        } else if (action === "resume") {
+          toast.success("目标已恢复。");
+        } else if (action === "clear") {
+          toast.success("目标已清除。");
+        }
+        return true;
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "无法更新目标。");
+        return false;
+      }
+    }, [goalCommand, goalStatusText]);
+
+    const executeGoalSlashCommand = useCallback(async (messageText: string): Promise<boolean> => {
+      const argument = messageText.replace(/^\/goal(?:\s+|$)/, "").trim();
+      if (!argument) return executeGoalAction("get");
+      if (argument === "pause") return executeGoalAction("pause");
+      if (argument === "resume") return executeGoalAction("resume");
+      if (argument === "clear") return executeGoalAction("clear");
+      return executeGoalAction("set", argument);
+    }, [executeGoalAction]);
+
+    const submitMessageText = useCallback(
+      (rawText: string) => {
+        const messageText = rawText.trim();
         if (!messageText) return;
+        const infoCommand = messageText.match(/^\/(usage|mcp|skills|memories|copy)$/);
+        if (infoCommand) {
+          const kind = infoCommand[1] === "memories" ? "memory" : infoCommand[1];
+          void executeCodexInfoCommand(kind as "usage" | "mcp" | "skills" | "memory" | "copy").then((ok) => {
+            if (ok) setInput("");
+          });
+          return;
+        }
+        if (/^\/goal(?:\s|$)/.test(messageText)) {
+          void executeGoalSlashCommand(messageText).then((ok) => {
+            if (ok) setInput("");
+          });
+          return;
+        }
         // Intercept `/model` before the agent sees it — purely client-side
-        // state on the thread metadata. The textarea clears regardless of
+        // state on the thread metadata. The composer clears regardless of
         // outcome so the command echo doesn't linger.
         const modelCmd = parseModelCommand(messageText);
         if (modelCmd) {
@@ -1003,8 +1253,9 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
         setPendingFiles([]);
       },
       [
-        input,
         applyModelCommand,
+        executeCodexInfoCommand,
+        executeGoalSlashCommand,
         assistant,
         canSend,
         hasPendingInterrupt,
@@ -1025,7 +1276,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       const target = queuedMessagesRef.current.find((m) => m.id === id);
       if (!target) return;
       setQueuedMessages((prev) => prev.filter((m) => m.id !== id));
-      setInput(target.text);
+      setComposerText(target.text);
       setPendingFiles(target.files);
       requestAnimationFrame(() => {
         const el = textareaRef.current;
@@ -1034,7 +1285,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
           el.setSelectionRange(target.text.length, target.text.length);
         }
       });
-    }, []);
+    }, [setComposerText]);
 
     // "Steer": prioritize this instruction without interrupting the
     // active run. It remains in our visible queue and drains in the next idle
@@ -1083,6 +1334,266 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       setQueuedMessages([]);
     }, []);
 
+    const activeComposerTrigger = useMemo(() => {
+      if (!input) return null;
+      const trigger = getComposerTrigger(input, composerCaret);
+      if (!trigger) return null;
+      const tokenKey = `${trigger.trigger}:${trigger.start}:${trigger.query}`;
+      return commandMenuClosedToken === tokenKey ? null : trigger;
+    }, [commandMenuClosedToken, composerCaret, input]);
+
+    const slashCommandItems = useMemo<ComposerMenuItem[]>(() => {
+      const usable: ComposerMenuItem[] = [
+        { id: "/model", label: "/model", group: "Codex 命令", description: "选择当前会话的模型" },
+        { id: "/permissions", label: "/permissions", group: "Codex 命令", description: "设置工具审批模式" },
+        { id: "/compact", label: "/compact", group: "Codex 命令", description: "压缩当前会话上下文", disabled: !threadId },
+        { id: "/goal", label: "/goal", group: "Codex 命令", description: "设置或管理持续目标" },
+        { id: "/usage", label: "/usage", group: "Codex 命令", description: "查看账户用量和速率限制" },
+        { id: "/mcp", label: "/mcp", group: "Codex 命令", description: "查看 MCP 服务器状态" },
+        { id: "/skills", label: "/skills", group: "Codex 命令", description: "查看当前可用技能" },
+        { id: "/memories", label: "/memories", group: "Codex 命令", description: "查看记忆状态" },
+        { id: "/copy", label: "/copy", group: "Codex 命令", description: "复制最近一条助手回复" },
+        { id: "/review", label: "/review", group: "Codex 命令", description: "审查当前工作区的修改" },
+        { id: "/init", label: "/init", group: "Codex 命令", description: "生成 AGENTS.md 项目说明" },
+        { id: "/status", label: "/status", group: "Codex 命令", description: "查看当前会话状态" },
+        { id: "/agents", label: "/agents", group: "Codex 命令", description: "打开 Agent 面板", disabled: !onShowAgents },
+        { id: "/new", label: "/new", group: "Codex 命令", description: "在同一工作区开始新会话" },
+        { id: "/mention", label: "/mention", group: "Codex 命令", description: "打开工作区文件提示" },
+        { id: "/stop", label: "/stop", group: "Codex 命令", description: "停止当前轮次", disabled: !isLoading },
+      ];
+      const webCommandCandidates = [
+        ["/subagents", "切换子 Agent 线程"],
+        ["/apps", "浏览连接器"],
+        ["/plugins", "浏览插件"],
+        ["/hooks", "生命周期 hooks"],
+        ["/rename", "重命名当前会话"],
+        ["/archive", "归档当前会话"],
+        ["/delete", "删除当前会话"],
+        ["/diff", "查看 Git diff"],
+        ["/experimental", "实验性功能"],
+        ["/approve", "批准自动审查拒绝项"],
+        ["/import", "导入外部 Agent 配置"],
+        ["/feedback", "发送反馈"],
+        ["/logout", "退出登录"],
+        ["/presets", "复用命令预设"],
+        ["/fast", "切换 Fast 服务层级"],
+        ["/voice", "语音对话"],
+        ["/plan", "计划模式"],
+        ["/ps", "后台终端"],
+        ["/fork", "分叉当前会话"],
+        ["/resume", "恢复已保存会话"],
+        ["/debug-config", "配置诊断"],
+        ["/export", "导出会话"],
+        ["/recap", "总结当前会话"],
+        ["/cd", "切换工作目录"],
+        ["/pwd", "显示工作目录"],
+        ["/worktree", "Git worktree"],
+      ].map(([id, description]): ComposerMenuItem => ({
+        id,
+        label: id,
+        group: "待接入",
+        description,
+        hint: "Codex/Web 语义可实现，但当前版本尚未接入",
+        disabled: true,
+      }));
+      const terminalOnly = [
+        ["/ide", "包含 IDE 上下文"],
+        ["/config", "终端偏好设置"],
+        ["/keymap", "终端快捷键"],
+        ["/vim", "Vim 输入模式"],
+        ["/clear", "清空终端并开始新会话"],
+        ["/exit", "退出 CLI"],
+        ["/app", "转到桌面应用"],
+        ["/side", "侧边会话"],
+        ["/raw", "原始滚动输出"],
+        ["/quit", "退出 CLI"],
+        ["/statusline", "终端状态栏"],
+        ["/title", "终端标题"],
+        ["/theme", "终端主题"],
+        ["/pets", "终端宠物"],
+        ["/tui", "终端模式"],
+      ].map(([id, description]): ComposerMenuItem => ({
+        id,
+        label: id,
+        group: "终端专用",
+        description,
+        hint: "只适用于 Codex 终端界面",
+        disabled: true,
+      }));
+      return [...usable, ...webCommandCandidates, ...terminalOnly];
+    }, [isLoading, onShowAgents, threadId]);
+
+    const commandItems = useMemo<ComposerMenuItem[]>(() => {
+      if (!activeComposerTrigger) return [];
+      const query = activeComposerTrigger.query.toLowerCase();
+      if (activeComposerTrigger.trigger === "/") {
+        return slashCommandItems.filter((item) =>
+          !query || item.label.toLowerCase().includes(query) || item.description.toLowerCase().includes(query)
+        );
+      }
+      if (workspaceMentionLoading) {
+        return [{
+          id: "loading",
+          label: "@…",
+          group: "工作区文件",
+          description: "正在加载工作区文件…",
+          disabled: true,
+        }];
+      }
+      return filterWorkspaceMentionFiles(workspaceMentionFiles, activeComposerTrigger.query).map((file) => ({
+        id: `file:${file.path}`,
+        label: formatWorkspaceFileMention(file.path),
+        group: "工作区文件",
+        description: `${file.ext || "file"} · ${formatFileSize(file.size)}`,
+      }));
+    }, [activeComposerTrigger, slashCommandItems, workspaceMentionFiles, workspaceMentionLoading]);
+
+    useEffect(() => {
+      setCommandMenuIndex(0);
+    }, [activeComposerTrigger?.trigger, activeComposerTrigger?.start, activeComposerTrigger?.query]);
+
+    useEffect(() => {
+      if (!input) setCommandMenuClosedToken(null);
+    }, [input]);
+
+    useEffect(() => {
+      if (activeComposerTrigger?.trigger !== "@") return;
+      let cancelled = false;
+      setWorkspaceMentionLoading(true);
+      const params = new URLSearchParams({ recursive: "1" });
+      if (threadId) params.set("threadId", threadId);
+      void fetch(`/api/workspace?${params.toString()}`)
+        .then(async (response) => {
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          return response.json() as Promise<{ entries?: Array<{ path: string; name: string; ext: string; size: number; type: string }> }>;
+        })
+        .then((data) => {
+          if (cancelled) return;
+          setWorkspaceMentionFiles(
+            (data.entries || [])
+              .filter((entry) => entry.type === "file")
+              .map((entry) => ({ path: entry.path, name: entry.name, ext: entry.ext, size: entry.size }))
+          );
+        })
+        .catch(() => {
+          if (!cancelled) setWorkspaceMentionFiles([]);
+        })
+        .finally(() => {
+          if (!cancelled) setWorkspaceMentionLoading(false);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }, [activeComposerTrigger?.trigger, activeComposerTrigger?.start, threadId]);
+
+    const replaceActiveComposerToken = useCallback((replacement: string) => {
+      if (!activeComposerTrigger) return;
+      const next = replaceComposerRange(
+        input,
+        activeComposerTrigger.start,
+        activeComposerTrigger.end,
+        replacement
+      );
+      const caret = activeComposerTrigger.start + replacement.length;
+      setComposerText(next);
+      setComposerCaret(caret);
+      requestAnimationFrame(() => {
+        textareaRef.current?.focus();
+        textareaRef.current?.setSelectionRange(caret, caret);
+      });
+    }, [activeComposerTrigger, input, setComposerText]);
+
+    const selectComposerCommand = useCallback((item: ComposerMenuItem, options?: { submit?: boolean }) => {
+      if (item.disabled || !activeComposerTrigger) return;
+      if (activeComposerTrigger.trigger === "@") {
+        if (!item.id.startsWith("file:")) return;
+        const path = item.id.slice("file:".length);
+        replaceActiveComposerToken(`${formatWorkspaceFileMention(path)} `);
+        return;
+      }
+
+      switch (item.id) {
+        case "/usage":
+        case "/mcp":
+        case "/skills":
+        case "/memories":
+        case "/copy":
+          replaceActiveComposerToken("");
+          void executeCodexInfoCommand(item.id === "/memories" ? "memory" : item.id.slice(1) as "usage" | "mcp" | "skills" | "copy");
+          return;
+        case "/goal":
+          if (options?.submit && activeComposerTrigger.query === "goal") {
+            replaceActiveComposerToken("");
+            void executeGoalSlashCommand("/goal");
+          } else {
+            replaceActiveComposerToken("/goal ");
+          }
+          return;
+        case "/model":
+          replaceActiveComposerToken("");
+          setModelPickerOpen(true);
+          return;
+        case "/permissions":
+          replaceActiveComposerToken("");
+          setAutoApproveMenuOpen(true);
+          return;
+        case "/compact":
+          replaceActiveComposerToken("");
+          if (!threadId) {
+            toast.error("当前会话尚未创建，无法压缩上下文。");
+            return;
+          }
+          void compactThread()
+            .then(() => toast.success("已开始压缩当前会话上下文。"))
+            .catch((error: unknown) => toast.error(error instanceof Error ? error.message : "无法压缩上下文。"));
+          return;
+        case "/review":
+          replaceActiveComposerToken("");
+          submitMessageText("请审查当前工作区中的修改，优先指出行为回归、缺失测试和安全风险；不要直接修改文件。");
+          return;
+        case "/init":
+          replaceActiveComposerToken("");
+          submitMessageText("请检查当前工作区并生成一份简洁、可维护的 AGENTS.md，说明项目结构、运行命令、测试命令和协作约束。");
+          return;
+        case "/status":
+          replaceActiveComposerToken("");
+          toast.info(`运行时长：${runtime.agentRuntime}；线程：${threadId ?? "新会话"}；模型：${currentModel?.name ?? "默认"}`);
+          return;
+        case "/agents":
+          replaceActiveComposerToken("");
+          onShowAgents?.();
+          return;
+        case "/new":
+          replaceActiveComposerToken("");
+          setComposerText("");
+          void setThreadId(null);
+          return;
+        case "/mention":
+          replaceActiveComposerToken("@");
+          return;
+        case "/stop":
+          replaceActiveComposerToken("");
+          void stopStream();
+          return;
+        default:
+          return;
+      }
+    }, [
+      activeComposerTrigger,
+      compactThread,
+      currentModel?.name,
+      executeCodexInfoCommand,
+      executeGoalSlashCommand,
+      onShowAgents,
+      replaceActiveComposerToken,
+      runtime.agentRuntime,
+      setComposerText,
+      setThreadId,
+      stopStream,
+      submitMessageText,
+      threadId,
+    ]);
+
     const handleKeyDown = useCallback(
       (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
         // The composer is locked only when an interrupt is pending (the textarea
@@ -1092,6 +1603,27 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
         // Don't submit while an IME is composing (e.g. pressing Enter to pick a
         // Chinese/Japanese/Korean candidate must confirm text, not send).
         if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+        if (activeComposerTrigger) {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            setCommandMenuClosedToken(`${activeComposerTrigger.trigger}:${activeComposerTrigger.start}:${activeComposerTrigger.query}`);
+            return;
+          }
+          if (commandItems.length > 0 && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+            e.preventDefault();
+            setCommandMenuIndex((index) => {
+              const delta = e.key === "ArrowDown" ? 1 : -1;
+              return (index + delta + commandItems.length) % commandItems.length;
+            });
+            return;
+          }
+          if (e.key === "Enter" || e.key === "Tab") {
+            e.preventDefault();
+            const item = commandItems[Math.min(commandMenuIndex, commandItems.length - 1)];
+            if (item) selectComposerCommand(item, { submit: e.key === "Enter" });
+            return;
+          }
+        }
         // ↑ on an empty composer pulls the most recent queued message back to edit.
         if (
           e.key === "ArrowUp" &&
@@ -1103,12 +1635,8 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
           editQueuedMessage(queue[queue.length - 1].id);
           return;
         }
-        if (e.key === "Enter" && !e.shiftKey) {
-          e.preventDefault();
-          handleSubmit();
-        }
       },
-      [handleSubmit, hasPendingInterrupt, input, editQueuedMessage]
+      [activeComposerTrigger, commandItems, commandMenuIndex, editQueuedMessage, hasPendingInterrupt, input, selectComposerCommand]
     );
 
     const handleComposerResizeStart = useCallback(
@@ -1150,9 +1678,9 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     );
 
     const handleSuggestedPrompt = useCallback((prompt: string) => {
-      setInput(prompt);
+      setComposerText(prompt);
       requestAnimationFrame(() => textareaRef.current?.focus());
-    }, []);
+    }, [setComposerText]);
 
     // Auto-approve: when enabled, approve any pending tool-execution interrupt
     // for the rest of this conversation (each interrupt is handled once).
@@ -1607,6 +2135,89 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       return new Map<string, ReviewConfig>(entries);
     }, [interrupt]);
 
+    const handleEditUserMessage = useCallback(async (messageId: string, text: string) => {
+      if (runtime.agentRuntime !== "codex" || !editUserMessage) {
+        throw new Error("当前 runtime 不支持消息编辑。");
+      }
+      try {
+        setQueuedMessages([]);
+        await editUserMessage(messageId, text);
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "无法编辑并重发消息。");
+        throw error;
+      }
+    }, [editUserMessage, runtime.agentRuntime]);
+
+    const handleWithdrawUserMessage = useCallback(async (messageId: string, text: string) => {
+      if (runtime.agentRuntime !== "codex" || !withdrawMessage) return;
+      try {
+        const result = await withdrawMessage(messageId);
+        setQueuedMessages([]);
+        setComposerText(typeof result?.text === "string" ? result.text : text);
+        requestAnimationFrame(() => textareaRef.current?.focus());
+        toast.success("会话已回退到该消息之前，原提示词已填入输入框。");
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "无法撤回消息。");
+      }
+    }, [runtime.agentRuntime, setComposerText, withdrawMessage]);
+
+    const composerQueue = useMemo(() => ({
+      items: queuedMessages.map((message) => ({
+        id: String(message.id),
+        prompt: message.text,
+        parts: [{ type: "text" as const, text: message.text }],
+      })),
+      steerItems: [],
+      enqueue: (message: Parameters<typeof getAppendMessageText>[0]) => {
+        submitMessageText(getAppendMessageText(message));
+      },
+      steer: (message: Parameters<typeof getAppendMessageText>[0]) => {
+        submitMessageText(getAppendMessageText(message));
+      },
+      move: (queueItemId: string, placement: { lane?: "queue" | "steer"; insertAfter?: string | null; insertBefore?: string | null }) => {
+        const id = Number(queueItemId);
+        if (!Number.isInteger(id)) return;
+        setQueuedMessages((messages) => {
+          const target = messages.find((message) => message.id === id);
+          if (!target) return messages;
+          const rest = messages.filter((message) => message.id !== id);
+          const beforeId = placement.insertBefore == null ? null : Number(placement.insertBefore);
+          const afterId = placement.insertAfter == null ? null : Number(placement.insertAfter);
+          const beforeIndex = beforeId == null ? -1 : rest.findIndex((message) => message.id === beforeId);
+          const afterIndex = afterId == null ? -1 : rest.findIndex((message) => message.id === afterId);
+          const next = [...rest];
+          if (beforeIndex >= 0) next.splice(beforeIndex, 0, target);
+          else if (afterIndex >= 0) next.splice(afterIndex + 1, 0, target);
+          else if (placement.lane === "steer") next.unshift(target);
+          else next.push(target);
+          return next;
+        });
+      },
+      edit: (queueItemId: string, message: Parameters<typeof getAppendMessageText>[0]) => {
+        const id = Number(queueItemId);
+        if (!Number.isInteger(id)) return;
+        const text = getAppendMessageText(message);
+        setQueuedMessages((messages) =>
+          messages.map((queued) => queued.id === id ? { ...queued, text } : queued)
+        );
+      },
+      remove: (queueItemId: string) => {
+        const id = Number(queueItemId);
+        if (Number.isInteger(id)) removeQueuedMessage(id);
+      },
+    }), [queuedMessages, removeQueuedMessage, submitMessageText]);
+
+    const assistantRuntime = useCodexAssistantRuntime({
+      items: codexItems ?? [],
+      backendMessages: messages,
+      isLoading,
+      isThreadLoading,
+      activeRunId: codexActiveTurnId,
+      onSend: (text) => submitMessageText(text),
+      onCancel: stopStream,
+      queue: composerQueue,
+    });
+
     // GenUI actions arrive as follow-up chat messages. While a run is in
     // flight the message joins the queue instead of interrupting the turn —
     // same policy as a user-typed message during a busy run.
@@ -1642,44 +2253,12 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
 
     return (
       <GenuiProvider onAction={(message) => handleGenuiAction(message)}>
+        <AssistantRuntimeProvider runtime={assistantRuntime}>
+          <AssistantComposerTextBridge
+            onTextChange={setInput}
+            registerSetText={registerComposerSetText}
+          />
         <div className="flex flex-1 flex-col overflow-hidden" data-jw-queued-count={queuedMessages.length}>
-        <Dialog
-          open={autoApproveDialogOpen}
-          onOpenChange={setAutoApproveDialogOpen}
-        >
-          <DialogContent className="sm:max-w-md">
-            <DialogHeader>
-              <DialogTitle>启用自动批准？</DialogTitle>
-              <DialogDescription>
-                金乌将在本次研究中自动执行工具操作，不再逐项请求确认。仅在你信任当前任务和部署环境时启用。
-              </DialogDescription>
-            </DialogHeader>
-            <div className="flex items-start gap-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">
-              <TriangleAlert
-                className="mt-0.5 size-4 shrink-0"
-                aria-hidden="true"
-              />
-              <p>
-                自动批准仅对当前研究会话生效，并会在页面切换和重新加载后保留；
-                其他研究会话拥有独立设置。你可以随时在此关闭。
-              </p>
-            </div>
-            <DialogFooter>
-              <Button
-                variant="outline"
-                onClick={() => setAutoApproveDialogOpen(false)}
-              >
-                取消
-              </Button>
-              <Button
-                onClick={enableAutoApprove}
-                className="bg-amber-600 text-white hover:bg-amber-700"
-              >
-                启用自动批准
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
         <Dialog
           open={regenerateMessageId !== null}
           onOpenChange={(open) => {
@@ -1718,6 +2297,35 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
             </DialogFooter>
           </DialogContent>
         </Dialog>
+        {codexCommandResult && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-sm"
+            onClick={() => setCodexCommandResult(null)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={codexCommandResult.title}
+              className="max-h-[75vh] w-full max-w-2xl overflow-hidden rounded-2xl border border-border bg-background shadow-2xl"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <div className="flex items-center justify-between border-b border-border px-4 py-3">
+                <h2 className="text-sm font-semibold text-foreground">{codexCommandResult.title}</h2>
+                <button
+                  type="button"
+                  aria-label="关闭"
+                  onClick={() => setCodexCommandResult(null)}
+                  className="rounded-full p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                >
+                  <X className="size-4" aria-hidden="true" />
+                </button>
+              </div>
+              <pre className="max-h-[calc(75vh-3.5rem)] overflow-auto whitespace-pre-wrap break-words px-4 py-3 font-mono text-xs leading-6 text-foreground">
+                {codexCommandResult.text}
+              </pre>
+            </div>
+          </div>
+        )}
         <WorkspaceFileDialog
           path={workspaceFilePath}
           onClose={() => setWorkspaceFilePath(null)}
@@ -1726,154 +2334,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
           path={memoryFilePath}
           onClose={() => setMemoryFilePath(null)}
         />
-        <Dialog
-          open={modelPickerOpen}
-          onOpenChange={setModelPickerOpen}
-        >
-          <DialogContent className="sm:max-w-md">
-            <DialogHeader>
-              <DialogTitle>选择当前会话使用的模型</DialogTitle>
-              <DialogDescription>
-                该选择仅对当前研究会话生效。如需使用列表外的模型名称，可在输入框中输入{" "}
-                <span className="font-mono text-xs">/model &lt;name&gt;</span>{" "}
-                。
-              </DialogDescription>
-            </DialogHeader>
-            <div className="mt-2 space-y-2">
-              <div className="text-xs text-muted-foreground">
-                当前模型：{" "}
-                <span className="font-mono">
-                  {currentModel
-                    ? `${currentModel.name}${
-                        currentModel.provider
-                          ? ` (${currentModel.provider})`
-                          : ""
-                      }`
-                    : "部署默认值"}
-                </span>
-                {modelRegistryLoading && (
-                  <span className="ml-2 italic">正在加载模型列表…</span>
-                )}
-              </div>
-              {isFallbackModelList && (
-                <div className="border-[var(--color-warning)]/30 bg-[var(--color-warning)]/5 flex items-start gap-2 rounded-md border px-3 py-2 text-xs text-foreground">
-                  <span
-                    aria-hidden="true"
-                    className="text-base leading-none text-[var(--color-warning)]"
-                  >
-                    {"\u26A0"}
-                  </span>
-                  <span>
-                    当前显示精选模型列表——部署的
-                    <span className="mx-1 font-mono">/api/models</span>
-                    模型注册表加载失败
-                    {modelRegistryError ? ` (${modelRegistryError})` : ""}.
-                    仍可通过{" "}
-                    <span className="font-mono">/model &lt;name&gt;</span>
-                    使用其他短名称。
-                  </span>
-                </div>
-              )}
-              <input
-                type="text"
-                value={modelSearch}
-                onChange={(e) => setModelSearch(e.target.value)}
-                placeholder="按名称或提供方筛选…"
-                autoFocus
-                className="w-full rounded-md border border-border bg-background px-3 py-1.5 font-mono text-sm placeholder:font-sans placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              />
-              <ul className="max-h-72 space-y-1 overflow-y-auto pl-0">
-                {filteredPickerModels.length === 0 && (
-                  <li className="px-3 py-2 text-xs text-muted-foreground">
-                    没有匹配“{modelSearch}”的模型。
-                  </li>
-                )}
-                {filteredPickerModels.map((m) => {
-                  const isActive =
-                    modelOverride?.model === m.model &&
-                    modelOverride?.model_provider === m.model_provider;
-                  const isDefault =
-                    !modelOverride &&
-                    modelRegistry.defaultEntry?.name === m.model &&
-                    (modelRegistry.defaultEntry?.provider ?? null) ===
-                      (m.model_provider ?? null);
-                  return (
-                    <li key={`${m.model}|${m.model_provider ?? ""}`}>
-                      <button
-                        type="button"
-                        aria-label={`选择模型 ${m.model}${
-                          m.model_provider ? `，提供方 ${m.model_provider}` : ""
-                        }${isDefault ? "（默认）" : ""}`}
-                        onClick={async () => {
-                          try {
-                            await setModelOverride({
-                              model: m.model,
-                              ...(m.model_provider
-                                ? { model_provider: m.model_provider }
-                                : {}),
-                            });
-                            toast.success(
-                              `模型已设置为 ${m.model}${
-                                m.model_provider ? ` (${m.model_provider})` : ""
-                              }。`
-                            );
-                            setModelPickerOpen(false);
-                          } catch (err) {
-                            toast.error(
-                              err instanceof Error
-                                ? `更新模型失败：${err.message}`
-                                : "更新模型失败，请重试。"
-                            );
-                          }
-                        }}
-                        className={cn(
-                          "flex w-full items-center justify-between gap-3 rounded px-3 py-2 text-left text-sm transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                          isActive && "bg-accent"
-                        )}
-                      >
-                        <span className="min-w-0 truncate font-mono">
-                          {m.model}
-                          {isDefault && (
-                            <span className="ml-2 text-xs font-normal text-muted-foreground">
-                              · 默认
-                            </span>
-                          )}
-                        </span>
-                        {m.model_provider && (
-                          <span className="shrink-0 text-xs text-muted-foreground">
-                            {m.model_provider}
-                          </span>
-                        )}
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-            <DialogFooter>
-              <Button
-                variant="outline"
-                onClick={async () => {
-                  try {
-                    await setModelOverride(null);
-                    toast.success("已恢复使用默认模型。");
-                    setModelPickerOpen(false);
-                  } catch (err) {
-                    toast.error(
-                      err instanceof Error
-                        ? `恢复默认模型失败：${err.message}`
-                        : "恢复默认模型失败，请重试。"
-                    );
-                  }
-                }}
-                disabled={!modelOverride}
-              >
-                恢复默认
-              </Button>
-              <Button onClick={() => setModelPickerOpen(false)}>关闭</Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
+        <RunProgressOverlay />
         <div
           className="flex-1 overflow-y-auto overflow-x-hidden overscroll-contain"
           ref={scrollRef}
@@ -1916,13 +2377,21 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                     )}
                   </div>
                 )}
-                {threadId && (
+                {threadId && runtime.agentRuntime !== "codex" && (
                   <ResearchReviewPanel
                     threadId={threadId}
                     isLoading={isLoading}
                   />
                 )}
-                {renderedItems.map((item, index) => {
+                {runtime.agentRuntime === "codex" ? (
+                  <CodexAssistantThread
+                    threadId={threadId}
+                    onEditUserMessage={handleEditUserMessage}
+                    onWithdrawUserMessage={handleWithdrawUserMessage}
+                    messageActionsDisabled={isLoading || isThreadLoading}
+                  />
+                ) : (
+                  renderedItems.map((item, index) => {
                   if (item.kind === "action-group") {
                     // A group is "streaming" when its last item is the last
                     // overall AND the run is in flight — drives the spinner +
@@ -1998,21 +2467,26 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                         onResumeInterrupt={resumeInterrupt}
                         graphId={assistant?.graph_id}
                         onEditMessage={
+                          runtime.agentRuntime !== "codex" &&
                           data.message.type === "human" && data.message.id
                             ? (content) =>
                                 editMessage(data.message.id!, content)
                             : undefined
                         }
                         canEditMessage={
+                          runtime.agentRuntime !== "codex" &&
                           !isLoading &&
                           !hasPendingInterrupt &&
                           data.message.type === "human" &&
                           Boolean(threadId && data.message.id)
                         }
-                        onRegenerate={() =>
-                          setRegenerateMessageId(data.message.id!)
+                        onRegenerate={
+                          runtime.agentRuntime !== "codex"
+                            ? () => setRegenerateMessageId(data.message.id!)
+                            : undefined
                         }
                         canRegenerate={
+                          runtime.agentRuntime !== "codex" &&
                           !isLoading &&
                           !hasPendingInterrupt &&
                           Boolean(threadId && data.message.id)
@@ -2031,8 +2505,9 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                         subAgentSteps={subAgentSteps}
                       />
                     </div>
-                  );
-                })}
+                    );
+                  })
+                )}
                 {summarizationEvent && !compactionAnchorId && (
                   <CompactionSummary
                     content={summarizationEvent.content}
@@ -2048,6 +2523,15 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                       isLoading={isLoading}
                     />
                   </div>
+                )}
+                {runtime.agentRuntime === "codex" && actionRequests.length > 0 && (
+                  <CodexApprovalCard
+                    requests={actionRequests}
+                    isLoading={false}
+                    onDecision={(approvalId, decision) => {
+                      void resumeInterrupt({ approvalId, decision });
+                    }}
+                  />
                 )}
               </>
             )}
@@ -2216,12 +2700,12 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
           )}
           <div
             className={cn(
-              "relative z-10 mx-auto mb-2 flex w-[calc(100%-16px)] max-w-[960px] flex-shrink-0 flex-col overflow-hidden rounded-xl border border-border bg-background transition-colors duration-200 ease-in-out sm:mb-4 sm:w-[calc(100%-24px)]",
-              "focus-within:ring-2 focus-within:ring-ring"
+              "relative z-10 mx-auto mb-2 flex w-[calc(100%-16px)] max-w-[960px] flex-shrink-0 flex-col overflow-visible rounded-[1.4rem] border border-white/50 bg-background/80 shadow-xl shadow-black/5 backdrop-blur-2xl transition-colors duration-200 ease-in-out dark:border-white/10 dark:shadow-black/30 sm:mb-4 sm:w-[calc(100%-24px)]",
+              "focus-within:border-[var(--brand)]/35 focus-within:ring-2 focus-within:ring-[var(--brand)]/20"
             )}
           >
             {
-              <div className="flex max-h-60 flex-col overflow-y-auto border-b border-border bg-sidebar empty:hidden sm:max-h-72">
+              <div className="flex max-h-60 flex-col overflow-y-auto rounded-t-[1.35rem] border-b border-border/70 bg-sidebar/80 empty:hidden sm:max-h-72">
                 {!metaOpen && (
                   <>
                     {(() => {
@@ -2432,6 +2916,31 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                 )}
               </div>
             }
+            {codexGoal && (
+              <div className="flex items-start justify-between gap-3 border-b border-border px-3 py-2 text-xs">
+                <div className="min-w-0 flex-1">
+                  <div className="font-medium text-foreground">
+                    目标 · {goalStatusText(codexGoal.status)}
+                  </div>
+                  <div className="mt-0.5 truncate text-muted-foreground" title={String(codexGoal.objective || "")}>
+                    {String(codexGoal.objective || "")}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-muted-foreground">
+                    已用 {Number(codexGoal.tokensUsed || 0).toLocaleString()} tokens
+                    {codexGoal.tokenBudget ? ` / 预算 ${Number(codexGoal.tokenBudget).toLocaleString()}` : ""}
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  {codexGoal.status === "active" && (
+                    <button type="button" onClick={() => void executeGoalAction("pause")} className="rounded px-2 py-1 text-muted-foreground hover:bg-accent hover:text-foreground">暂停</button>
+                  )}
+                  {codexGoal.status === "paused" && (
+                    <button type="button" onClick={() => void executeGoalAction("resume")} className="rounded px-2 py-1 text-muted-foreground hover:bg-accent hover:text-foreground">恢复</button>
+                  )}
+                  <button type="button" onClick={() => void executeGoalAction("clear")} className="rounded px-2 py-1 text-muted-foreground hover:bg-accent hover:text-foreground">清除</button>
+                </div>
+              </div>
+            )}
             {autoApprove && (
               <div
                 aria-live="polite"
@@ -2471,10 +2980,24 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
               </div>
             )}
             {!canSend && (
-              <div role="status" className="px-4 py-2 text-sm text-muted-foreground">
-                {runtime.maintenance ? '正在应用连接设置…' : runtime.agent?.state === 'failed'
-                  ? '智能体初始化失败，请从桌面菜单打开“API 与连接设置”。'
-                  : `${runtime.backendReady ? '智能体准备中，可先编辑草稿' : '本地服务准备中，可先编辑草稿'} · ${Math.floor(runtime.elapsedMs / 1000)} 秒`}
+              <div role="status" className="flex items-start justify-between gap-3 px-4 py-2 text-sm text-muted-foreground">
+                <span className="min-w-0 flex-1">
+                  {runtime.maintenance ? '正在应用连接设置…' : runtime.agent?.state === 'failed'
+                    ? `智能体初始化失败${runtime.agent.errorType ? `（${runtime.agent.errorType}）` : ''}。${runtime.agent.failureHint ?? '模型配置可能已保存，但当前后端进程仍使用启动时的配置。'}可重试初始化，或重新保存模型配置/重启本地服务。`
+                    : `${runtime.backendReady ? '智能体准备中，可先编辑草稿' : '本地服务准备中，可先编辑草稿'} · ${Math.floor(runtime.elapsedMs / 1000)} 秒`}
+                </span>
+                {runtime.agent?.state === 'failed' && !runtime.maintenance && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7 shrink-0 px-2 text-xs"
+                    disabled={retryingAgentInitialization}
+                    onClick={() => void retryAgentInitialization()}
+                  >
+                    {retryingAgentInitialization ? "重试中…" : "重试初始化"}
+                  </Button>
+                )}
               </div>
             )}
             {failure && (
@@ -2484,10 +3007,15 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                 {failure.recoverable && <Button type="button" size="sm" disabled={!canSend || isLoading} onClick={recoverFailedRun}>从失败检查点继续</Button>}
               </div>
             )}
-            <form
-              onSubmit={handleSubmit}
-              className="flex flex-col"
-            >
+            <ComposerPrimitive.Root className="flex flex-col">
+              {activeComposerTrigger && (
+                <ComposerCommandMenu
+                  items={commandItems}
+                  activeIndex={Math.min(commandMenuIndex, Math.max(commandItems.length - 1, 0))}
+                  onActiveIndexChange={setCommandMenuIndex}
+                  onSelect={selectComposerCommand}
+                />
+              )}
               {pendingFiles.length > 0 && (
                 <div
                   aria-label="已附加文件"
@@ -2540,13 +3068,20 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                   className="h-0.5 w-12 rounded-full bg-border transition-colors group-focus-within:bg-[var(--brand)] group-hover:bg-[var(--brand)]"
                 />
               </div>
-              <textarea
+              <ComposerPrimitive.Input
+                render={<textarea />}
                 ref={textareaRef}
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
                 onKeyDown={handleKeyDown}
+                onChange={(event) => setComposerCaret(event.target.selectionStart ?? event.target.value.length)}
+                onSelect={(event) => setComposerCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length)}
+                onClick={(event) => setComposerCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length)}
                 aria-label="消息"
                 disabled={hasPendingInterrupt}
+                submitMode="enter"
+                addAttachmentOnPaste={false}
+                unstable_focusOnRunStart={false}
+                unstable_focusOnScrollToBottom={false}
+                unstable_focusOnThreadSwitched={false}
                 placeholder={
                   hasPendingInterrupt
                     ? "请先响应上方请求以继续…"
@@ -2556,11 +3091,11 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                     ? "输入后续消息，将在当前轮次完成后发送…"
                     : "向金乌提问……"
                 }
-                className="font-inherit max-h-[45vh] min-h-16 w-full flex-none resize-none overflow-y-auto border-0 bg-transparent px-3.5 pb-2.5 pt-3 text-sm leading-6 text-foreground outline-none placeholder:text-tertiary disabled:cursor-not-allowed sm:px-4"
+                className="font-inherit max-h-[45vh] min-h-16 w-full flex-none resize-none overflow-y-auto border-0 bg-transparent px-3.5 pb-2.5 pt-3 text-sm leading-6 text-foreground outline-none placeholder:text-tertiary focus:border-transparent focus:shadow-none focus:outline-none focus:ring-0 focus:ring-offset-0 disabled:cursor-not-allowed sm:px-4"
                 style={{ height: composerHeight }}
                 rows={2}
               />
-              <div className="flex items-center justify-between gap-2 p-2 sm:p-2.5">
+              <div className="flex items-center justify-between gap-2 px-2.5 pb-2.5 pt-1.5 sm:px-3">
                 <div className="flex items-center gap-1">
                   <input
                     ref={uploadInputRef}
@@ -2580,7 +3115,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                     }
                     aria-label="上传文件到工作区"
                     title="上传文件到工作区（单个文件最大 50 MB）"
-                    className="inline-flex size-8 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                    className="inline-flex size-8 items-center justify-center rounded-full border border-border/70 bg-background/60 text-muted-foreground shadow-sm backdrop-blur-md transition-colors hover:bg-accent/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <Paperclip
                       className="size-4"
@@ -2588,51 +3123,139 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                     />
                   </button>
                   {currentModel && (
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={() => setModelPickerOpen((open) => !open)}
+                        title="点击更改当前会话的模型"
+                        aria-label="更改当前会话的模型"
+                        aria-haspopup="dialog"
+                        aria-expanded={modelPickerOpen}
+                        className="inline-flex h-8 min-w-0 max-w-[min(14rem,38vw)] items-center gap-1.5 rounded-full border border-border/70 bg-background/60 px-2.5 text-xs text-muted-foreground shadow-sm backdrop-blur-md transition-colors hover:bg-accent/80 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        <Sparkles
+                          className="size-3.5 shrink-0 text-[var(--brand)]"
+                          aria-hidden="true"
+                        />
+                        <span className="truncate font-medium text-foreground">
+                          {currentModel.name}
+                        </span>
+                        {currentModel.provider && (
+                          <span className="hidden shrink-0 sm:inline">
+                            · {currentModel.provider}
+                          </span>
+                        )}
+                      </button>
+                      <ModelPickerDialog
+                        open={modelPickerOpen}
+                        onOpenChange={setModelPickerOpen}
+                        models={pickerModels}
+                        activeModel={
+                          modelOverride ??
+                          (modelRegistry.defaultEntry
+                            ? {
+                                model: modelRegistry.defaultEntry.name,
+                                ...(modelRegistry.defaultEntry.provider
+                                  ? { model_provider: modelRegistry.defaultEntry.provider }
+                                  : {}),
+                              }
+                            : null)
+                        }
+                        defaultModel={
+                          modelRegistry.defaultEntry
+                            ? {
+                                model: modelRegistry.defaultEntry.name,
+                                ...(modelRegistry.defaultEntry.provider
+                                  ? { model_provider: modelRegistry.defaultEntry.provider }
+                                  : {}),
+                              }
+                            : null
+                        }
+                        canReset={Boolean(modelOverride)}
+                        loading={modelRegistryLoading}
+                        error={modelRegistryError}
+                        onSelect={selectManagedModel}
+                        onReset={resetManagedModel}
+                      />
+                    </div>
+                  )}
+                  <div ref={autoApproveMenuRef} className="relative">
                     <button
                       type="button"
-                      onClick={() => setModelPickerOpen(true)}
-                      title="点击更改当前会话的模型"
-                      aria-label="更改当前会话的模型"
-                      className="inline-flex min-w-0 max-w-[min(14rem,38vw)] items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onClick={() => setAutoApproveMenuOpen((open) => !open)}
+                      aria-pressed={autoApprove}
+                      aria-haspopup="menu"
+                      aria-expanded={autoApproveMenuOpen}
+                      title="选择当前会话的工具审批模式"
+                      className={cn(
+                        "inline-flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium shadow-sm backdrop-blur-md transition-colors",
+                        autoApprove
+                          ? "border-amber-500/60 bg-amber-500/90 text-white hover:bg-amber-600"
+                          : "border-border/70 bg-background/60 text-muted-foreground hover:bg-accent/80 hover:text-foreground"
+                      )}
                     >
-                      <Sparkles
-                        className="size-3.5 shrink-0 text-[var(--brand)]"
+                      <ShieldCheck
+                        className="size-3.5"
                         aria-hidden="true"
                       />
-                      <span className="truncate font-medium text-foreground">
-                        {currentModel.name}
+                      <span className="hidden min-[360px]:inline">
+                        {autoApprove ? "自动批准" : "手动批准"}
                       </span>
-                      {currentModel.provider && (
-                        <span className="hidden shrink-0 sm:inline">
-                          · {currentModel.provider}
-                        </span>
-                      )}
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      autoApprove
-                        ? turnOffAutoApprove()
-                        : setAutoApproveDialogOpen(true)
-                    }
-                    aria-pressed={autoApprove}
-                    title="自动批准当前会话中的所有工具操作"
-                    className={cn(
-                      "inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition-colors",
-                      autoApprove
-                        ? "bg-amber-600 text-white hover:bg-amber-700"
-                        : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                    {autoApproveMenuOpen && (
+                      <div
+                        role="menu"
+                        aria-label="工具审批模式"
+                        className="absolute bottom-full left-0 z-50 mb-2 w-72 overflow-hidden rounded-2xl border border-white/50 bg-background/85 p-1.5 shadow-2xl shadow-black/10 backdrop-blur-2xl dark:border-white/10 dark:shadow-black/40"
+                      >
+                        <div className="px-2.5 pb-1.5 pt-2 text-xs font-medium text-muted-foreground">
+                          工具审批模式
+                        </div>
+                        <button
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={!autoApprove}
+                          onClick={() => {
+                            turnOffAutoApprove();
+                            setAutoApproveMenuOpen(false);
+                          }}
+                          className="grid w-full grid-cols-[1fr_auto] items-center gap-3 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-accent/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <span>
+                            <span className="block text-sm font-medium text-foreground">手动批准</span>
+                            <span className="mt-0.5 block text-xs leading-5 text-muted-foreground">
+                              每个工具操作都需要你确认
+                            </span>
+                          </span>
+                          {!autoApprove && <Check className="size-4 text-[var(--brand)]" aria-hidden="true" />}
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={autoApprove}
+                          onClick={() => {
+                            enableAutoApprove();
+                            setAutoApproveMenuOpen(false);
+                          }}
+                          className="grid w-full grid-cols-[1fr_auto] items-center gap-3 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-accent/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <span>
+                            <span className="block text-sm font-medium text-foreground">自动批准</span>
+                            <span className="mt-0.5 block text-xs leading-5 text-muted-foreground">
+                              当前会话中的工具操作不再逐项确认
+                            </span>
+                          </span>
+                          {autoApprove && <Check className="size-4 text-amber-600" aria-hidden="true" />}
+                        </button>
+                        <div className="mx-1.5 mb-1 mt-1.5 flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/15 px-2.5 py-2 text-xs leading-5 text-amber-900 dark:text-amber-100">
+                          <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                          <span>自动批准仅对当前研究会话生效；请只在信任当前任务和环境时启用。</span>
+                        </div>
+                      </div>
                     )}
-                  >
-                    <ShieldCheck
-                      className="size-3.5"
-                      aria-hidden="true"
-                    />
-                    <span className="hidden min-[360px]:inline">
-                      {autoApprove ? "自动批准：开" : "自动批准"}
-                    </span>
-                  </button>
+                  </div>
                   {onToggleWorkspace && workspaceDir && (
                     <button
                       type="button"
@@ -2644,7 +3267,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                         workspaceOpen ? "关闭" : "打开"
                       }工作区：${workspaceDir}`}
                       aria-pressed={Boolean(workspaceOpen)}
-                      className="inline-flex min-w-0 items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                      className="inline-flex h-8 min-w-0 items-center gap-1.5 rounded-full border border-border/70 bg-background/60 px-2.5 text-xs font-medium text-muted-foreground shadow-sm backdrop-blur-md transition-colors hover:bg-accent/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       <FolderOpen
                         className="size-3.5 flex-shrink-0"
@@ -2658,46 +3281,32 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                   )}
                 </div>
                 <div className="flex justify-end gap-2">
-                  <Button
-                    type={isLoading ? "button" : "submit"}
-                    variant={isLoading ? "destructive" : "default"}
-                    onClick={isLoading ? stopStream : handleSubmit}
-                    disabled={
-                      isStopping || (!isLoading && !canSend) ||
-                      (!isLoading &&
-                        (submitDisabled || isUploadingFiles || !input.trim()))
-                    }
-                    aria-label={
-                      isStopping
-                        ? "正在停止生成"
-                        : isLoading
-                        ? "停止生成"
-                        : "发送消息"
-                    }
-                  >
-                    {isStopping ? (
-                      <>
-                        <Square size={14} />
-                        <span className="hidden sm:inline">正在停止…</span>
-                      </>
-                    ) : isLoading ? (
-                      <>
-                        <Square size={14} />
-                        <span className="hidden sm:inline">停止</span>
-                      </>
-                    ) : (
-                      <>
-                        <ArrowUp size={18} />
-                        <span className="hidden sm:inline">发送</span>
-                      </>
-                    )}
-                  </Button>
+                  {isLoading ? (
+                    <ComposerPrimitive.Cancel
+                      disabled={isStopping}
+                      aria-label={isStopping ? "正在停止生成" : "停止生成"}
+                      className="inline-flex size-9 items-center justify-center rounded-full bg-destructive p-0 text-destructive-foreground shadow-sm transition-colors hover:bg-destructive/90 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <Square size={14} />
+                    </ComposerPrimitive.Cancel>
+                  ) : (
+                    <ComposerPrimitive.Send
+                      disabled={
+                        !canSend || submitDisabled || isUploadingFiles || !input.trim()
+                      }
+                      aria-label="发送消息"
+                      className="inline-flex size-9 items-center justify-center rounded-full bg-blue-600 p-0 text-white shadow-sm transition-colors hover:bg-blue-500 dark:bg-blue-500 dark:hover:bg-blue-400 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <ArrowUp size={18} />
+                    </ComposerPrimitive.Send>
+                  )}
                 </div>
               </div>
-            </form>
+            </ComposerPrimitive.Root>
           </div>
         </div>
       </div>
+        </AssistantRuntimeProvider>
       </GenuiProvider>
     );
   }

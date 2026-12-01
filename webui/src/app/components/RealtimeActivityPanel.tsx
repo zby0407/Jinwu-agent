@@ -12,6 +12,7 @@ import {
 import { useRealtimeActivity } from "@/providers/RealtimeActivityProvider";
 import { cn } from "@/lib/utils";
 import { lastTextOf } from "@/lib/subAgentActivity";
+import { formatElapsedMs, runProgressLabel } from "@/lib/runProgress.js";
 
 export function RealtimeActivityPanel() {
   const { state } = useRealtimeActivity();
@@ -21,6 +22,7 @@ export function RealtimeActivityPanel() {
     interruptType,
     activeToolCalls,
     subAgents,
+    runProgress,
     todos,
   } = state;
 
@@ -88,6 +90,34 @@ export function RealtimeActivityPanel() {
             <span>{status.label}</span>
           </div>
         </div>
+
+        {/* Exact long-running phase, including heartbeats emitted inside node execution. */}
+        {runProgress.length > 0 && (
+          <div className="space-y-2">
+            <h4 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+              当前阶段
+            </h4>
+            <div className="space-y-1.5">
+              {runProgress.map((operation) => (
+                <div
+                  key={operation.key}
+                  className="rounded-md border border-border bg-card p-2"
+                >
+                  <div className="truncate text-xs font-medium">
+                    {runProgressLabel(operation)}
+                  </div>
+                  <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                    <span>{operation.namespace ? "子智能体执行链" : "主执行链"}</span>
+                    <span className="tabular-nums">
+                      {formatElapsedMs(operation.elapsedMs)}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Active tool calls */}
         {activeToolCalls.length > 0 && (

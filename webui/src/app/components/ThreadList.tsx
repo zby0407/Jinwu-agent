@@ -153,7 +153,7 @@ export function ThreadList({
 }: ThreadListProps) {
   const [currentThreadId, setThreadId] = useQueryState("threadId");
   const [, setView] = useQueryState("view");
-  const { backendReady, elapsedMs } = useRuntimeStatus();
+  const { backendReady, elapsedMs, agentRuntime } = useRuntimeStatus();
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [search, setSearch] = useState("");
   const [renameTarget, setRenameTarget] = useState<ThreadItem | null>(null);
@@ -170,6 +170,7 @@ export function ThreadList({
     enabled: backendReady,
     status: statusFilter === "all" ? undefined : statusFilter,
     limit: 20,
+    runtime: agentRuntime,
   });
 
   // Dedupe by id, keeping the first occurrence — page 0 wins, so the freshest

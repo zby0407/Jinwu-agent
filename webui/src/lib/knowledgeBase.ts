@@ -4,7 +4,7 @@ import { getConfig } from "@/lib/config";
  * Client for the backend's read-only knowledge-base REST surface
  * (`GET ${deploymentUrl}/api/kb/*`, mounted by
  * `jw/langgraph_dev/knowledge_api.py`). URL resolution mirrors
- * `useAvailableModels`: the configured deployment URL + optional API key,
+ * other backend clients: the configured deployment URL + optional API key,
  * no hardcoded origin.
  */
 

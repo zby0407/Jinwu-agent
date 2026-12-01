@@ -9,9 +9,10 @@ interface ClientContextValue {
 }
 
 interface RuntimeStatus {
+  agentRuntime?: string;
   backendReady: boolean;
   canSend: boolean;
-  agent?: { state: string; message?: string };
+  agent?: { state: string; message?: string; errorType?: string; failureHint?: string };
   maintenance?: boolean;
   elapsedMs: number;
 }
@@ -48,7 +49,7 @@ export function ClientProvider({
         if (response.ok) next = await response.json();
         else if (response.status === 404) {
           const legacy = await fetch(`${base}/info`, { headers, signal: controller.signal, cache: "no-store" });
-          next = { ...next, backendReady: legacy.ok, canSend: legacy.ok };
+          next = { ...next, backendReady: legacy.ok, canSend: legacy.ok, agentRuntime: "deepagents" };
         }
       } catch { /* Local readiness is separate from external model connectivity. */ }
       finally { clearTimeout(timeout); }

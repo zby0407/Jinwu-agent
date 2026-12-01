@@ -72,7 +72,7 @@ function HomePageInner({
   const [memoryExec, setMemoryExec] = useQueryState("memoryExec");
   const { markSeen: markMemorySeen } = useMemoryActivity();
   const isResearchSection = view !== "skills" && view !== "memory";
-  const { tasks: agentTasks } = useAsyncAgents(threadId, { enabled: runtime.backendReady && Boolean(threadId) });
+  const { tasks: agentTasks } = useAsyncAgents(threadId, { enabled: runtime.agentRuntime !== "codex" && runtime.backendReady && Boolean(threadId) });
   const hasRunningAgent = agentTasks.some(task => task.liveStatus === "running");
   const showAgentSidebar = hasRunningAgent && isResearchSection && view !== "agents";
   const [mobileSidebar, setMobileSidebar] = useState<"navigation" | "history" | null>(null);
@@ -136,6 +136,21 @@ function HomePageInner({
       return found;
     };
 
+    if (runtime.agentRuntime === "codex") {
+      setAssistant({
+        assistant_id: config.assistantId,
+        graph_id: config.assistantId,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        config: {},
+        metadata: {},
+        version: 1,
+        name: config.assistantId,
+        context: {},
+      });
+      return;
+    }
+
     // The langgraph backend may not be ready the instant the page mounts — the
     // request then fails with "Failed to fetch". Retry a few times so a transient
     // startup race self-heals instead of surfacing a scary console error.
@@ -167,7 +182,7 @@ function HomePageInner({
       name: config.assistantId,
       context: {},
     });
-  }, [client, config.assistantId]);
+  }, [client, config.assistantId, runtime.agentRuntime]);
 
   useEffect(() => {
     if (runtime.backendReady) fetchAssistant();

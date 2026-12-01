@@ -1,0 +1,1039 @@
+"""Codex lifecycle hooks that adapt native threads to JW task semantics."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+_HOOK_LOG = Path.home() / ".config" / "jw" / "codex_runtime" / "hook-events.jsonl"
+_STAGE_BY_AGENT = {
+    "solar-planner": "planning",
+    "solar-data": "data",
+    "solar-hypothesis": "hypothesis",
+    "solar-experiment": "experiment_design",
+    "solar-evidence": "evidence",
+}
+
+
+def _log(event: str, payload: dict[str, Any], result: dict[str, Any] | None = None) -> None:
+    try:
+        _HOOK_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with _HOOK_LOG.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"event": event, "payload": payload, "result": result}, ensure_ascii=False, default=str) + "\n")
+    except OSError:
+        pass
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _write_json(path: Path, value: dict[str, Any]) -> None:
+    temp = path.with_suffix(path.suffix + ".hooktmp")
+    temp.write_text(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(temp, path)
+
+
+def _workspace(payload: dict[str, Any]) -> Path | None:
+    cwd = str(payload.get("cwd") or "").strip()
+    return Path(cwd).expanduser().resolve() if cwd else None
+
+
+def _task(workspace: Path | None) -> dict[str, Any]:
+    return _read_json(workspace / "task.json") if workspace is not None else {}
+
+
+def _thread_run(task: dict[str, Any]) -> tuple[str, str]:
+    return str(task.get("thread_id") or ""), str(task.get("run_id") or "")
+
+
+def _update_research_question(workspace: Path | None, prompt: str) -> None:
+    if workspace is None or not prompt.strip():
+        return
+    path = workspace / "task.json"
+    task = _read_json(path)
+    if not task or str(task.get("research_question") or "").strip():
+        return
+    task["research_question"] = prompt.strip()
+    try:
+        _write_json(path, task)
+    except OSError:
+        pass
+
+
+def _runtime_context(workspace: Path | None) -> str:
+    now = datetime.now().astimezone()
+    lines = ["<runtime_context>", f"Current date: {now.strftime('%Y-%m-%d')}", f"Local timezone: {now.tzname() or 'local'}"]
+    if workspace is not None:
+        lines.append(f"Task workspace: {workspace}")
+        task = _task(workspace)
+        question = str(task.get("research_question") or "").strip()
+        if question:
+            lines.append(f"Research question: {question}")
+        manifest = _read_json(workspace / "input_manifest.json")
+        direct_inputs = manifest.get("inputs") if isinstance(manifest.get("inputs"), list) else []
+        project_inputs = manifest.get("project_inputs") if isinstance(manifest.get("project_inputs"), list) else []
+        inputs = [*project_inputs, *direct_inputs]
+        if inputs:
+            lines.append("")
+            lines.append("Task-bound project inputs are available read-only. Inspect relevant files before downloading substitutes:")
+            for item in inputs[:50]:
+                if isinstance(item, dict):
+                    lines.append(f"- {item.get('path', '')} [{item.get('role', 'primary_data')}]")
+            if len(inputs) > 50:
+                lines.append(f"- … {len(inputs) - 50} more in input_manifest.json")
+            lines.extend([
+                "",
+                "Data lineage requirements:",
+                "- Treat prior memories and answers as hypotheses, not source evidence. Recompute from the declared input when their provenance is missing or secondary.",
+                "- Record the source virtual path and the transformation used.",
+            ])
+    lines.append("</runtime_context>")
+    return "\n".join(lines)
+
+
+def _memory_context(workspace: Path | None, agent: str) -> str:
+    if workspace is None:
+        return ""
+    try:
+        from jw.middleware.memory import create_memory_middleware
+        from jw.memory.project import resolve_project_id
+        from jw.paths import MEMORIES_DIR
+
+        project_id = resolve_project_id(workspace)
+        middleware = create_memory_middleware(
+            str(MEMORIES_DIR),
+            workspace_dir=workspace,
+            source_agent=agent or "codex",
+        )
+        observation_index = middleware._refresh_observation_index_context()
+        profile = middleware._read_profile_memory()
+    except Exception:
+        return ""
+    instructions = f"""<memory_instructions>
+JW memory is available through MCP tools, not through LangChain memory tool names.
+- Search reusable prior observations with jw_memory_search(query, workspace=\"{workspace}\").
+- Read a promising observation with jw_memory_read(observation_id, workspace=\"{workspace}\").
+- Record only durable, evidence-backed lessons with jw_memory_record(..., workspace=\"{workspace}\"); do not record routine progress or raw task output.
+- Before research, planning, debugging, data, hypothesis, experiment, or evidence work, inspect the observation index below and search/read clearly relevant memories.
+Project memory id: {project_id}
+</memory_instructions>"""
+    parts = [instructions]
+    if observation_index:
+        parts.append(observation_index)
+    if profile:
+        parts.append("<profile_memory>\n" + profile + "\n</profile_memory>")
+    return "\n\n".join(parts)
+
+
+def _wiki_context(workspace: Path | None, agent_type: str, prompt: str = "") -> str:
+    if workspace is None or agent_type not in _STAGE_BY_AGENT:
+        return ""
+    task = _task(workspace)
+    thread_id, run_id = _thread_run(task)
+    query = str(task.get("research_question") or prompt or "").strip()
+    if not query:
+        return ""
+    stage = _STAGE_BY_AGENT[agent_type]
+    if agent_type == "solar-experiment" and "stage=experiment_result" in prompt:
+        stage = "experiment_result"
+    try:
+        from jw.tools.knowledge_base import _get_store
+        from knowledge_base import context as knowledge_context
+
+        packet = knowledge_context.build_knowledge_context(
+            _get_store(),
+            query[:1200],
+            stage=stage,
+            limit=6,
+            agent=agent_type,
+            run_id=thread_id or run_id,
+            record_usage=True,
+        )
+    except Exception:
+        return ""
+    return "<knowledge_context>\n" + json.dumps(packet, ensure_ascii=False, default=str) + "\n</knowledge_context>"
+
+
+def _context(payload: dict[str, Any], *, agent_type: str = "", prompt: str = "") -> str:
+    workspace = _workspace(payload)
+    parts = [
+        _runtime_context(workspace),
+        _memory_context(workspace, agent_type or "codex"),
+        _wiki_context(workspace, agent_type, prompt),
+    ]
+    if prompt and not agent_type:
+        try:
+            from jw.flare_forecast.chat import is_live_request
+
+            if is_live_request(prompt):
+                parts.append(
+                    "<flare_forecast_directive>\n"
+                    "The user explicitly requested the current 24-hour solar flare forecast. "
+                    "Call jw_flare_forecast_24h exactly once with the user's request text and this workspace. "
+                    "Do not download, train, plot, infer probabilities, or substitute a generic research workflow yourself. "
+                    "After the tool returns, answer only from its verified delivery_markdown or its explicit failure message.\n"
+                    "</flare_forecast_directive>"
+                )
+        except Exception:
+            pass
+    return "\n\n".join(part for part in parts if part)
+
+
+def _additional_context(event: str, text: str) -> dict[str, Any]:
+    return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
+
+
+def _agent_type_from_transcript(path: str) -> str:
+    if not path:
+        return ""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            first = handle.readline()
+        payload = json.loads(first).get("payload", {})
+        return str(payload.get("agent_role") or "")
+    except Exception:
+        return ""
+
+
+def _restrict_agent(payload: dict[str, Any]) -> str:
+    agent_type = str(payload.get("agent_type") or "")
+    if not agent_type:
+        agent_type = _agent_type_from_transcript(str(payload.get("transcript_path") or ""))
+    if not agent_type:
+        return ""
+    try:
+        from jw.codex_runtime.mcp_bridge import _load_native_subagent_spec
+
+        spec = _load_native_subagent_spec(agent_type)
+    except Exception:
+        spec = None
+    return agent_type if spec and spec.get("_restrict_tools") else ""
+
+
+_WORKSPACE_TOOL_INPUTS = {
+    "jw_agent_context",
+    "jw_specialist_tool_call",
+    "jw_memory_search",
+    "jw_memory_read",
+    "jw_memory_record",
+    "jw_kb_read",
+    "jw_kb_context",
+    "jw_kb_propose",
+    "jw_lit_fetch",
+    "jw_lit_bind_task",
+    "jw_lit_bundle_build",
+    "jw_lit_distill",
+}
+
+
+def _rewritten_input(payload: dict[str, Any], canonical: str, tool_input: dict[str, Any]) -> dict[str, Any] | None:
+    if canonical not in _WORKSPACE_TOOL_INPUTS:
+        return None
+    updated = dict(tool_input)
+    cwd = str(payload.get("cwd") or "")
+    agent_type = str(payload.get("agent_type") or "")
+    if cwd and "workspace" in updated or canonical in {"jw_agent_context", "jw_specialist_tool_call", "jw_memory_search", "jw_memory_read", "jw_memory_record", "jw_kb_read", "jw_kb_context", "jw_kb_propose", "jw_lit_fetch", "jw_lit_bind_task", "jw_lit_bundle_build", "jw_lit_distill"}:
+        updated["workspace"] = cwd
+    if canonical == "jw_memory_record":
+        if agent_type:
+            updated["agent"] = agent_type
+            updated["source_type"] = "subagent"
+        else:
+            updated.setdefault("agent", "JW")
+            updated.setdefault("source_type", "turn")
+    return updated if updated != tool_input else None
+
+
+def _allow_with_input(updated: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "allow",
+            "updatedInput": updated,
+        }
+    }
+
+
+_PRODUCER_STAGE = {
+    "solar-planner": "planning",
+    "solar-data": "data",
+    "solar-hypothesis": "hypothesis",
+}
+_REVIEW_STAGES = {
+    "planning",
+    "data",
+    "hypothesis",
+    "experiment_design",
+    "experiment_result",
+    "integration",
+    "final_release",
+}
+
+
+def _native_data_preflight(workspace: Path, agent_type: str, *, route_kind: str = "full") -> tuple[dict[str, Any] | None, str]:
+    """Run the legacy supervisor's deterministic Data preflight once per task."""
+    cache_path = workspace / "work" / f"codex-native-data-preflight-{route_kind}.json"
+    try:
+        cached = _read_json(cache_path)
+        if cached.get("schema_version") == "solar-data-context-v1":
+            return cached, ""
+    except OSError:
+        pass
+    try:
+        from jw.codex_runtime.mcp_bridge import _task_execution_context
+        from jw.orchestration.review_driver import _open_data_context_preflight
+        from jw.research_protocols import detect_analysis_protocol
+
+        task = _task(workspace)
+        question = str(task.get("research_question") or "")
+        analysis_protocol = detect_analysis_protocol(question)
+        _, _, config = _task_execution_context(agent_type, str(workspace))
+        payload = _open_data_context_preflight(
+            config,
+            route_kind=route_kind,
+            analysis_protocol=analysis_protocol,
+        )
+        try:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            _write_json(cache_path, payload)
+        except OSError:
+            pass
+        return payload, ""
+    except Exception as exc:
+        return None, f"producer local preflight failed before Data dispatch: {type(exc).__name__}: {exc}"
+
+
+def _research_orchestration_context(payload: dict[str, Any], tool_input: dict[str, Any]) -> str:
+    """Build the deterministic research-control-plane context for a child spawn."""
+    agent_type = str(tool_input.get("agent_type") or "")
+    if agent_type not in {*_PRODUCER_STAGE, "solar-experiment", "solar-evidence"}:
+        return ""
+    workspace = _workspace(payload)
+    if workspace is None or not (workspace / "task.json").is_file():
+        return ""
+    message = str(tool_input.get("message") or "")
+    try:
+        from jw.codex_runtime.mcp_bridge import _task_execution_context
+        from jw.orchestration.review_store import store_from_config
+
+        _, _, config = _task_execution_context(agent_type or "codex", str(workspace))
+        store = store_from_config(config)
+        next_action = store.next_action()
+    except Exception:
+        return ""
+
+    stage = ""
+    import re
+
+    match = re.search(r"\bstage\s*=\s*([A-Za-z_]+)", message)
+    if match and match.group(1) in _REVIEW_STAGES:
+        stage = match.group(1)
+    elif agent_type in _PRODUCER_STAGE:
+        stage = _PRODUCER_STAGE[agent_type]
+    elif agent_type == "solar-experiment":
+        if str(next_action.get("producer") or "") == "solar-experiment":
+            stage = str(next_action.get("stage") or "experiment_design")
+        else:
+            stage = "experiment_design"
+
+    bounded_action: dict[str, Any] = {}
+    if stage:
+        try:
+            bounded_action = store.bounded_stage_action(stage)
+        except Exception:
+            bounded_action = {}
+    directive = ""
+    if stage:
+        try:
+            from jw.orchestration.review_driver import _CANONICAL_CHECKPOINT_DIRECTIVE
+
+            directive = str(_CANONICAL_CHECKPOINT_DIRECTIVE.get(stage) or "")
+        except Exception:
+            directive = ""
+
+    data_context = None
+    data_preflight_error = ""
+    if stage == "data":
+        route_kind = "full" if next_action.get("kind") == "producer" and next_action.get("stage") == "data" else "bounded"
+        data_context, data_preflight_error = _native_data_preflight(workspace, agent_type, route_kind=route_kind)
+
+    payload_out = {
+        "global_next_action": next_action,
+        "bounded_stage_action": bounded_action,
+        "specialist": agent_type,
+        "stage": stage,
+    }
+    if data_context is not None:
+        try:
+            from jw.orchestration.review_driver import _data_context_projection
+
+            payload_out["deterministic_data_context"] = _data_context_projection(data_context)
+        except Exception:
+            payload_out["deterministic_data_context"] = data_context
+    if data_preflight_error:
+        payload_out["data_preflight_error"] = data_preflight_error
+    review_mode = ""
+    if agent_type == "solar-evidence":
+        import re
+
+        match = re.search(r"review_mode\s*=\s*([A-Za-z_]+)", message)
+        if match and match.group(1) in _REVIEW_STAGES:
+            review_mode = match.group(1)
+        elif next_action.get("kind") == "review":
+            review_mode = str(next_action.get("review_mode") or next_action.get("stage") or "")
+        if review_mode:
+            payload_out["evidence_review"] = {
+                "review_mode": review_mode,
+                "review_action": next_action if next_action.get("kind") == "review" else None,
+            }
+    parts = [
+        "<research_orchestration>",
+        "JW deterministic research control-plane state for this task workspace. Treat this as routing and artifact-contract context, not as permission to skip tool-side validation.",
+        json.dumps(payload_out, ensure_ascii=False, sort_keys=True),
+    ]
+    if directive:
+        parts.extend(["Canonical stage checkpoint directive:", directive])
+    if agent_type == "solar-evidence" and review_mode:
+        parts.extend([
+            "[EVIDENCE_REVIEW_V2]",
+            f"review_mode={review_mode}",
+            "Open the server-bound context with evidence_review_open_context, inspect the immutable artifact and sources, then submit exactly one ReviewVerdictV2. Never edit the producer artifact.",
+        ])
+    if stage:
+        handoff: dict[str, Any] = {
+            "phase": str(bounded_action.get("phase") or stage),
+            "stage": stage,
+            "revision_review_id": bounded_action.get("revision_review_id"),
+        }
+        try:
+            from jw.orchestration.review_driver import (
+                _bound_research_question,
+                _load_portfolio_ranking_capsule,
+                _upstream_context,
+            )
+            from research_review.policies import policy_registry
+
+            revision_review_id = bounded_action.get("revision_review_id")
+            if isinstance(revision_review_id, str) and revision_review_id:
+                handoff["revision_capsule"] = store.revision_capsule(
+                    revision_review_id,
+                    str(bounded_action.get("producer") or agent_type),
+                )
+            handoff["policy_preflight"] = policy_registry(stage=stage)
+            handoff["accepted_upstream"] = _upstream_context(store, stage)
+            bound_question = _bound_research_question(store)
+            if bound_question:
+                handoff["bound_research_question"] = bound_question
+            portfolio = _load_portfolio_ranking_capsule(store.workspace_root, stage)
+            if portfolio is not None:
+                handoff["portfolio_ranking"] = portfolio
+        except Exception as exc:
+            handoff["handoff_context_error"] = f"{type(exc).__name__}: {exc}"
+        parts.extend([
+            "[RESEARCH_PRODUCER_V2]",
+            json.dumps(handoff, ensure_ascii=False, sort_keys=True, default=str),
+            "Return one bounded result owned by this producer. Never claim a receipt that the dedicated tools did not produce. For a revision, consume only revision_capsule, preserve accepted and unchanged work, and stop after one new immutable artifact.",
+        ])
+    parts.append("</research_orchestration>")
+    return "\n".join(parts)
+
+
+def _rewritten_spawn_input(payload: dict[str, Any], tool_input: dict[str, Any]) -> dict[str, Any] | None:
+    context = _research_orchestration_context(payload, tool_input)
+    if not context:
+        return None
+    message = str(tool_input.get("message") or "")
+    if "<research_orchestration>" in message:
+        return None
+    updated = dict(tool_input)
+    updated["message"] = message.rstrip() + "\n\n" + context
+    return updated
+
+
+def _spawn_research_action(payload: dict[str, Any], tool_input: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
+    """Return the control-plane action a spawn will consume, plus a denial reason."""
+    agent_type = str(tool_input.get("agent_type") or "")
+    if agent_type not in {*_PRODUCER_STAGE, "solar-experiment", "solar-evidence"}:
+        return None, ""
+    workspace = _workspace(payload)
+    if workspace is None or not (workspace / "task.json").is_file():
+        return None, ""
+    message = str(tool_input.get("message") or "")
+    try:
+        from jw.codex_runtime.mcp_bridge import _task_execution_context
+        from jw.orchestration.review_store import store_from_config
+
+        _, _, config = _task_execution_context(agent_type or "codex", str(workspace))
+        store = store_from_config(config)
+        next_action = store.next_action()
+    except Exception as exc:
+        return None, f"unable to load the research control plane: {type(exc).__name__}: {exc}"
+    if agent_type == "solar-evidence":
+        action = next_action if next_action.get("kind") == "review" else {"kind": "review", "review_mode": "integration", "phase": "bounded_integration"}
+    else:
+        stage = ""
+        import re
+
+        match = re.search(r"\bstage\s*=\s*([A-Za-z_]+)", message)
+        if match and match.group(1) in _REVIEW_STAGES:
+            stage = match.group(1)
+        elif agent_type in _PRODUCER_STAGE:
+            stage = _PRODUCER_STAGE[agent_type]
+        elif agent_type == "solar-experiment":
+            stage = str(next_action.get("stage") or "experiment_design") if next_action.get("producer") == "solar-experiment" else "experiment_design"
+        try:
+            action = store.bounded_stage_action(stage)
+        except Exception as exc:
+            return None, f"unable to derive bounded research action: {type(exc).__name__}: {exc}"
+    if action.get("kind") in {"terminal", "released"}:
+        return None, f"research control plane is already terminal: {action.get('reason') or action.get('status') or 'complete'}"
+    if agent_type == "solar-evidence":
+        try:
+            store.reserve_action(action)
+        except Exception as exc:
+            return None, f"research review action rejected by the deterministic control plane: {type(exc).__name__}: {exc}"
+        try:
+            deterministic = store.persist_deterministic_preflight_verdict(str(action.get("review_mode") or ""))
+        except Exception as exc:
+            return None, f"deterministic Evidence preflight failed: {type(exc).__name__}: {exc}"
+        if deterministic is not None:
+            receipt = {
+                "review_id": deterministic["review_id"],
+                "decision": deterministic["decision"],
+                "verdict_sha256": deterministic["verdict_sha256"],
+                "next_owner": deterministic["next_owner"],
+                "carry_forward_limits": deterministic["carry_forward_limits"],
+            }
+            return None, (
+                "A deterministic Evidence verdict was already persisted; do not spawn solar-evidence. "
+                "Continue from the deterministic control-plane next action. [REVIEW_VERDICT_V2] "
+                + json.dumps(receipt, ensure_ascii=False)
+            )
+        return action, ""
+    if agent_type == "solar-data":
+        route_kind = "full" if next_action.get("kind") == "producer" and next_action.get("stage") == "data" else "bounded"
+        _data_context, preflight_error = _native_data_preflight(workspace, agent_type, route_kind=route_kind)
+        if preflight_error:
+            return None, preflight_error
+    if agent_type == "solar-planner" and isinstance(action.get("revision_review_id"), str):
+        try:
+            from jw.tools.research_planner import register_planner_evidence_revision
+
+            register_planner_evidence_revision(
+                action["revision_review_id"],
+                store.revision_capsule(action["revision_review_id"], "solar-planner"),
+                config,
+            )
+        except Exception as exc:
+            return None, f"planner Evidence revision could not invalidate the old validated draft: {type(exc).__name__}: {exc}"
+    try:
+        store.reserve_action(action)
+    except Exception as exc:
+        return None, f"research action rejected by the deterministic control plane: {type(exc).__name__}: {exc}"
+    return action, ""
+
+
+def _deny_pretool(reason: str) -> dict[str, Any]:
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        }
+    }
+
+
+def _pretool_result(payload: dict[str, Any]) -> dict[str, Any]:
+    payload_agent_type = str(payload.get("agent_type") or "") or _agent_type_from_transcript(str(payload.get("transcript_path") or ""))
+    restricted_agent = _restrict_agent(payload)
+    tool_name = str(payload.get("tool_name") or "")
+    tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    canonical = tool_name.removeprefix("mcp__jw__")
+
+    if canonical == "jw_flare_forecast_24h":
+        transcript = str(payload.get("transcript_path") or "")
+        try:
+            prior = open(transcript, encoding="utf-8").read().count("jw_flare_forecast_24h") if transcript else 0
+        except OSError:
+            prior = 0
+        if prior:
+            return _deny_pretool("The current flare forecast request already used jw_flare_forecast_24h; do not fetch, retry, or issue again. Return the existing verified delivery or failure.")
+
+    if payload_agent_type == "solar-experiment" and _terminal_guard_active(payload):
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "The experiment already reached a deterministic terminal state; return the existing outcome without further tool calls.",
+            }
+        }
+
+    if payload_agent_type and canonical == "jw_specialist_tool_call" and tool_input.get("agent") != payload_agent_type:
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": f"{payload_agent_type} cannot invoke specialist capabilities as another agent.",
+            }
+        }
+
+    if not payload_agent_type and canonical == "spawn_agent":
+        _action, reservation_error = _spawn_research_action(payload, tool_input)
+        if reservation_error:
+            return _deny_pretool(reservation_error)
+        updated_spawn = _rewritten_spawn_input(payload, tool_input)
+        if updated_spawn is not None:
+            return _allow_with_input(updated_spawn)
+
+    if restricted_agent:
+        allowed = False
+        if canonical in {"jw_subagent_spec", "jw_agent_context"}:
+            allowed = True
+        elif canonical == "jw_specialist_tool_call":
+            try:
+                from jw.codex_runtime.mcp_bridge import _load_native_subagent_spec
+
+                spec = _load_native_subagent_spec(restricted_agent) or {}
+                whitelist = {getattr(tool, "name", "") for tool in spec.get("tools", [])}
+                allowed = str(tool_input.get("tool_name") or "") in whitelist
+            except Exception:
+                allowed = False
+        if not allowed:
+            reason = (
+                f"{restricted_agent} is a closed-contract specialist. Tool {tool_name!r} is outside its YAML tool boundary; "
+                "invoke whitelisted specialist capabilities only through jw_specialist_tool_call."
+            )
+            return {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": reason,
+                }
+            }
+
+    updated = _rewritten_input(payload, canonical, tool_input)
+    return _allow_with_input(updated) if updated is not None else {}
+
+
+def _terminal_guard_path(agent_key: str) -> Path:
+    safe = "".join(ch if ch.isalnum() or ch in {"-", "_"} else "-" for ch in agent_key)[:100]
+    return _HOOK_LOG.parent / "terminal-guards" / f"{safe}.json"
+
+
+def _terminal_guard_active(payload: dict[str, Any]) -> bool:
+    key = str(payload.get("agent_id") or payload.get("session_id") or "")
+    return bool(key and _terminal_guard_path(key).exists())
+
+
+def _json_objects(value: Any):
+    if isinstance(value, dict):
+        yield value
+        for child in value.values():
+            yield from _json_objects(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _json_objects(child)
+    elif isinstance(value, str):
+        text = value.strip()
+        if not text or not text.startswith(("{", "[")):
+            return
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            return
+        yield from _json_objects(parsed)
+
+
+def _terminal_payload(value: Any) -> dict[str, Any] | None:
+    for item in _json_objects(value):
+        if item.get("must_stop") is True:
+            return item
+    return None
+
+
+def _research_routing_after_delegation(payload: dict[str, Any]) -> dict[str, Any]:
+    if payload.get("agent_type"):
+        return {}
+    tool_name = str(payload.get("tool_name") or "")
+    if not ("wait_agent" in tool_name or "close_agent" in tool_name):
+        return {}
+    workspace = _workspace(payload)
+    if workspace is None or not (workspace / "task.json").is_file():
+        return {}
+    try:
+        from jw.codex_runtime.mcp_bridge import _task_execution_context
+        from jw.orchestration.review_store import store_from_config
+
+        _, _, config = _task_execution_context("codex", str(workspace))
+        action = store_from_config(config).next_action()
+    except Exception:
+        return {}
+    checkpoint_receipts: list[dict[str, Any]] = []
+    targets = payload.get("tool_input", {}).get("targets") if isinstance(payload.get("tool_input"), dict) else []
+    response_payload: Any = payload.get("tool_response")
+    if isinstance(response_payload, str):
+        try:
+            response_payload = json.loads(response_payload)
+        except json.JSONDecodeError:
+            response_payload = {}
+    if isinstance(response_payload, dict) and response_payload.get("timed_out") is True:
+        text = (
+            "<research_routing>\n"
+            "The delegated specialist is still running; the wait timed out before completion. "
+            "Do not spawn a duplicate specialist for the same control-plane action. Wait for the existing agent id again, "
+            "or interrupt/close it only if the user asked to stop.\n"
+            + json.dumps({"delegation_timed_out": True, "active_targets": targets}, ensure_ascii=False)
+            + "\n</research_routing>"
+        )
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "additionalContext": text,
+            }
+        }
+    if isinstance(targets, list):
+        for target in targets:
+            safe = "".join(ch if ch.isalnum() or ch in {"-", "_"} else "-" for ch in str(target))[:80]
+            receipt_path = _HOOK_LOG.parent / "research-orchestration" / f"{safe}.json"
+            receipt = _read_json(receipt_path)
+            if receipt:
+                receipt = dict(receipt)
+                receipt["agent_id"] = str(target)
+                checkpoint_receipts.append(receipt)
+    routing_payload: dict[str, Any] = {"next_action": action}
+    if checkpoint_receipts:
+        routing_payload["producer_checkpoint_receipts"] = checkpoint_receipts
+    text = (
+        "<research_routing>\n"
+        "JW deterministic research control-plane state after the completed delegation. "
+        "If a producer checkpoint receipt has status=error, treat the producer stage as failed and do not claim or continue its downstream artifact. "
+        "Otherwise, if next_action is a producer action, spawn exactly the named specialist with native spawn_agent; "
+        "if it is a review action, spawn solar-evidence; if it is prepare_release, call jw_research_release_prepare "
+        "with a coherent reader-facing draft and exact claim citations; if released/terminal, integrate or stop without "
+        "starting another producer. Preserve exact stage, phase, producer, review_mode, and revision ownership.\n"
+        + json.dumps(routing_payload, ensure_ascii=False, sort_keys=True)
+        + "\n</research_routing>"
+    )
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": text,
+        }
+    }
+
+
+def _posttool_result(payload: dict[str, Any]) -> dict[str, Any]:
+    if str(payload.get("tool_name") or "").endswith("jw_flare_forecast_24h"):
+        response = payload.get("tool_response")
+        if not isinstance(response, str):
+            response = json.dumps(response, ensure_ascii=False, default=str)
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "additionalContext": (
+                    "<flare_forecast_delivery>\n"
+                    "The flare forecast tool has returned. Use only its verified delivery_markdown as the reader-facing answer; "
+                    "if status is not completed, state the explicit failure and do not infer probabilities.\n"
+                    + response[:8000]
+                    + "\n</flare_forecast_delivery>"
+                ),
+            }
+        }
+    routing = _research_routing_after_delegation(payload)
+    if routing:
+        return routing
+    if str(payload.get("agent_type") or "") != "solar-experiment":
+        return {}
+    if str(payload.get("tool_name") or "") != "mcp__jw__jw_specialist_tool_call":
+        return {}
+    tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    specialist_tool = str(tool_input.get("tool_name") or "")
+    if not specialist_tool.startswith("automatic_experiment_"):
+        return {}
+    terminal = _terminal_payload(payload.get("tool_response"))
+    if terminal is None:
+        return {}
+    key = str(payload.get("agent_id") or payload.get("session_id") or "unknown")
+    path = _terminal_guard_path(key)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"terminal": terminal, "tool": specialist_tool}, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+    projection = {
+        key: terminal[key]
+        for key in ("run_id", "status", "phase", "outcome", "record_path", "report_path", "audit_path")
+        if terminal.get(key) is not None
+    }
+    reason = (
+        "The experiment reached its deterministic terminal state; do not execute another attempt. "
+        "Return the existing outcome now: " + json.dumps(projection, ensure_ascii=False, sort_keys=True)
+    )
+    return {
+        "decision": "block",
+        "reason": reason,
+        "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": reason,
+        },
+    }
+
+
+def _transcript_messages(path: str) -> list[tuple[str, str]]:
+    messages: list[tuple[str, str]] = []
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return messages
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        payload = record.get("payload") if isinstance(record, dict) else None
+        if not isinstance(payload, dict) or payload.get("type") != "message":
+            continue
+        role = str(payload.get("role") or "")
+        parts = []
+        content = payload.get("content")
+        if isinstance(content, list):
+            for item in content:
+                if isinstance(item, dict) and isinstance(item.get("text"), str):
+                    parts.append(item["text"])
+        text = "\n".join(parts).strip()
+        if text:
+            messages.append((role, text))
+    return messages
+
+
+def _orchestration_payload(messages: list[tuple[str, str]]) -> dict[str, Any]:
+    for role, text in messages:
+        if role != "user" or "<research_orchestration>" not in text:
+            continue
+        for line in text.splitlines():
+            stripped = line.strip()
+            if not stripped.startswith('{"global_next_action"'):
+                continue
+            try:
+                payload = json.loads(stripped)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(payload, dict):
+                return payload
+    return {}
+
+
+def _checkpoint_native_producer(payload: dict[str, Any]) -> None:
+    agent_type = str(payload.get("agent_type") or "")
+    producer_stage = {
+        "solar-planner": "planning",
+        "solar-data": "data",
+        "solar-hypothesis": "hypothesis",
+    }.get(agent_type, "")
+    if agent_type == "solar-experiment":
+        producer_stage = "experiment_design"
+    if not producer_stage:
+        return
+    workspace = _workspace(payload)
+    transcript_path = str(payload.get("transcript_path") or "")
+    if workspace is None or not transcript_path:
+        return
+    messages = _transcript_messages(transcript_path)
+    final_text = next((text for role, text in reversed(messages) if role == "assistant"), "")
+    if not final_text.strip():
+        return
+    orchestration = _orchestration_payload(messages)
+    bounded = orchestration.get("bounded_stage_action") if isinstance(orchestration.get("bounded_stage_action"), dict) else {}
+    stage = str(bounded.get("stage") or producer_stage)
+    phase = str(bounded.get("phase") or stage)
+    receipt = {
+        "agent": agent_type,
+        "stage": stage,
+        "phase": phase,
+        "transcript_path": transcript_path,
+    }
+    store = None
+    try:
+        from jw.codex_runtime.mcp_bridge import _task_execution_context
+        from jw.orchestration.review_store import store_from_config
+
+        _, _, config = _task_execution_context(agent_type, str(workspace))
+        store = store_from_config(config)
+        artifact = store.checkpoint_producer_result(
+            stage=stage,
+            producer=agent_type,
+            content=final_text,
+            phase=phase,
+            require_canonical_source=True,
+            revision_review_id=bounded.get("revision_review_id"),
+        )
+        receipt.update({"status": "ok", "artifact_ref": store.artifact_ref(artifact)})
+        try:
+            store.execution_state.stop(
+                stage=stage,
+                owner=agent_type,
+                reason="native producer checkpointed",
+            )
+        except Exception:
+            pass
+    except Exception as exc:
+        receipt.update({"status": "error", "error": f"{type(exc).__name__}: {exc}"})
+        if store is not None:
+            try:
+                store.execution_state.fail(
+                    stage=stage or "unknown",
+                    owner=agent_type,
+                    reason=receipt["error"],
+                )
+            except Exception:
+                pass
+    try:
+        out_dir = _HOOK_LOG.parent / "research-orchestration"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        session = "".join(ch if ch.isalnum() or ch in {"-", "_"} else "-" for ch in str(payload.get("agent_id") or payload.get("session_id") or "unknown"))[:80]
+        (out_dir / f"{session}.json").write_text(json.dumps(receipt, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _launch_memory_worker(payload: dict[str, Any], *, source_type: str) -> None:
+    transcript_path = str(payload.get("transcript_path") or "")
+    workspace = str(payload.get("cwd") or "")
+    session_id = str(payload.get("agent_id") or payload.get("session_id") or "")
+    if not transcript_path or not workspace or not session_id:
+        return
+    source_agent = str(payload.get("agent_type") or "JW") if source_type == "subagent" else "JW"
+    runner = _REPO_ROOT / "jw" / "codex_runtime" / "memory_worker_runner.py"
+    log_path = _HOOK_LOG.parent / "memory-worker-launcher.log"
+    request = {
+        "transcript_path": transcript_path,
+        "workspace": workspace,
+        "source_type": source_type,
+        "source_agent": source_agent,
+        "session_id": session_id,
+    }
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_handle = log_path.open("ab")
+        try:
+            process = subprocess.Popen(
+                [sys.executable, str(runner)],
+                stdin=subprocess.PIPE,
+                stdout=log_handle,
+                stderr=log_handle,
+                cwd=str(_REPO_ROOT),
+                start_new_session=True,
+                close_fds=True,
+            )
+        finally:
+            log_handle.close()
+        if process.stdin is not None:
+            process.stdin.write(json.dumps(request).encode("utf-8"))
+            process.stdin.close()
+    except Exception:
+        pass
+
+
+def _launch_knowledge_growth() -> None:
+    if os.getenv("JW_KB_AUTO_GROWTH", "1").strip().lower() in {"0", "false", "no", "off"}:
+        return
+    try:
+        interval = max(0.0, float(os.getenv("JW_KB_AUTO_GROWTH_INTERVAL", "3600")))
+    except ValueError:
+        interval = 3600.0
+    state_dir = _HOOK_LOG.parent
+    marker = state_dir / "knowledge-growth-last-started"
+    import time
+
+    now = time.time()
+    try:
+        last = float(marker.read_text(encoding="utf-8").strip() or "0")
+    except (OSError, ValueError):
+        last = 0.0
+    if now - last < interval:
+        return
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        marker.write_text(str(now), encoding="utf-8")
+        runner = _REPO_ROOT / "jw" / "codex_runtime" / "knowledge_growth_runner.py"
+        log_path = state_dir / "knowledge-growth.log"
+        log_handle = log_path.open("ab")
+        try:
+            subprocess.Popen(
+                [sys.executable, str(runner)],
+                stdout=log_handle,
+                stderr=log_handle,
+                stdin=subprocess.DEVNULL,
+                cwd=str(_REPO_ROOT),
+                start_new_session=True,
+                close_fds=True,
+            )
+        finally:
+            log_handle.close()
+    except Exception:
+        pass
+
+
+def _handle(payload: dict[str, Any]) -> dict[str, Any]:
+    event = str(payload.get("hook_event_name") or "")
+    workspace = _workspace(payload)
+    if event == "UserPromptSubmit":
+        prompt = str(payload.get("prompt") or "")
+        _update_research_question(workspace, prompt)
+        # SubagentStart already injects the specialist-scoped context. Codex
+        # also fires UserPromptSubmit for the child's initial prompt; injecting
+        # it again would duplicate memory/Wiki context on every native child.
+        if str(payload.get("agent_type") or ""):
+            return {}
+        return _additional_context(event, _context(payload, prompt=prompt))
+    if event == "SessionStart":
+        return _additional_context(event, _context(payload))
+    if event == "SubagentStart":
+        agent_type = str(payload.get("agent_type") or "")
+        return _additional_context(event, _context(payload, agent_type=agent_type))
+    if event == "PreToolUse":
+        return _pretool_result(payload)
+    if event == "PostToolUse":
+        return _posttool_result(payload)
+    if event == "SubagentStop":
+        _checkpoint_native_producer(payload)
+        _launch_memory_worker(payload, source_type="subagent")
+        return {}
+    if event == "Stop":
+        _launch_memory_worker(payload, source_type="turn")
+        _launch_knowledge_growth()
+        return {}
+    return {}
+
+
+def main() -> None:
+    try:
+        payload = json.loads(sys.stdin.read() or "{}")
+    except json.JSONDecodeError:
+        payload = {}
+    try:
+        result = _handle(payload if isinstance(payload, dict) else {})
+    except Exception as exc:
+        result = {"systemMessage": f"JW hook error: {type(exc).__name__}: {exc}"}
+    event = str(payload.get("hook_event_name") or "") if isinstance(payload, dict) else ""
+    _log(event, payload if isinstance(payload, dict) else {}, result)
+    if result:
+        print(json.dumps(result, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

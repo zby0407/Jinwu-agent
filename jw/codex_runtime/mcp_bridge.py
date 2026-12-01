@@ -1,0 +1,781 @@
+"""JW-owned MCP bridge exposed to the isolated Codex runtime."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+import uuid
+from pathlib import Path
+from typing import Any
+
+import yaml
+from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
+
+from jw.memory import (
+    MemoryScope,
+    MemorySourceType,
+    MemoryType,
+    ObservationSearchMode,
+    read_observation_file,
+    record_observation_file,
+    search_observation_files,
+)
+from jw.memory.project import resolve_project_id
+from jw.paths import MEMORIES_DIR, WORKSPACE_ROOT
+
+mcp = FastMCP(
+    "jw",
+    instructions=(
+        "JW integration bridge for the embedded Codex runtime. Use these tools "
+        "for Jinwu memory, LLM-Wiki knowledge, literature, data sources, and "
+        "built-in specialist sub-agents. Responses are JSON strings."
+    ),
+)
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_SUBAGENT_NAMES = (
+    # Core built-in workflow specialists. The scheduler is deliberately not
+    # exposed because Codex threads do not yet implement JW cron semantics.
+    "planner-agent",
+    "research-agent",
+    "code-agent",
+    "debug-agent",
+    "data-analysis-agent",
+    "writing-agent",
+    # Domain specialists.
+    "scientific-data",
+    "research-influence",
+    "solar-planner",
+    "solar-data",
+    "solar-hypothesis",
+    "solar-experiment",
+    "solar-evidence",
+    "solar-knowledge",
+)
+_jobs: dict[str, dict[str, Any]] = {}
+_READ_ONLY = ToolAnnotations(readOnlyHint=True)
+
+
+def _dump(payload: Any) -> str:
+    return json.dumps(payload, ensure_ascii=False, default=str)
+
+
+def _memory_context(workspace: str = "") -> tuple[Path, str]:
+    root = Path(workspace).expanduser() if workspace else WORKSPACE_ROOT
+    return MEMORIES_DIR, resolve_project_id(root)
+
+
+def _enum_or_none(enum_type: type[Any], value: str) -> Any | None:
+    return enum_type(value) if value else None
+
+
+def _invoke_tool(tool: Any, arguments: dict[str, Any], config: dict[str, Any] | None = None) -> str:
+    try:
+        result = tool.invoke(arguments, config=config) if config is not None else tool.invoke(arguments)
+    except Exception as exc:
+        return _dump({"status": "error", "error": f"{type(exc).__name__}: {exc}"})
+    return result if isinstance(result, str) else _dump(result)
+
+
+def _workspace_config(workspace: str = "", agent: str = "codex") -> dict[str, Any]:
+    """Build the same task config shape LangGraph injected into legacy tools."""
+    _, _, config = _task_execution_context(agent, workspace or str(WORKSPACE_ROOT))
+    return config
+
+
+@mcp.tool(annotations=_READ_ONLY, description="Search Jinwu observation memory for reusable project/global facts, procedures, and prior lessons.")
+def jw_memory_search(
+    query: str,
+    workspace: str = "",
+    scope: str = "",
+    memory_type: str = "",
+    mode: str = "ranked",
+    limit: int = 8,
+) -> str:
+    memory_dir, project_id = _memory_context(workspace)
+    hits = search_observation_files(
+        memory_dir=memory_dir,
+        project_id=project_id,
+        query=query,
+        scope=_enum_or_none(MemoryScope, scope),
+        memory_type=_enum_or_none(MemoryType, memory_type),
+        mode=ObservationSearchMode(mode),
+        limit=max(1, min(limit, 20)),
+    )
+    return _dump({"status": "ok", "count": len(hits), "hits": hits})
+
+
+@mcp.tool(annotations=_READ_ONLY, description="Read one Jinwu observation memory in full by exact observation id.")
+def jw_memory_read(observation_id: str, workspace: str = "") -> str:
+    memory_dir, project_id = _memory_context(workspace)
+    result = read_observation_file(
+        memory_dir=memory_dir,
+        project_id=project_id,
+        observation_id=observation_id,
+    )
+    if result is None:
+        return _dump({"status": "error", "error": f"observation not found: {observation_id}"})
+    return _dump({"status": "ok", "observation": result})
+
+
+@mcp.tool(description="Record a durable Jinwu observation memory when a fact or procedure will matter in future work.")
+def jw_memory_record(
+    memory_type: str,
+    summary: str,
+    observation: str,
+    why_it_matters: str,
+    scope: str = "project",
+    evidence: str = "",
+    workspace: str = "",
+    agent: str = "codex",
+    source_type: str = "",
+) -> str:
+    memory_dir, project_id = _memory_context(workspace)
+    try:
+        _, _, config = _task_execution_context(agent, workspace or str(WORKSPACE_ROOT))
+        configurable = config.get("configurable", {}) if isinstance(config, dict) else {}
+        session_id = str(configurable.get("thread_id") or configurable.get("run_id") or "codex-runtime")
+        if source_type:
+            memory_source_type = MemorySourceType(source_type)
+        else:
+            memory_source_type = MemorySourceType.TURN if agent in {"codex", "JW"} else MemorySourceType.SUBAGENT
+        result = record_observation_file(
+            memory_dir=memory_dir,
+            project_id=project_id,
+            memory_type=MemoryType(memory_type),
+            summary=summary,
+            observation=observation,
+            why_it_matters=why_it_matters,
+            scope=MemoryScope(scope),
+            source_type=memory_source_type,
+            source_session_id=session_id,
+            source_agent=agent,
+            evidence=evidence or None,
+        )
+    except Exception as exc:
+        return _dump({"status": "error", "error": str(exc)})
+    return _dump({"status": "ok", "result": result})
+
+
+@mcp.tool(annotations=_READ_ONLY, description="Query Jinwu LLM-Wiki knowledge-entry metadata. Results are discovery records, not full evidence.")
+def jw_kb_query(
+    query: str,
+    type: str = "",
+    status: str = "",
+    confidence: str = "",
+    valid_range: str = "",
+    limit: int = 8,
+) -> str:
+    from jw.tools.knowledge_base import kb_query
+
+    return _invoke_tool(
+        kb_query,
+        {
+            "query": query,
+            "type": type,
+            "status": status,
+            "confidence": confidence,
+            "valid_range": valid_range,
+            "limit": limit,
+        },
+    )
+
+
+@mcp.tool(annotations=_READ_ONLY, description="Read one Jinwu LLM-Wiki knowledge entry in full, including provenance and evidence fields.")
+def jw_kb_read(entry_id: str, workspace: str = "") -> str:
+    from jw.tools.knowledge_base import kb_read
+
+    return _invoke_tool(kb_read, {"entry_id": entry_id, "agent": "codex"}, config=_workspace_config(workspace))
+
+
+@mcp.tool(annotations=_READ_ONLY, description="Build compact stage-relevant context from the Jinwu LLM-Wiki for the current research task.")
+def jw_kb_context(stage: str, query: str = "", valid_range: str = "", limit: int = 8, workspace: str = "") -> str:
+    from jw.tools.knowledge_base import kb_context
+
+    return _invoke_tool(kb_context, {"stage": stage, "query": query, "valid_range": valid_range, "limit": limit}, config=_workspace_config(workspace))
+
+
+@mcp.tool(description="Propose a candidate Jinwu LLM-Wiki entry. The entry remains candidate and requires the normal evidence/promotion path.")
+def jw_kb_propose(
+    type: str,
+    title: str,
+    content: dict[str, Any],
+    source_type: str,
+    source_ref: str,
+    confidence: str = "low",
+    valid_range: str = "",
+    related_ids: list[str] | None = None,
+    workspace: str = "",
+) -> str:
+    from jw.tools.knowledge_base import kb_propose
+
+    return _invoke_tool(
+        kb_propose,
+        {
+            "type": type,
+            "title": title,
+            "content": content,
+            "source_type": source_type,
+            "source_ref": source_ref,
+            "confidence": confidence,
+            "valid_range": valid_range,
+            "related_ids": related_ids or [],
+            "agent": "codex",
+        },
+        config=_workspace_config(workspace),
+    )
+
+
+@mcp.tool(description="Search external literature through Jinwu's cached multi-provider literature library.")
+def jw_lit_search(
+    query: str,
+    source: str = "all",
+    limit: int = 5,
+    from_year: int = 0,
+    to_year: int = 0,
+    sort: str = "relevance",
+) -> str:
+    from jw.tools.knowledge_base import lit_search
+
+    return _invoke_tool(
+        lit_search,
+        {
+            "query": query,
+            "source": source,
+            "limit": limit,
+            "from_year": from_year,
+            "to_year": to_year,
+            "sort": sort,
+        },
+    )
+
+
+@mcp.tool(description="Fetch/cache metadata and abstract/full-text availability for one literature source id returned by jw_lit_search.")
+def jw_lit_fetch(source_id: str, workspace: str = "") -> str:
+    from jw.tools.knowledge_base import lit_fetch
+
+    return _invoke_tool(lit_fetch, {"source_id": source_id}, config=_workspace_config(workspace))
+
+
+@mcp.tool(description="Bind a literature distillation task before turning literature into Wiki knowledge; returns a binding id.")
+def jw_lit_bind_task(research_question: str, distill_focus: str, run_id: str = "", workspace: str = "") -> str:
+    from jw.tools.knowledge_base import lit_bind_task
+
+    return _invoke_tool(
+        lit_bind_task,
+        {
+            "research_question": research_question,
+            "distill_focus": distill_focus,
+            "run_id": run_id,
+        },
+        config=_workspace_config(workspace),
+    )
+
+
+@mcp.tool(description="Build a frozen small bundle of cached literature metadata/abstracts for a bound research question.")
+def jw_lit_bundle_build(research_question: str, focus: str, feed_ids: list[str] | None = None, limit: int = 3, workspace: str = "") -> str:
+    from jw.tools.knowledge_base import lit_bundle_build
+
+    return _invoke_tool(
+        lit_bundle_build,
+        {
+            "research_question": research_question,
+            "focus": focus,
+            "feed_ids": feed_ids or [],
+            "limit": limit,
+        },
+        config=_workspace_config(workspace),
+    )
+
+
+@mcp.tool(annotations=_READ_ONLY, description="Read a frozen literature bundle by bundle id. Never use this as proof of full-paper reproduction.")
+def jw_lit_bundle_read(bundle_id: str) -> str:
+    from jw.tools.knowledge_base import lit_bundle_read
+
+    return _invoke_tool(lit_bundle_read, {"bundle_id": bundle_id})
+
+
+@mcp.tool(description="Distill one cached literature source into a candidate Wiki entry with verbatim quote grounding.")
+def jw_lit_distill(
+    source_id: str,
+    entry_type: str,
+    title: str,
+    content: dict[str, Any],
+    binding_id: str,
+    confidence: str = "low",
+    workspace: str = "",
+) -> str:
+    from jw.tools.knowledge_base import lit_distill
+
+    return _invoke_tool(
+        lit_distill,
+        {
+            "source_id": source_id,
+            "entry_type": entry_type,
+            "title": title,
+            "content": content,
+            "binding_id": binding_id,
+            "agent": "codex",
+            "confidence": confidence,
+        },
+        config=_workspace_config(workspace),
+    )
+
+
+@mcp.tool(annotations=_READ_ONLY, description="List configured Jinwu observational data sources and their enabled/registration state.")
+def jw_data_sources_list() -> str:
+    try:
+        from jw.langgraph_dev.data_sources_api import _fetch_data_sources
+
+        return _dump(_fetch_data_sources())
+    except Exception as exc:
+        return _dump({"status": "error", "error": f"{type(exc).__name__}: {exc}"})
+
+
+@mcp.tool(annotations=_READ_ONLY, description="Query a configured remote astronomy data source through Jinwu's whitelisted data-source adapter.")
+def jw_data_source_query(source_id: str, query: dict[str, Any]) -> str:
+    try:
+        from jw.astronomy_data_sources import query_astronomy_data_source
+        from jw.data_source_settings import load_source_settings
+
+        if not load_source_settings().get(source_id, True):
+            return _dump({"status": "error", "code": "disabled", "error": "data source is disabled"})
+        return _dump(query_astronomy_data_source(source_id, query))
+    except Exception as exc:
+        return _dump({"status": "error", "error": f"{type(exc).__name__}: {exc}"})
+
+
+@mcp.tool(description="Acquire missing authoritative curated solar datasets into the current task's project data catalog, using Jinwu's legacy orchestrator acquisition path.")
+def jw_data_acquire_solar(dataset_ids: list[str] | None = None, workspace: str = "") -> str:
+    try:
+        from jw.solar_data_catalog import acquire_authoritative_solar_data
+        from jw.workspaces import ensure_thread_workspace
+
+        base, task_workspace, config = _task_execution_context("codex", workspace or str(WORKSPACE_ROOT))
+        configurable = config.get("configurable", {}) if isinstance(config, dict) else {}
+        thread_id = str(configurable.get("thread_id") or "")
+        project_id = str(configurable.get("project_id") or "default")
+        if not thread_id:
+            return _dump({"status": "error", "error": "a bound task workspace is required for solar data acquisition"})
+        records = acquire_authoritative_solar_data(
+            base,
+            project_id=project_id,
+            dataset_ids=dataset_ids,
+        )
+        binding = ensure_thread_workspace(thread_id, base, project_id=project_id)
+        return _dump({
+            "status": "ok",
+            "project_id": project_id,
+            "workspace": binding.workspace,
+            "acquired": records,
+        })
+    except Exception as exc:
+        return _dump({"status": "error", "error": f"{type(exc).__name__}: {exc}"})
+
+
+
+
+
+
+@mcp.tool(description="Issue the current 24-hour solar flare forecast through Jinwu's frozen-model, real-data-review workflow. Use only for an explicit current 24-hour flare forecast request.")
+def jw_flare_forecast_24h(prompt: str, workspace: str = "") -> str:
+    try:
+        from langchain_core.messages import HumanMessage
+        from jw.flare_forecast.assets import assets_root
+        from jw.tools.flare_forecast import execute_forecast, render_delivery, reviewer_model, verified_delivery
+        from jw.workspaces import workspace_root_from_config
+        import uuid
+
+        _, _, config = _task_execution_context("codex", workspace or str(WORKSPACE_ROOT))
+        root = workspace_root_from_config(config)
+        message = HumanMessage(content=prompt, id=f"codex-flare-{uuid.uuid4().hex[:16]}")
+        result = execute_forecast(
+            root,
+            [message],
+            f"mcp-flare-{uuid.uuid4().hex[:24]}",
+            lambda: reviewer_model(config),
+            assets_root(),
+        )
+        if result.get("status") == "completed":
+            verified_delivery(root, result)
+        return _dump({"status": "ok", "forecast": result, "delivery_markdown": render_delivery(result)})
+    except Exception as exc:
+        return _dump({"status": "error", "error": f"{type(exc).__name__}: {exc}"})
+
+
+@mcp.tool(description="Checkpoint the reader-facing final release draft after integration acceptance. Use this only when the deterministic research control plane next_action is prepare_release.")
+def jw_research_release_prepare(draft_markdown: str, claim_citations: list[dict[str, Any]] | str, workspace: str = "") -> str:
+    try:
+        from jw.tools.research_review import research_release_prepare
+
+        _, _, config = _task_execution_context("codex", workspace or str(WORKSPACE_ROOT))
+        return research_release_prepare.func(
+            draft_markdown=draft_markdown,
+            claim_citations=claim_citations,
+            config=config,
+        )
+    except Exception as exc:
+        return _dump({"status": "error", "error": f"{type(exc).__name__}: {exc}"})
+
+
+@mcp.tool(annotations=_READ_ONLY, description="Read the exact accepted final research report. Fails while the final-release Evidence gate is still open.")
+def jw_research_release_get_accepted(workspace: str = "") -> str:
+    try:
+        from jw.tools.research_review import research_release_get_accepted
+
+        _, _, config = _task_execution_context("codex", workspace or str(WORKSPACE_ROOT))
+        return research_release_get_accepted.func(config=config)
+    except Exception as exc:
+        return _dump({"status": "error", "error": f"{type(exc).__name__}: {exc}"})
+
+
+@mcp.tool(annotations=_READ_ONLY, description="List the exact curated public solar dataset ids supported by Jinwu's bounded downloader.")
+def jw_curated_solar_sources() -> str:
+    from jw.tools.solar_acquisition import list_curated_solar_sources
+
+    return _invoke_tool(list_curated_solar_sources, {})
+
+
+_SUBAGENT_SPEC_CACHE: dict[str, dict[str, Any]] = {}
+_SPECIALIST_TOOL_LOCK = asyncio.Lock()
+
+
+def _load_native_subagent_spec(agent: str) -> dict[str, Any] | None:
+    if agent in _SUBAGENT_SPEC_CACHE:
+        return _SUBAGENT_SPEC_CACHE[agent]
+    from jw.tools import get_builtin_tool_registry, get_tool_bundles
+    from jw.utils import load_subagents
+
+    specs = load_subagents(
+        _REPO_ROOT / "jw" / "subagents",
+        tool_registry=get_builtin_tool_registry(),
+        tool_bundles=get_tool_bundles(),
+    )
+    for spec in specs:
+        name = spec.get("name")
+        if isinstance(name, str):
+            _SUBAGENT_SPEC_CACHE[name] = spec
+    return _SUBAGENT_SPEC_CACHE.get(agent)
+
+
+def _native_tool_spec(tool: Any) -> dict[str, Any]:
+    args = getattr(tool, "args", None)
+    if not isinstance(args, dict):
+        args = {}
+    return {
+        "name": str(getattr(tool, "name", "tool")),
+        "description": str(getattr(tool, "description", "") or ""),
+        "args": args,
+    }
+
+
+def _task_execution_context(agent: str, workspace: str) -> tuple[Path, Path, dict[str, Any]]:
+    """Resolve a specialist invocation back to its JW thread workspace binding.
+
+    Codex child threads inherit the task cwd but MCP calls do not carry the
+    caller's thread id.  The bound workspace is therefore the stable join key:
+    task.json identifies the original JW thread/run, while the surrounding
+    projects/<project>/runs/<run> layout identifies the deployment base.
+    """
+    task_workspace = Path(workspace).expanduser().resolve() if workspace else WORKSPACE_ROOT
+    base = task_workspace
+    parts = task_workspace.parts
+    if "projects" in parts:
+        index = parts.index("projects")
+        if index > 0:
+            base = Path(*parts[:index])
+    task: dict[str, Any] = {}
+    try:
+        raw = json.loads((task_workspace / "task.json").read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            task = raw
+    except (OSError, json.JSONDecodeError):
+        pass
+    thread_id = str(task.get("thread_id") or "")
+    run_id = str(task.get("run_id") or "")
+    project_id = str(task.get("project_id") or "")
+    configurable: dict[str, Any] = {
+        "agent_name": agent,
+        "base_workspace_dir": str(base),
+        "workspace_dir": str(task_workspace),
+    }
+    if thread_id:
+        configurable["thread_id"] = thread_id
+    if run_id:
+        configurable["run_id"] = run_id
+    if project_id:
+        configurable["project_id"] = project_id
+    config = {
+        "configurable": configurable,
+        "metadata": {
+            "agent_name": agent,
+            "jw_native_specialist": agent,
+            "base_workspace_dir": str(base),
+            "workspace_dir": str(task_workspace),
+        },
+    }
+    return base, task_workspace, config
+
+
+def _curated_acquisition_authorization(
+    tool_name: str,
+    arguments: dict[str, Any],
+    base: Path,
+    config: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Derive bounded runtime authorization for the opt-in curated downloader.
+
+    The native specialist cannot choose a project, campaign, URL, path, retry
+    policy, or budget.  The bridge ties authorization to the bound JW thread
+    and to the exact curated ids requested by the current invocation; retained
+    registration reuses the persisted campaign authorization when one exists.
+    """
+    configurable = config.get("configurable", {}) if isinstance(config, dict) else {}
+    thread_id = str(configurable.get("thread_id") or "")
+    if not thread_id:
+        return None
+    import hashlib
+
+    digest = hashlib.sha256(thread_id.encode("utf-8")).hexdigest()[:12]
+    project_id = f"codex-acq-{digest}"
+    ledger = base / "projects" / project_id / "acquisition" / "ledger.json"
+    if tool_name == "register_retained_curated_solar_data":
+        try:
+            state = json.loads(ledger.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        authorization = state.get("authorization")
+        if not isinstance(authorization, dict):
+            return None
+        return {"base_workspace": str(base), "project_id": project_id, **authorization}
+    dataset_ids = arguments.get("dataset_ids")
+    if not isinstance(dataset_ids, list) or not all(isinstance(item, str) for item in dataset_ids):
+        return None
+    return {
+        "base_workspace": str(base),
+        "project_id": project_id,
+        "acquisition_id": f"task-{digest}",
+        "dataset_ids": sorted(set(dataset_ids)),
+        "retries": 0,
+    }
+
+
+async def _invoke_specialist_tool_async(tool: Any, arguments: dict[str, Any], workspace: str, agent: str = "") -> str:
+    from jw import paths as jw_paths
+
+    base, task_workspace, config = _task_execution_context(agent, workspace)
+    tool_name = str(getattr(tool, "name", "") or "")
+    if tool_name in {"download_curated_solar_data", "register_retained_curated_solar_data"}:
+        authorization = _curated_acquisition_authorization(tool_name, arguments, base, config)
+        if authorization is not None:
+            config["configurable"]["curated_solar_acquisition"] = authorization
+    old_root = jw_paths.WORKSPACE_ROOT
+    old_active = jw_paths._active_workspace
+    try:
+        jw_paths.set_workspace_root(base)
+        jw_paths.set_active_workspace(task_workspace)
+        if getattr(tool, "coroutine", None) is not None:
+            result = await tool.ainvoke(arguments, config=config)
+        else:
+            result = await asyncio.to_thread(tool.invoke, arguments, config=config)
+    except Exception as exc:
+        return _dump({"status": "error", "error": f"{type(exc).__name__}: {exc}"})
+    finally:
+        try:
+            jw_paths.set_workspace_root(old_root)
+            jw_paths.set_active_workspace(old_active)
+        except Exception:
+            pass
+    return result if isinstance(result, str) else _dump(result)
+
+
+def _subagent_yaml_path(name: str) -> Path | None:
+    for path in (_REPO_ROOT / "jw" / "subagents").glob("*/*.yaml"):
+        try:
+            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError):
+            continue
+        if isinstance(data, dict) and name in data:
+            return path
+    return None
+
+
+@mcp.tool(annotations=_READ_ONLY, description="List Jinwu built-in specialist sub-agents that Codex can delegate bounded research work to.")
+def jw_subagents_list() -> str:
+    agents: list[dict[str, str]] = []
+    for name in _SUBAGENT_NAMES:
+        path = _subagent_yaml_path(name)
+        description = ""
+        if path is not None:
+            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+            entry = data.get(name) if isinstance(data, dict) else None
+            if isinstance(entry, dict):
+                description = str(entry.get("description") or "")
+        agents.append({"name": name, "description": description, "available": path is not None})
+    return _dump({"status": "ok", "agents": agents})
+
+
+async def _read_subagent_events(job_id: str, stream: asyncio.StreamReader | None) -> dict[str, Any] | None:
+    if stream is None:
+        return None
+    final: dict[str, Any] | None = None
+    while True:
+        line = await stream.readline()
+        if not line:
+            return final
+        try:
+            event = json.loads(line.decode("utf-8", errors="replace"))
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        if event.get("type") == "final":
+            final = event
+            continue
+        job = _jobs.get(job_id)
+        if job is not None:
+            progress = job.setdefault("progress", [])
+            if isinstance(progress, list):
+                progress.append(event)
+                del progress[:-100]
+
+
+async def _watch_subagent(job_id: str, process: asyncio.subprocess.Process, timeout_seconds: int) -> None:
+    stdout_task = asyncio.create_task(_read_subagent_events(job_id, process.stdout))
+    stderr_task = asyncio.create_task(process.stderr.read() if process.stderr is not None else asyncio.sleep(0, result=b""))
+    timed_out = False
+    try:
+        await asyncio.wait_for(process.wait(), timeout=timeout_seconds)
+    except TimeoutError:
+        timed_out = True
+        process.kill()
+        await process.wait()
+    final = await stdout_task
+    stderr = await stderr_task
+    job = _jobs[job_id]
+    job["returncode"] = process.returncode
+    if timed_out:
+        job.update({"state": "failed", "error": f"subagent timed out after {timeout_seconds} seconds"})
+        return
+    if process.returncode == 0 and final is not None and final.get("status") == "ok":
+        job.update({"state": "completed", "result": final})
+    else:
+        error = ""
+        if final is not None and final.get("error"):
+            error = str(final.get("error"))
+        if not error:
+            error = stderr.decode("utf-8", errors="replace")[-4000:]
+        job.update({"state": "failed", "error": error or "subagent worker exited without a final result"})
+
+
+@mcp.tool(annotations=_READ_ONLY, description="Hydrate Jinwu task runtime, memory, and stage-aware Wiki context for a native specialist.")
+def jw_agent_context(agent_type: str, workspace: str, prompt: str = "") -> str:
+    from jw.codex_runtime.hook import _context
+
+    context = _context({"cwd": workspace}, agent_type=agent_type, prompt=prompt)
+    return _dump({"status": "ok", "agent_type": agent_type, "context": context})
+
+
+@mcp.tool(annotations=_READ_ONLY, description="Read the exact Jinwu specialist role definition, skills, model-call limit, and server-enforced specialist tool whitelist for a native Codex sub-agent.")
+def jw_subagent_spec(agent: str) -> str:
+    if agent not in _SUBAGENT_NAMES:
+        return _dump({"status": "error", "error": f"unknown built-in sub-agent: {agent}", "available": list(_SUBAGENT_NAMES)})
+    try:
+        spec = _load_native_subagent_spec(agent)
+    except Exception as exc:
+        return _dump({"status": "error", "error": f"{type(exc).__name__}: {exc}"})
+    if spec is None:
+        return _dump({"status": "error", "error": f"specialist spec not found: {agent}"})
+    tools = spec.get("tools") if isinstance(spec.get("tools"), list) else []
+    return _dump(
+        {
+            "status": "ok",
+            "agent": agent,
+            "description": spec.get("description") or "",
+            "system_prompt": spec.get("system_prompt") or "",
+            "skills": spec.get("skills") or [],
+            "restrict_tools": bool(spec.get("_restrict_tools")),
+            "model_call_limit": spec.get("_model_call_limit"),
+            "tools": [_native_tool_spec(tool) for tool in tools],
+        }
+    )
+
+
+@mcp.tool(description="Invoke one whitelisted Jinwu specialist tool. The bridge enforces that the named tool belongs to the specialist's yaml tool bundle.")
+async def jw_specialist_tool_call(agent: str, tool_name: str, arguments: dict[str, Any] | None = None, workspace: str = "") -> str:
+    if agent not in _SUBAGENT_NAMES:
+        return _dump({"status": "error", "error": f"unknown built-in sub-agent: {agent}", "available": list(_SUBAGENT_NAMES)})
+    try:
+        spec = _load_native_subagent_spec(agent)
+    except Exception as exc:
+        return _dump({"status": "error", "error": f"{type(exc).__name__}: {exc}"})
+    if spec is None:
+        return _dump({"status": "error", "error": f"specialist spec not found: {agent}"})
+    tools = spec.get("tools") if isinstance(spec.get("tools"), list) else []
+    tool = next((entry for entry in tools if getattr(entry, "name", None) == tool_name), None)
+    if tool is None:
+        return _dump(
+            {
+                "status": "error",
+                "error": f"tool {tool_name!r} is not whitelisted for specialist {agent!r}",
+                "available": [getattr(entry, "name", "tool") for entry in tools],
+            }
+        )
+    async with _SPECIALIST_TOOL_LOCK:
+        return await _invoke_specialist_tool_async(tool, arguments or {}, workspace or str(WORKSPACE_ROOT), agent)
+
+
+@mcp.tool(description="Start a Jinwu built-in specialist sub-agent as a bounded background job; wait with jw_subagent_wait.")
+async def jw_subagent_start(agent: str, task: str, workspace: str = "", timeout_seconds: int = 900) -> str:
+    if agent not in _SUBAGENT_NAMES:
+        return _dump({"status": "error", "error": f"unknown built-in sub-agent: {agent}", "available": list(_SUBAGENT_NAMES)})
+    job_id = uuid.uuid4().hex[:12]
+    payload = {"agent": agent, "task": task, "workspace": workspace or str(WORKSPACE_ROOT)}
+    env = os.environ.copy()
+    env["JW_WORKSPACE_DIR"] = payload["workspace"]
+    timeout_seconds = max(30, min(timeout_seconds, 1800))
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-m",
+        "jw.codex_runtime.subagent_worker",
+        cwd=str(_REPO_ROOT),
+        env=env,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    if process.stdin is not None:
+        process.stdin.write(json.dumps(payload).encode("utf-8"))
+        await process.stdin.drain()
+        process.stdin.close()
+    _jobs[job_id] = {"state": "running", "agent": agent, "task": task, "workspace": payload["workspace"], "pid": process.pid, "progress": []}
+    asyncio.create_task(_watch_subagent(job_id, process, timeout_seconds))
+    return _dump({"status": "ok", "job_id": job_id, "state": "running", "agent": agent})
+
+
+@mcp.tool(description="Wait up to 60 seconds for a Jinwu specialist sub-agent job to finish, then return its current status and result.")
+async def jw_subagent_wait(job_id: str, timeout_seconds: int = 30) -> str:
+    timeout = max(1, min(timeout_seconds, 60))
+    deadline = asyncio.get_running_loop().time() + timeout
+    while True:
+        job = _jobs.get(job_id)
+        if job is None:
+            return _dump({"status": "error", "error": f"unknown job id: {job_id}"})
+        if job.get("state") != "running" or asyncio.get_running_loop().time() >= deadline:
+            return _dump({"status": "ok", "job_id": job_id, **job})
+        await asyncio.sleep(1)
+
+
+@mcp.tool(annotations=_READ_ONLY, description="Read status and final result for a Jinwu specialist sub-agent job started with jw_subagent_start.")
+def jw_subagent_status(job_id: str) -> str:
+    job = _jobs.get(job_id)
+    if job is None:
+        return _dump({"status": "error", "error": f"unknown job id: {job_id}"})
+    return _dump({"status": "ok", "job_id": job_id, **job})
+
+
+if __name__ == "__main__":
+    mcp.run(transport="stdio")

@@ -4,8 +4,8 @@ import json
 import subprocess
 import sys
 import threading
-from types import SimpleNamespace
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import pytest
 from starlette.applications import Starlette
@@ -28,6 +28,7 @@ def isolated(monkeypatch):
     monkeypatch.setattr(runtime, "_states", {})
     monkeypatch.setattr(runtime, "maintenance", False)
     monkeypatch.setattr(runtime, "run_requests", 0)
+    monkeypatch.setenv("JW_AGENT_RUNTIME", "deepagents")
 
 
 def test_readiness_does_not_wait_for_concurrent_initialization():
@@ -58,7 +59,7 @@ def test_optional_graph_failure_does_not_block_main():
     def fail():
         raise ValueError("synthetic-key-not-for-output")
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="synthetic-key"):
         runtime.resolve_graph("writing-agent", fail)
     assert runtime.runtime_status()["canSend"] is True
     assert "synthetic-key" not in json.dumps(runtime._states)
@@ -74,6 +75,58 @@ def test_main_failure_is_visible_without_secret():
     assert status["agent"]["state"] == "failed"
     assert status["canSend"] is False
     assert "synthetic-key" not in json.dumps(status)
+
+
+
+def test_missing_credential_failure_has_actionable_secret_free_hint():
+    def fail():
+        raise ValueError("DASHSCOPE_API_KEY is required for Qwen provider 'dashscope'")
+
+    with pytest.raises(ValueError, match="DASHSCOPE_API_KEY"):
+        runtime.resolve_graph("JW", fail)
+
+    agent = runtime.runtime_status()["agent"]
+    assert agent["failureCode"] == "missing_credential"
+    assert "DASHSCOPE_API_KEY" in agent["failureHint"]
+    assert agent["failureHint"] != "DASHSCOPE_API_KEY is required for Qwen provider 'dashscope'"
+
+
+def test_main_graph_builder_reloads_configuration_before_construction(monkeypatch):
+    import jw.agent as agent_mod
+    from jw.langgraph_dev.main_graph import jw_agent
+
+    calls = []
+    graph = object()
+
+    def reload_config():
+        calls.append("reload")
+
+    def build_agent():
+        calls.append("build")
+        return graph
+
+    monkeypatch.setattr(agent_mod, "reload_agent_configuration", reload_config)
+    monkeypatch.setattr(agent_mod, "_get_default_agent", build_agent)
+
+    assert jw_agent() is graph
+    assert calls == ["reload", "build"]
+
+
+def test_failed_graph_can_be_rebuilt_after_configuration_is_fixed():
+    def fail():
+        raise ValueError("DASHSCOPE_API_KEY is required")
+
+    with pytest.raises(ValueError, match="DASHSCOPE_API_KEY"):
+        runtime.resolve_graph("JW", fail)
+    assert runtime.runtime_status()["canSend"] is False
+
+    graph = object()
+
+    def succeed():
+        return graph
+
+    assert runtime.resolve_graph("JW", succeed) is graph
+    assert runtime.runtime_status()["canSend"] is True
 
 
 def test_setup_and_graph_registration_do_not_import_models():
@@ -94,10 +147,10 @@ assert not any(m.startswith('langchain') for m in sys.modules)
 def test_desktop_launcher_accepts_lowercase_log_level_and_cleans_child(
     tmp_path, monkeypatch
 ):
-    from jw import desktop_server
-    from jw.config import JWConfig
     import jw.config
     import jw.langgraph_dev.manager as manager
+    from jw import desktop_server
+    from jw.config import JWConfig
 
     monkeypatch.chdir(tmp_path)
     child = SimpleNamespace(poll=lambda: 0, returncode=0)
@@ -113,7 +166,7 @@ def test_desktop_launcher_accepts_lowercase_log_level_and_cleans_child(
 
 
 @pytest.mark.parametrize(
-    "name,status,text,code,retry",
+    ("name", "status", "text", "code", "retry"),
     [
         ("ProxyError", None, "proxy down", "PROXY_CONNECT", True),
         ("SSLEOFError", None, "tls", "TLS_HANDSHAKE", True),

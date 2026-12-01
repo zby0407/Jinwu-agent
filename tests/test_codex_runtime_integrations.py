@@ -1,0 +1,826 @@
+import json
+import tomllib
+from pathlib import Path
+
+import pytest
+
+from jw.codex_runtime.jw_integrations import (
+    discover_jw_skill_dirs,
+    jw_custom_agent_config_overrides,
+    jw_developer_instruction_overrides,
+    jw_mcp_config_overrides,
+    sync_jw_agent_instructions,
+    sync_jw_agents,
+    sync_jw_skills,
+)
+
+
+def test_sync_jw_skills_links_all_bundle_skills(tmp_path):
+    home = tmp_path / "codex-home"
+
+    result = sync_jw_skills(home)
+
+    expected = discover_jw_skill_dirs()
+    assert result["count"] == len(expected) >= 23
+    target_root = home / "skills"
+    for source in expected:
+        target = target_root / source.name
+        assert target.exists()
+        assert (target / "SKILL.md").is_file()
+
+
+def test_sync_jw_skills_preserves_user_owned_conflicting_directory(tmp_path):
+    home = tmp_path / "codex-home"
+    conflict = home / "skills" / "scientific-writing"
+    conflict.mkdir(parents=True)
+    (conflict / "SKILL.md").write_text("custom", encoding="utf-8")
+
+    result = sync_jw_skills(home)
+
+    assert "scientific-writing" in result["skipped"]
+    assert (conflict / "SKILL.md").read_text(encoding="utf-8") == "custom"
+
+
+def test_sync_jw_agent_instructions_writes_global_agents_md(tmp_path):
+    path = sync_jw_agent_instructions(tmp_path)
+
+    text = path.read_text(encoding="utf-8")
+    assert path == tmp_path / "AGENTS.md"
+    assert "scientific-data" in text
+    assert "jw_subagent_start" in text
+
+
+def test_sync_jw_agents_generates_native_roles_and_registration_overrides(tmp_path):
+    home = tmp_path / "codex-home"
+    sync_jw_skills(home)
+
+    result = sync_jw_agents(home)
+
+    assert result["count"] == 14
+    assert "scientific-data" in result["agents"]
+    role_path = home / "agents" / "scientific-data.toml"
+    role = tomllib.loads(role_path.read_text(encoding="utf-8"))
+    assert role["name"] == "scientific-data"
+    assert role["features"]["shell_tool"] is False
+    assert "sci_data_run" in role["developer_instructions"]
+    assert "jw_specialist_tool_call" in role["developer_instructions"]
+    assert role["skills"]["config"]
+
+    research = tomllib.loads((home / "agents" / "research-agent.toml").read_text(encoding="utf-8"))
+    assert "features" not in research
+    assert "tavily_search" in research["developer_instructions"]
+
+    overrides = "\n".join(jw_custom_agent_config_overrides(home))
+    assert "agents.scientific-data.config_file=" in overrides
+    assert "agents.research-agent.description=" in overrides
+
+
+def test_sync_jw_agents_excludes_scheduler(tmp_path):
+    home = tmp_path / "codex-home"
+
+    result = sync_jw_agents(home)
+
+    assert "scheduler" not in result["agents"]
+    assert not (home / "agents" / "scheduler.toml").exists()
+
+
+def test_jw_mcp_overrides_point_to_bridge_without_user_config():
+    overrides = jw_mcp_config_overrides()
+    joined = "\n".join(overrides)
+
+    assert "mcp_servers={}" not in joined
+    assert "mcp_servers.jw.command=" in joined
+    assert 'mcp_servers.jw.args=["-m","jw.codex_runtime.mcp_bridge"]' in joined
+    assert "mcp_servers.jw.cwd=" in joined
+    assert 'mcp_servers.jw.default_tools_approval_mode="approve"' in joined
+
+
+def test_developer_instructions_route_research_work_to_builtin_subagents():
+    overrides = jw_developer_instruction_overrides()
+    joined = "\n".join(overrides)
+
+    assert overrides[0] == "-c"
+    assert "developer_instructions=" in joined
+    assert "scientific-data" in joined
+    assert "solar-data" in joined
+    assert "jw_subagent_start" in joined
+    assert "Do not delegate trivial shell commands" in joined
+    assert "pass `agent_type` exactly" in joined
+
+
+def test_mcp_bridge_lists_builtin_workflow_and_domain_subagents():
+    from jw.codex_runtime.mcp_bridge import jw_subagents_list
+
+    payload = json.loads(jw_subagents_list())
+
+    assert payload["status"] == "ok"
+    names = [agent["name"] for agent in payload["agents"]]
+    assert names[:6] == [
+        "planner-agent",
+        "research-agent",
+        "code-agent",
+        "debug-agent",
+        "data-analysis-agent",
+        "writing-agent",
+    ]
+    assert "scientific-data" in names
+    assert "research-influence" in names
+    for name in (
+        "solar-planner",
+        "solar-data",
+        "solar-hypothesis",
+        "solar-experiment",
+        "solar-evidence",
+        "solar-knowledge",
+    ):
+        assert name in names
+    assert "scheduler" not in names
+    assert all(agent["available"] for agent in payload["agents"])
+
+def test_mcp_bridge_memory_record_search_read_roundtrip(tmp_path):
+    from jw.codex_runtime.mcp_bridge import (
+        jw_memory_read,
+        jw_memory_record,
+        jw_memory_search,
+    )
+
+    recorded = json.loads(
+        jw_memory_record(
+            memory_type="procedural",
+            summary="Codex MCP integration verification memory",
+            observation="The JW MCP bridge can round-trip memory records in integration tests.",
+            why_it_matters="Verifies the embedded Codex runtime can access Jinwu memory.",
+            scope="project",
+            workspace=str(tmp_path),
+        )
+    )
+    assert recorded["status"] == "ok"
+    observation_id = recorded["result"]["observation_id"]
+
+    hits = json.loads(jw_memory_search("MCP integration verification", workspace=str(tmp_path)))
+    assert hits["status"] == "ok"
+    assert any(hit["observation_id"] == observation_id for hit in hits["hits"])
+
+    read = json.loads(jw_memory_read(observation_id, workspace=str(tmp_path)))
+    assert read["status"] == "ok"
+    assert read["observation"]["observation_id"] == observation_id
+
+
+@pytest.mark.asyncio
+async def test_mcp_bridge_subagent_wait_reports_unknown_job():
+    from jw.codex_runtime.mcp_bridge import jw_subagent_wait
+
+    payload = json.loads(await jw_subagent_wait("missing-job", timeout_seconds=1))
+
+    assert payload["status"] == "error"
+    assert "unknown job id" in payload["error"]
+
+
+@pytest.mark.asyncio
+async def test_specialist_tool_call_enforces_yaml_whitelist(tmp_path):
+    from jw.codex_runtime.mcp_bridge import jw_specialist_tool_call
+
+    rejected = json.loads(
+        await jw_specialist_tool_call(
+            "research-agent",
+            "sci_data_run",
+            {},
+            workspace=str(tmp_path),
+        )
+    )
+    assert rejected["status"] == "error"
+    assert "not whitelisted" in rejected["error"]
+    assert "think_tool" in rejected["available"]
+
+    accepted = await jw_specialist_tool_call(
+        "research-agent",
+        "think_tool",
+        {"reflection": "whitelist integration test"},
+        workspace=str(tmp_path),
+    )
+    assert "Reflection recorded" in accepted
+
+
+@pytest.mark.asyncio
+async def test_specialist_tool_invocation_supports_async_langchain_tools(tmp_path):
+    from jw.codex_runtime.mcp_bridge import _invoke_specialist_tool_async
+
+    class AsyncProbe:
+        coroutine = True
+
+        async def ainvoke(self, arguments, config=None):
+            return f"async:{arguments['value']}"
+
+    result = await _invoke_specialist_tool_async(AsyncProbe(), {"value": "ok"}, str(tmp_path))
+
+    assert result == "async:ok"
+
+
+def test_pretool_hook_enforces_restricted_boundary_and_rewrites_workspace():
+    from jw.codex_runtime.hook import _pretool_result
+
+    direct = _pretool_result(
+        {
+            "agent_type": "solar-knowledge",
+            "cwd": "/tmp/task-workspace",
+            "tool_name": "mcp__jw__jw_memory_search",
+            "tool_input": {"query": "solar"},
+        }
+    )
+    direct_output = direct["hookSpecificOutput"]
+    assert direct_output["permissionDecision"] == "deny"
+
+    allowed = _pretool_result(
+        {
+            "agent_type": "solar-knowledge",
+            "cwd": "/tmp/task-workspace",
+            "tool_name": "mcp__jw__jw_specialist_tool_call",
+            "tool_input": {
+                "agent": "solar-knowledge",
+                "tool_name": "kb_query",
+                "arguments": {"query": "solar"},
+            },
+        }
+    )
+    allowed_output = allowed["hookSpecificOutput"]
+    assert allowed_output["permissionDecision"] == "allow"
+    assert allowed_output["updatedInput"]["workspace"] == "/tmp/task-workspace"
+
+
+def test_pretool_hook_rejects_cross_agent_specialist_impersonation():
+    from jw.codex_runtime.hook import _pretool_result
+
+    result = _pretool_result(
+        {
+            "agent_type": "research-agent",
+            "cwd": "/tmp/task-workspace",
+            "tool_name": "mcp__jw__jw_specialist_tool_call",
+            "tool_input": {
+                "agent": "solar-data",
+                "tool_name": "kb_query",
+                "arguments": {"query": "solar"},
+            },
+        }
+    )
+
+    assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_memory_record_preserves_native_agent_and_thread_provenance(tmp_path, monkeypatch):
+    from jw.codex_runtime.mcp_bridge import jw_memory_record
+    from jw.workspaces import ensure_thread_workspace
+
+    import jw.codex_runtime.mcp_bridge as bridge
+
+    memory_dir = tmp_path / "memories"
+    monkeypatch.setattr(bridge, "MEMORIES_DIR", memory_dir)
+    binding = ensure_thread_workspace(
+        "memory-provenance-test",
+        tmp_path,
+        first_request="memory provenance test",
+    )
+    recorded = json.loads(
+        jw_memory_record(
+            memory_type="procedural",
+            summary="Native agent provenance integration test",
+            observation="A native specialist memory must preserve agent and thread provenance.",
+            why_it_matters="Verifies memory lifecycle attribution.",
+            workspace=binding.workspace,
+            agent="research-agent",
+            source_type="subagent",
+        )
+    )
+
+    assert recorded["status"] == "ok"
+    result = recorded["result"]
+    memory_file = memory_dir / str(result["path"]).removeprefix("/memories/").lstrip("/")
+    text = memory_file.read_text(encoding="utf-8")
+    assert 'agent: "research-agent"' in text
+    assert "type: subagent" in text
+    assert 'session_id: "memory-provenance-test"' in text
+
+
+def test_curated_acquisition_authorization_is_task_bound_and_bounded(tmp_path):
+    from jw.codex_runtime.mcp_bridge import (
+        _curated_acquisition_authorization,
+        _task_execution_context,
+    )
+    from jw.workspaces import ensure_thread_workspace
+
+    binding = ensure_thread_workspace(
+        "curated-authorization-test",
+        tmp_path,
+        first_request="solar acquisition test",
+    )
+    _, base, config = _task_execution_context("solar-data", binding.workspace)
+    authorization = _curated_acquisition_authorization(
+        "download_curated_solar_data",
+        {"dataset_ids": ["silso-data-policy-v1"]},
+        base,
+        config,
+    )
+
+    assert authorization is not None
+    assert authorization["base_workspace"] == str(base)
+    assert authorization["project_id"].startswith("codex-acq-")
+    assert authorization["dataset_ids"] == ["silso-data-policy-v1"]
+    assert authorization["retries"] == 0
+    assert "base_workspace" not in authorization.get("dataset_ids", [])
+
+
+def test_data_acquisition_requires_a_bound_task_workspace(tmp_path):
+    from jw.codex_runtime.mcp_bridge import jw_data_acquire_solar
+
+    result = json.loads(
+        jw_data_acquire_solar(
+            ["silso-monthly-total-v2"],
+            workspace=str(tmp_path),
+        )
+    )
+
+    assert result["status"] == "error"
+    assert "bound task workspace" in result["error"]
+
+
+def test_sync_jw_hook_trust_updates_only_matching_hook_sections(tmp_path):
+    from jw.codex_runtime.jw_integrations import sync_jw_hook_trust
+
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    key = str(home / "hooks.json") + ":pre_tool_use:0:0"
+    (home / "config.toml").write_text(
+        'model_reasoning_effort = "high"\n\n'
+        f'[hooks.state."{key}"]\n'
+        'trusted_hash = "sha256:old"\n\n'
+        '[projects."/tmp/example"]\n'
+        'trust_level = "trusted"\n',
+        encoding="utf-8",
+    )
+
+    changed = sync_jw_hook_trust(
+        home,
+        [
+            {
+                "key": key,
+                "currentHash": "sha256:new",
+                "sourcePath": str(home / "hooks.json"),
+                "trustStatus": "untrusted",
+            }
+        ],
+    )
+
+    text = (home / "config.toml").read_text(encoding="utf-8")
+    assert changed == [key]
+    assert 'trusted_hash = "sha256:new"' in text
+    assert "sha256:old" not in text
+    assert '[projects."/tmp/example"]' in text
+    assert 'model_reasoning_effort = "high"' in text
+
+
+def test_posttool_hook_marks_automatic_experiment_terminal_state(tmp_path, monkeypatch):
+    import jw.codex_runtime.hook as hook
+
+    monkeypatch.setattr(hook, "_HOOK_LOG", tmp_path / "hook-events.jsonl")
+    result = hook._posttool_result(
+        {
+            "agent_type": "solar-experiment",
+            "agent_id": "child-1",
+            "tool_name": "mcp__jw__jw_specialist_tool_call",
+            "tool_input": {"tool_name": "automatic_experiment_verify_result"},
+            "tool_response": {
+                "output": json.dumps(
+                    {
+                        "must_stop": True,
+                        "run_id": "run-1",
+                        "status": "completed",
+                        "outcome": "validated",
+                    }
+                )
+            },
+        }
+    )
+
+    assert result["decision"] == "block"
+    assert "do not execute another attempt" in result["reason"]
+    assert hook._terminal_guard_path("child-1").exists()
+    followup = hook._pretool_result(
+        {
+            "agent_type": "solar-experiment",
+            "agent_id": "child-1",
+            "tool_name": "mcp__jw__jw_specialist_tool_call",
+            "tool_input": {"agent": "solar-experiment", "tool_name": "automatic_experiment_execute_attempt"},
+        }
+    )
+    assert followup["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_all_six_solar_native_roles_carry_prompt_skills_and_contracts(tmp_path):
+    from jw.tools import get_builtin_tool_registry, get_tool_bundles
+    from jw.utils import load_subagents
+
+    home = tmp_path / "codex-home"
+    sync_jw_skills(home)
+    sync_jw_agents(home)
+    specs = load_subagents(
+        Path("jw/subagents"),
+        tool_registry=get_builtin_tool_registry(),
+        tool_bundles=get_tool_bundles(),
+    )
+    solar_specs = {spec["name"]: spec for spec in specs if spec["name"].startswith("solar-")}
+
+    assert set(solar_specs) == {
+        "solar-planner",
+        "solar-data",
+        "solar-hypothesis",
+        "solar-experiment",
+        "solar-evidence",
+        "solar-knowledge",
+    }
+    for role, spec in solar_specs.items():
+        path = home / "agents" / f"{role}.toml"
+        assert path.is_file(), role
+        parsed = tomllib.loads(path.read_text(encoding="utf-8"))
+        instructions = parsed["developer_instructions"]
+        assert str(spec.get("system_prompt") or "").strip() in instructions
+        assert "Jinwu native specialist adaptation contract" in instructions
+        assert "jw_specialist_tool_call" in instructions
+        disabled = {
+            Path(entry["path"]).parent.name
+            for entry in parsed.get("skills", {}).get("config", [])
+            if entry.get("enabled") is False
+        }
+        assigned = {entry.removeprefix("/skills/") for entry in spec.get("skills", [])}
+        assert not (assigned & disabled)
+        if spec.get("_restrict_tools"):
+            assert parsed["features"]["shell_tool"] is False
+    planner = tomllib.loads((home / "agents" / "solar-planner.toml").read_text(encoding="utf-8"))
+    hypothesis = tomllib.loads((home / "agents" / "solar-hypothesis.toml").read_text(encoding="utf-8"))
+    assert "48 model inference calls" in planner["developer_instructions"]
+    assert "48 model inference calls" in hypothesis["developer_instructions"]
+
+
+def test_spawn_rewrite_injects_research_orchestration_contract(tmp_path):
+    from jw.codex_runtime.hook import _pretool_result
+    from jw.workspaces import ensure_thread_workspace
+
+    binding = ensure_thread_workspace(
+        "spawn-orchestration-test",
+        tmp_path,
+        first_request="solar research orchestration test",
+    )
+    result = _pretool_result(
+        {
+            "cwd": binding.workspace,
+            "tool_name": "spawn_agent",
+            "tool_input": {
+                "agent_type": "solar-planner",
+                "message": "JINWU_SPECIALIST:solar-planner\nCreate the research plan.",
+            },
+        }
+    )
+
+    output = result["hookSpecificOutput"]
+    assert output["permissionDecision"] == "allow"
+    message = output["updatedInput"]["message"]
+    assert "<research_orchestration>" in message
+    assert '"stage": "planning"' in message
+    assert "research_planner_get_brief" in message
+
+
+def test_transcript_orchestration_payload_extraction(tmp_path):
+    from jw.codex_runtime.hook import _orchestration_payload, _transcript_messages
+
+    def message(role: str, text: str) -> str:
+        return json.dumps(
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "role": role,
+                    "content": [{"type": "input_text", "text": text}],
+                },
+            }
+        )
+
+    transcript = tmp_path / "rollout.jsonl"
+    orchestration = '{"global_next_action":{"kind":"producer"},"bounded_stage_action":{"stage":"planning","phase":"bounded_planning"}}'
+    transcript.write_text(
+        message("user", "task\n<research_orchestration>\n" + orchestration + "\n</research_orchestration>")
+        + "\n"
+        + message("assistant", "final")
+        + "\n",
+        encoding="utf-8",
+    )
+
+    messages = _transcript_messages(str(transcript))
+    assert messages[-1] == ("assistant", "final")
+    parsed = _orchestration_payload(messages)
+    assert parsed["bounded_stage_action"]["stage"] == "planning"
+    assert parsed["bounded_stage_action"]["phase"] == "bounded_planning"
+
+
+def test_subagent_stop_producer_checkpoint_failure_is_recorded(tmp_path, monkeypatch):
+    import jw.codex_runtime.hook as hook
+    from jw.workspaces import ensure_thread_workspace
+
+    monkeypatch.setattr(hook, "_HOOK_LOG", tmp_path / "hook-events.jsonl")
+    binding = ensure_thread_workspace(
+        "producer-checkpoint-test",
+        tmp_path,
+        first_request="solar research",
+    )
+    transcript = tmp_path / "rollout.jsonl"
+
+    def message(role: str, text: str) -> str:
+        return json.dumps(
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "role": role,
+                    "content": [{"type": "input_text", "text": text}],
+                },
+            }
+        )
+
+    orchestration = '{"global_next_action":{"kind":"producer"},"bounded_stage_action":{"stage":"planning","phase":"bounded_planning"}}'
+    transcript.write_text(
+        message("user", "<research_orchestration>\n" + orchestration + "\n</research_orchestration>")
+        + "\n"
+        + message("assistant", "planner returned without a canonical artifact")
+        + "\n",
+        encoding="utf-8",
+    )
+
+    hook._checkpoint_native_producer(
+        {
+            "agent_type": "solar-planner",
+            "agent_id": "child-checkpoint-test",
+            "cwd": binding.workspace,
+            "transcript_path": str(transcript),
+        }
+    )
+
+    receipt_path = tmp_path / "research-orchestration" / "child-checkpoint-test.json"
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    assert receipt["status"] == "error"
+    assert receipt["stage"] == "planning"
+    assert receipt["phase"] == "bounded_planning"
+
+
+def test_posttool_delegation_injects_deterministic_next_action(tmp_path):
+    from jw.codex_runtime.hook import _posttool_result
+    from jw.workspaces import ensure_thread_workspace
+
+    binding = ensure_thread_workspace(
+        "post-delegation-routing-test",
+        tmp_path,
+        first_request="solar research",
+    )
+    result = _posttool_result(
+        {
+            "cwd": binding.workspace,
+            "tool_name": "multi_agent_v1wait_agent",
+            "tool_input": {},
+            "tool_response": {},
+        }
+    )
+
+    text = result["hookSpecificOutput"]["additionalContext"]
+    assert "<research_routing>" in text
+    assert '"stage": "planning"' in text
+    assert '"producer": "solar-planner"' in text
+
+
+@pytest.mark.asyncio
+async def test_native_producer_checkpoint_advances_review_store_with_real_planner_artifact(tmp_path, monkeypatch):
+    import jw.codex_runtime.hook as hook
+    from jw.codex_runtime.mcp_bridge import jw_specialist_tool_call
+    from jw.orchestration.review_store import store_from_config
+    from jw.codex_runtime.mcp_bridge import _task_execution_context
+    from jw.workspaces import ensure_thread_workspace
+
+    monkeypatch.setattr(hook, "_HOOK_LOG", tmp_path / "hook-events.jsonl")
+    binding = ensure_thread_workspace(
+        "native-producer-checkpoint-e2e",
+        tmp_path,
+        first_request="Validate an offline synthetic planning contract; no scientific execution.",
+    )
+    workspace = binding.workspace
+
+    async def call(tool, arguments):
+        raw = await jw_specialist_tool_call("solar-planner", tool, arguments, workspace=workspace)
+        return json.loads(raw)
+
+    brief = await call(
+        "research_planner_get_brief",
+        {"request_input": "Validate an offline synthetic planning contract; no scientific execution."},
+    )
+    compact = {
+        "scope": {
+            "objective": "Validate a synthetic authoring contract without scientific conclusions.",
+            "population_or_period": "Only a two-row synthetic technical fixture.",
+            "boundaries": ["No external data or scientific execution."],
+            "non_goals": ["No empirical claim or real candidate hypothesis."],
+        },
+        "subquestions": [
+            {
+                "question": "Are synthetic declared fields consistently documented?",
+                "purpose": "Exercise the authoring contract.",
+                "completion_evidence": "A field inventory with explicit unresolved semantics.",
+            }
+        ],
+        "evidence_gaps": ["Synthetic units require confirmation; no real evidence is claimed."],
+        "datasets": [
+            {
+                "name": "synthetic-two-row-observations",
+                "purpose": "Exercise field semantics without acquiring data.",
+                "required_variables": ["synthetic_time", "synthetic_value"],
+                "time_coverage_needed": "Two declared fixture rows only.",
+                "cadence_needed": "Synthetic fixed interval.",
+                "quality_requirements": ["Document the synthetic source and unresolved unit."],
+            }
+        ],
+        "stage_methods": {
+            "data": "Inspect only authorized synthetic artifacts; stop if inputs are missing.",
+            "hypothesis_generation": "Do not create a real hypothesis in this synthetic validation.",
+            "experiment_design": "Stop before real experiment design.",
+            "experiment_result": "Stop before real experiment execution.",
+            "hypothesis_update": "Stop before scientific updating.",
+        },
+        "evaluation_focus": ["Preserve declared input and artifact traceability."],
+    }
+    submitted = await call(
+        "research_planner_create_empirical_plan",
+        {"compact_plan_json": compact, "request_sha256": brief["request_sha256"]},
+    )
+    assert submitted["status"] == "plan_ready", submitted
+    frozen = await call("research_planner_freeze_plan", {"request_sha256": brief["request_sha256"]})
+    assert frozen["status"] == "frozen_and_valid", frozen
+    plan_files = list((Path(workspace) / "planner" / "runs").glob("*/research_plan.json"))
+    assert len(plan_files) == 1
+    rel_plan = plan_files[0].relative_to(workspace).as_posix()
+
+    def message(role: str, text: str) -> str:
+        return json.dumps(
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "role": role,
+                    "content": [{"type": "input_text", "text": text}],
+                },
+            }
+        )
+
+    orchestration = '{"global_next_action":{"kind":"producer"},"bounded_stage_action":{"stage":"planning","phase":"bounded_planning"}}'
+    transcript = tmp_path / "child-rollout.jsonl"
+    transcript.write_text(
+        message("user", "<research_orchestration>\n" + orchestration + "\n</research_orchestration>")
+        + "\n"
+        + message("assistant", f"Plan frozen at {rel_plan}. Limitations: synthetic validation only.")
+        + "\n",
+        encoding="utf-8",
+    )
+    hook._checkpoint_native_producer(
+        {
+            "agent_type": "solar-planner",
+            "agent_id": "child-native-e2e",
+            "cwd": workspace,
+            "transcript_path": str(transcript),
+        }
+    )
+
+    receipt = json.loads((tmp_path / "research-orchestration" / "child-native-e2e.json").read_text(encoding="utf-8"))
+    assert receipt["status"] == "ok", receipt
+    _, _, config = _task_execution_context("solar-planner", workspace)
+    store = store_from_config(config)
+    state = store.load_state()
+    assert state["stage_status"]["planning"] == "produced"
+    assert store.next_action()["kind"] == "review"
+    review_action, review_error = hook._spawn_research_action(
+        {"cwd": workspace},
+        {"agent_type": "solar-evidence", "message": "review planning"},
+    )
+    assert review_action is not None or "deterministic Evidence verdict" in review_error
+
+
+def test_spawn_action_reservation_enforces_budget(tmp_path, monkeypatch):
+    from jw.codex_runtime.hook import _spawn_research_action
+    from jw.workspaces import ensure_thread_workspace
+
+    monkeypatch.setenv("JW_RESEARCH_BUDGET_MULTIPLIER", "1")
+    binding = ensure_thread_workspace(
+        "research-action-budget-test",
+        tmp_path,
+        first_request="solar research",
+    )
+    failures = []
+    for _ in range(17):
+        action, error = _spawn_research_action(
+            {"cwd": binding.workspace},
+            {"agent_type": "solar-planner", "message": "planning"},
+        )
+        assert action is not None
+        assert error == ""
+    action, error = _spawn_research_action(
+        {"cwd": binding.workspace},
+        {"agent_type": "solar-planner", "message": "planning"},
+    )
+    assert action is None
+    assert "terminal" in error or "RESEARCH_ACTION_BUDGET_EXHAUSTED" in error
+
+
+def test_posttool_timed_out_delegation_does_not_request_duplicate_spawn(tmp_path):
+    import json
+    from jw.codex_runtime.hook import _posttool_result
+    from jw.workspaces import ensure_thread_workspace
+
+    binding = ensure_thread_workspace(
+        "post-delegation-timeout-test",
+        tmp_path,
+        first_request="solar research",
+    )
+    result = _posttool_result(
+        {
+            "cwd": binding.workspace,
+            "tool_name": "multi_agent_v1wait_agent",
+            "tool_input": {"targets": ["child-1"], "timeout_ms": 1},
+            "tool_response": json.dumps({"status": {}, "timed_out": True}),
+        }
+    )
+    text = result["hookSpecificOutput"]["additionalContext"]
+    assert "still running" in text
+    assert "Do not spawn a duplicate" in text
+    assert "child-1" in text
+
+
+def test_runtime_context_includes_project_and_direct_inputs(tmp_path):
+    import json
+    from jw.codex_runtime.hook import _runtime_context
+
+    workspace = tmp_path / "run"
+    workspace.mkdir()
+    (workspace / "input_manifest.json").write_text(
+        json.dumps(
+            {
+                "project_inputs": [{"path": "/project/input.csv", "role": "primary_data"}],
+                "inputs": [{"path": "/task/extra.csv", "role": "supplement"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    text = _runtime_context(workspace)
+    assert "/project/input.csv" in text
+    assert "/task/extra.csv" in text
+
+
+def test_stop_launches_detached_knowledge_growth_once(tmp_path, monkeypatch):
+    import jw.codex_runtime.hook as hook
+
+    monkeypatch.setattr(hook, "_HOOK_LOG", tmp_path / "hook-events.jsonl")
+    monkeypatch.setenv("JW_KB_AUTO_GROWTH", "1")
+    monkeypatch.setenv("JW_KB_AUTO_GROWTH_INTERVAL", "3600")
+    launched = []
+
+    class Process:
+        pass
+
+    def popen(*args, **kwargs):
+        launched.append((args, kwargs))
+        return Process()
+
+    monkeypatch.setattr(hook.subprocess, "Popen", popen)
+    hook._handle({"hook_event_name": "Stop", "cwd": str(tmp_path), "transcript_path": "", "session_id": "s"})
+    hook._handle({"hook_event_name": "Stop", "cwd": str(tmp_path), "transcript_path": "", "session_id": "s"})
+    assert len(launched) == 1
+    assert "knowledge_growth_runner.py" in str(launched[0][0][0][1])
+    assert launched[0][1]["start_new_session"] is True
+
+
+def test_live_flare_request_injects_bounded_native_forecast_directive(tmp_path):
+    from jw.codex_runtime.hook import _context
+
+    text = _context(
+        {"cwd": str(tmp_path)},
+        prompt="请给我当前未来24小时耀斑预报",
+    )
+    assert "<flare_forecast_directive>" in text
+    assert "jw_flare_forecast_24h" in text
+    assert "exactly once" in text
+
+
+def test_flare_posttool_returns_verified_delivery_boundary(tmp_path):
+    import json
+    from jw.codex_runtime.hook import _posttool_result
+
+    result = _posttool_result(
+        {
+            "cwd": str(tmp_path),
+            "tool_name": "mcp__jw__jw_flare_forecast_24h",
+            "tool_response": json.dumps({"status": "ok", "delivery_markdown": "forecast"}),
+        }
+    )
+    text = result["hookSpecificOutput"]["additionalContext"]
+    assert "<flare_forecast_delivery>" in text
+    assert "delivery_markdown" in text

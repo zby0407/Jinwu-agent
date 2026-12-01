@@ -131,9 +131,20 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = [".", "src"]
-include = ["jw*", "research_review*", "research_quality*"]
+include = [
+    "jw*",
+    "automatic_experiment",
+    "knowledge_base",
+    "research_layout",
+    "research_planner",
+    "research_quality",
+    "research_review",
+    "scientific_hypothesis",
+]
 
 [tool.setuptools.package-data]
+automatic_experiment = ["sandbox_runner.sh"]
+
 jw = [
     "flare_forecast/asset_inventory.json",
     "flare_forecast/portable_model_identity.json",

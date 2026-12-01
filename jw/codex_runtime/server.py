@@ -1,0 +1,90 @@
+"""Standalone HTTP server for the Codex agent runtime."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+from typing import Any
+
+import uvicorn
+from starlette.middleware.cors import CORSMiddleware
+from starlette.requests import Request
+from starlette.responses import JSONResponse, PlainTextResponse
+
+from jw.langgraph_dev.http import app as jw_api_app
+
+
+async def get_info(_request: Request) -> JSONResponse:
+    return JSONResponse(
+        {
+            "version": "codex-runtime/1",
+            "runtime": "codex",
+            "flags": {"experimentalAppServer": True},
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+LOCAL_ORIGIN = re.compile(r"^https?://(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$")
+
+
+def _allow_local_browser(response: PlainTextResponse | JSONResponse, scope: dict[str, Any]) -> None:
+    origin = next(
+        (value.decode("latin-1") for name, value in scope.get("headers", []) if name == b"origin"),
+        "",
+    )
+    if LOCAL_ORIGIN.fullmatch(origin):
+        response.headers["access-control-allow-origin"] = origin
+        response.headers["vary"] = "Origin"
+
+
+# ``langgraph dev`` historically supplied /ok and /info outside the custom
+# Starlette app. In the standalone runtime there is no LangGraph host, so the
+# outer application owns those two endpoints and delegates every other path to
+# the same API surface. A tiny wrapper is clearer than mounting at "".
+async def codex_root_app(scope: dict[str, Any], receive: Any, send: Any) -> None:
+    if scope.get("type") == "http" and scope.get("path") == "/ok":
+        response = PlainTextResponse("ok")
+        _allow_local_browser(response, scope)
+        await response(scope, receive, send)
+        return
+    if scope.get("type") == "http" and scope.get("path") == "/info":
+        request = Request(scope, receive)
+        response = await get_info(request)
+        _allow_local_browser(response, scope)
+        await response(scope, receive, send)
+        return
+    await cors_api_app(scope, receive, send)
+
+
+cors_api_app = CORSMiddleware(
+    jw_api_app,
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$",
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Api-Key"],
+)
+
+
+def create_app():
+    return codex_root_app
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="JW Codex runtime HTTP server")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, required=True)
+    args = parser.parse_args()
+    os.environ.setdefault("JW_AGENT_RUNTIME", "codex")
+    uvicorn.run(
+        codex_root_app,
+        host=args.host,
+        port=args.port,
+        log_level=os.environ.get("JW_LOG_LEVEL", "info").lower(),
+        access_log=False,
+    )
+
+
+if __name__ == "__main__":
+    main()

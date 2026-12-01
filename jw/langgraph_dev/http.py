@@ -23,15 +23,18 @@ memory.
 from __future__ import annotations
 
 import asyncio
+import json
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
 from jw.config import get_effective_config
+from jw.langgraph_dev.codex_api import CODEX_ROUTES
 from jw.langgraph_dev.data_sources_api import DATA_SOURCE_ROUTES
 from jw.langgraph_dev.knowledge_api import KB_ROUTES
 from jw.langgraph_dev.literature_credentials_api import LITERATURE_CREDENTIAL_ROUTES
@@ -45,6 +48,7 @@ from jw.langgraph_dev.scientific_data_interfaces_api import (
 )
 from jw.langgraph_dev.solar_activity_api import SOLAR_ACTIVITY_ROUTES
 from jw.langgraph_dev.solar_live_api import SOLAR_LIVE_ROUTES
+from jw.runtime_api import RuntimeService
 
 
 async def list_model_picker_entries(*args, **kwargs):
@@ -53,13 +57,68 @@ async def list_model_picker_entries(*args, **kwargs):
     return await entries(*args, **kwargs)
 
 
+def _codex_runtime_active() -> bool:
+    import os
+
+    return os.environ.get("JW_AGENT_RUNTIME", "codex") == "codex"
+
+
 async def get_runtime_status(_request: Request) -> JSONResponse:
-    return JSONResponse(runtime_status(), headers={"Cache-Control": "no-store"})
+    status = runtime_status()
+    if status.get("agentRuntime") == "codex":
+        from jw.codex_runtime.service import codex_runtime_service
+
+        service = codex_runtime_service()
+        ready = await service.ensure_ready()
+        status["backendReady"] = ready
+        status["canSend"] = ready
+        status["agent"] = {"state": "ready" if ready else "failed", "elapsedMs": 0}
+        if not ready:
+            status["agent"]["message"] = "Codex app-server 未就绪，请检查 Codex CLI 和后台日志。"
+    return JSONResponse(status, headers={"Cache-Control": "no-store"})
+
+
+async def post_runtime_retry(_request: Request) -> JSONResponse:
+    """Retry lazy main-graph construction after an initialization failure.
+
+    The failed graph is never cached, so calling the factory again is a real
+    retry rather than a state reset. The response deliberately reports only
+    the secret-free runtime status; provider SDK exception text stays in the
+    backend log because it may contain request details.
+    """
+    if _codex_runtime_active():
+        from jw.codex_runtime.service import codex_runtime_service
+
+        ready = await codex_runtime_service().ensure_ready()
+        status = runtime_status()
+        status["backendReady"] = ready
+        status["canSend"] = ready
+        status["agent"] = {"state": "ready" if ready else "failed", "elapsedMs": 0}
+        return JSONResponse(
+            {"ok": ready, **status},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    from .main_graph import jw_agent
+
+    try:
+        await asyncio.to_thread(jw_agent)
+    except Exception:
+        pass
+    status = runtime_status()
+    return JSONResponse(
+        {"ok": bool(status.get("canSend")), **status},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @asynccontextmanager
 async def lifespan(_app):
     async def warm_main():
+        import os
+
+        if os.environ.get("JW_AGENT_RUNTIME", "codex") == "codex":
+            return
         from .main_graph import jw_agent
 
         try:
@@ -119,13 +178,91 @@ async def get_models(_request: Request) -> JSONResponse:
     )
 
 
+def _main_agent():
+    from .main_graph import jw_agent
+
+    return jw_agent()
+
+
+async def _stream_agent_events(*args, **kwargs):
+    from jw.stream.events import stream_agent_events
+
+    async for event in stream_agent_events(*args, **kwargs):
+        yield event
+
+
+async def get_runtime_schema(_request: Request) -> JSONResponse:
+    return JSONResponse(
+        {
+            "schema_version": "jw.runtime.v1",
+            "entities": ["thread", "turn", "item", "event"],
+            "event_types": [
+                "thread.started",
+                "turn.started",
+                "item.started",
+                "item.delta",
+                "item.completed",
+                "turn.completed",
+                "turn.failed",
+            ],
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def post_runtime_turn(request: Request) -> StreamingResponse | JSONResponse:
+    if _codex_runtime_active():
+        return JSONResponse(
+            {"error": "legacy_deepagents_runtime_disabled", "message": "Use /api/codex/turns."},
+            status_code=410,
+        )
+    try:
+        payload = await request.json()
+    except json.JSONDecodeError:
+        return JSONResponse({"error": "request body must be valid JSON"}, status_code=400)
+    if not isinstance(payload, dict):
+        return JSONResponse({"error": "request body must be a JSON object"}, status_code=400)
+    message = payload.get("message", payload.get("input"))
+    if not isinstance(message, str) or not message.strip():
+        return JSONResponse({"error": "message must be a non-empty string"}, status_code=400)
+    thread_id = payload.get("thread_id")
+    if thread_id is not None and not isinstance(thread_id, str):
+        return JSONResponse({"error": "thread_id must be a string"}, status_code=400)
+    metadata = payload.get("metadata")
+    if metadata is not None and not isinstance(metadata, dict):
+        return JSONResponse({"error": "metadata must be an object"}, status_code=400)
+
+    service = RuntimeService(
+        agent_factory=_main_agent,
+        stream_events=_stream_agent_events,
+    )
+
+    async def ndjson() -> AsyncGenerator[str, None]:
+        async for event in service.stream_turn(
+            message=message,
+            thread_id=thread_id,
+            metadata=metadata,
+        ):
+            yield json.dumps(event, ensure_ascii=False) + "\n"
+
+    return StreamingResponse(
+        ndjson(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 app = Starlette(
     lifespan=lifespan,
     middleware=[Middleware(DesktopMaintenanceMiddleware)],
     routes=[
         Route("/api/runtime-status", get_runtime_status, methods=["GET"]),
+        Route("/api/runtime/retry", post_runtime_retry, methods=["POST"]),
+        Route("/api/runtime/schema", get_runtime_schema, methods=["GET"]),
+        Route("/api/runtime/turns", post_runtime_turn, methods=["POST"]),
         Route("/api/desktop-maintenance", desktop_maintenance, methods=["POST"]),
         Route("/api/models", get_models, methods=["GET"]),
+        *CODEX_ROUTES,
         # Read-only knowledge-base surface (see knowledge_api.py).
         *KB_ROUTES,
         # Observational data-source status and toggles (see data_sources_api.py).

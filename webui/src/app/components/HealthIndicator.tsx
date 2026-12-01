@@ -222,7 +222,7 @@ export function HealthIndicator({
   const title =
     status === "online"
       ? `已连接到 ${deploymentUrl}${
-          info?.version ? ` · langgraph ${info.version}` : ""
+          runtime.agentRuntime === "codex" ? " · codex runtime" : info?.version ? ` · langgraph ${info.version}` : ""
         }`
       : status === "offline"
       ? `无法连接到 ${deploymentUrl} 的后端。请确认后端正在运行，点击可重试。`

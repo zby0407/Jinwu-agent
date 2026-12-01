@@ -16,6 +16,7 @@ import { listScheduledTasks } from "@/app/hooks/useScheduledTasks";
 import { useThreads } from "@/app/hooks/useThreads";
 import { formatTime } from "@/lib/time";
 import { useQueryState } from "nuqs";
+import { useRuntimeStatus } from "@/providers/ClientProvider";
 
 type MemoryTab = "identity" | "knowledge" | "history";
 type NavTarget =
@@ -78,6 +79,7 @@ export function ResearchDashboard({
   onOpenThread,
 }: ResearchDashboardProps) {
   const [threadId] = useQueryState("threadId");
+  const { agentRuntime } = useRuntimeStatus();
   const { data: threadPages } = useThreads({ limit: 100 });
   const pinned = useMemo(
     () =>
@@ -117,7 +119,7 @@ export function ResearchDashboard({
                 { cache: "no-store" }
               ).catch(() => null)
             : Promise.resolve(null),
-          listScheduledTasks().catch(() => []),
+          agentRuntime === "deepagents" ? listScheduledTasks().catch(() => []) : Promise.resolve([]),
         ]);
         const obs = obsRes ? await readJson<ObsGraphData>(obsRes) : null;
         const exec = execRes
@@ -168,7 +170,7 @@ export function ResearchDashboard({
         if (reqRef.current === reqId) setReady(true);
       }
     })();
-  }, [threadId]);
+  }, [agentRuntime, threadId]);
 
   const hasStats =
     ready &&
