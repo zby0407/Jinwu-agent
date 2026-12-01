@@ -47,6 +47,7 @@ def test_orchestrator_plan_describes_explicit_dependencies(tmp_path):
 def test_legacy_research_review_import_points_at_canonical_store():
     assert CompatResearchReviewStore is ResearchReviewStore
 
+
 def test_router_middleware_reexports_canonical_routing_policy():
     import jw.middleware.research_router as router
     import jw.orchestration.routing_policy as policy

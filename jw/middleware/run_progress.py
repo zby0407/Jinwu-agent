@@ -75,7 +75,9 @@ def _tool_details(request: ToolCallRequest) -> tuple[str, str | None, str | None
     raw_name = call.get("name")
     name = str(raw_name)[:120] if isinstance(raw_name, str) and raw_name else "tool"
     raw_call_id = call.get("id")
-    call_id = str(raw_call_id)[:160] if isinstance(raw_call_id, str) and raw_call_id else None
+    call_id = (
+        str(raw_call_id)[:160] if isinstance(raw_call_id, str) and raw_call_id else None
+    )
 
     subagent_type = None
     args = call.get("args")

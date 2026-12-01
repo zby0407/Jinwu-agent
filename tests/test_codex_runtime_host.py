@@ -1,5 +1,5 @@
-import os
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import httpx
@@ -39,10 +39,11 @@ def test_codex_version_check_rejects_old_version(monkeypatch):
 
 
 def test_codex_binary_and_home_are_configurable(tmp_path, monkeypatch):
-    monkeypatch.setenv("JW_CODEX_BINARY", "/tmp/jw-codex-build/codex")
+    configured_binary = tmp_path / "jw-codex-build" / "codex"
+    monkeypatch.setenv("JW_CODEX_BINARY", str(configured_binary))
     monkeypatch.setenv("JW_CODEX_HOME", str(tmp_path / "custom-home"))
 
-    assert codex_binary_path() == "/tmp/jw-codex-build/codex"
+    assert codex_binary_path() == str(configured_binary)
     assert isolated_codex_home(tmp_path / "state") == tmp_path / "custom-home"
 
 
@@ -56,8 +57,9 @@ def test_managed_binary_overrides_path_but_not_env(tmp_path, monkeypatch):
     monkeypatch.delenv("JW_CODEX_BINARY", raising=False)
     assert codex_binary_path() == str(managed)
 
-    monkeypatch.setenv("JW_CODEX_BINARY", "/tmp/source-build/codex")
-    assert codex_binary_path() == "/tmp/source-build/codex"
+    source_binary = tmp_path / "source-build" / "codex"
+    monkeypatch.setenv("JW_CODEX_BINARY", str(source_binary))
+    assert codex_binary_path() == str(source_binary)
 
 
 def test_path_binary_is_bootstrapped_with_siblings(tmp_path, monkeypatch):
@@ -73,21 +75,32 @@ def test_path_binary_is_bootstrapped_with_siblings(tmp_path, monkeypatch):
     xdg = tmp_path / "xdg"
     monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
     monkeypatch.delenv("JW_CODEX_BINARY", raising=False)
-    monkeypatch.setattr(process_module.shutil, "which", lambda name: str(source) if name == "codex" else None)
+    monkeypatch.setattr(
+        process_module.shutil,
+        "which",
+        lambda name: str(source) if name == "codex" else None,
+    )
 
     binary = bootstrap_managed_codex_binary()
 
     managed = xdg / "jw" / "codex_runtime" / "bin" / "codex"
     assert binary == str(managed)
     assert managed.read_text(encoding="utf-8") == "codex-binary"
-    assert (managed.parent / "codex-code-mode-host").read_text(encoding="utf-8") == "codex-code-mode-host"
-    assert (managed.parent / "codex-exec-server").read_text(encoding="utf-8") == "codex-exec-server"
+    assert (managed.parent / "codex-code-mode-host").read_text(
+        encoding="utf-8"
+    ) == "codex-code-mode-host"
+    assert (managed.parent / "codex-exec-server").read_text(
+        encoding="utf-8"
+    ) == "codex-exec-server"
 
 
 def test_default_codex_home_is_inside_jw_state(tmp_path, monkeypatch):
     monkeypatch.delenv("JW_CODEX_HOME", raising=False)
 
-    assert isolated_codex_home(tmp_path / "state") == (tmp_path / "state" / "codex-home").resolve()
+    assert (
+        isolated_codex_home(tmp_path / "state")
+        == (tmp_path / "state" / "codex-home").resolve()
+    )
 
 
 def test_isolated_home_seeds_custom_provider_once(tmp_path, monkeypatch):
@@ -107,14 +120,17 @@ def test_isolated_home_seeds_custom_provider_once(tmp_path, monkeypatch):
     assert 'base_url = "http://127.0.0.1:3425/v1"' in config
     assert 'env_key = "JW_CUSTOM_OPENAI_API_KEY"' in config
     assert "test-secret" not in config
-    assert oct((home / "config.toml").stat().st_mode & 0o777) == "0o600"
+    if sys.platform != "win32":
+        assert oct((home / "config.toml").stat().st_mode & 0o777) == "0o600"
 
     (home / "config.toml").write_text("# user modified\n", encoding="utf-8")
     ensure_isolated_codex_home(home)
     assert (home / "config.toml").read_text(encoding="utf-8") == "# user modified\n"
 
 
-def test_codex_process_environment_injects_home_and_provider_keys(tmp_path, monkeypatch):
+def test_codex_process_environment_injects_home_and_provider_keys(
+    tmp_path, monkeypatch
+):
     monkeypatch.setattr(
         "jw.config.get_effective_config",
         lambda: SimpleNamespace(
@@ -154,13 +170,14 @@ def test_legacy_session_migration_copies_only_matching_rollouts_once(tmp_path):
 
 
 def test_process_runtime_info_reports_isolated_binary_home(tmp_path, monkeypatch):
-    monkeypatch.setenv("JW_CODEX_BINARY", "/tmp/codex-fork")
+    configured_binary = tmp_path / "codex-fork"
+    monkeypatch.setenv("JW_CODEX_BINARY", str(configured_binary))
     monkeypatch.delenv("JW_CODEX_HOME", raising=False)
     process = CodexAppServerProcess(state_dir=tmp_path)
 
     info = process.runtime_info()
 
-    assert info["binary"] == "/tmp/codex-fork"
+    assert info["binary"] == str(configured_binary)
     assert info["codexHome"] == str((tmp_path / "codex-home").resolve())
     assert info["isolated"] is True
 
@@ -176,7 +193,9 @@ def test_workspace_sidecar_uses_webui_compatible_location(tmp_path, monkeypatch)
 @pytest.mark.asyncio
 async def test_standalone_http_host_exposes_health_info_and_cors():
     transport = httpx.ASGITransport(app=codex_root_app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://testserver"
+    ) as client:
         ok = await client.get("/ok")
         info = await client.get("/info", headers={"Origin": "http://127.0.0.1:4716"})
 
@@ -191,7 +210,9 @@ async def test_standalone_http_host_exposes_health_info_and_cors():
 async def test_standalone_http_host_disables_legacy_deepagents_turns(monkeypatch):
     monkeypatch.setenv("JW_AGENT_RUNTIME", "codex")
     transport = httpx.ASGITransport(app=codex_root_app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://testserver"
+    ) as client:
         response = await client.post("/api/runtime/turns", json={"message": "hello"})
 
     assert response.status_code == 410

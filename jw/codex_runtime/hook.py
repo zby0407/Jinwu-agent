@@ -24,11 +24,20 @@ _STAGE_BY_AGENT = {
 }
 
 
-def _log(event: str, payload: dict[str, Any], result: dict[str, Any] | None = None) -> None:
+def _log(
+    event: str, payload: dict[str, Any], result: dict[str, Any] | None = None
+) -> None:
     try:
         _HOOK_LOG.parent.mkdir(parents=True, exist_ok=True)
         with _HOOK_LOG.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps({"event": event, "payload": payload, "result": result}, ensure_ascii=False, default=str) + "\n")
+            handle.write(
+                json.dumps(
+                    {"event": event, "payload": payload, "result": result},
+                    ensure_ascii=False,
+                    default=str,
+                )
+                + "\n"
+            )
     except OSError:
         pass
 
@@ -43,7 +52,10 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 def _write_json(path: Path, value: dict[str, Any]) -> None:
     temp = path.with_suffix(path.suffix + ".hooktmp")
-    temp.write_text(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    temp.write_text(
+        json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
     os.replace(temp, path)
 
 
@@ -76,7 +88,11 @@ def _update_research_question(workspace: Path | None, prompt: str) -> None:
 
 def _runtime_context(workspace: Path | None) -> str:
     now = datetime.now().astimezone()
-    lines = ["<runtime_context>", f"Current date: {now.strftime('%Y-%m-%d')}", f"Local timezone: {now.tzname() or 'local'}"]
+    lines = [
+        "<runtime_context>",
+        f"Current date: {now.strftime('%Y-%m-%d')}",
+        f"Local timezone: {now.tzname() or 'local'}",
+    ]
     if workspace is not None:
         lines.append(f"Task workspace: {workspace}")
         task = _task(workspace)
@@ -84,23 +100,35 @@ def _runtime_context(workspace: Path | None) -> str:
         if question:
             lines.append(f"Research question: {question}")
         manifest = _read_json(workspace / "input_manifest.json")
-        direct_inputs = manifest.get("inputs") if isinstance(manifest.get("inputs"), list) else []
-        project_inputs = manifest.get("project_inputs") if isinstance(manifest.get("project_inputs"), list) else []
+        direct_inputs = (
+            manifest.get("inputs") if isinstance(manifest.get("inputs"), list) else []
+        )
+        project_inputs = (
+            manifest.get("project_inputs")
+            if isinstance(manifest.get("project_inputs"), list)
+            else []
+        )
         inputs = [*project_inputs, *direct_inputs]
         if inputs:
             lines.append("")
-            lines.append("Task-bound project inputs are available read-only. Inspect relevant files before downloading substitutes:")
+            lines.append(
+                "Task-bound project inputs are available read-only. Inspect relevant files before downloading substitutes:"
+            )
             for item in inputs[:50]:
                 if isinstance(item, dict):
-                    lines.append(f"- {item.get('path', '')} [{item.get('role', 'primary_data')}]")
+                    lines.append(
+                        f"- {item.get('path', '')} [{item.get('role', 'primary_data')}]"
+                    )
             if len(inputs) > 50:
                 lines.append(f"- … {len(inputs) - 50} more in input_manifest.json")
-            lines.extend([
-                "",
-                "Data lineage requirements:",
-                "- Treat prior memories and answers as hypotheses, not source evidence. Recompute from the declared input when their provenance is missing or secondary.",
-                "- Record the source virtual path and the transformation used.",
-            ])
+            lines.extend(
+                [
+                    "",
+                    "Data lineage requirements:",
+                    "- Treat prior memories and answers as hypotheses, not source evidence. Recompute from the declared input when their provenance is missing or secondary.",
+                    "- Record the source virtual path and the transformation used.",
+                ]
+            )
     lines.append("</runtime_context>")
     return "\n".join(lines)
 
@@ -165,7 +193,11 @@ def _wiki_context(workspace: Path | None, agent_type: str, prompt: str = "") -> 
         )
     except Exception:
         return ""
-    return "<knowledge_context>\n" + json.dumps(packet, ensure_ascii=False, default=str) + "\n</knowledge_context>"
+    return (
+        "<knowledge_context>\n"
+        + json.dumps(packet, ensure_ascii=False, default=str)
+        + "\n</knowledge_context>"
+    )
 
 
 def _context(payload: dict[str, Any], *, agent_type: str = "", prompt: str = "") -> str:
@@ -212,7 +244,9 @@ def _agent_type_from_transcript(path: str) -> str:
 def _restrict_agent(payload: dict[str, Any]) -> str:
     agent_type = str(payload.get("agent_type") or "")
     if not agent_type:
-        agent_type = _agent_type_from_transcript(str(payload.get("transcript_path") or ""))
+        agent_type = _agent_type_from_transcript(
+            str(payload.get("transcript_path") or "")
+        )
     if not agent_type:
         return ""
     try:
@@ -240,13 +274,33 @@ _WORKSPACE_TOOL_INPUTS = {
 }
 
 
-def _rewritten_input(payload: dict[str, Any], canonical: str, tool_input: dict[str, Any]) -> dict[str, Any] | None:
+def _rewritten_input(
+    payload: dict[str, Any], canonical: str, tool_input: dict[str, Any]
+) -> dict[str, Any] | None:
     if canonical not in _WORKSPACE_TOOL_INPUTS:
         return None
     updated = dict(tool_input)
     cwd = str(payload.get("cwd") or "")
     agent_type = str(payload.get("agent_type") or "")
-    if cwd and "workspace" in updated or canonical in {"jw_agent_context", "jw_specialist_tool_call", "jw_memory_search", "jw_memory_read", "jw_memory_record", "jw_kb_read", "jw_kb_context", "jw_kb_propose", "jw_lit_fetch", "jw_lit_bind_task", "jw_lit_bundle_build", "jw_lit_distill"}:
+    if (
+        cwd
+        and "workspace" in updated
+        or canonical
+        in {
+            "jw_agent_context",
+            "jw_specialist_tool_call",
+            "jw_memory_search",
+            "jw_memory_read",
+            "jw_memory_record",
+            "jw_kb_read",
+            "jw_kb_context",
+            "jw_kb_propose",
+            "jw_lit_fetch",
+            "jw_lit_bind_task",
+            "jw_lit_bundle_build",
+            "jw_lit_distill",
+        }
+    ):
         updated["workspace"] = cwd
     if canonical == "jw_memory_record":
         if agent_type:
@@ -284,7 +338,9 @@ _REVIEW_STAGES = {
 }
 
 
-def _native_data_preflight(workspace: Path, agent_type: str, *, route_kind: str = "full") -> tuple[dict[str, Any] | None, str]:
+def _native_data_preflight(
+    workspace: Path, agent_type: str, *, route_kind: str = "full"
+) -> tuple[dict[str, Any] | None, str]:
     """Run the legacy supervisor's deterministic Data preflight once per task."""
     cache_path = workspace / "work" / f"codex-native-data-preflight-{route_kind}.json"
     try:
@@ -314,10 +370,15 @@ def _native_data_preflight(workspace: Path, agent_type: str, *, route_kind: str 
             pass
         return payload, ""
     except Exception as exc:
-        return None, f"producer local preflight failed before Data dispatch: {type(exc).__name__}: {exc}"
+        return (
+            None,
+            f"producer local preflight failed before Data dispatch: {type(exc).__name__}: {exc}",
+        )
 
 
-def _research_orchestration_context(payload: dict[str, Any], tool_input: dict[str, Any]) -> str:
+def _research_orchestration_context(
+    payload: dict[str, Any], tool_input: dict[str, Any]
+) -> str:
     """Build the deterministic research-control-plane context for a child spawn."""
     agent_type = str(tool_input.get("agent_type") or "")
     if agent_type not in {*_PRODUCER_STAGE, "solar-experiment", "solar-evidence"}:
@@ -368,8 +429,15 @@ def _research_orchestration_context(payload: dict[str, Any], tool_input: dict[st
     data_context = None
     data_preflight_error = ""
     if stage == "data":
-        route_kind = "full" if next_action.get("kind") == "producer" and next_action.get("stage") == "data" else "bounded"
-        data_context, data_preflight_error = _native_data_preflight(workspace, agent_type, route_kind=route_kind)
+        route_kind = (
+            "full"
+            if next_action.get("kind") == "producer"
+            and next_action.get("stage") == "data"
+            else "bounded"
+        )
+        data_context, data_preflight_error = _native_data_preflight(
+            workspace, agent_type, route_kind=route_kind
+        )
 
     payload_out = {
         "global_next_action": next_action,
@@ -381,7 +449,9 @@ def _research_orchestration_context(payload: dict[str, Any], tool_input: dict[st
         try:
             from jw.orchestration.review_driver import _data_context_projection
 
-            payload_out["deterministic_data_context"] = _data_context_projection(data_context)
+            payload_out["deterministic_data_context"] = _data_context_projection(
+                data_context
+            )
         except Exception:
             payload_out["deterministic_data_context"] = data_context
     if data_preflight_error:
@@ -394,11 +464,15 @@ def _research_orchestration_context(payload: dict[str, Any], tool_input: dict[st
         if match and match.group(1) in _REVIEW_STAGES:
             review_mode = match.group(1)
         elif next_action.get("kind") == "review":
-            review_mode = str(next_action.get("review_mode") or next_action.get("stage") or "")
+            review_mode = str(
+                next_action.get("review_mode") or next_action.get("stage") or ""
+            )
         if review_mode:
             payload_out["evidence_review"] = {
                 "review_mode": review_mode,
-                "review_action": next_action if next_action.get("kind") == "review" else None,
+                "review_action": next_action
+                if next_action.get("kind") == "review"
+                else None,
             }
     parts = [
         "<research_orchestration>",
@@ -408,11 +482,13 @@ def _research_orchestration_context(payload: dict[str, Any], tool_input: dict[st
     if directive:
         parts.extend(["Canonical stage checkpoint directive:", directive])
     if agent_type == "solar-evidence" and review_mode:
-        parts.extend([
-            "[EVIDENCE_REVIEW_V2]",
-            f"review_mode={review_mode}",
-            "Open the server-bound context with evidence_review_open_context, inspect the immutable artifact and sources, then submit exactly one ReviewVerdictV2. Never edit the producer artifact.",
-        ])
+        parts.extend(
+            [
+                "[EVIDENCE_REVIEW_V2]",
+                f"review_mode={review_mode}",
+                "Open the server-bound context with evidence_review_open_context, inspect the immutable artifact and sources, then submit exactly one ReviewVerdictV2. Never edit the producer artifact.",
+            ]
+        )
     if stage:
         handoff: dict[str, Any] = {
             "phase": str(bounded_action.get("phase") or stage),
@@ -443,16 +519,20 @@ def _research_orchestration_context(payload: dict[str, Any], tool_input: dict[st
                 handoff["portfolio_ranking"] = portfolio
         except Exception as exc:
             handoff["handoff_context_error"] = f"{type(exc).__name__}: {exc}"
-        parts.extend([
-            "[RESEARCH_PRODUCER_V2]",
-            json.dumps(handoff, ensure_ascii=False, sort_keys=True, default=str),
-            "Return one bounded result owned by this producer. Never claim a receipt that the dedicated tools did not produce. For a revision, consume only revision_capsule, preserve accepted and unchanged work, and stop after one new immutable artifact.",
-        ])
+        parts.extend(
+            [
+                "[RESEARCH_PRODUCER_V2]",
+                json.dumps(handoff, ensure_ascii=False, sort_keys=True, default=str),
+                "Return one bounded result owned by this producer. Never claim a receipt that the dedicated tools did not produce. For a revision, consume only revision_capsule, preserve accepted and unchanged work, and stop after one new immutable artifact.",
+            ]
+        )
     parts.append("</research_orchestration>")
     return "\n".join(parts)
 
 
-def _rewritten_spawn_input(payload: dict[str, Any], tool_input: dict[str, Any]) -> dict[str, Any] | None:
+def _rewritten_spawn_input(
+    payload: dict[str, Any], tool_input: dict[str, Any]
+) -> dict[str, Any] | None:
     context = _research_orchestration_context(payload, tool_input)
     if not context:
         return None
@@ -464,7 +544,9 @@ def _rewritten_spawn_input(payload: dict[str, Any], tool_input: dict[str, Any]) 
     return updated
 
 
-def _spawn_research_action(payload: dict[str, Any], tool_input: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
+def _spawn_research_action(
+    payload: dict[str, Any], tool_input: dict[str, Any]
+) -> tuple[dict[str, Any] | None, str]:
     """Return the control-plane action a spawn will consume, plus a denial reason."""
     agent_type = str(tool_input.get("agent_type") or "")
     if agent_type not in {*_PRODUCER_STAGE, "solar-experiment", "solar-evidence"}:
@@ -481,9 +563,20 @@ def _spawn_research_action(payload: dict[str, Any], tool_input: dict[str, Any]) 
         store = store_from_config(config)
         next_action = store.next_action()
     except Exception as exc:
-        return None, f"unable to load the research control plane: {type(exc).__name__}: {exc}"
+        return (
+            None,
+            f"unable to load the research control plane: {type(exc).__name__}: {exc}",
+        )
     if agent_type == "solar-evidence":
-        action = next_action if next_action.get("kind") == "review" else {"kind": "review", "review_mode": "integration", "phase": "bounded_integration"}
+        action = (
+            next_action
+            if next_action.get("kind") == "review"
+            else {
+                "kind": "review",
+                "review_mode": "integration",
+                "phase": "bounded_integration",
+            }
+        )
     else:
         stage = ""
         import re
@@ -494,22 +587,40 @@ def _spawn_research_action(payload: dict[str, Any], tool_input: dict[str, Any]) 
         elif agent_type in _PRODUCER_STAGE:
             stage = _PRODUCER_STAGE[agent_type]
         elif agent_type == "solar-experiment":
-            stage = str(next_action.get("stage") or "experiment_design") if next_action.get("producer") == "solar-experiment" else "experiment_design"
+            stage = (
+                str(next_action.get("stage") or "experiment_design")
+                if next_action.get("producer") == "solar-experiment"
+                else "experiment_design"
+            )
         try:
             action = store.bounded_stage_action(stage)
         except Exception as exc:
-            return None, f"unable to derive bounded research action: {type(exc).__name__}: {exc}"
+            return (
+                None,
+                f"unable to derive bounded research action: {type(exc).__name__}: {exc}",
+            )
     if action.get("kind") in {"terminal", "released"}:
-        return None, f"research control plane is already terminal: {action.get('reason') or action.get('status') or 'complete'}"
+        return (
+            None,
+            f"research control plane is already terminal: {action.get('reason') or action.get('status') or 'complete'}",
+        )
     if agent_type == "solar-evidence":
         try:
             store.reserve_action(action)
         except Exception as exc:
-            return None, f"research review action rejected by the deterministic control plane: {type(exc).__name__}: {exc}"
+            return (
+                None,
+                f"research review action rejected by the deterministic control plane: {type(exc).__name__}: {exc}",
+            )
         try:
-            deterministic = store.persist_deterministic_preflight_verdict(str(action.get("review_mode") or ""))
+            deterministic = store.persist_deterministic_preflight_verdict(
+                str(action.get("review_mode") or "")
+            )
         except Exception as exc:
-            return None, f"deterministic Evidence preflight failed: {type(exc).__name__}: {exc}"
+            return (
+                None,
+                f"deterministic Evidence preflight failed: {type(exc).__name__}: {exc}",
+            )
         if deterministic is not None:
             receipt = {
                 "review_id": deterministic["review_id"],
@@ -525,11 +636,20 @@ def _spawn_research_action(payload: dict[str, Any], tool_input: dict[str, Any]) 
             )
         return action, ""
     if agent_type == "solar-data":
-        route_kind = "full" if next_action.get("kind") == "producer" and next_action.get("stage") == "data" else "bounded"
-        _data_context, preflight_error = _native_data_preflight(workspace, agent_type, route_kind=route_kind)
+        route_kind = (
+            "full"
+            if next_action.get("kind") == "producer"
+            and next_action.get("stage") == "data"
+            else "bounded"
+        )
+        _data_context, preflight_error = _native_data_preflight(
+            workspace, agent_type, route_kind=route_kind
+        )
         if preflight_error:
             return None, preflight_error
-    if agent_type == "solar-planner" and isinstance(action.get("revision_review_id"), str):
+    if agent_type == "solar-planner" and isinstance(
+        action.get("revision_review_id"), str
+    ):
         try:
             from jw.tools.research_planner import register_planner_evidence_revision
 
@@ -539,11 +659,17 @@ def _spawn_research_action(payload: dict[str, Any], tool_input: dict[str, Any]) 
                 config,
             )
         except Exception as exc:
-            return None, f"planner Evidence revision could not invalidate the old validated draft: {type(exc).__name__}: {exc}"
+            return (
+                None,
+                f"planner Evidence revision could not invalidate the old validated draft: {type(exc).__name__}: {exc}",
+            )
     try:
         store.reserve_action(action)
     except Exception as exc:
-        return None, f"research action rejected by the deterministic control plane: {type(exc).__name__}: {exc}"
+        return (
+            None,
+            f"research action rejected by the deterministic control plane: {type(exc).__name__}: {exc}",
+        )
     return action, ""
 
 
@@ -558,20 +684,30 @@ def _deny_pretool(reason: str) -> dict[str, Any]:
 
 
 def _pretool_result(payload: dict[str, Any]) -> dict[str, Any]:
-    payload_agent_type = str(payload.get("agent_type") or "") or _agent_type_from_transcript(str(payload.get("transcript_path") or ""))
+    payload_agent_type = str(
+        payload.get("agent_type") or ""
+    ) or _agent_type_from_transcript(str(payload.get("transcript_path") or ""))
     restricted_agent = _restrict_agent(payload)
     tool_name = str(payload.get("tool_name") or "")
-    tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    tool_input = (
+        payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    )
     canonical = tool_name.removeprefix("mcp__jw__")
 
     if canonical == "jw_flare_forecast_24h":
         transcript = str(payload.get("transcript_path") or "")
         try:
-            prior = open(transcript, encoding="utf-8").read().count("jw_flare_forecast_24h") if transcript else 0
+            prior = (
+                open(transcript, encoding="utf-8").read().count("jw_flare_forecast_24h")
+                if transcript
+                else 0
+            )
         except OSError:
             prior = 0
         if prior:
-            return _deny_pretool("The current flare forecast request already used jw_flare_forecast_24h; do not fetch, retry, or issue again. Return the existing verified delivery or failure.")
+            return _deny_pretool(
+                "The current flare forecast request already used jw_flare_forecast_24h; do not fetch, retry, or issue again. Return the existing verified delivery or failure."
+            )
 
     if payload_agent_type == "solar-experiment" and _terminal_guard_active(payload):
         return {
@@ -582,7 +718,11 @@ def _pretool_result(payload: dict[str, Any]) -> dict[str, Any]:
             }
         }
 
-    if payload_agent_type and canonical == "jw_specialist_tool_call" and tool_input.get("agent") != payload_agent_type:
+    if (
+        payload_agent_type
+        and canonical == "jw_specialist_tool_call"
+        and tool_input.get("agent") != payload_agent_type
+    ):
         return {
             "hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
@@ -608,7 +748,9 @@ def _pretool_result(payload: dict[str, Any]) -> dict[str, Any]:
                 from jw.codex_runtime.mcp_bridge import _load_native_subagent_spec
 
                 spec = _load_native_subagent_spec(restricted_agent) or {}
-                whitelist = {getattr(tool, "name", "") for tool in spec.get("tools", [])}
+                whitelist = {
+                    getattr(tool, "name", "") for tool in spec.get("tools", [])
+                }
                 allowed = str(tool_input.get("tool_name") or "") in whitelist
             except Exception:
                 allowed = False
@@ -630,7 +772,9 @@ def _pretool_result(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _terminal_guard_path(agent_key: str) -> Path:
-    safe = "".join(ch if ch.isalnum() or ch in {"-", "_"} else "-" for ch in agent_key)[:100]
+    safe = "".join(ch if ch.isalnum() or ch in {"-", "_"} else "-" for ch in agent_key)[
+        :100
+    ]
     return _HOOK_LOG.parent / "terminal-guards" / f"{safe}.json"
 
 
@@ -683,7 +827,11 @@ def _research_routing_after_delegation(payload: dict[str, Any]) -> dict[str, Any
     except Exception:
         return {}
     checkpoint_receipts: list[dict[str, Any]] = []
-    targets = payload.get("tool_input", {}).get("targets") if isinstance(payload.get("tool_input"), dict) else []
+    targets = (
+        payload.get("tool_input", {}).get("targets")
+        if isinstance(payload.get("tool_input"), dict)
+        else []
+    )
     response_payload: Any = payload.get("tool_response")
     if isinstance(response_payload, str):
         try:
@@ -696,7 +844,10 @@ def _research_routing_after_delegation(payload: dict[str, Any]) -> dict[str, Any
             "The delegated specialist is still running; the wait timed out before completion. "
             "Do not spawn a duplicate specialist for the same control-plane action. Wait for the existing agent id again, "
             "or interrupt/close it only if the user asked to stop.\n"
-            + json.dumps({"delegation_timed_out": True, "active_targets": targets}, ensure_ascii=False)
+            + json.dumps(
+                {"delegation_timed_out": True, "active_targets": targets},
+                ensure_ascii=False,
+            )
             + "\n</research_routing>"
         )
         return {
@@ -707,7 +858,9 @@ def _research_routing_after_delegation(payload: dict[str, Any]) -> dict[str, Any
         }
     if isinstance(targets, list):
         for target in targets:
-            safe = "".join(ch if ch.isalnum() or ch in {"-", "_"} else "-" for ch in str(target))[:80]
+            safe = "".join(
+                ch if ch.isalnum() or ch in {"-", "_"} else "-" for ch in str(target)
+            )[:80]
             receipt_path = _HOOK_LOG.parent / "research-orchestration" / f"{safe}.json"
             receipt = _read_json(receipt_path)
             if receipt:
@@ -760,7 +913,9 @@ def _posttool_result(payload: dict[str, Any]) -> dict[str, Any]:
         return {}
     if str(payload.get("tool_name") or "") != "mcp__jw__jw_specialist_tool_call":
         return {}
-    tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    tool_input = (
+        payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    )
     specialist_tool = str(tool_input.get("tool_name") or "")
     if not specialist_tool.startswith("automatic_experiment_"):
         return {}
@@ -771,17 +926,33 @@ def _posttool_result(payload: dict[str, Any]) -> dict[str, Any]:
     path = _terminal_guard_path(key)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"terminal": terminal, "tool": specialist_tool}, ensure_ascii=False, indent=2), encoding="utf-8")
+        path.write_text(
+            json.dumps(
+                {"terminal": terminal, "tool": specialist_tool},
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
     except OSError:
         pass
     projection = {
         key: terminal[key]
-        for key in ("run_id", "status", "phase", "outcome", "record_path", "report_path", "audit_path")
+        for key in (
+            "run_id",
+            "status",
+            "phase",
+            "outcome",
+            "record_path",
+            "report_path",
+            "audit_path",
+        )
         if terminal.get(key) is not None
     }
     reason = (
         "The experiment reached its deterministic terminal state; do not execute another attempt. "
-        "Return the existing outcome now: " + json.dumps(projection, ensure_ascii=False, sort_keys=True)
+        "Return the existing outcome now: "
+        + json.dumps(projection, ensure_ascii=False, sort_keys=True)
     )
     return {
         "decision": "block",
@@ -853,11 +1024,17 @@ def _checkpoint_native_producer(payload: dict[str, Any]) -> None:
     if workspace is None or not transcript_path:
         return
     messages = _transcript_messages(transcript_path)
-    final_text = next((text for role, text in reversed(messages) if role == "assistant"), "")
+    final_text = next(
+        (text for role, text in reversed(messages) if role == "assistant"), ""
+    )
     if not final_text.strip():
         return
     orchestration = _orchestration_payload(messages)
-    bounded = orchestration.get("bounded_stage_action") if isinstance(orchestration.get("bounded_stage_action"), dict) else {}
+    bounded = (
+        orchestration.get("bounded_stage_action")
+        if isinstance(orchestration.get("bounded_stage_action"), dict)
+        else {}
+    )
     stage = str(bounded.get("stage") or producer_stage)
     phase = str(bounded.get("phase") or stage)
     receipt = {
@@ -904,8 +1081,16 @@ def _checkpoint_native_producer(payload: dict[str, Any]) -> None:
     try:
         out_dir = _HOOK_LOG.parent / "research-orchestration"
         out_dir.mkdir(parents=True, exist_ok=True)
-        session = "".join(ch if ch.isalnum() or ch in {"-", "_"} else "-" for ch in str(payload.get("agent_id") or payload.get("session_id") or "unknown"))[:80]
-        (out_dir / f"{session}.json").write_text(json.dumps(receipt, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+        session = "".join(
+            ch if ch.isalnum() or ch in {"-", "_"} else "-"
+            for ch in str(
+                payload.get("agent_id") or payload.get("session_id") or "unknown"
+            )
+        )[:80]
+        (out_dir / f"{session}.json").write_text(
+            json.dumps(receipt, ensure_ascii=False, indent=2, default=str),
+            encoding="utf-8",
+        )
     except OSError:
         pass
 
@@ -916,7 +1101,9 @@ def _launch_memory_worker(payload: dict[str, Any], *, source_type: str) -> None:
     session_id = str(payload.get("agent_id") or payload.get("session_id") or "")
     if not transcript_path or not workspace or not session_id:
         return
-    source_agent = str(payload.get("agent_type") or "JW") if source_type == "subagent" else "JW"
+    source_agent = (
+        str(payload.get("agent_type") or "JW") if source_type == "subagent" else "JW"
+    )
     runner = _REPO_ROOT / "jw" / "codex_runtime" / "memory_worker_runner.py"
     log_path = _HOOK_LOG.parent / "memory-worker-launcher.log"
     request = {
@@ -949,7 +1136,12 @@ def _launch_memory_worker(payload: dict[str, Any], *, source_type: str) -> None:
 
 
 def _launch_knowledge_growth() -> None:
-    if os.getenv("JW_KB_AUTO_GROWTH", "1").strip().lower() in {"0", "false", "no", "off"}:
+    if os.getenv("JW_KB_AUTO_GROWTH", "1").strip().lower() in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }:
         return
     try:
         interval = max(0.0, float(os.getenv("JW_KB_AUTO_GROWTH_INTERVAL", "3600")))
@@ -1029,7 +1221,9 @@ def main() -> None:
         result = _handle(payload if isinstance(payload, dict) else {})
     except Exception as exc:
         result = {"systemMessage": f"JW hook error: {type(exc).__name__}: {exc}"}
-    event = str(payload.get("hook_event_name") or "") if isinstance(payload, dict) else ""
+    event = (
+        str(payload.get("hook_event_name") or "") if isinstance(payload, dict) else ""
+    )
     _log(event, payload if isinstance(payload, dict) else {}, result)
     if result:
         print(json.dumps(result, ensure_ascii=False))

@@ -66,7 +66,9 @@ def test_sync_jw_agents_generates_native_roles_and_registration_overrides(tmp_pa
     assert "jw_specialist_tool_call" in role["developer_instructions"]
     assert role["skills"]["config"]
 
-    research = tomllib.loads((home / "agents" / "research-agent.toml").read_text(encoding="utf-8"))
+    research = tomllib.loads(
+        (home / "agents" / "research-agent.toml").read_text(encoding="utf-8")
+    )
     assert "features" not in research
     assert "tavily_search" in research["developer_instructions"]
 
@@ -137,6 +139,7 @@ def test_mcp_bridge_lists_builtin_workflow_and_domain_subagents():
     assert "scheduler" not in names
     assert all(agent["available"] for agent in payload["agents"])
 
+
 def test_mcp_bridge_memory_record_search_read_roundtrip(tmp_path):
     from jw.codex_runtime.mcp_bridge import (
         jw_memory_read,
@@ -157,7 +160,9 @@ def test_mcp_bridge_memory_record_search_read_roundtrip(tmp_path):
     assert recorded["status"] == "ok"
     observation_id = recorded["result"]["observation_id"]
 
-    hits = json.loads(jw_memory_search("MCP integration verification", workspace=str(tmp_path)))
+    hits = json.loads(
+        jw_memory_search("MCP integration verification", workspace=str(tmp_path))
+    )
     assert hits["status"] == "ok"
     assert any(hit["observation_id"] == observation_id for hit in hits["hits"])
 
@@ -211,7 +216,9 @@ async def test_specialist_tool_invocation_supports_async_langchain_tools(tmp_pat
         async def ainvoke(self, arguments, config=None):
             return f"async:{arguments['value']}"
 
-    result = await _invoke_specialist_tool_async(AsyncProbe(), {"value": "ok"}, str(tmp_path))
+    result = await _invoke_specialist_tool_async(
+        AsyncProbe(), {"value": "ok"}, str(tmp_path)
+    )
 
     assert result == "async:ok"
 
@@ -266,7 +273,9 @@ def test_pretool_hook_rejects_cross_agent_specialist_impersonation():
     assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
-def test_memory_record_preserves_native_agent_and_thread_provenance(tmp_path, monkeypatch):
+def test_memory_record_preserves_native_agent_and_thread_provenance(
+    tmp_path, monkeypatch
+):
     from jw.codex_runtime.mcp_bridge import jw_memory_record
     from jw.workspaces import ensure_thread_workspace
 
@@ -293,7 +302,9 @@ def test_memory_record_preserves_native_agent_and_thread_provenance(tmp_path, mo
 
     assert recorded["status"] == "ok"
     result = recorded["result"]
-    memory_file = memory_dir / str(result["path"]).removeprefix("/memories/").lstrip("/")
+    memory_file = memory_dir / str(result["path"]).removeprefix("/memories/").lstrip(
+        "/"
+    )
     text = memory_file.read_text(encoding="utf-8")
     assert 'agent: "research-agent"' in text
     assert "type: subagent" in text
@@ -350,7 +361,7 @@ def test_sync_jw_hook_trust_updates_only_matching_hook_sections(tmp_path):
     key = str(home / "hooks.json") + ":pre_tool_use:0:0"
     (home / "config.toml").write_text(
         'model_reasoning_effort = "high"\n\n'
-        f'[hooks.state."{key}"]\n'
+        f"[hooks.state.{json.dumps(key)}]\n"
         'trusted_hash = "sha256:old"\n\n'
         '[projects."/tmp/example"]\n'
         'trust_level = "trusted"\n',
@@ -408,7 +419,10 @@ def test_posttool_hook_marks_automatic_experiment_terminal_state(tmp_path, monke
             "agent_type": "solar-experiment",
             "agent_id": "child-1",
             "tool_name": "mcp__jw__jw_specialist_tool_call",
-            "tool_input": {"agent": "solar-experiment", "tool_name": "automatic_experiment_execute_attempt"},
+            "tool_input": {
+                "agent": "solar-experiment",
+                "tool_name": "automatic_experiment_execute_attempt",
+            },
         }
     )
     assert followup["hookSpecificOutput"]["permissionDecision"] == "deny"
@@ -426,7 +440,9 @@ def test_all_six_solar_native_roles_carry_prompt_skills_and_contracts(tmp_path):
         tool_registry=get_builtin_tool_registry(),
         tool_bundles=get_tool_bundles(),
     )
-    solar_specs = {spec["name"]: spec for spec in specs if spec["name"].startswith("solar-")}
+    solar_specs = {
+        spec["name"]: spec for spec in specs if spec["name"].startswith("solar-")
+    }
 
     assert set(solar_specs) == {
         "solar-planner",
@@ -453,8 +469,12 @@ def test_all_six_solar_native_roles_carry_prompt_skills_and_contracts(tmp_path):
         assert not (assigned & disabled)
         if spec.get("_restrict_tools"):
             assert parsed["features"]["shell_tool"] is False
-    planner = tomllib.loads((home / "agents" / "solar-planner.toml").read_text(encoding="utf-8"))
-    hypothesis = tomllib.loads((home / "agents" / "solar-hypothesis.toml").read_text(encoding="utf-8"))
+    planner = tomllib.loads(
+        (home / "agents" / "solar-planner.toml").read_text(encoding="utf-8")
+    )
+    hypothesis = tomllib.loads(
+        (home / "agents" / "solar-hypothesis.toml").read_text(encoding="utf-8")
+    )
     assert "48 model inference calls" in planner["developer_instructions"]
     assert "48 model inference calls" in hypothesis["developer_instructions"]
 
@@ -505,7 +525,12 @@ def test_transcript_orchestration_payload_extraction(tmp_path):
     transcript = tmp_path / "rollout.jsonl"
     orchestration = '{"global_next_action":{"kind":"producer"},"bounded_stage_action":{"stage":"planning","phase":"bounded_planning"}}'
     transcript.write_text(
-        message("user", "task\n<research_orchestration>\n" + orchestration + "\n</research_orchestration>")
+        message(
+            "user",
+            "task\n<research_orchestration>\n"
+            + orchestration
+            + "\n</research_orchestration>",
+        )
         + "\n"
         + message("assistant", "final")
         + "\n",
@@ -545,7 +570,12 @@ def test_subagent_stop_producer_checkpoint_failure_is_recorded(tmp_path, monkeyp
 
     orchestration = '{"global_next_action":{"kind":"producer"},"bounded_stage_action":{"stage":"planning","phase":"bounded_planning"}}'
     transcript.write_text(
-        message("user", "<research_orchestration>\n" + orchestration + "\n</research_orchestration>")
+        message(
+            "user",
+            "<research_orchestration>\n"
+            + orchestration
+            + "\n</research_orchestration>",
+        )
         + "\n"
         + message("assistant", "planner returned without a canonical artifact")
         + "\n",
@@ -593,7 +623,9 @@ def test_posttool_delegation_injects_deterministic_next_action(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_native_producer_checkpoint_advances_review_store_with_real_planner_artifact(tmp_path, monkeypatch):
+async def test_native_producer_checkpoint_advances_review_store_with_real_planner_artifact(
+    tmp_path, monkeypatch
+):
     import jw.codex_runtime.hook as hook
     from jw.codex_runtime.mcp_bridge import jw_specialist_tool_call
     from jw.orchestration.review_store import store_from_config
@@ -609,12 +641,16 @@ async def test_native_producer_checkpoint_advances_review_store_with_real_planne
     workspace = binding.workspace
 
     async def call(tool, arguments):
-        raw = await jw_specialist_tool_call("solar-planner", tool, arguments, workspace=workspace)
+        raw = await jw_specialist_tool_call(
+            "solar-planner", tool, arguments, workspace=workspace
+        )
         return json.loads(raw)
 
     brief = await call(
         "research_planner_get_brief",
-        {"request_input": "Validate an offline synthetic planning contract; no scientific execution."},
+        {
+            "request_input": "Validate an offline synthetic planning contract; no scientific execution."
+        },
     )
     compact = {
         "scope": {
@@ -630,7 +666,9 @@ async def test_native_producer_checkpoint_advances_review_store_with_real_planne
                 "completion_evidence": "A field inventory with explicit unresolved semantics.",
             }
         ],
-        "evidence_gaps": ["Synthetic units require confirmation; no real evidence is claimed."],
+        "evidence_gaps": [
+            "Synthetic units require confirmation; no real evidence is claimed."
+        ],
         "datasets": [
             {
                 "name": "synthetic-two-row-observations",
@@ -638,7 +676,9 @@ async def test_native_producer_checkpoint_advances_review_store_with_real_planne
                 "required_variables": ["synthetic_time", "synthetic_value"],
                 "time_coverage_needed": "Two declared fixture rows only.",
                 "cadence_needed": "Synthetic fixed interval.",
-                "quality_requirements": ["Document the synthetic source and unresolved unit."],
+                "quality_requirements": [
+                    "Document the synthetic source and unresolved unit."
+                ],
             }
         ],
         "stage_methods": {
@@ -655,9 +695,13 @@ async def test_native_producer_checkpoint_advances_review_store_with_real_planne
         {"compact_plan_json": compact, "request_sha256": brief["request_sha256"]},
     )
     assert submitted["status"] == "plan_ready", submitted
-    frozen = await call("research_planner_freeze_plan", {"request_sha256": brief["request_sha256"]})
+    frozen = await call(
+        "research_planner_freeze_plan", {"request_sha256": brief["request_sha256"]}
+    )
     assert frozen["status"] == "frozen_and_valid", frozen
-    plan_files = list((Path(workspace) / "planner" / "runs").glob("*/research_plan.json"))
+    plan_files = list(
+        (Path(workspace) / "planner" / "runs").glob("*/research_plan.json")
+    )
     assert len(plan_files) == 1
     rel_plan = plan_files[0].relative_to(workspace).as_posix()
 
@@ -676,9 +720,17 @@ async def test_native_producer_checkpoint_advances_review_store_with_real_planne
     orchestration = '{"global_next_action":{"kind":"producer"},"bounded_stage_action":{"stage":"planning","phase":"bounded_planning"}}'
     transcript = tmp_path / "child-rollout.jsonl"
     transcript.write_text(
-        message("user", "<research_orchestration>\n" + orchestration + "\n</research_orchestration>")
+        message(
+            "user",
+            "<research_orchestration>\n"
+            + orchestration
+            + "\n</research_orchestration>",
+        )
         + "\n"
-        + message("assistant", f"Plan frozen at {rel_plan}. Limitations: synthetic validation only.")
+        + message(
+            "assistant",
+            f"Plan frozen at {rel_plan}. Limitations: synthetic validation only.",
+        )
         + "\n",
         encoding="utf-8",
     )
@@ -691,7 +743,11 @@ async def test_native_producer_checkpoint_advances_review_store_with_real_planne
         }
     )
 
-    receipt = json.loads((tmp_path / "research-orchestration" / "child-native-e2e.json").read_text(encoding="utf-8"))
+    receipt = json.loads(
+        (tmp_path / "research-orchestration" / "child-native-e2e.json").read_text(
+            encoding="utf-8"
+        )
+    )
     assert receipt["status"] == "ok", receipt
     _, _, config = _task_execution_context("solar-planner", workspace)
     store = store_from_config(config)
@@ -715,7 +771,6 @@ def test_spawn_action_reservation_enforces_budget(tmp_path, monkeypatch):
         tmp_path,
         first_request="solar research",
     )
-    failures = []
     for _ in range(17):
         action, error = _spawn_research_action(
             {"cwd": binding.workspace},
@@ -764,7 +819,9 @@ def test_runtime_context_includes_project_and_direct_inputs(tmp_path):
     (workspace / "input_manifest.json").write_text(
         json.dumps(
             {
-                "project_inputs": [{"path": "/project/input.csv", "role": "primary_data"}],
+                "project_inputs": [
+                    {"path": "/project/input.csv", "role": "primary_data"}
+                ],
                 "inputs": [{"path": "/task/extra.csv", "role": "supplement"}],
             }
         ),
@@ -791,8 +848,22 @@ def test_stop_launches_detached_knowledge_growth_once(tmp_path, monkeypatch):
         return Process()
 
     monkeypatch.setattr(hook.subprocess, "Popen", popen)
-    hook._handle({"hook_event_name": "Stop", "cwd": str(tmp_path), "transcript_path": "", "session_id": "s"})
-    hook._handle({"hook_event_name": "Stop", "cwd": str(tmp_path), "transcript_path": "", "session_id": "s"})
+    hook._handle(
+        {
+            "hook_event_name": "Stop",
+            "cwd": str(tmp_path),
+            "transcript_path": "",
+            "session_id": "s",
+        }
+    )
+    hook._handle(
+        {
+            "hook_event_name": "Stop",
+            "cwd": str(tmp_path),
+            "transcript_path": "",
+            "session_id": "s",
+        }
+    )
     assert len(launched) == 1
     assert "knowledge_growth_runner.py" in str(launched[0][0][0][1])
     assert launched[0][1]["start_new_session"] is True
@@ -818,7 +889,9 @@ def test_flare_posttool_returns_verified_delivery_boundary(tmp_path):
         {
             "cwd": str(tmp_path),
             "tool_name": "mcp__jw__jw_flare_forecast_24h",
-            "tool_response": json.dumps({"status": "ok", "delivery_markdown": "forecast"}),
+            "tool_response": json.dumps(
+                {"status": "ok", "delivery_markdown": "forecast"}
+            ),
         }
     )
     text = result["hookSpecificOutput"]["additionalContext"]

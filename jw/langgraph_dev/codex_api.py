@@ -20,17 +20,29 @@ from jw.codex_runtime.service import (
 
 
 def _error(exc: Exception, status: int = 400) -> JSONResponse:
-    code = "unsupported_model_provider" if isinstance(exc, UnsupportedCodexModelError) else "codex_runtime_error"
-    return JSONResponse({"error": str(exc), "code": code}, status_code=status, headers={"Cache-Control": "no-store"})
+    code = (
+        "unsupported_model_provider"
+        if isinstance(exc, UnsupportedCodexModelError)
+        else "codex_runtime_error"
+    )
+    return JSONResponse(
+        {"error": str(exc), "code": code},
+        status_code=status,
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 async def _json_body(request: Request) -> dict[str, Any] | JSONResponse:
     try:
         body = await request.json()
     except json.JSONDecodeError:
-        return JSONResponse({"error": "request body must be valid JSON"}, status_code=400)
+        return JSONResponse(
+            {"error": "request body must be valid JSON"}, status_code=400
+        )
     if not isinstance(body, dict):
-        return JSONResponse({"error": "request body must be a JSON object"}, status_code=400)
+        return JSONResponse(
+            {"error": "request body must be a JSON object"}, status_code=400
+        )
     return body
 
 
@@ -54,7 +66,10 @@ async def _model_defaults(body: dict[str, Any]) -> tuple[str | None, str | None]
 
 async def get_codex_status(_request: Request) -> JSONResponse:
     try:
-        return JSONResponse(await codex_runtime_service().status(), headers={"Cache-Control": "no-store"})
+        return JSONResponse(
+            await codex_runtime_service().status(),
+            headers={"Cache-Control": "no-store"},
+        )
     except Exception as exc:
         return _error(exc, 503)
 
@@ -80,7 +95,10 @@ async def post_codex_thread(request: Request) -> JSONResponse:
 async def get_codex_thread(request: Request) -> JSONResponse:
     thread_id = request.path_params["thread_id"]
     after = int(request.query_params.get("after", "0") or 0)
-    return JSONResponse(codex_runtime_service().snapshot(thread_id, after), headers={"Cache-Control": "no-store"})
+    return JSONResponse(
+        codex_runtime_service().snapshot(thread_id, after),
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 async def post_codex_turn(request: Request) -> JSONResponse:
@@ -128,7 +146,6 @@ async def post_codex_approval(request: Request) -> JSONResponse:
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
     except Exception as exc:
         return _error(exc)
-
 
 
 async def post_codex_message_withdraw(request: Request) -> JSONResponse:
@@ -201,7 +218,9 @@ async def post_codex_compact(request: Request) -> JSONResponse:
     if isinstance(body, JSONResponse):
         return body
     try:
-        result = await codex_runtime_service().compact_thread(_string(body, "threadId") or "")
+        result = await codex_runtime_service().compact_thread(
+            _string(body, "threadId") or ""
+        )
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
     except Exception as exc:
         return _error(exc)
@@ -225,14 +244,20 @@ async def get_codex_events(request: Request) -> StreamingResponse:
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
 
+
 async def get_codex_thread_list(request: Request) -> JSONResponse:
     try:
         limit = max(1, min(100, int(request.query_params.get("limit", "20") or 20)))
         offset = max(0, int(request.query_params.get("offset", "0") or 0))
     except ValueError:
-        return JSONResponse({"error": "limit and offset must be integers"}, status_code=400)
+        return JSONResponse(
+            {"error": "limit and offset must be integers"}, status_code=400
+        )
     status = request.query_params.get("status") or None
-    return JSONResponse({"threads": codex_runtime_service().list_threads(limit, offset, status)}, headers={"Cache-Control": "no-store"})
+    return JSONResponse(
+        {"threads": codex_runtime_service().list_threads(limit, offset, status)},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 async def patch_codex_thread_metadata(request: Request) -> JSONResponse:
@@ -240,7 +265,9 @@ async def patch_codex_thread_metadata(request: Request) -> JSONResponse:
     if isinstance(body, JSONResponse):
         return body
     try:
-        record = codex_runtime_service().update_thread_metadata(request.path_params["thread_id"], body)
+        record = codex_runtime_service().update_thread_metadata(
+            request.path_params["thread_id"], body
+        )
         return JSONResponse({"thread": record}, headers={"Cache-Control": "no-store"})
     except Exception as exc:
         return _error(exc)
@@ -248,11 +275,12 @@ async def patch_codex_thread_metadata(request: Request) -> JSONResponse:
 
 async def post_codex_thread_delete(request: Request) -> JSONResponse:
     try:
-        result = await codex_runtime_service().delete_thread(request.path_params["thread_id"])
+        result = await codex_runtime_service().delete_thread(
+            request.path_params["thread_id"]
+        )
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
     except Exception as exc:
         return _error(exc)
-
 
 
 CODEX_ROUTES = [
@@ -263,12 +291,22 @@ CODEX_ROUTES = [
     Route("/api/codex/threads/{thread_id}/events", get_codex_events, methods=["GET"]),
     Route("/api/codex/turns", post_codex_turn, methods=["POST"]),
     Route("/api/codex/interrupt", post_codex_interrupt, methods=["POST"]),
-    Route("/api/codex/messages/withdraw", post_codex_message_withdraw, methods=["POST"]),
+    Route(
+        "/api/codex/messages/withdraw", post_codex_message_withdraw, methods=["POST"]
+    ),
     Route("/api/codex/messages/edit", post_codex_message_edit, methods=["POST"]),
     Route("/api/codex/compact", post_codex_compact, methods=["POST"]),
     Route("/api/codex/goal", post_codex_goal, methods=["POST"]),
     Route("/api/codex/info", post_codex_info, methods=["POST"]),
     Route("/api/codex/approvals", post_codex_approval, methods=["POST"]),
-    Route("/api/codex/threads/{thread_id}/metadata", patch_codex_thread_metadata, methods=["PATCH"]),
-    Route("/api/codex/threads/{thread_id}/delete", post_codex_thread_delete, methods=["POST"]),
+    Route(
+        "/api/codex/threads/{thread_id}/metadata",
+        patch_codex_thread_metadata,
+        methods=["PATCH"],
+    ),
+    Route(
+        "/api/codex/threads/{thread_id}/delete",
+        post_codex_thread_delete,
+        methods=["POST"],
+    ),
 ]

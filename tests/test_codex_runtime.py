@@ -35,7 +35,9 @@ def test_service_persists_normalized_history(tmp_path):
     }
     service._upsert_message("jw-1", {"type": "human", "id": "h1", "content": "hello"})
     service._upsert_item("jw-1", {"type": "userMessage", "id": "h1"})
-    service._append_event("jw-1", {"type": "turn.completed", "turnId": "t1", "status": "completed"})
+    service._append_event(
+        "jw-1", {"type": "turn.completed", "turnId": "t1", "status": "completed"}
+    )
 
     reloaded = CodexRuntimeService(state_dir=tmp_path)
     snapshot = reloaded.snapshot("jw-1")
@@ -82,8 +84,6 @@ def test_map_rejects_legacy_short_custom_model_name():
 
 @pytest.mark.asyncio
 async def test_exec_approval_accept_maps_to_codex_approved(tmp_path):
-    import asyncio
-
     service = CodexRuntimeService(state_dir=tmp_path)
     service._threads["jw-1"] = {
         "threadId": "jw-1",
@@ -92,7 +92,9 @@ async def test_exec_approval_accept_maps_to_codex_approved(tmp_path):
         "createdAt": 1,
     }
     task = asyncio.create_task(
-        service._handle_server_request(1, "execCommandApproval", {"threadId": "codex-1", "command": ["pwd"]})
+        service._handle_server_request(
+            1, "execCommandApproval", {"threadId": "codex-1", "command": ["pwd"]}
+        )
     )
     await asyncio.sleep(0)
     approval_id = next(iter(service._pending_approvals))
@@ -108,8 +110,6 @@ async def test_exec_approval_accept_maps_to_codex_approved(tmp_path):
 
 @pytest.mark.asyncio
 async def test_exec_approval_decline_maps_to_codex_abort(tmp_path):
-    import asyncio
-
     service = CodexRuntimeService(state_dir=tmp_path)
     service._threads["jw-1"] = {
         "threadId": "jw-1",
@@ -118,7 +118,9 @@ async def test_exec_approval_decline_maps_to_codex_abort(tmp_path):
         "createdAt": 1,
     }
     task = asyncio.create_task(
-        service._handle_server_request(1, "applyPatchApproval", {"threadId": "codex-1", "files": []})
+        service._handle_server_request(
+            1, "applyPatchApproval", {"threadId": "codex-1", "files": []}
+        )
     )
     await asyncio.sleep(0)
     approval_id = next(iter(service._pending_approvals))
@@ -133,7 +135,12 @@ async def test_command_output_delta_updates_item_and_events(tmp_path):
     service = CodexRuntimeService(state_dir=tmp_path)
     service._threads["jw-1"] = {"threadId": "jw-1", "codexThreadId": "codex-1"}
     service._items["jw-1"] = [
-        {"type": "commandExecution", "id": "cmd-1", "command": "printf x", "aggregatedOutput": "a"}
+        {
+            "type": "commandExecution",
+            "id": "cmd-1",
+            "command": "printf x",
+            "aggregatedOutput": "a",
+        }
     ]
 
     await service._handle_notification(
@@ -150,11 +157,19 @@ async def test_command_output_delta_updates_item_and_events(tmp_path):
 async def test_reasoning_summary_delta_updates_indexed_summary(tmp_path):
     service = CodexRuntimeService(state_dir=tmp_path)
     service._threads["jw-1"] = {"threadId": "jw-1", "codexThreadId": "codex-1"}
-    service._items["jw-1"] = [{"type": "reasoning", "id": "rs-1", "summary": ["a"], "content": []}]
+    service._items["jw-1"] = [
+        {"type": "reasoning", "id": "rs-1", "summary": ["a"], "content": []}
+    ]
 
     await service._handle_notification(
         "item/reasoning/summaryTextDelta",
-        {"threadId": "codex-1", "turnId": "turn-1", "itemId": "rs-1", "delta": "b", "summaryIndex": 0},
+        {
+            "threadId": "codex-1",
+            "turnId": "turn-1",
+            "itemId": "rs-1",
+            "delta": "b",
+            "summaryIndex": 0,
+        },
     )
 
     assert service._items["jw-1"][0]["summary"] == ["ab"]
@@ -170,7 +185,12 @@ async def test_file_change_patch_updated_replaces_changes(tmp_path):
 
     await service._handle_notification(
         "item/fileChange/patchUpdated",
-        {"threadId": "codex-1", "turnId": "turn-1", "itemId": "fc-1", "changes": changes},
+        {
+            "threadId": "codex-1",
+            "turnId": "turn-1",
+            "itemId": "fc-1",
+            "changes": changes,
+        },
     )
 
     assert service._items["jw-1"][0]["changes"] == changes
@@ -189,10 +209,25 @@ async def test_revert_message_truncates_turn_and_later_history(tmp_path, monkeyp
         "turnInputs": {"turn-2": "original prompt"},
     }
     service._items["jw-1"] = [
-        {"type": "userMessage", "id": "u1", "turnId": "turn-1", "content": [{"type": "text", "text": "first"}]},
+        {
+            "type": "userMessage",
+            "id": "u1",
+            "turnId": "turn-1",
+            "content": [{"type": "text", "text": "first"}],
+        },
         {"type": "agentMessage", "id": "a1", "turnId": "turn-1", "text": "answer"},
-        {"type": "userMessage", "id": "u2", "turnId": "turn-2", "content": [{"type": "text", "text": "original prompt"}]},
-        {"type": "agentMessage", "id": "a2", "turnId": "turn-2", "text": "later answer"},
+        {
+            "type": "userMessage",
+            "id": "u2",
+            "turnId": "turn-2",
+            "content": [{"type": "text", "text": "original prompt"}],
+        },
+        {
+            "type": "agentMessage",
+            "id": "a2",
+            "turnId": "turn-2",
+            "text": "later answer",
+        },
     ]
     service._messages["jw-1"] = [
         {"type": "human", "id": "u1", "content": "first"},
@@ -233,7 +268,9 @@ async def test_withdraw_message_rejects_unknown_message(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_start_turn_embeds_workspace_file_mentions_but_preserves_display_text(tmp_path, monkeypatch):
+async def test_start_turn_embeds_workspace_file_mentions_but_preserves_display_text(
+    tmp_path, monkeypatch
+):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     (workspace / "note.txt").write_text("file body", encoding="utf-8")
@@ -264,7 +301,9 @@ async def test_start_turn_embeds_workspace_file_mentions_but_preserves_display_t
     monkeypatch.setattr(service, "_ensure_client", ensure_client)
     monkeypatch.setattr(service, "ensure_thread", ensure_thread)
 
-    result = await service.start_turn("jw-1", "read @note.txt", str(workspace), None, None)
+    result = await service.start_turn(
+        "jw-1", "read @note.txt", str(workspace), None, None
+    )
 
     turn_start = next(params for method, params in requests if method == "turn/start")
     sent_text = turn_start["input"][0]["text"]
@@ -286,7 +325,17 @@ async def test_goal_command_sets_pauses_resumes_and_clears_goal(tmp_path, monkey
         async def request(self, method, params, timeout=0):
             calls.append((method, params))
             if method == "thread/goal/set":
-                return {"goal": {"threadId": "codex-1", "objective": params.get("objective") or "goal", "status": params.get("status") or "active", "tokensUsed": 0, "timeUsedSeconds": 0, "createdAt": 1, "updatedAt": 1}}
+                return {
+                    "goal": {
+                        "threadId": "codex-1",
+                        "objective": params.get("objective") or "goal",
+                        "status": params.get("status") or "active",
+                        "tokensUsed": 0,
+                        "timeUsedSeconds": 0,
+                        "createdAt": 1,
+                        "updatedAt": 1,
+                    }
+                }
             if method == "thread/goal/clear":
                 return {"cleared": True}
             return {"goal": None}
@@ -323,13 +372,43 @@ async def test_read_info_formats_usage_mcp_skills_and_memory(tmp_path, monkeypat
     class FakeClient:
         async def request(self, method, params, timeout=0):
             if method == "account/rateLimits/read":
-                return {"rateLimits": {"planType": "pro", "primary": {"usedPercent": 12, "windowDurationMins": 300, "resetsAt": 1798173262}}}
+                return {
+                    "rateLimits": {
+                        "planType": "pro",
+                        "primary": {
+                            "usedPercent": 12,
+                            "windowDurationMins": 300,
+                            "resetsAt": 1798173262,
+                        },
+                    }
+                }
             if method == "account/usage/read":
-                return {"summary": {"lifetimeTokens": 1234, "peakDailyTokens": 500, "currentStreakDays": 2, "longestStreakDays": 9}, "dailyUsageBuckets": []}
+                return {
+                    "summary": {
+                        "lifetimeTokens": 1234,
+                        "peakDailyTokens": 500,
+                        "currentStreakDays": 2,
+                        "longestStreakDays": 9,
+                    },
+                    "dailyUsageBuckets": [],
+                }
             if method == "mcpServerStatus/list":
-                return {"data": [{"name": "server", "authStatus": "ok", "tools": {"a": {}}, "resources": []}]}
+                return {
+                    "data": [
+                        {
+                            "name": "server",
+                            "authStatus": "ok",
+                            "tools": {"a": {}},
+                            "resources": [],
+                        }
+                    ]
+                }
             if method == "skills/list":
-                return {"data": [{"skills": [{"name": "pdf", "scope": "user", "enabled": True}]}]}
+                return {
+                    "data": [
+                        {"skills": [{"name": "pdf", "scope": "user", "enabled": True}]}
+                    ]
+                }
             if method == "memory/status":
                 return {"v2Ready": True, "v2ConsolidatedThreads": 3}
             raise AssertionError(method)
@@ -357,17 +436,28 @@ def test_publish_collab_child_items_tracks_multiple_receivers_independently(tmp_
     service = CodexRuntimeService(state_dir=tmp_path)
     service._threads["jw-1"] = {"threadId": "jw-1", "codexThreadId": "codex-1"}
     service._items["jw-1"] = [
-        {"type": "collabAgentToolCall", "id": "wait-1", "tool": "wait", "receiverThreadIds": ["child-a", "child-b"]}
+        {
+            "type": "collabAgentToolCall",
+            "id": "wait-1",
+            "tool": "wait",
+            "receiverThreadIds": ["child-a", "child-b"],
+        }
     ]
 
-    assert service._publish_collab_child_items("jw-1", "wait-1", "child-a", [{"type": "agentMessage", "id": "a", "text": "A"}])
-    assert service._publish_collab_child_items("jw-1", "wait-1", "child-b", [{"type": "agentMessage", "id": "b", "text": "B"}])
+    assert service._publish_collab_child_items(
+        "jw-1", "wait-1", "child-a", [{"type": "agentMessage", "id": "a", "text": "A"}]
+    )
+    assert service._publish_collab_child_items(
+        "jw-1", "wait-1", "child-b", [{"type": "agentMessage", "id": "b", "text": "B"}]
+    )
 
     parent = service._items["jw-1"][0]
     assert parent["childItemsByThreadId"]["child-a"][0]["text"] == "A"
     assert parent["childItemsByThreadId"]["child-b"][0]["text"] == "B"
     assert "childItems" not in parent
-    assert [event["type"] for event in service._events["jw-1"]].count("item.childUpdated") == 2
+    assert [event["type"] for event in service._events["jw-1"]].count(
+        "item.childUpdated"
+    ) == 2
 
 
 def test_native_agent_name_and_rollout_model_call_count(tmp_path):
@@ -380,13 +470,20 @@ def test_native_agent_name_and_rollout_model_call_count(tmp_path):
         encoding="utf-8",
     )
 
-    assert CodexRuntimeService._native_agent_name("JINWU_SPECIALIST:solar-planner\ndo work") == "solar-planner"
+    assert (
+        CodexRuntimeService._native_agent_name(
+            "JINWU_SPECIALIST:solar-planner\ndo work"
+        )
+        == "solar-planner"
+    )
     assert CodexRuntimeService._native_agent_name("ordinary prompt") == ""
     assert CodexRuntimeService._count_rollout_model_calls(str(rollout)) == 2
 
 
 @pytest.mark.asyncio
-async def test_collab_hydration_interrupts_child_at_native_model_call_limit(tmp_path, monkeypatch):
+async def test_collab_hydration_interrupts_child_at_native_model_call_limit(
+    tmp_path, monkeypatch
+):
     state_dir = tmp_path / "state"
     service = CodexRuntimeService(state_dir=state_dir)
     codex_home = state_dir / "codex-home"
@@ -423,9 +520,29 @@ async def test_collab_hydration_interrupts_child_at_native_model_call_limit(tmp_
             if method == "thread/read":
                 return {"thread": {"id": params["threadId"], "path": str(rollout)}}
             if method == "thread/items/list":
-                return {"data": [{"turnId": "child-turn-1", "item": {"type": "reasoning", "id": "r1", "summary": ["working"]}}]}
+                return {
+                    "data": [
+                        {
+                            "turnId": "child-turn-1",
+                            "item": {
+                                "type": "reasoning",
+                                "id": "r1",
+                                "summary": ["working"],
+                            },
+                        }
+                    ]
+                }
             if method == "thread/turns/list":
-                return {"data": [{"id": "child-turn-1", "status": "interrupted" if self.interrupted else "inProgress"}]}
+                return {
+                    "data": [
+                        {
+                            "id": "child-turn-1",
+                            "status": "interrupted"
+                            if self.interrupted
+                            else "inProgress",
+                        }
+                    ]
+                }
             if method == "turn/interrupt":
                 self.interrupted = True
                 self.interrupts.append(params)
@@ -442,6 +559,10 @@ async def test_collab_hydration_interrupts_child_at_native_model_call_limit(tmp_
     await service._hydrate_collab_child("jw-1", "spawn-1", "child-1")
 
     assert fake.interrupts == [{"threadId": "child-1", "turnId": "child-turn-1"}]
-    event = next(event for event in service._events["jw-1"] if event["type"] == "item.childModelCallLimit")
+    event = next(
+        event
+        for event in service._events["jw-1"]
+        if event["type"] == "item.childModelCallLimit"
+    )
     assert event["modelCalls"] == 2
     assert event["modelCallLimit"] == 1

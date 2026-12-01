@@ -35,11 +35,19 @@ class RuntimeEventTranslator:
         return [
             self._event(
                 "thread.started",
-                data={"status": "active", "thread": RuntimeThread(self.thread_id).as_dict()},
+                data={
+                    "status": "active",
+                    "thread": RuntimeThread(self.thread_id).as_dict(),
+                },
             ),
             self._event(
                 "turn.started",
-                data={"status": "in_progress", "turn": RuntimeTurn(self.turn_id, self.thread_id, "in_progress").as_dict()},
+                data={
+                    "status": "in_progress",
+                    "turn": RuntimeTurn(
+                        self.turn_id, self.thread_id, "in_progress"
+                    ).as_dict(),
+                },
             ),
         ]
 
@@ -73,7 +81,9 @@ class RuntimeEventTranslator:
             item = self._tool_item_id(str(event.get("id") or ""))
             events = []
             if item not in self._started_items:
-                events.append(self._item_started(item, "tool_call", name=event.get("name")))
+                events.append(
+                    self._item_started(item, "tool_call", name=event.get("name"))
+                )
             events.append(
                 self._item_completed(
                     item,
@@ -84,7 +94,9 @@ class RuntimeEventTranslator:
             )
             return events
         if event_type == "subagent_start":
-            item = self._subagent_item_id(str(event.get("instance_id") or event.get("name") or ""))
+            item = self._subagent_item_id(
+                str(event.get("instance_id") or event.get("name") or "")
+            )
             return [
                 self._item_started(
                     item,
@@ -94,16 +106,26 @@ class RuntimeEventTranslator:
                 )
             ]
         if event_type == "subagent_end":
-            item = self._subagent_item_id(str(event.get("instance_id") or event.get("name") or ""))
+            item = self._subagent_item_id(
+                str(event.get("instance_id") or event.get("name") or "")
+            )
             events = []
             if item not in self._started_items:
-                events.append(self._item_started(item, "subagent", name=event.get("name")))
-            events.append(self._item_completed(item, status="succeeded", name=event.get("name")))
+                events.append(
+                    self._item_started(item, "subagent", name=event.get("name"))
+                )
+            events.append(
+                self._item_completed(item, status="succeeded", name=event.get("name"))
+            )
             return events
         if event_type == "subagent_text":
-            base = self._subagent_item_id(str(event.get("instance_id") or event.get("subagent") or ""))
+            base = self._subagent_item_id(
+                str(event.get("instance_id") or event.get("subagent") or "")
+            )
             item = base + ":message"
-            events = self._ensure_started(item, "subagent_message", subagent=event.get("subagent"))
+            events = self._ensure_started(
+                item, "subagent_message", subagent=event.get("subagent")
+            )
             self._open_text_items.add(item)
             events.append(self._delta(item, str(event.get("content") or "")))
             return events
@@ -124,7 +146,10 @@ class RuntimeEventTranslator:
             return [
                 self._event(
                     "turn.failed",
-                    data={"status": "failed", "error": str(event.get("message") or "unknown error")},
+                    data={
+                        "status": "failed",
+                        "error": str(event.get("message") or "unknown error"),
+                    },
                 )
             ]
         if event_type == "done":
@@ -161,7 +186,11 @@ class RuntimeEventTranslator:
         return [
             self._event(
                 "turn.failed",
-                data={"status": "failed", "error": str(error), "error_type": type(error).__name__},
+                data={
+                    "status": "failed",
+                    "error": str(error),
+                    "error_type": type(error).__name__,
+                },
             )
         ]
 
@@ -182,7 +211,9 @@ class RuntimeEventTranslator:
             data=data or {},
         )
 
-    def _item_started(self, item_id: str, kind: str, *, status: str = "in_progress", **data: Any) -> RuntimeEvent:
+    def _item_started(
+        self, item_id: str, kind: str, *, status: str = "in_progress", **data: Any
+    ) -> RuntimeEvent:
         self._started_items.add(item_id)
         return self._event(
             "item.started",
@@ -195,7 +226,9 @@ class RuntimeEventTranslator:
             },
         )
 
-    def _item_completed(self, item_id: str, *, status: str, **data: Any) -> RuntimeEvent:
+    def _item_completed(
+        self, item_id: str, *, status: str, **data: Any
+    ) -> RuntimeEvent:
         return self._event(
             "item.completed",
             item_id=item_id,
@@ -205,7 +238,9 @@ class RuntimeEventTranslator:
     def _delta(self, item_id: str, content: str) -> RuntimeEvent:
         return self._event("item.delta", item_id=item_id, data={"delta": content})
 
-    def _ensure_started(self, item_id: str, kind: str, **data: Any) -> list[RuntimeEvent]:
+    def _ensure_started(
+        self, item_id: str, kind: str, **data: Any
+    ) -> list[RuntimeEvent]:
         if item_id in self._started_items:
             return []
         return [self._item_started(item_id, kind, **data)]
@@ -242,7 +277,14 @@ class RuntimeEventTranslator:
             ]
         events = []
         if item not in self._started_items:
-            events.append(self._item_started(item, "tool_call", name=event.get("name"), subagent=event.get("subagent")))
+            events.append(
+                self._item_started(
+                    item,
+                    "tool_call",
+                    name=event.get("name"),
+                    subagent=event.get("subagent"),
+                )
+            )
         events.append(
             self._item_completed(
                 item,

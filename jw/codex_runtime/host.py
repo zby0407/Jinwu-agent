@@ -41,7 +41,10 @@ def _base_url(port: int) -> str:
 
 def is_codex_runtime_running(port: int) -> bool:
     try:
-        return httpx.get(f"{_base_url(port)}/ok", timeout=1.0, trust_env=False).status_code == 200
+        return (
+            httpx.get(f"{_base_url(port)}/ok", timeout=1.0, trust_env=False).status_code
+            == 200
+        )
     except (httpx.TransportError, OSError):
         return False
 
@@ -61,11 +64,15 @@ def _write_workspace_sidecar(workspace_dir: Path, pid: int) -> None:
     path = runtime_host_paths()["workspace"]
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps({"workspace": str(workspace_dir), "pid": pid}), encoding="utf-8")
+    tmp.write_text(
+        json.dumps({"workspace": str(workspace_dir), "pid": pid}), encoding="utf-8"
+    )
     tmp.replace(path)
 
 
-def start_codex_runtime_server(workspace_dir: Path, port: int) -> subprocess.Popen[bytes]:
+def start_codex_runtime_server(
+    workspace_dir: Path, port: int
+) -> subprocess.Popen[bytes]:
     """Start the standalone Codex runtime HTTP server and wait for /ok."""
     if _port_occupied(port):
         raise CodexRuntimeHostError(
@@ -81,7 +88,15 @@ def start_codex_runtime_server(workspace_dir: Path, port: int) -> subprocess.Pop
     env["PYTHONUTF8"] = "1"
     try:
         proc = subprocess.Popen(
-            [sys.executable, "-m", "jw.codex_runtime.server", "--host", "127.0.0.1", "--port", str(port)],
+            [
+                sys.executable,
+                "-m",
+                "jw.codex_runtime.server",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+            ],
             cwd=str(workspace_dir),
             stdout=log_handle,
             stderr=subprocess.STDOUT,
@@ -98,7 +113,9 @@ def start_codex_runtime_server(workspace_dir: Path, port: int) -> subprocess.Pop
         if proc.poll() is not None:
             tail = ""
             try:
-                tail = paths["log"].read_text(encoding="utf-8", errors="replace")[-2000:]
+                tail = paths["log"].read_text(encoding="utf-8", errors="replace")[
+                    -2000:
+                ]
             except OSError:
                 pass
             raise CodexRuntimeHostError(
@@ -108,7 +125,9 @@ def start_codex_runtime_server(workspace_dir: Path, port: int) -> subprocess.Pop
             return proc
         time.sleep(0.25)
     stop_codex_runtime_server(proc)
-    raise CodexRuntimeHostError(f"Codex runtime server did not become healthy within 30 seconds. Check {paths['log']}")
+    raise CodexRuntimeHostError(
+        f"Codex runtime server did not become healthy within 30 seconds. Check {paths['log']}"
+    )
 
 
 def stop_codex_runtime_server(proc: subprocess.Popen[bytes] | None) -> None:

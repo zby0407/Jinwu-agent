@@ -11,7 +11,9 @@ def test_reload_agent_configuration_invalidates_cached_agent_state(monkeypatch):
     fresh_config = SimpleNamespace(model="new-model", provider="new-provider")
     monkeypatch.setattr(agent_mod, "_config", stale_config, raising=False)
     monkeypatch.setattr(agent_mod, "_chat_model", object(), raising=False)
-    monkeypatch.setattr(agent_mod, "_chat_model_key", ("old-model", "old-provider"), raising=False)
+    monkeypatch.setattr(
+        agent_mod, "_chat_model_key", ("old-model", "old-provider"), raising=False
+    )
     monkeypatch.setattr(agent_mod, "_auxiliary_chat_model", object(), raising=False)
     monkeypatch.setattr(
         agent_mod,

@@ -59,11 +59,20 @@ class CodexAppServerClient:
                 "initialize",
                 {
                     "clientInfo": {"name": "jw", "version": "0.1"},
-                    "capabilities": {"experimentalApi": True, "requiredHumanApproval": True},
+                    "capabilities": {
+                        "experimentalApi": True,
+                        "requiredHumanApproval": True,
+                    },
                 },
             )
-            if not isinstance(result, dict) or not isinstance(result.get("userAgent"), str):
-                raise CodexRpcError({"message": "Codex app-server initialize returned an unsupported protocol response"})
+            if not isinstance(result, dict) or not isinstance(
+                result.get("userAgent"), str
+            ):
+                raise CodexRpcError(
+                    {
+                        "message": "Codex app-server initialize returned an unsupported protocol response"
+                    }
+                )
             self.initialize_result = result
 
     async def close(self) -> None:
@@ -75,7 +84,9 @@ class CodexAppServerClient:
         if ws is not None:
             await ws.close()
 
-    async def request(self, method: str, params: dict[str, Any] | None = None, timeout: float = 30) -> Any:
+    async def request(
+        self, method: str, params: dict[str, Any] | None = None, timeout: float = 30
+    ) -> Any:
         await self.connect() if self._ws is None else None
         if self._ws is None:
             raise CodexRpcError({"message": "Codex app-server is not connected"})
@@ -96,7 +107,9 @@ class CodexAppServerClient:
         if self._ws is None:
             return
         async with self._send_lock:
-            await self._ws.send(json.dumps({"id": request_id, "result": result}, ensure_ascii=False))
+            await self._ws.send(
+                json.dumps({"id": request_id, "result": result}, ensure_ascii=False)
+            )
 
     async def _read_loop(self, ws: Any) -> None:
         try:
@@ -111,7 +124,8 @@ class CodexAppServerClient:
                     if self._notification_handler is not None:
                         params = message.get("params")
                         await self._notification_handler(
-                            message["method"], params if isinstance(params, dict) else {}
+                            message["method"],
+                            params if isinstance(params, dict) else {},
                         )
                 elif "id" in message and isinstance(message.get("id"), int):
                     future = self._pending.get(message["id"])
@@ -129,7 +143,9 @@ class CodexAppServerClient:
                 self._ws = None
             for future in list(self._pending.values()):
                 if not future.done():
-                    future.set_exception(CodexRpcError({"message": "Codex app-server connection closed"}))
+                    future.set_exception(
+                        CodexRpcError({"message": "Codex app-server connection closed"})
+                    )
 
     async def _handle_server_request(self, message: dict[str, Any]) -> None:
         request_id = message.get("id")

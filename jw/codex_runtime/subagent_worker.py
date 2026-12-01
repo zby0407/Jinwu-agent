@@ -89,7 +89,13 @@ async def _run(name: str, task: str, workspace: str) -> dict[str, Any]:
             if text.strip():
                 final_text = text
                 break
-    return {"type": "final", "status": "ok", "agent": name, "threadId": thread_id, "result": final_text}
+    return {
+        "type": "final",
+        "status": "ok",
+        "agent": name,
+        "threadId": thread_id,
+        "result": final_text,
+    }
 
 
 def main() -> None:
@@ -104,7 +110,13 @@ def main() -> None:
         )
         _emit(result)
     except Exception as exc:
-        _emit({"type": "final", "status": "error", "error": f"{type(exc).__name__}: {exc}"})
+        _emit(
+            {
+                "type": "final",
+                "status": "error",
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+        )
         raise SystemExit(1)
 
 

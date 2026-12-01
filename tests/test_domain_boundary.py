@@ -15,7 +15,7 @@ def test_domain_packages_are_importable():
 
 
 def test_packaging_includes_all_domain_packages():
-    config = tomllib.loads(Path("pyproject.toml").read_text())
+    config = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
     include = config["tool"]["setuptools"]["packages"]["find"]["include"]
 
     for package in DOMAIN_PACKAGES:
@@ -23,10 +23,11 @@ def test_packaging_includes_all_domain_packages():
 
 
 def test_automatic_experiment_sandbox_runner_is_package_data():
-    config = tomllib.loads(Path("pyproject.toml").read_text())
+    config = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
     package_data = config["tool"]["setuptools"]["package-data"]
 
     assert "sandbox_runner.sh" in package_data["automatic_experiment"]
+
 
 def test_automatic_experiment_resource_falls_back_to_package_files(tmp_path):
     from automatic_experiment.resources import automatic_experiment_resource

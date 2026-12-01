@@ -74,7 +74,9 @@ async def get_runtime_status(_request: Request) -> JSONResponse:
         status["canSend"] = ready
         status["agent"] = {"state": "ready" if ready else "failed", "elapsedMs": 0}
         if not ready:
-            status["agent"]["message"] = "Codex app-server 未就绪，请检查 Codex CLI 和后台日志。"
+            status["agent"]["message"] = (
+                "Codex app-server 未就绪，请检查 Codex CLI 和后台日志。"
+            )
     return JSONResponse(status, headers={"Cache-Control": "no-store"})
 
 
@@ -213,18 +215,27 @@ async def get_runtime_schema(_request: Request) -> JSONResponse:
 async def post_runtime_turn(request: Request) -> StreamingResponse | JSONResponse:
     if _codex_runtime_active():
         return JSONResponse(
-            {"error": "legacy_deepagents_runtime_disabled", "message": "Use /api/codex/turns."},
+            {
+                "error": "legacy_deepagents_runtime_disabled",
+                "message": "Use /api/codex/turns.",
+            },
             status_code=410,
         )
     try:
         payload = await request.json()
     except json.JSONDecodeError:
-        return JSONResponse({"error": "request body must be valid JSON"}, status_code=400)
+        return JSONResponse(
+            {"error": "request body must be valid JSON"}, status_code=400
+        )
     if not isinstance(payload, dict):
-        return JSONResponse({"error": "request body must be a JSON object"}, status_code=400)
+        return JSONResponse(
+            {"error": "request body must be a JSON object"}, status_code=400
+        )
     message = payload.get("message", payload.get("input"))
     if not isinstance(message, str) or not message.strip():
-        return JSONResponse({"error": "message must be a non-empty string"}, status_code=400)
+        return JSONResponse(
+            {"error": "message must be a non-empty string"}, status_code=400
+        )
     thread_id = payload.get("thread_id")
     if thread_id is not None and not isinstance(thread_id, str):
         return JSONResponse({"error": "thread_id must be a string"}, status_code=400)

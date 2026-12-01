@@ -177,8 +177,7 @@ async def test_async_context_is_available_inside_langgraph_astream():
     graph.add_edge(START, "progress")
     graph.add_edge("progress", END)
     events = [
-        event
-        async for event in graph.compile().astream({}, stream_mode="custom")
+        event async for event in graph.compile().astream({}, stream_mode="custom")
     ]
 
     assert [event["status"] for event in events] == [

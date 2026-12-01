@@ -87,7 +87,9 @@ def deploy(
 
         _configure_logging()
     apply_config_to_env(config)
-    agent_runtime = os.environ.get("JW_AGENT_RUNTIME", "codex").strip().lower() or "codex"
+    agent_runtime = (
+        os.environ.get("JW_AGENT_RUNTIME", "codex").strip().lower() or "codex"
+    )
     if agent_runtime not in {"codex", "deepagents"}:
         console.print(
             f"[red]Invalid JW_AGENT_RUNTIME '{agent_runtime}'. Use 'codex' or 'deepagents'.[/red]"
@@ -196,7 +198,9 @@ def deploy(
     # harness; the LangGraph server remains only as an explicit fallback.
     if agent_runtime == "codex":
         if tunnel:
-            console.print("[red]--tunnel is not supported by the standalone Codex runtime yet.[/red]")
+            console.print(
+                "[red]--tunnel is not supported by the standalone Codex runtime yet.[/red]"
+            )
             raise typer.Exit(1)
         try:
             from ..codex_runtime.host import (
@@ -205,8 +209,12 @@ def deploy(
                 stop_codex_runtime_server,
             )
 
-            with console.status("[dim]Starting Codex runtime server...[/dim]", spinner="dots"):
-                proc = start_codex_runtime_server(workspace_dir=Path(ws), port=effective_port)
+            with console.status(
+                "[dim]Starting Codex runtime server...[/dim]", spinner="dots"
+            ):
+                proc = start_codex_runtime_server(
+                    workspace_dir=Path(ws), port=effective_port
+                )
             atexit.register(stop_codex_runtime_server, proc)
         except Exception as exc:
             console.print(f"[red]Codex runtime startup failed:[/red] {exc}")

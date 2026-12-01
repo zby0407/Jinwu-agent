@@ -100,6 +100,7 @@ def _run_deploy_once(
 
     monkeypatch.setattr(config_mod, "get_effective_config", _fake_get_effective_config)
     monkeypatch.setattr(config_mod, "apply_config_to_env", lambda _cfg: None)
+    monkeypatch.setenv("JW_AGENT_RUNTIME", "deepagents")
 
     monkeypatch.setattr(deploy_server, "console", _SilentConsole())
 

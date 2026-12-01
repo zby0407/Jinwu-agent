@@ -62,7 +62,9 @@ class ResearchOrchestrator:
             action=action,
         )
 
-    def reserve_action(self, action: ResearchAction | Mapping[str, Any]) -> dict[str, Any]:
+    def reserve_action(
+        self, action: ResearchAction | Mapping[str, Any]
+    ) -> dict[str, Any]:
         payload = action.as_payload() if isinstance(action, ResearchAction) else action
         return self.store.reserve_action(payload)
 

@@ -77,7 +77,6 @@ def test_main_failure_is_visible_without_secret():
     assert "synthetic-key" not in json.dumps(status)
 
 
-
 def test_missing_credential_failure_has_actionable_secret_free_hint():
     def fail():
         raise ValueError("DASHSCOPE_API_KEY is required for Qwen provider 'dashscope'")
@@ -88,7 +87,10 @@ def test_missing_credential_failure_has_actionable_secret_free_hint():
     agent = runtime.runtime_status()["agent"]
     assert agent["failureCode"] == "missing_credential"
     assert "DASHSCOPE_API_KEY" in agent["failureHint"]
-    assert agent["failureHint"] != "DASHSCOPE_API_KEY is required for Qwen provider 'dashscope'"
+    assert (
+        agent["failureHint"]
+        != "DASHSCOPE_API_KEY is required for Qwen provider 'dashscope'"
+    )
 
 
 def test_main_graph_builder_reloads_configuration_before_construction(monkeypatch):

@@ -15,7 +15,7 @@ from jw.cli.file_mentions import resolve_file_mentions
 
 from .client import CodexAppServerClient, CodexRpcError
 from .hook import _update_research_question
-from .process import MIN_CODEX_VERSION, CodexAppServerError, CodexAppServerProcess, migrate_legacy_sessions
+from .process import MIN_CODEX_VERSION, CodexAppServerProcess, migrate_legacy_sessions
 
 
 class CodexRuntimeError(RuntimeError):
@@ -59,7 +59,11 @@ def _text_from_user_content(content: Any) -> str:
         return ""
     parts: list[str] = []
     for item in content:
-        if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str):
+        if (
+            isinstance(item, dict)
+            and item.get("type") == "text"
+            and isinstance(item.get("text"), str)
+        ):
             parts.append(item["text"])
     return "".join(parts)
 
@@ -68,7 +72,11 @@ def _item_message(item: dict[str, Any]) -> dict[str, Any] | None:
     item_type = item.get("type")
     item_id = str(item.get("id") or uuid.uuid4())
     if item_type == "userMessage":
-        return {"type": "human", "id": item_id, "content": _text_from_user_content(item.get("content"))}
+        return {
+            "type": "human",
+            "id": item_id,
+            "content": _text_from_user_content(item.get("content")),
+        }
     if item_type == "agentMessage":
         return {"type": "ai", "id": item_id, "content": str(item.get("text") or "")}
     return None
@@ -147,9 +155,15 @@ class CodexRuntimeService:
         initialize = self.client.initialize_result if self.client is not None else None
         return {
             "runtime": "codex",
-            "appServer": {"url": self.process.ws_url, "healthy": healthy, **self.process.runtime_info()},
+            "appServer": {
+                "url": self.process.ws_url,
+                "healthy": healthy,
+                **self.process.runtime_info(),
+            },
             "protocol": {
-                "minimumCodexVersion": ".".join(str(part) for part in MIN_CODEX_VERSION),
+                "minimumCodexVersion": ".".join(
+                    str(part) for part in MIN_CODEX_VERSION
+                ),
                 "initialize": initialize,
             },
             "ready": healthy,
@@ -162,7 +176,10 @@ class CodexRuntimeService:
                 migrate_legacy_sessions,
                 self.process.codex_home,
                 Path.home() / ".codex",
-                [str(record.get("codexThreadId") or "") for record in self._threads.values()],
+                [
+                    str(record.get("codexThreadId") or "")
+                    for record in self._threads.values()
+                ],
             )
             url, token, restarted = await self.process.ensure_started()
             if self.client is not None and not restarted:
@@ -178,7 +195,10 @@ class CodexRuntimeService:
             initialize_home = ""
             if isinstance(client.initialize_result, dict):
                 initialize_home = str(client.initialize_result.get("codexHome") or "")
-            if initialize_home and Path(initialize_home).resolve() != self.process.codex_home:
+            if (
+                initialize_home
+                and Path(initialize_home).resolve() != self.process.codex_home
+            ):
                 await client.close()
                 raise CodexRuntimeError(
                     f"Codex app-server is using unexpected CODEX_HOME '{initialize_home}', expected '{self.process.codex_home}'."
@@ -196,7 +216,12 @@ class CodexRuntimeService:
 
     def _append_event(self, jw_thread_id: str, event: dict[str, Any]) -> None:
         self._seq += 1
-        event = {"seq": self._seq, "threadId": jw_thread_id, "time": time.time(), **event}
+        event = {
+            "seq": self._seq,
+            "threadId": jw_thread_id,
+            "time": time.time(),
+            **event,
+        }
         self._events.setdefault(jw_thread_id, []).append(event)
         self._events[jw_thread_id] = self._events[jw_thread_id][-300:]
         if jw_thread_id in self._threads:
@@ -204,7 +229,10 @@ class CodexRuntimeService:
         for queue in list(self._subscribers.get(jw_thread_id, set())):
             queue.put_nowait(event)
         now = time.time()
-        if not str(event.get("type") or "").endswith(".delta") or now - self._last_save > 1.0:
+        if (
+            not str(event.get("type") or "").endswith(".delta")
+            or now - self._last_save > 1.0
+        ):
             self._save_state()
             self._last_save = now
 
@@ -250,8 +278,13 @@ class CodexRuntimeService:
                 except CodexRpcError as exc:
                     # Already-loaded threads are healthy for this adapter; other
                     # failures remain explicit rather than creating a hidden fork.
-                    if "already" not in str(exc).lower() and "loaded" not in str(exc).lower():
-                        raise CodexRuntimeError(f"Unable to resume Codex thread: {exc}") from exc
+                    if (
+                        "already" not in str(exc).lower()
+                        and "loaded" not in str(exc).lower()
+                    ):
+                        raise CodexRuntimeError(
+                            f"Unable to resume Codex thread: {exc}"
+                        ) from exc
                     self._loaded_codex_threads.add(codex_thread_id)
             record.update({"cwd": cwd, "model": model, "provider": provider})
             self._save_state()
@@ -302,7 +335,9 @@ class CodexRuntimeService:
         if thread_id in self._active_turns:
             raise CodexRuntimeError("This thread already has an active turn.")
         client = await self._ensure_client()
-        record = await self.ensure_thread(thread_id, cwd, model, provider, approval_mode)
+        record = await self.ensure_thread(
+            thread_id, cwd, model, provider, approval_mode
+        )
         display_text, prompt_text, mention_warnings = resolve_file_mentions(text, cwd)
         try:
             # UserPromptSubmit performs the full runtime/memory/Wiki context
@@ -347,7 +382,9 @@ class CodexRuntimeService:
             "mentionWarnings": mention_warnings,
         }
 
-    async def interrupt_turn(self, thread_id: str, turn_id: str | None = None) -> dict[str, Any]:
+    async def interrupt_turn(
+        self, thread_id: str, turn_id: str | None = None
+    ) -> dict[str, Any]:
         client = await self._ensure_client()
         record = self._threads.get(thread_id)
         if not record:
@@ -368,7 +405,10 @@ class CodexRuntimeService:
     def _thread_status(self, thread_id: str) -> str:
         if thread_id in self._active_turns:
             return "busy"
-        if any(value.get("jwThreadId") == thread_id for value in self._pending_approvals.values()):
+        if any(
+            value.get("jwThreadId") == thread_id
+            for value in self._pending_approvals.values()
+        ):
             return "interrupted"
         for event in reversed(self._events.get(thread_id, [])):
             if event.get("type") == "turn.completed":
@@ -379,31 +419,48 @@ class CodexRuntimeService:
                 return "idle"
         return "idle"
 
-    def list_threads(self, limit: int = 20, offset: int = 0, status: str | None = None) -> list[dict[str, Any]]:
+    def list_threads(
+        self, limit: int = 20, offset: int = 0, status: str | None = None
+    ) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
         for thread_id, record in self._threads.items():
             messages = self._messages.get(thread_id, [])
             first_human = next((m for m in messages if m.get("type") == "human"), None)
-            first_ai = next((m for m in messages if m.get("type") == "ai" and str(m.get("content") or "").strip()), None)
+            first_ai = next(
+                (
+                    m
+                    for m in messages
+                    if m.get("type") == "ai" and str(m.get("content") or "").strip()
+                ),
+                None,
+            )
             row_status = self._thread_status(thread_id)
-            rows.append({
-                "id": thread_id,
-                "codexThreadId": record.get("codexThreadId"),
-                "updatedAt": record.get("updatedAt") or record.get("createdAt") or 0,
-                "status": row_status,
-                "title": record.get("title") or str((first_human or {}).get("content") or "")[:80] or f"任务 {thread_id[:8]}",
-                "description": str((first_ai or {}).get("content") or "")[:160],
-                "pinned": record.get("pinned") is True,
-                "needsUserInput": False,
-                "modelOverride": record.get("modelOverride"),
-                "cwd": record.get("cwd"),
-            })
+            rows.append(
+                {
+                    "id": thread_id,
+                    "codexThreadId": record.get("codexThreadId"),
+                    "updatedAt": record.get("updatedAt")
+                    or record.get("createdAt")
+                    or 0,
+                    "status": row_status,
+                    "title": record.get("title")
+                    or str((first_human or {}).get("content") or "")[:80]
+                    or f"任务 {thread_id[:8]}",
+                    "description": str((first_ai or {}).get("content") or "")[:160],
+                    "pinned": record.get("pinned") is True,
+                    "needsUserInput": False,
+                    "modelOverride": record.get("modelOverride"),
+                    "cwd": record.get("cwd"),
+                }
+            )
         if status:
             rows = [row for row in rows if row["status"] == status]
         rows.sort(key=lambda row: float(row.get("updatedAt") or 0), reverse=True)
         return rows[offset : offset + limit]
 
-    def update_thread_metadata(self, thread_id: str, patch: dict[str, Any]) -> dict[str, Any]:
+    def update_thread_metadata(
+        self, thread_id: str, patch: dict[str, Any]
+    ) -> dict[str, Any]:
         record = self._threads.get(thread_id)
         if record is None:
             raise CodexRuntimeError("Unknown Codex thread.")
@@ -414,7 +471,6 @@ class CodexRuntimeService:
         self._save_state()
         return dict(record)
 
-
     async def revert_message(self, thread_id: str, message_id: str) -> dict[str, Any]:
         """Revert durable conversation history to just before the user message's turn.
 
@@ -424,13 +480,19 @@ class CodexRuntimeService:
         history.
         """
         if thread_id in self._active_turns:
-            raise CodexRuntimeError("Cannot revert while this thread has an active turn.")
+            raise CodexRuntimeError(
+                "Cannot revert while this thread has an active turn."
+            )
         record = self._threads.get(thread_id)
         if not record:
             raise CodexRuntimeError("Unknown Codex thread.")
         items = self._items.get(thread_id, [])
         target_index = next(
-            (index for index, item in enumerate(items) if item.get("id") == message_id and item.get("type") == "userMessage"),
+            (
+                index
+                for index, item in enumerate(items)
+                if item.get("id") == message_id and item.get("type") == "userMessage"
+            ),
             None,
         )
         if target_index is None:
@@ -438,7 +500,9 @@ class CodexRuntimeService:
         target = items[target_index]
         turn_id = target.get("turnId")
         if not isinstance(turn_id, str) or not turn_id:
-            raise CodexRuntimeError("This message predates turn tracking and cannot be reverted safely.")
+            raise CodexRuntimeError(
+                "This message predates turn tracking and cannot be reverted safely."
+            )
         original_text = _text_from_user_content(target.get("content"))
 
         client = await self._ensure_client()
@@ -458,13 +522,14 @@ class CodexRuntimeService:
             raise CodexRuntimeError(f"Unable to revert Codex thread: {exc}") from exc
 
         turn_indexes = [
-            index for index, item in enumerate(items)
-            if item.get("turnId") == turn_id
+            index for index, item in enumerate(items) if item.get("turnId") == turn_id
         ]
         cutoff = min(turn_indexes) if turn_indexes else target_index
         removed_items = items[cutoff:]
         removed_turn_ids = {
-            str(item.get("turnId")) for item in removed_items if isinstance(item.get("turnId"), str)
+            str(item.get("turnId"))
+            for item in removed_items
+            if isinstance(item.get("turnId"), str)
         }
         self._items[thread_id] = items[:cutoff]
         rebuilt_messages: list[dict[str, Any]] = []
@@ -510,8 +575,14 @@ class CodexRuntimeService:
         approval_mode: str = "manual",
     ) -> dict[str, Any]:
         reverted = await self.revert_message(thread_id, message_id)
-        started = await self.start_turn(thread_id, text, cwd, model, provider, approval_mode)
-        return {**started, "revertedTurnId": reverted["turnId"], "editedMessageId": message_id}
+        started = await self.start_turn(
+            thread_id, text, cwd, model, provider, approval_mode
+        )
+        return {
+            **started,
+            "revertedTurnId": reverted["turnId"],
+            "editedMessageId": message_id,
+        }
 
     async def compact_thread(self, thread_id: str) -> dict[str, Any]:
         client = await self._ensure_client()
@@ -531,7 +602,11 @@ class CodexRuntimeService:
     @staticmethod
     def _format_usage_info(rate_limits: dict[str, Any], usage: dict[str, Any]) -> str:
         lines: list[str] = []
-        rate = rate_limits.get("rateLimits") if isinstance(rate_limits.get("rateLimits"), dict) else {}
+        rate = (
+            rate_limits.get("rateLimits")
+            if isinstance(rate_limits.get("rateLimits"), dict)
+            else {}
+        )
         primary = rate.get("primary") if isinstance(rate.get("primary"), dict) else {}
         if primary:
             percent = primary.get("usedPercent")
@@ -540,20 +615,32 @@ class CodexRuntimeService:
             reset_text = ""
             if isinstance(resets, (int, float)):
                 reset_text = f"，重置时间 {datetime.fromtimestamp(resets).strftime('%Y-%m-%d %H:%M')}"
-            lines.append(f"速率限制：当前窗口已用 {percent}%（窗口 {window} 分钟{reset_text}）")
+            lines.append(
+                f"速率限制：当前窗口已用 {percent}%（窗口 {window} 分钟{reset_text}）"
+            )
             lines.append(f"账户类型：{rate.get('planType') or 'unknown'}")
         summary = usage.get("summary") if isinstance(usage.get("summary"), dict) else {}
         if summary:
-            lines.extend([
-                f"累计 tokens：{int(summary.get('lifetimeTokens') or 0):,}",
-                f"单日峰值 tokens：{int(summary.get('peakDailyTokens') or 0):,}",
-                f"当前连续使用：{int(summary.get('currentStreakDays') or 0)} 天；最长连续：{int(summary.get('longestStreakDays') or 0)} 天",
-            ])
-        buckets = usage.get("dailyUsageBuckets") if isinstance(usage.get("dailyUsageBuckets"), list) else []
+            lines.extend(
+                [
+                    f"累计 tokens：{int(summary.get('lifetimeTokens') or 0):,}",
+                    f"单日峰值 tokens：{int(summary.get('peakDailyTokens') or 0):,}",
+                    f"当前连续使用：{int(summary.get('currentStreakDays') or 0)} 天；最长连续：{int(summary.get('longestStreakDays') or 0)} 天",
+                ]
+            )
+        buckets = (
+            usage.get("dailyUsageBuckets")
+            if isinstance(usage.get("dailyUsageBuckets"), list)
+            else []
+        )
         if buckets:
             recent = buckets[-7:]
             lines.append("\n最近 token 使用：")
-            lines.extend(f"  {item.get('startDate')}: {int(item.get('tokens') or 0):,}" for item in recent if isinstance(item, dict))
+            lines.extend(
+                f"  {item.get('startDate')}: {int(item.get('tokens') or 0):,}"
+                for item in recent
+                if isinstance(item, dict)
+            )
         return "\n".join(lines) or "暂无用量数据。"
 
     @staticmethod
@@ -572,7 +659,9 @@ class CodexRuntimeService:
             resources = entry.get("resources")
             resource_count = len(resources) if isinstance(resources, list) else 0
             status = entry.get("runtimeStatus") or entry.get("httpOrigin") or "local"
-            lines.append(f"  {name} — auth: {auth}; tools: {tool_count}; resources: {resource_count}; {status}")
+            lines.append(
+                f"  {name} — auth: {auth}; tools: {tool_count}; resources: {resource_count}; {status}"
+            )
             if entry.get("toolsError"):
                 lines.append(f"    error: {entry['toolsError']}")
         return "\n".join(lines)
@@ -586,7 +675,13 @@ class CodexRuntimeService:
                 continue
             for skill in group.get("skills") or []:
                 if isinstance(skill, dict):
-                    rows.append((str(skill.get("name") or ""), str(skill.get("scope") or ""), skill.get("enabled") is True))
+                    rows.append(
+                        (
+                            str(skill.get("name") or ""),
+                            str(skill.get("scope") or ""),
+                            skill.get("enabled") is True,
+                        )
+                    )
         unique: dict[str, tuple[str, str, bool]] = {}
         for row in rows:
             unique.setdefault(row[0], row)
@@ -594,26 +689,50 @@ class CodexRuntimeService:
             return "当前工作区没有可用技能。"
         lines = [f"共 {len(unique)} 个技能："]
         for name, (skill_name, scope, enabled) in list(sorted(unique.items()))[:100]:
-            lines.append(f"  {skill_name} — {scope}{'；已启用' if enabled else '；未启用'}")
+            lines.append(
+                f"  {skill_name} — {scope}{'；已启用' if enabled else '；未启用'}"
+            )
         if len(unique) > 100:
             lines.append(f"  … 另有 {len(unique) - 100} 个")
         return "\n".join(lines)
 
-    async def read_info(self, kind: str, thread_id: str | None = None) -> dict[str, Any]:
+    async def read_info(
+        self, kind: str, thread_id: str | None = None
+    ) -> dict[str, Any]:
         client = await self._ensure_client()
         try:
             if kind == "usage":
-                rate_limits = await client.request("account/rateLimits/read", {}, timeout=20)
+                rate_limits = await client.request(
+                    "account/rateLimits/read", {}, timeout=20
+                )
                 usage = await client.request("account/usage/read", {}, timeout=20)
-                return {"kind": kind, "title": "账户用量", "text": self._format_usage_info(rate_limits, usage)}
+                return {
+                    "kind": kind,
+                    "title": "账户用量",
+                    "text": self._format_usage_info(rate_limits, usage),
+                }
             if kind == "mcp":
                 payload = await client.request("mcpServerStatus/list", {}, timeout=20)
-                return {"kind": kind, "title": "MCP 服务器", "text": self._format_mcp_info(payload)}
+                return {
+                    "kind": kind,
+                    "title": "MCP 服务器",
+                    "text": self._format_mcp_info(payload),
+                }
             if kind == "skills":
                 record = self._threads.get(thread_id or "")
-                cwd = str(record.get("cwd")) if record and record.get("cwd") else os.getcwd()
-                payload = await client.request("skills/list", {"cwds": [cwd], "forceReload": False}, timeout=20)
-                return {"kind": kind, "title": "可用技能", "text": self._format_skills_info(payload)}
+                cwd = (
+                    str(record.get("cwd"))
+                    if record and record.get("cwd")
+                    else os.getcwd()
+                )
+                payload = await client.request(
+                    "skills/list", {"cwds": [cwd], "forceReload": False}, timeout=20
+                )
+                return {
+                    "kind": kind,
+                    "title": "可用技能",
+                    "text": self._format_skills_info(payload),
+                }
             if kind == "memory":
                 payload = await client.request("memory/status", {}, timeout=20)
                 text = (
@@ -650,7 +769,9 @@ class CodexRuntimeService:
         codex_thread_id = str(record["codexThreadId"])
         try:
             if action == "get":
-                response = await client.request("thread/goal/get", {"threadId": codex_thread_id}, timeout=15)
+                response = await client.request(
+                    "thread/goal/get", {"threadId": codex_thread_id}, timeout=15
+                )
                 goal = response.get("goal") if isinstance(response, dict) else None
                 if isinstance(goal, dict):
                     record["goal"] = goal
@@ -698,10 +819,16 @@ class CodexRuntimeService:
                 record.pop("goal", None)
                 self._append_event(thread_id, {"type": "goal.cleared"})
                 self._save_state()
-                return {"threadId": thread_id, "cleared": bool(response.get("cleared", True)), "action": action}
+                return {
+                    "threadId": thread_id,
+                    "cleared": bool(response.get("cleared", True)),
+                    "action": action,
+                }
         except CodexRpcError as exc:
             raise CodexRuntimeError(f"Unable to update Codex goal: {exc}") from exc
-        raise CodexRuntimeError("goal action must be get, set, pause, resume, or clear.")
+        raise CodexRuntimeError(
+            "goal action must be get, set, pause, resume, or clear."
+        )
 
     async def delete_thread(self, thread_id: str) -> dict[str, Any]:
         record = self._threads.pop(thread_id, None)
@@ -713,13 +840,14 @@ class CodexRuntimeService:
         if record and record.get("codexThreadId"):
             try:
                 client = await self._ensure_client()
-                await client.request("thread/delete", {"threadId": record["codexThreadId"]}, timeout=10)
+                await client.request(
+                    "thread/delete", {"threadId": record["codexThreadId"]}, timeout=10
+                )
             except Exception:
                 # The JW registry row is already gone; Codex rollout deletion is
                 # best-effort because the app-server may already have removed it.
                 pass
         return {"deleted": True, "threadId": thread_id}
-
 
     @staticmethod
     def _normalize_collab_item(item: dict[str, Any]) -> dict[str, Any]:
@@ -744,7 +872,11 @@ class CodexRuntimeService:
             return
         root = self.state_dir / "codex-home" / "sessions"
         try:
-            paths = sorted(root.rglob(f"*{codex_id}.jsonl"), key=lambda path: path.stat().st_mtime, reverse=True)
+            paths = sorted(
+                root.rglob(f"*{codex_id}.jsonl"),
+                key=lambda path: path.stat().st_mtime,
+                reverse=True,
+            )
         except OSError:
             return
         if not paths:
@@ -762,11 +894,17 @@ class CodexRuntimeService:
                 item = payload.get("item") if isinstance(payload, dict) else None
             except (json.JSONDecodeError, AttributeError):
                 continue
-            if isinstance(item, dict) and item.get("type") in {"CollabAgentToolCall", "collabAgentToolCall"}:
+            if isinstance(item, dict) and item.get("type") in {
+                "CollabAgentToolCall",
+                "collabAgentToolCall",
+            }:
                 stored = self._normalize_collab_item(item)
                 before = len(self._items.get(thread_id, []))
                 self._upsert_item(thread_id, stored)
-                if len(self._items.get(thread_id, [])) != before or stored.get("type") == "collabAgentToolCall":
+                if (
+                    len(self._items.get(thread_id, [])) != before
+                    or stored.get("type") == "collabAgentToolCall"
+                ):
                     self._schedule_collab_child_hydration(thread_id, stored)
 
     def snapshot(self, thread_id: str, after: int = 0) -> dict[str, Any]:
@@ -789,11 +927,17 @@ class CodexRuntimeService:
             "thread": dict(record) if record else None,
             "messages": self._messages.get(thread_id, []),
             "items": self._items.get(thread_id, []),
-            "events": [event for event in self._events.get(thread_id, []) if int(event.get("seq", 0)) > after],
+            "events": [
+                event
+                for event in self._events.get(thread_id, [])
+                if int(event.get("seq", 0)) > after
+            ],
             "activeTurnId": self._active_turns.get(thread_id),
             "goal": record.get("goal") if record else None,
             "pendingApprovals": [
-                value for value in self._pending_approvals.values() if value.get("jwThreadId") == thread_id
+                value
+                for value in self._pending_approvals.values()
+                if value.get("jwThreadId") == thread_id
             ],
         }
 
@@ -807,7 +951,11 @@ class CodexRuntimeService:
                 try:
                     yield await asyncio.wait_for(queue.get(), timeout=15)
                 except TimeoutError:
-                    yield {"type": "heartbeat", "threadId": thread_id, "time": time.time()}
+                    yield {
+                        "type": "heartbeat",
+                        "threadId": thread_id,
+                        "time": time.time(),
+                    }
         finally:
             self._subscribers.get(thread_id, set()).discard(queue)
 
@@ -822,7 +970,6 @@ class CodexRuntimeService:
             waiter.set_result({"decision": decision})
         return {"approvalId": approval_id, "decision": decision}
 
-
     @staticmethod
     def _native_agent_name(prompt: str) -> str:
         first = prompt.split("\n", 1)[0].strip() if prompt else ""
@@ -834,7 +981,9 @@ class CodexRuntimeService:
         if not agent_name:
             return None
         try:
-            payload = json.loads((self.process.codex_home / "jw-agents.json").read_text(encoding="utf-8"))
+            payload = json.loads(
+                (self.process.codex_home / "jw-agents.json").read_text(encoding="utf-8")
+            )
             role = payload.get("roles", {}).get(agent_name, {})
             value = role.get("modelCallLimit")
             return value if isinstance(value, int) and value > 0 else None
@@ -849,21 +998,40 @@ class CodexRuntimeService:
             count = 0
             with Path(path).open("r", encoding="utf-8", errors="replace") as handle:
                 for line in handle:
-                    if '"type":"token_usage_record"' in line or '"type": "token_usage_record"' in line:
+                    if (
+                        '"type":"token_usage_record"' in line
+                        or '"type": "token_usage_record"' in line
+                    ):
                         count += 1
             return count
         except OSError:
             return 0
 
     @staticmethod
-    def _child_items_signature(items: list[dict[str, Any]]) -> tuple[tuple[str, str, str, int], ...]:
+    def _child_items_signature(
+        items: list[dict[str, Any]],
+    ) -> tuple[tuple[str, str, str, int], ...]:
         signature: list[tuple[str, str, str, int]] = []
         for item in items:
-            text = str(item.get("text") or item.get("output") or item.get("aggregatedOutput") or "")
-            signature.append((str(item.get("id") or ""), str(item.get("type") or ""), str(item.get("status") or ""), len(text)))
+            text = str(
+                item.get("text")
+                or item.get("output")
+                or item.get("aggregatedOutput")
+                or ""
+            )
+            signature.append(
+                (
+                    str(item.get("id") or ""),
+                    str(item.get("type") or ""),
+                    str(item.get("status") or ""),
+                    len(text),
+                )
+            )
         return tuple(signature)
 
-    async def _read_collab_child_items(self, client: CodexAppServerClient, child_thread_id: str) -> tuple[list[dict[str, Any]], bool]:
+    async def _read_collab_child_items(
+        self, client: CodexAppServerClient, child_thread_id: str
+    ) -> tuple[list[dict[str, Any]], bool]:
         response = await client.request(
             "thread/items/list",
             {
@@ -890,17 +1058,33 @@ class CodexRuntimeService:
         )
         if not terminal:
             try:
-                turns = await client.request("thread/turns/list", {"threadId": child_thread_id, "limit": 5}, timeout=15)
+                turns = await client.request(
+                    "thread/turns/list",
+                    {"threadId": child_thread_id, "limit": 5},
+                    timeout=15,
+                )
                 rows = turns.get("data") if isinstance(turns, dict) else []
-                terminal = any(
-                    isinstance(row, dict) and row.get("status") in {"completed", "failed", "interrupted", "cancelled"}
-                    for row in rows
-                ) if isinstance(rows, list) else False
+                terminal = (
+                    any(
+                        isinstance(row, dict)
+                        and row.get("status")
+                        in {"completed", "failed", "interrupted", "cancelled"}
+                        for row in rows
+                    )
+                    if isinstance(rows, list)
+                    else False
+                )
             except CodexRpcError:
                 terminal = False
         return child_items, terminal
 
-    def _publish_collab_child_items(self, jw_thread_id: str, parent_item_id: str, child_thread_id: str, child_items: list[dict[str, Any]]) -> bool:
+    def _publish_collab_child_items(
+        self,
+        jw_thread_id: str,
+        parent_item_id: str,
+        child_thread_id: str,
+        child_items: list[dict[str, Any]],
+    ) -> bool:
         items = self._items.setdefault(jw_thread_id, [])
         parents = [
             item
@@ -916,7 +1100,9 @@ class CodexRuntimeService:
         for parent in parents:
             existing_by_thread = parent.get("childItemsByThreadId")
             existing_items = None
-            if isinstance(existing_by_thread, dict) and isinstance(existing_by_thread.get(child_thread_id), list):
+            if isinstance(existing_by_thread, dict) and isinstance(
+                existing_by_thread.get(child_thread_id), list
+            ):
                 existing_items = existing_by_thread[child_thread_id]
             elif isinstance(parent.get("childItems"), list):
                 existing_items = parent["childItems"]
@@ -943,24 +1129,39 @@ class CodexRuntimeService:
             self._save_state()
         return True
 
-    async def _hydrate_collab_child(self, jw_thread_id: str, parent_item_id: str, child_thread_id: str) -> None:
+    async def _hydrate_collab_child(
+        self, jw_thread_id: str, parent_item_id: str, child_thread_id: str
+    ) -> None:
         """Poll a native subagent child thread and attach its live item timeline to parent collab items."""
         try:
             client = await self._ensure_client()
             try:
-                await client.request("thread/resume", {"threadId": child_thread_id}, timeout=15)
+                await client.request(
+                    "thread/resume", {"threadId": child_thread_id}, timeout=15
+                )
             except CodexRpcError:
                 # Spawned children are often already loaded while running, and a
                 # close may race rehydration. thread/items/list is still the
                 # authoritative read path in both cases.
                 pass
             role = ""
-            parent = next((entry for entry in self._items.get(jw_thread_id, []) if entry.get("id") == parent_item_id), None)
+            parent = next(
+                (
+                    entry
+                    for entry in self._items.get(jw_thread_id, [])
+                    if entry.get("id") == parent_item_id
+                ),
+                None,
+            )
             if parent and isinstance(parent.get("prompt"), str):
                 role = self._native_agent_name(parent["prompt"])
             rollout_path = ""
             try:
-                metadata = await client.request("thread/read", {"threadId": child_thread_id, "includeTurns": False}, timeout=15)
+                metadata = await client.request(
+                    "thread/read",
+                    {"threadId": child_thread_id, "includeTurns": False},
+                    timeout=15,
+                )
                 thread = metadata.get("thread") if isinstance(metadata, dict) else None
                 if isinstance(thread, dict):
                     rollout_path = str(thread.get("path") or "")
@@ -977,19 +1178,46 @@ class CodexRuntimeService:
             limit_grace_observed = False
             limit_interrupt_attempted = False
             for _attempt in range(150):
-                child_items, terminal = await self._read_collab_child_items(client, child_thread_id)
-                if not self._publish_collab_child_items(jw_thread_id, parent_item_id, child_thread_id, child_items):
+                child_items, terminal = await self._read_collab_child_items(
+                    client, child_thread_id
+                )
+                if not self._publish_collab_child_items(
+                    jw_thread_id, parent_item_id, child_thread_id, child_items
+                ):
                     return
                 if not terminal and model_call_limit and rollout_path:
                     model_calls = self._count_rollout_model_calls(rollout_path)
-                    if model_calls >= model_call_limit and not limit_interrupt_attempted:
+                    if (
+                        model_calls >= model_call_limit
+                        and not limit_interrupt_attempted
+                    ):
                         if limit_grace_observed:
                             turn_id = ""
                             try:
-                                turns = await client.request("thread/turns/list", {"threadId": child_thread_id, "limit": 5}, timeout=15)
-                                rows = turns.get("data") if isinstance(turns, dict) else []
+                                turns = await client.request(
+                                    "thread/turns/list",
+                                    {"threadId": child_thread_id, "limit": 5},
+                                    timeout=15,
+                                )
+                                rows = (
+                                    turns.get("data") if isinstance(turns, dict) else []
+                                )
                                 if isinstance(rows, list):
-                                    active = next((row for row in rows if isinstance(row, dict) and row.get("status") not in {"completed", "failed", "interrupted", "cancelled"}), None)
+                                    active = next(
+                                        (
+                                            row
+                                            for row in rows
+                                            if isinstance(row, dict)
+                                            and row.get("status")
+                                            not in {
+                                                "completed",
+                                                "failed",
+                                                "interrupted",
+                                                "cancelled",
+                                            }
+                                        ),
+                                        None,
+                                    )
                                     if isinstance(active, dict):
                                         turn_id = str(active.get("id") or "")
                             except CodexRpcError:
@@ -1007,7 +1235,14 @@ class CodexRuntimeService:
                             )
                             if turn_id:
                                 try:
-                                    await client.request("turn/interrupt", {"threadId": child_thread_id, "turnId": turn_id}, timeout=15)
+                                    await client.request(
+                                        "turn/interrupt",
+                                        {
+                                            "threadId": child_thread_id,
+                                            "turnId": turn_id,
+                                        },
+                                        timeout=15,
+                                    )
                                 except CodexRpcError:
                                     pass
                             limit_grace_observed = False
@@ -1017,8 +1252,12 @@ class CodexRuntimeService:
                     else:
                         limit_grace_observed = False
                 if terminal:
-                    child_items, _ = await self._read_collab_child_items(client, child_thread_id)
-                    self._publish_collab_child_items(jw_thread_id, parent_item_id, child_thread_id, child_items)
+                    child_items, _ = await self._read_collab_child_items(
+                        client, child_thread_id
+                    )
+                    self._publish_collab_child_items(
+                        jw_thread_id, parent_item_id, child_thread_id, child_items
+                    )
                     self._collab_hydrated_terminal.add((jw_thread_id, child_thread_id))
                     return
                 await asyncio.sleep(2.0)
@@ -1033,14 +1272,20 @@ class CodexRuntimeService:
                 },
             )
 
-    async def _hydrate_collab_child_once(self, jw_thread_id: str, parent_item_id: str, child_thread_id: str) -> None:
+    async def _hydrate_collab_child_once(
+        self, jw_thread_id: str, parent_item_id: str, child_thread_id: str
+    ) -> None:
         key = (jw_thread_id, child_thread_id)
         try:
-            await self._hydrate_collab_child(jw_thread_id, parent_item_id, child_thread_id)
+            await self._hydrate_collab_child(
+                jw_thread_id, parent_item_id, child_thread_id
+            )
         finally:
             self._collab_hydration_keys.discard(key)
 
-    def _schedule_collab_child_hydration(self, jw_thread_id: str, item: dict[str, Any]) -> None:
+    def _schedule_collab_child_hydration(
+        self, jw_thread_id: str, item: dict[str, Any]
+    ) -> None:
         if item.get("type") != "collabAgentToolCall":
             return
         parent_item_id = str(item.get("id") or "")
@@ -1051,10 +1296,15 @@ class CodexRuntimeService:
             if not isinstance(receiver, str) or not receiver:
                 continue
             key = (jw_thread_id, receiver)
-            if key in self._collab_hydration_keys or key in self._collab_hydrated_terminal:
+            if (
+                key in self._collab_hydration_keys
+                or key in self._collab_hydrated_terminal
+            ):
                 continue
             self._collab_hydration_keys.add(key)
-            task = asyncio.create_task(self._hydrate_collab_child_once(jw_thread_id, parent_item_id, receiver))
+            task = asyncio.create_task(
+                self._hydrate_collab_child_once(jw_thread_id, parent_item_id, receiver)
+            )
             self._collab_hydration_tasks.add(task)
             task.add_done_callback(self._collab_hydration_tasks.discard)
 
@@ -1065,7 +1315,9 @@ class CodexRuntimeService:
         jw_thread_id = self._jw_thread_for_codex(codex_thread_id)
         if jw_thread_id is None:
             return
-        turn_id = params.get("turnId") if isinstance(params.get("turnId"), str) else None
+        turn_id = (
+            params.get("turnId") if isinstance(params.get("turnId"), str) else None
+        )
 
         if method in {"item/started", "item/completed"}:
             item = params.get("item")
@@ -1075,10 +1327,16 @@ class CodexRuntimeService:
                     stored["turnId"] = turn_id
                     record = self._threads.get(jw_thread_id) or {}
                     turn_inputs = record.get("turnInputs")
-                    display_text = turn_inputs.get(turn_id) if isinstance(turn_inputs, dict) else None
+                    display_text = (
+                        turn_inputs.get(turn_id)
+                        if isinstance(turn_inputs, dict)
+                        else None
+                    )
                     if display_text is None:
                         display_text = record.get("pendingTurnInput")
-                    if stored.get("type") == "userMessage" and isinstance(display_text, str):
+                    if stored.get("type") == "userMessage" and isinstance(
+                        display_text, str
+                    ):
                         stored["content"] = [{"type": "text", "text": display_text}]
                 self._upsert_item(jw_thread_id, stored)
                 message = _item_message(stored)
@@ -1087,7 +1345,9 @@ class CodexRuntimeService:
                 self._append_event(
                     jw_thread_id,
                     {
-                        "type": "item.started" if method == "item/started" else "item.completed",
+                        "type": "item.started"
+                        if method == "item/started"
+                        else "item.completed",
                         "turnId": turn_id,
                         "item": stored,
                     },
@@ -1102,13 +1362,21 @@ class CodexRuntimeService:
                 messages = self._messages.setdefault(jw_thread_id, [])
                 for index, message in enumerate(messages):
                     if message.get("id") == item_id:
-                        messages[index] = {**message, "content": str(message.get("content") or "") + delta}
+                        messages[index] = {
+                            **message,
+                            "content": str(message.get("content") or "") + delta,
+                        }
                         break
                 else:
                     messages.append({"type": "ai", "id": item_id, "content": delta})
                 self._append_event(
                     jw_thread_id,
-                    {"type": "message.delta", "turnId": turn_id, "itemId": item_id, "delta": delta},
+                    {
+                        "type": "message.delta",
+                        "turnId": turn_id,
+                        "itemId": item_id,
+                        "delta": delta,
+                    },
                 )
             return
         if method == "item/commandExecution/outputDelta":
@@ -1118,22 +1386,45 @@ class CodexRuntimeService:
                 items = self._items.setdefault(jw_thread_id, [])
                 for item in items:
                     if item.get("id") == item_id:
-                        item["aggregatedOutput"] = str(item.get("aggregatedOutput") or "") + delta
+                        item["aggregatedOutput"] = (
+                            str(item.get("aggregatedOutput") or "") + delta
+                        )
                         break
                 else:
-                    items.append({"type": "commandExecution", "id": item_id, "aggregatedOutput": delta})
+                    items.append(
+                        {
+                            "type": "commandExecution",
+                            "id": item_id,
+                            "aggregatedOutput": delta,
+                        }
+                    )
                 self._append_event(
                     jw_thread_id,
-                    {"type": "item.outputDelta", "turnId": turn_id, "itemId": item_id, "delta": delta},
+                    {
+                        "type": "item.outputDelta",
+                        "turnId": turn_id,
+                        "itemId": item_id,
+                        "delta": delta,
+                    },
                 )
             return
-        if method in {"item/reasoning/summaryTextDelta", "item/reasoning/textDelta", "item/reasoning/summaryPartAdded", "item/plan/delta"}:
+        if method in {
+            "item/reasoning/summaryTextDelta",
+            "item/reasoning/textDelta",
+            "item/reasoning/summaryPartAdded",
+            "item/plan/delta",
+        }:
             item_id = params.get("itemId")
             if isinstance(item_id, str):
                 items = self._items.setdefault(jw_thread_id, [])
-                item = next((entry for entry in items if entry.get("id") == item_id), None)
+                item = next(
+                    (entry for entry in items if entry.get("id") == item_id), None
+                )
                 if item is None:
-                    item = {"type": "plan" if method == "item/plan/delta" else "reasoning", "id": item_id}
+                    item = {
+                        "type": "plan" if method == "item/plan/delta" else "reasoning",
+                        "id": item_id,
+                    }
                     items.append(item)
                 event_type = "item.reasoningDelta"
                 field = "summary"
@@ -1185,10 +1476,17 @@ class CodexRuntimeService:
                         item["changes"] = changes
                         break
                 else:
-                    items.append({"type": "fileChange", "id": item_id, "changes": changes})
+                    items.append(
+                        {"type": "fileChange", "id": item_id, "changes": changes}
+                    )
                 self._append_event(
                     jw_thread_id,
-                    {"type": "item.patchUpdated", "turnId": turn_id, "itemId": item_id, "changes": changes},
+                    {
+                        "type": "item.patchUpdated",
+                        "turnId": turn_id,
+                        "itemId": item_id,
+                        "changes": changes,
+                    },
                 )
             return
         if method == "item/mcpToolCall/progress":
@@ -1204,7 +1502,12 @@ class CodexRuntimeService:
                         break
                 self._append_event(
                     jw_thread_id,
-                    {"type": "item.progress", "turnId": turn_id, "itemId": item_id, "message": message},
+                    {
+                        "type": "item.progress",
+                        "turnId": turn_id,
+                        "itemId": item_id,
+                        "message": message,
+                    },
                 )
             return
         if method == "turn/started":
@@ -1214,7 +1517,9 @@ class CodexRuntimeService:
                 already_tracked = self._active_turns.get(jw_thread_id) == started_turn
                 self._active_turns[jw_thread_id] = started_turn
                 if not already_tracked:
-                    self._append_event(jw_thread_id, {"type": "turn.started", "turnId": started_turn})
+                    self._append_event(
+                        jw_thread_id, {"type": "turn.started", "turnId": started_turn}
+                    )
             return
         if method == "thread/goal/updated":
             goal = params.get("goal")
@@ -1222,13 +1527,18 @@ class CodexRuntimeService:
                 record = self._threads.get(jw_thread_id)
                 if record is not None:
                     record["goal"] = goal
-                self._append_event(jw_thread_id, {"type": "goal.updated", "turnId": turn_id, "goal": goal})
+                self._append_event(
+                    jw_thread_id,
+                    {"type": "goal.updated", "turnId": turn_id, "goal": goal},
+                )
             return
         if method == "thread/goal/cleared":
             record = self._threads.get(jw_thread_id)
             if record is not None:
                 record.pop("goal", None)
-            self._append_event(jw_thread_id, {"type": "goal.cleared", "turnId": turn_id})
+            self._append_event(
+                jw_thread_id, {"type": "goal.cleared", "turnId": turn_id}
+            )
             return
         if method == "turn/completed":
             turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
@@ -1265,7 +1575,9 @@ class CodexRuntimeService:
         self, request_id: Any, method: str, params: dict[str, Any]
     ) -> dict[str, Any]:
         codex_thread_id = params.get("threadId")
-        jw_thread_id = self._jw_thread_for_codex(codex_thread_id if isinstance(codex_thread_id, str) else None)
+        jw_thread_id = self._jw_thread_for_codex(
+            codex_thread_id if isinstance(codex_thread_id, str) else None
+        )
         approval_id = str(uuid.uuid4())
         approval = {
             "approvalId": approval_id,
@@ -1279,12 +1591,16 @@ class CodexRuntimeService:
             waiter: asyncio.Future[dict[str, Any]] = loop.create_future()
             self._pending_approvals[approval_id] = approval
             self._approval_waiters[approval_id] = waiter
-            self._append_event(jw_thread_id, {"type": "approval.requested", "approval": approval})
+            self._append_event(
+                jw_thread_id, {"type": "approval.requested", "approval": approval}
+            )
             try:
                 result = await asyncio.wait_for(waiter, timeout=15 * 60)
                 decision = str(result.get("decision") or "decline")
                 approval["decision"] = decision
-                self._append_event(jw_thread_id, {"type": "approval.resolved", "approval": approval})
+                self._append_event(
+                    jw_thread_id, {"type": "approval.resolved", "approval": approval}
+                )
                 if method in {"execCommandApproval", "applyPatchApproval"}:
                     return {"decision": "approved" if decision == "accept" else "abort"}
                 return {"decision": decision}

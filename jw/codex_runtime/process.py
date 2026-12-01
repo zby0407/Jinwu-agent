@@ -15,7 +15,16 @@ from pathlib import Path
 
 import httpx
 
-from jw.codex_runtime.jw_integrations import jw_custom_agent_config_overrides, jw_developer_instruction_overrides, jw_mcp_config_overrides, sync_jw_agent_instructions, sync_jw_agents, sync_jw_hook_trust, sync_jw_hooks, sync_jw_skills
+from jw.codex_runtime.jw_integrations import (
+    jw_custom_agent_config_overrides,
+    jw_developer_instruction_overrides,
+    jw_mcp_config_overrides,
+    sync_jw_agent_instructions,
+    sync_jw_agents,
+    sync_jw_hook_trust,
+    sync_jw_hooks,
+    sync_jw_skills,
+)
 
 
 class CodexAppServerError(RuntimeError):
@@ -95,7 +104,9 @@ def bootstrap_managed_codex_binary() -> str:
             if sibling.is_file():
                 _copy_executable_once(sibling, managed.parent / sibling_name)
     except OSError as exc:
-        raise CodexAppServerError(f"Unable to bootstrap isolated Codex binary from {source}: {exc}") from exc
+        raise CodexAppServerError(
+            f"Unable to bootstrap isolated Codex binary from {source}: {exc}"
+        ) from exc
     return str(managed)
 
 
@@ -126,19 +137,23 @@ def ensure_isolated_codex_home(codex_home: Path) -> None:
         "",
     ]
     if config.custom_openai_base_url and config.custom_openai_api_key:
-        lines.extend([
-            "[model_providers.custom]",
-            'name = "custom"',
-            f"base_url = {json.dumps(config.custom_openai_base_url)}",
-            'wire_api = "responses"',
-            'env_key = "JW_CUSTOM_OPENAI_API_KEY"',
-            "",
-        ])
+        lines.extend(
+            [
+                "[model_providers.custom]",
+                'name = "custom"',
+                f"base_url = {json.dumps(config.custom_openai_base_url)}",
+                'wire_api = "responses"',
+                'env_key = "JW_CUSTOM_OPENAI_API_KEY"',
+                "",
+            ]
+        )
     config_path.write_text("\n".join(lines), encoding="utf-8")
     config_path.chmod(0o600)
 
 
-def migrate_legacy_sessions(codex_home: Path, legacy_home: Path, codex_thread_ids: list[str]) -> dict[str, object]:
+def migrate_legacy_sessions(
+    codex_home: Path, legacy_home: Path, codex_thread_ids: list[str]
+) -> dict[str, object]:
     """Copy JW-owned rollout files into an isolated home once, without modifying the legacy home."""
     codex_home = codex_home.resolve()
     legacy_home = legacy_home.expanduser().resolve()
@@ -163,11 +178,18 @@ def migrate_legacy_sessions(codex_home: Path, legacy_home: Path, codex_thread_id
             copied.append(str(destination))
 
     codex_home.mkdir(parents=True, exist_ok=True)
-    marker_path.write_text(json.dumps({
-        "legacyHome": str(legacy_home),
-        "copied": copied,
-        "completedAt": time.time(),
-    }, ensure_ascii=False, indent=2), encoding="utf-8")
+    marker_path.write_text(
+        json.dumps(
+            {
+                "legacyHome": str(legacy_home),
+                "copied": copied,
+                "completedAt": time.time(),
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
     return {"ran": True, "copied": copied}
 
 
@@ -191,7 +213,9 @@ def check_codex_cli_version(binary: str | None = None) -> str:
             timeout=5,
         )
     except FileNotFoundError as exc:
-        raise CodexAppServerError(f"Codex CLI is not installed or not executable: {executable}") from exc
+        raise CodexAppServerError(
+            f"Codex CLI is not installed or not executable: {executable}"
+        ) from exc
     output = (result.stdout or "").strip()
     version = _version_tuple(output)
     minimum = ".".join(str(part) for part in MIN_CODEX_VERSION)
@@ -301,7 +325,12 @@ class CodexAppServerProcess:
         token_path = str(self.token_path)
         for line in result.stdout.splitlines():
             stripped = line.strip()
-            if not stripped or token_path not in stripped or "app-server" not in stripped or "codex" not in stripped:
+            if (
+                not stripped
+                or token_path not in stripped
+                or "app-server" not in stripped
+                or "codex" not in stripped
+            ):
                 continue
             try:
                 pids.append(int(stripped.split(None, 1)[0]))
@@ -383,7 +412,8 @@ class CodexAppServerProcess:
                 if (
                     metadata.get("binary") == self.binary
                     and metadata.get("codexHome") == str(self.codex_home)
-                    and metadata.get("binarySignature") == codex_binary_signature(self.binary)
+                    and metadata.get("binarySignature")
+                    == codex_binary_signature(self.binary)
                 ):
                     return self.ws_url, token, False
                 stopped = await asyncio.to_thread(self._stop_legacy_processes)
@@ -393,7 +423,9 @@ class CodexAppServerProcess:
                         f"(binary={metadata.get('binary')!r}, codexHome={metadata.get('codexHome')!r}). "
                         "Stop that process before starting the isolated JW runtime."
                     )
-            self.version_output = await asyncio.to_thread(check_codex_cli_version, self.binary)
+            self.version_output = await asyncio.to_thread(
+                check_codex_cli_version, self.binary
+            )
             self.state_dir.mkdir(parents=True, exist_ok=True)
             await asyncio.to_thread(ensure_isolated_codex_home, self.codex_home)
             await asyncio.to_thread(sync_jw_skills, self.codex_home)
@@ -420,11 +452,15 @@ class CodexAppServerProcess:
                 env = codex_process_environment(self.codex_home)
                 self._spawn_server(command, log, env)
             except FileNotFoundError as exc:
-                raise CodexAppServerError(f"Codex CLI is not installed or not executable: {self.binary}") from exc
+                raise CodexAppServerError(
+                    f"Codex CLI is not installed or not executable: {self.binary}"
+                ) from exc
             if not await self._wait_until_healthy():
                 detail = ""
                 try:
-                    detail = self.log_path.read_text(encoding="utf-8", errors="replace")[-1000:]
+                    detail = self.log_path.read_text(
+                        encoding="utf-8", errors="replace"
+                    )[-1000:]
                 except Exception:
                     pass
                 code = self._process.returncode if self._process is not None else None
@@ -441,7 +477,9 @@ class CodexAppServerProcess:
                     await asyncio.to_thread(self._process.wait, 5)
                 self._spawn_server(command, log, env)
                 if not await self._wait_until_healthy():
-                    raise CodexAppServerError("Codex app-server did not restart after hook trust synchronization.")
+                    raise CodexAppServerError(
+                        "Codex app-server did not restart after hook trust synchronization."
+                    )
             return self.ws_url, token, True
 
     def _write_process_metadata(self) -> None:
@@ -455,7 +493,9 @@ class CodexAppServerProcess:
             "wsUrl": self.ws_url,
             "version": self.version_output,
         }
-        self.process_metadata_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        self.process_metadata_path.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
 
     def _read_process_metadata(self) -> dict[str, object]:
         try:

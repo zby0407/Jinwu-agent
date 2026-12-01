@@ -2571,7 +2571,9 @@ class ResearchReviewDriver(AgentMiddleware[Any, Any, Any]):
             store = store_from_config(getattr(request.runtime, "config", None))
             current = store.execution_state.snapshot(stale_after_seconds=float("inf"))
         except Exception:
-            logger.debug("Research execution heartbeat could not inspect state.", exc_info=True)
+            logger.debug(
+                "Research execution heartbeat could not inspect state.", exc_info=True
+            )
             return lambda: None
         if current is None or current.get("status") not in {
             "running",
@@ -2629,7 +2631,9 @@ class ResearchReviewDriver(AgentMiddleware[Any, Any, Any]):
         try:
             thread.start()
         except Exception:
-            logger.debug("Research execution heartbeat could not be started.", exc_info=True)
+            logger.debug(
+                "Research execution heartbeat could not be started.", exc_info=True
+            )
             return lambda: None
 
         def stop_heartbeat() -> None:
@@ -2781,7 +2785,9 @@ class ResearchReviewDriver(AgentMiddleware[Any, Any, Any]):
                 and stage != final_stage
             ]
             action = (
-                orchestrator.bounded_sequence_action((*stages, final_stage)).as_payload()
+                orchestrator.bounded_sequence_action(
+                    (*stages, final_stage)
+                ).as_payload()
                 if stages
                 else orchestrator.bounded_stage_action(final_stage).as_payload()
             )

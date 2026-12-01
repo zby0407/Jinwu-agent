@@ -38,14 +38,18 @@ def _text_content(content: Any) -> str:
 
 
 def _stable_json(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+    return json.dumps(
+        value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str
+    )
 
 
 def _digest(trajectory: list[dict[str, Any]]) -> str:
     return hashlib.sha256(_stable_json(trajectory).encode("utf-8")).hexdigest()[:16]
 
 
-def parse_codex_transcript(path: str | Path, *, source_type: str) -> list[dict[str, Any]]:
+def parse_codex_transcript(
+    path: str | Path, *, source_type: str
+) -> list[dict[str, Any]]:
     """Convert a Codex rollout into the compact trajectory memory workers consume."""
     trajectory: list[dict[str, Any]] = []
     delegation_call_ids: set[str] = set()
@@ -58,7 +62,9 @@ def parse_codex_transcript(path: str | Path, *, source_type: str) -> list[dict[s
             record = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if record.get("type") != "response_item" or not isinstance(record.get("payload"), dict):
+        if record.get("type") != "response_item" or not isinstance(
+            record.get("payload"), dict
+        ):
             continue
         payload = record["payload"]
         item_type = payload.get("type")
@@ -69,13 +75,19 @@ def parse_codex_transcript(path: str | Path, *, source_type: str) -> list[dict[s
             text = _text_content(payload.get("content"))
             if not text.strip() or text.startswith("# AGENTS.md instructions"):
                 continue
-            trajectory.append({"role": "human" if role == "user" else "ai", "content": text})
+            trajectory.append(
+                {"role": "human" if role == "user" else "ai", "content": text}
+            )
         elif item_type == "function_call":
             name = str(payload.get("name") or "")
             call_id = str(payload.get("call_id") or payload.get("id") or "")
             namespace = str(payload.get("namespace") or "")
             canonical = name.removeprefix("mcp__jw__")
-            is_delegation = canonical in _DELEGATION_NAMES or name in _DELEGATION_NAMES or namespace.startswith("multi_agent")
+            is_delegation = (
+                canonical in _DELEGATION_NAMES
+                or name in _DELEGATION_NAMES
+                or namespace.startswith("multi_agent")
+            )
             if is_delegation:
                 if call_id:
                     delegation_call_ids.add(call_id)
@@ -85,27 +97,40 @@ def parse_codex_transcript(path: str | Path, *, source_type: str) -> list[dict[s
                 args = json.loads(str(payload.get("arguments") or "{}"))
             except json.JSONDecodeError:
                 args = {"_raw": str(payload.get("arguments") or "")}
-            trajectory.append({
-                "role": "ai",
-                "content": "",
-                "tool_calls": [{"name": canonical, "args": args, "id": call_id, "type": "tool_call"}],
-            })
+            trajectory.append(
+                {
+                    "role": "ai",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "name": canonical,
+                            "args": args,
+                            "id": call_id,
+                            "type": "tool_call",
+                        }
+                    ],
+                }
+            )
         elif item_type == "function_call_output":
             call_id = str(payload.get("call_id") or "")
             if source_type == "turn" and call_id in delegation_call_ids:
                 continue
             output = str(payload.get("output") or "")
-            trajectory.append({
-                "role": "tool",
-                "content": output[-12000:],
-                "tool_call_id": call_id,
-                "status": "success",
-            })
+            trajectory.append(
+                {
+                    "role": "tool",
+                    "content": output[-12000:],
+                    "tool_call_id": call_id,
+                    "status": "success",
+                }
+            )
     return trajectory
 
 
 def _marker_path(source_type: str, session_id: str, digest: str) -> Path:
-    safe = "".join(ch if ch.isalnum() or ch in {"-", "_"} else "-" for ch in session_id)[:80]
+    safe = "".join(
+        ch if ch.isalnum() or ch in {"-", "_"} else "-" for ch in session_id
+    )[:80]
     return _STATE_DIR / f"{source_type}-{safe}-{digest}.json"
 
 
@@ -125,7 +150,10 @@ def run_memory_worker(
     _STATE_DIR.mkdir(parents=True, exist_ok=True)
     if marker.exists():
         return {"status": "skipped", "reason": "already_processed", "digest": digest}
-    marker.write_text(json.dumps({"status": "running", "digest": digest}, ensure_ascii=False), encoding="utf-8")
+    marker.write_text(
+        json.dumps({"status": "running", "digest": digest}, ensure_ascii=False),
+        encoding="utf-8",
+    )
     try:
         from jw.memory.agents import build_memory_worker_graph
         from jw.memory.launch import _memory_worker_user_prompt
@@ -152,7 +180,11 @@ def run_memory_worker(
             workspace_dir=context.workspace_dir,
         )
         result = graph.invoke(
-            {"messages": [{"role": "user", "content": _memory_worker_user_prompt(context)}]},
+            {
+                "messages": [
+                    {"role": "user", "content": _memory_worker_user_prompt(context)}
+                ]
+            },
             config={
                 "configurable": {
                     "thread_id": f"jwmemory-codex-{source_type}-{digest}",
@@ -163,10 +195,20 @@ def run_memory_worker(
                 }
             },
         )
-        payload = {"status": "ok", "digest": digest, "result_type": type(result).__name__}
+        payload = {
+            "status": "ok",
+            "digest": digest,
+            "result_type": type(result).__name__,
+        }
     except Exception as exc:
-        payload = {"status": "error", "digest": digest, "error": f"{type(exc).__name__}: {exc}"}
-    marker.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        payload = {
+            "status": "error",
+            "digest": digest,
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+    marker.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
     return payload
 
 
@@ -176,7 +218,9 @@ def main() -> None:
         transcript_path=str(payload.get("transcript_path") or ""),
         workspace=str(payload.get("workspace") or payload.get("cwd") or ""),
         source_type=str(payload.get("source_type") or "subagent"),
-        source_agent=str(payload.get("source_agent") or payload.get("agent_type") or "codex"),
+        source_agent=str(
+            payload.get("source_agent") or payload.get("agent_type") or "codex"
+        ),
         session_id=str(payload.get("session_id") or payload.get("agent_id") or ""),
     )
     print(json.dumps(result, ensure_ascii=False))

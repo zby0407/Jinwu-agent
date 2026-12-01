@@ -29,9 +29,15 @@ async def get_info(_request: Request) -> JSONResponse:
 LOCAL_ORIGIN = re.compile(r"^https?://(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$")
 
 
-def _allow_local_browser(response: PlainTextResponse | JSONResponse, scope: dict[str, Any]) -> None:
+def _allow_local_browser(
+    response: PlainTextResponse | JSONResponse, scope: dict[str, Any]
+) -> None:
     origin = next(
-        (value.decode("latin-1") for name, value in scope.get("headers", []) if name == b"origin"),
+        (
+            value.decode("latin-1")
+            for name, value in scope.get("headers", [])
+            if name == b"origin"
+        ),
         "",
     )
     if LOCAL_ORIGIN.fullmatch(origin):

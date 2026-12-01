@@ -10,7 +10,13 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-_STATE = Path.home() / ".config" / "jw" / "codex_runtime" / "knowledge-growth-last-result.json"
+_STATE = (
+    Path.home()
+    / ".config"
+    / "jw"
+    / "codex_runtime"
+    / "knowledge-growth-last-result.json"
+)
 
 
 def main() -> None:
@@ -23,7 +29,10 @@ def main() -> None:
         result = {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
     try:
         _STATE.parent.mkdir(parents=True, exist_ok=True)
-        _STATE.write_text(json.dumps(result, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+        _STATE.write_text(
+            json.dumps(result, ensure_ascii=False, indent=2, default=str),
+            encoding="utf-8",
+        )
     except OSError:
         pass
     print(json.dumps(result, ensure_ascii=False, default=str))

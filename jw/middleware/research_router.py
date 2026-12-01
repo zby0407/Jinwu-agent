@@ -518,11 +518,19 @@ def _research_orchestrator(config: object) -> ResearchOrchestrator:
 
 
 def _bounded_review_action(request: object) -> dict[str, Any]:
-    return _research_orchestrator(_request_config(request)).bounded_hypothesis_action().as_payload()
+    return (
+        _research_orchestrator(_request_config(request))
+        .bounded_hypothesis_action()
+        .as_payload()
+    )
 
 
 def _bounded_stage_action(request: object, stage: str) -> dict[str, Any]:
-    return _research_orchestrator(_request_config(request)).bounded_stage_action(stage).as_payload()
+    return (
+        _research_orchestrator(_request_config(request))
+        .bounded_stage_action(stage)
+        .as_payload()
+    )
 
 
 def _bounded_route_stages(route: Mapping[str, Any]) -> tuple[str, ...]:
@@ -555,7 +563,11 @@ def _bounded_route_action(request: object) -> dict[str, Any]:
             if stages[0] == "hypothesis"
             else _bounded_stage_action(request, stages[0])
         )
-    return _research_orchestrator(_request_config(request)).bounded_sequence_action(stages).as_payload()
+    return (
+        _research_orchestrator(_request_config(request))
+        .bounded_sequence_action(stages)
+        .as_payload()
+    )
 
 
 def _direct_hypothesis_task_request(
@@ -1190,7 +1202,9 @@ def _needs_release_draft_retry(
     if not isinstance(route, Mapping) or route.get("mode") != "full_research":
         return False
     try:
-        action = _research_orchestrator(_request_config(request)).next_action().as_payload()
+        action = (
+            _research_orchestrator(_request_config(request)).next_action().as_payload()
+        )
     except Exception:
         return False
     if action.get("kind") != "prepare_release":
@@ -1247,7 +1261,9 @@ def _silso_release_fallback(
     """
 
     try:
-        action = _research_orchestrator(_request_config(request)).next_action().as_payload()
+        action = (
+            _research_orchestrator(_request_config(request)).next_action().as_payload()
+        )
     except Exception:
         return response
     if action.get("kind") != "prepare_release":

@@ -1371,11 +1371,7 @@ def _get_default_middleware(
                 if not for_async_subagent
                 else []
             ),
-            *(
-                [ResearchReviewDriver()]
-                if not for_async_subagent
-                else []
-            ),
+            *([ResearchReviewDriver()] if not for_async_subagent else []),
             *(
                 [ClosedLoopOrchestrationGuardMiddleware()]
                 if not for_async_subagent

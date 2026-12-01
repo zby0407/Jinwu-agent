@@ -13,7 +13,9 @@ from jw.runtime_api.translator import RuntimeEventTranslator
 class RuntimeService:
     """Start turns and yield stable runtime events for any registered agent."""
 
-    def __init__(self, *, agent_factory: Callable[[], Any], stream_events: Callable[..., Any]) -> None:
+    def __init__(
+        self, *, agent_factory: Callable[[], Any], stream_events: Callable[..., Any]
+    ) -> None:
         self._agent_factory = agent_factory
         self._stream_events = stream_events
 
