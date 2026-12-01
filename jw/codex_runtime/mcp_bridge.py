@@ -8,7 +8,7 @@ import os
 import sys
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import yaml
 from mcp.server.fastmcp import FastMCP
@@ -699,11 +699,57 @@ def _curated_acquisition_authorization(
     }
 
 
+def _serialized_json_string_arguments(
+    tool: Any, arguments: dict[str, Any]
+) -> tuple[dict[str, Any], list[str]]:
+    """Serialize object/array values for tool parameters declared as JSON strings.
+
+    Native model clients naturally pass structured JSON values.  The legacy
+    specialist tools declare those fields as strings because their schemas are
+    model-facing JSON documents; adapting them here avoids validation-error
+    retry loops without weakening the underlying document validation.
+    """
+    schema = getattr(tool, "args_schema", None)
+    fields = getattr(schema, "model_fields", None)
+    if not isinstance(fields, dict):
+        return arguments, []
+    updated = dict(arguments)
+    normalized: list[str] = []
+    for name, value in arguments.items():
+        field = fields.get(name)
+        if field is None or not isinstance(value, (dict, list)):
+            continue
+        annotation = getattr(field, "annotation", None)
+        if annotation is str or str in get_args(annotation):
+            updated[name] = json.dumps(value, ensure_ascii=False)
+            normalized.append(name)
+    return updated, normalized
+
+
+def _with_argument_normalization(result: str, normalized: list[str]) -> str:
+    if not normalized:
+        return result
+    try:
+        payload = json.loads(result)
+    except (TypeError, json.JSONDecodeError):
+        return result
+    if not isinstance(payload, dict):
+        return result
+    payload["bridge_argument_normalization"] = {
+        "fields": normalized,
+        "note": "structured JSON values were serialized because these specialist parameters are declared as JSON strings",
+    }
+    return _dump(payload)
+
+
 async def _invoke_specialist_tool_async(
     tool: Any, arguments: dict[str, Any], workspace: str, agent: str = ""
 ) -> str:
     from jw import paths as jw_paths
 
+    arguments, normalized_json_fields = _serialized_json_string_arguments(
+        tool, arguments
+    )
     base, task_workspace, config = _task_execution_context(agent, workspace)
     tool_name = str(getattr(tool, "name", "") or "")
     if tool_name in {
@@ -725,14 +771,18 @@ async def _invoke_specialist_tool_async(
         else:
             result = await asyncio.to_thread(tool.invoke, arguments, config=config)
     except Exception as exc:
-        return _dump({"status": "error", "error": f"{type(exc).__name__}: {exc}"})
+        return _with_argument_normalization(
+            _dump({"status": "error", "error": f"{type(exc).__name__}: {exc}"}),
+            normalized_json_fields,
+        )
     finally:
         try:
             jw_paths.set_workspace_root(old_root)
             jw_paths.set_active_workspace(old_active)
         except Exception:
             pass
-    return result if isinstance(result, str) else _dump(result)
+    rendered = result if isinstance(result, str) else _dump(result)
+    return _with_argument_normalization(rendered, normalized_json_fields)
 
 
 def _subagent_yaml_path(name: str) -> Path | None:

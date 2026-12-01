@@ -76,6 +76,39 @@ def _skill_config_paths(codex_home: Path) -> list[Path]:
     return [deduplicated[key] for key in sorted(deduplicated)]
 
 
+def _positive_call_limit(value: object, fallback: int | None) -> int | None:
+    if isinstance(value, bool):
+        return fallback
+    if isinstance(value, int):
+        return value if value > 0 else None
+    return fallback
+
+
+def _native_subagent_model_call_limit(spec: dict[str, object]) -> int | None:
+    """Mirror the legacy subagent model budget, including its default."""
+    try:
+        from jw.config import get_effective_config
+        from jw.config.settings import DEFAULT_SUBAGENT_MODEL_CALL_LIMIT
+
+        config = get_effective_config()
+    except Exception:
+        config = None
+        DEFAULT_SUBAGENT_MODEL_CALL_LIMIT = 24
+    override = spec.get("_model_call_limit")
+    configured = (
+        override
+        if override is not None
+        else getattr(config, "subagent_model_call_limit", None)
+    )
+    limit = _positive_call_limit(configured, DEFAULT_SUBAGENT_MODEL_CALL_LIMIT)
+    hard_limit = _positive_call_limit(
+        getattr(config, "subagent_model_call_hard_limit", None), None
+    )
+    if limit is not None and hard_limit is not None:
+        limit = min(limit, hard_limit)
+    return limit
+
+
 def sync_jw_agents(
     codex_home: Path, repo_root: Path | None = None
 ) -> dict[str, object]:
@@ -132,7 +165,7 @@ def sync_jw_agents(
         assigned_skills = {
             str(entry).removeprefix("/skills/") for entry in raw_assigned_skills
         }
-        model_call_limit = spec.get("_model_call_limit")
+        model_call_limit = _native_subagent_model_call_limit(spec)
         contract = [
             "",
             "---",

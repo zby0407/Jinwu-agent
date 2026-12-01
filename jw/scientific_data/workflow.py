@@ -161,11 +161,35 @@ def contract_from_request(payload: Mapping[str, Any]) -> DataRequirementContract
         str(item) for item in payload.get("identifier_fields") or ("object",)
     )
     time_field = str(payload.get("time_field") or "time")
-    budget = dict(payload.get("budget") or {})
-    coverage = payload.get("coverage_window") or ()
-    if len(coverage) != 2:
-        coverage = ()
-        ambiguities.append("coverage_window_incomplete")
+
+    def _object_field(name: str) -> dict[str, Any]:
+        value = payload.get(name)
+        if value in (None, ""):
+            return {}
+        if not isinstance(value, Mapping):
+            raise ValueError(
+                f"request_json.{name} must be a JSON object, not {type(value).__name__} {value!r}"
+            )
+        return dict(value)
+
+    budget = _object_field("budget")
+    unit_expectations = _object_field("unit_expectations")
+    repair_overrides = _object_field("repair_overrides")
+    coverage_value = payload.get("coverage_window")
+    if coverage_value in (None, "") or (
+        isinstance(coverage_value, (list, tuple)) and not coverage_value
+    ):
+        coverage: tuple[Any, ...] = ()
+    elif (
+        isinstance(coverage_value, str)
+        or not isinstance(coverage_value, (list, tuple))
+        or len(coverage_value) != 2
+    ):
+        raise ValueError(
+            "request_json.coverage_window must be a two-element JSON array [start, end]; omit it or use null when there is no bounded time window"
+        )
+    else:
+        coverage = tuple(str(item) for item in coverage_value)
     entity_class = str(
         payload.get("entity_class")
         or plugin.title
@@ -192,12 +216,12 @@ def contract_from_request(payload: Mapping[str, Any]) -> DataRequirementContract
         or _DEFAULT_ROLES,
         target_entity_count=int(payload.get("target_entity_count") or 0),
         min_records_per_entity=int(payload.get("min_records_per_entity") or 1),
-        unit_expectations=dict(payload.get("unit_expectations") or {}),
+        unit_expectations=unit_expectations,
         value_ranges=_ranges(payload.get("value_ranges") or {}),
-        coverage_window=tuple(coverage),  # type: ignore[arg-type]
+        coverage_window=coverage,  # type: ignore[arg-type]
         budget=budget
         or DataRequirementContract(contract_id="x", research_goal="").budget,
-        repair_overrides=dict(payload.get("repair_overrides") or {}),
+        repair_overrides=repair_overrides,
         ambiguities=(*ambiguities, *(payload.get("ambiguities") or ())),
         provenance={"source": "user_request"},
     )
