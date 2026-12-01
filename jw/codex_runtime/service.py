@@ -54,6 +54,42 @@ def map_jw_model(provider: str | None, model: str | None) -> tuple[str, str] | N
     )
 
 
+_NETWORK_OPT_OUT_MARKERS = (
+    "不要联网",
+    "不用联网",
+    "无需联网",
+    "不需要联网",
+    "离线完成",
+    "offline",
+    "do not use the network",
+    "no internet",
+)
+_NETWORK_REQUEST_MARKERS = (
+    "联网",
+    "下载",
+    "在线检索",
+    "在线搜索",
+    "公开数据",
+    "http://",
+    "https://",
+    "download",
+    "online",
+    "internet",
+    "web search",
+    "fetch ",
+)
+
+
+def _user_requested_network_access(text: str) -> bool:
+    """Whether the user explicitly asked this turn to use the network."""
+    lowered = text.lower()
+    if any(marker in lowered or marker in text for marker in _NETWORK_OPT_OUT_MARKERS):
+        return False
+    return any(
+        marker in lowered or marker in text for marker in _NETWORK_REQUEST_MARKERS
+    )
+
+
 def _text_from_user_content(content: Any) -> str:
     if not isinstance(content, list):
         return ""
@@ -348,11 +384,17 @@ class CodexRuntimeService:
             pass
         mapped = map_jw_model(provider, model)
         approval_policy = "never" if approval_mode == "auto" else "on-request"
+        sandbox_policy: dict[str, Any] = {
+            "type": "workspaceWrite",
+            "writableRoots": [cwd],
+        }
+        if _user_requested_network_access(text):
+            sandbox_policy["networkAccess"] = True
         params: dict[str, Any] = {
             "threadId": record["codexThreadId"],
             "input": [{"type": "text", "text": prompt_text}],
             "approvalPolicy": approval_policy,
-            "sandboxPolicy": {"type": "workspaceWrite", "writableRoots": [cwd]},
+            "sandboxPolicy": sandbox_policy,
         }
         if mapped:
             params["model"] = mapped[1]

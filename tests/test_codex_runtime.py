@@ -302,16 +302,26 @@ async def test_start_turn_embeds_workspace_file_mentions_but_preserves_display_t
     monkeypatch.setattr(service, "ensure_thread", ensure_thread)
 
     result = await service.start_turn(
-        "jw-1", "read @note.txt", str(workspace), None, None
+        "jw-1", "联网 read @note.txt", str(workspace), None, None
     )
 
     turn_start = next(params for method, params in requests if method == "turn/start")
     sent_text = turn_start["input"][0]["text"]
-    assert "read @note.txt" in sent_text
+    assert "联网 read @note.txt" in sent_text
     assert "## Referenced Files" in sent_text
     assert "file body" in sent_text
+    assert turn_start["sandboxPolicy"]["networkAccess"] is True
     assert result["mentionWarnings"] == []
-    assert record["turnInputs"] == {"turn-1": "read @note.txt"}
+    assert record["turnInputs"] == {"turn-1": "联网 read @note.txt"}
+
+
+def test_network_access_detection_is_explicit_and_honors_opt_out():
+    from jw.codex_runtime.service import _user_requested_network_access
+
+    assert _user_requested_network_access("请联网寻找公开数据并下载原件")
+    assert _user_requested_network_access("download https://example.org/data.csv")
+    assert not _user_requested_network_access("请不要联网，使用本地文件")
+    assert not _user_requested_network_access("整理这个本地 CSV 文件")
 
 
 @pytest.mark.asyncio
