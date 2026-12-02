@@ -819,13 +819,22 @@ button {
   --wb-hover: light-dark(rgba(3, 105, 161, 0.05), hsl(var(--accent)));
   container-type: inline-size;
   display: grid;
-  gap: 14px;
+  max-width: 1288px;
+  gap: 15px;
+}
+
+.workbench-greeting {
+  margin-block: 0.5lh 0;
+}
+
+.workbench-dock,
+.workbench-stage {
+  zoom: 1.06;
 }
 
 .workbench-dock {
   overflow: hidden;
   border: 1px solid light-dark(rgba(255, 255, 255, 0.9), var(--color-surface));
-  border-radius: 14px;
   background: light-dark(rgba(255, 255, 255, 0.9), var(--color-surface));
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 12px 28px -18px rgba(15, 23, 42, 0.16);
   backdrop-filter: blur(18px);
@@ -928,7 +937,6 @@ button {
 .workbench-stage {
   display: grid;
   overflow: hidden;
-  border-radius: 14px;
   background: var(--wb-surface);
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03), 0 10px 26px -20px rgba(15, 23, 42, 0.12);
 }
@@ -1122,7 +1130,6 @@ button {
   aspect-ratio: 1 / 1;
   place-items: center;
   overflow: hidden;
-  border-radius: 10px;
   background: radial-gradient(circle at 50% 48%, #162436 0%, #070e17 72%);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
 }
@@ -1176,7 +1183,6 @@ button {
   display: grid;
   grid-template-columns: minmax(0, 0.72fr) minmax(0, 0.96fr) minmax(0, 1.32fr);
   overflow: hidden;
-  border-radius: 9px;
   background: light-dark(rgba(235, 242, 247, 0.62), hsl(var(--muted)));
 }
 .workbench-solar-metrics > div {
@@ -1210,7 +1216,6 @@ button {
 
 .workbench-sparkline {
   padding: 7px 9px 5px;
-  border-radius: 9px;
   background: light-dark(rgba(235, 242, 247, 0.62), hsl(var(--muted)));
 }
 .workbench-sparkline-head {

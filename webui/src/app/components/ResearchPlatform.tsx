@@ -113,7 +113,7 @@ function WorkbenchGreeting() {
   useEffect(() => {
     setGreeting(greetingFor(new Date().getHours()));
   }, []);
-  return greeting ? <p className="text-2xl font-semibold tracking-tight sm:text-[28px]">{greeting}</p> : null;
+  return greeting ? <p className="workbench-greeting text-2xl font-semibold tracking-tight sm:text-[28px]">{greeting}</p> : null;
 }
 
 const workbenchSwrOptions = {
