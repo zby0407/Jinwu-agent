@@ -52,7 +52,7 @@ function itemStatus(item: CodexItem): "running" | "completed" | "failed" {
   return "running";
 }
 
-function toolIO(item: CodexItem): { args: JsonObject; result: unknown } {
+function toolIO(item: CodexItem): { args: JsonObject; result: JsonObject } {
   const type = String(item.type || "item");
   if (type === "commandExecution") {
     return {

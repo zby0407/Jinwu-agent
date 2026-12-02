@@ -179,13 +179,13 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
                 </div>
               );
             },
-            img({ src, alt }: { src?: string; alt?: string }) {
+            img({ src, alt }: { src?: string | Blob; alt?: string }) {
               // Workspace image artifacts: the model embeds produced figures
               // with markdown image syntax and a workspace-relative path
               // (e.g. outputs/roc.png) or an absolute run path. Serve the
               // bytes through the workspace file API so they render inline.
               const resolved = resolveWorkspaceImageSrc(
-                src,
+                typeof src === "string" ? src : undefined,
                 genuiSessionId ?? undefined
               );
               if (!resolved) {

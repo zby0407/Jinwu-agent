@@ -8,7 +8,12 @@ import { bindThreadWorkspace } from "@/lib/workspaceBinding.js";
 import { getThreadAutoApprove } from "@/lib/autoApprove";
 import { getConfig } from "@/lib/config";
 import type { ModelOverride } from "@/lib/modelCommand";
+import type { SubAgentStep } from "@/lib/subAgentActivity";
+import type { ActiveRunProgress } from "@/lib/runProgress.js";
 import { toast } from "sonner";
+
+const EMPTY_SUB_AGENT_ACTIVITY: Record<string, SubAgentStep[]> = {};
+const EMPTY_RUN_PROGRESS: Record<string, ActiveRunProgress> = {};
 
 function apiBase() {
   return (getConfig()?.deploymentUrl || "http://127.0.0.1:6174").replace(/\/+$/, "");
@@ -365,7 +370,7 @@ export function useCodexChat({
     return payload;
   }, [modelOverride, refreshSnapshot, setThreadId, threadId]);
 
-  const resumeInterrupt = useCallback((payload: any) => {
+  const resumeInterrupt = useCallback(async (payload: any) => {
     const explicitId = typeof payload?.approvalId === "string" ? payload.approvalId : null;
     const explicitDecision = typeof payload?.decision === "string" ? payload.decision : null;
     const batchDecision = payload?.decisions?.[0]?.type === "reject" ? "decline" : "accept";
@@ -400,6 +405,22 @@ export function useCodexChat({
     stop: stopStream,
   }), [activeTurnId, messages, stopStream, threadLoading]);
 
+  // Keep the Codex branch structurally aligned with the LangGraph branch of
+  // useChat. The edit surface itself is runtime-gated in ChatInterface, but a
+  // fire-and-forget wrapper preserves the same synchronous call contract.
+  const editMessage = useCallback(
+    (messageId: string, text: string) => {
+      void editUserMessage(messageId, text).catch((error: unknown) => {
+        toast.error(error instanceof Error ? error.message : "无法编辑消息。");
+      });
+    },
+    [editUserMessage]
+  );
+  const setFiles = useCallback(
+    async (_files: Record<string, string>) => undefined,
+    []
+  );
+
   return {
     stream,
     todos: [],
@@ -408,7 +429,7 @@ export function useCodexChat({
     asyncTasks: {},
     summarizationEvent: null,
     ui: undefined,
-    setFiles: () => undefined,
+    setFiles,
     messages,
     codexItems: items,
     isLoading: Boolean(activeTurnId),
@@ -416,6 +437,7 @@ export function useCodexChat({
     isThreadLoading: threadLoading,
     interrupt,
     sendMessage,
+    editMessage,
     editUserMessage,
     regenerateMessage: async () => { throw new Error("Codex runtime 暂不支持重新生成。"); },
     selectBranch: async () => { throw new Error("Codex runtime 暂不支持分支切换。"); },
@@ -425,14 +447,15 @@ export function useCodexChat({
     goalCommand,
     readCodexInfo,
     codexGoal: goal,
+    codexActiveTurnId: activeTurnId,
     resumeInterrupt,
-    subAgentActivity: {},
-    runProgress: {},
+    subAgentActivity: EMPTY_SUB_AGENT_ACTIVITY,
+    runProgress: EMPTY_RUN_PROGRESS,
     modelOverride,
     setModelOverride: () => undefined,
     canSend: true,
     runtime: { backendReady: true, canSend: true, elapsedMs: 0 },
     failure: null,
     recoverFailedRun: () => undefined,
-  } as any;
+  };
 }

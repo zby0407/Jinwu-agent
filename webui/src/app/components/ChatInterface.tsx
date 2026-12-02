@@ -588,7 +588,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
         if (reportedKeys.has(key)) continue;
         if (
           messages.some(
-            (message) =>
+            (message: Message) =>
               message.type === "human" &&
               asyncUpdateMatchesTask(
                 extractStringFromMessageContent(message),
@@ -654,7 +654,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
         if (current.isLoading || current.isThreadLoading) return "busy";
         if (
           current.messages.some(
-            (message) =>
+            (message: Message) =>
               message.type === "human" &&
               asyncUpdateMatchesTask(
                 extractStringFromMessageContent(message),
@@ -1110,7 +1110,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     ): Promise<boolean> => {
       if (kind === "copy") {
         const latest = [...messages].reverse().find((message) => message.type === "ai");
-        const text = latest ? extractStringFromMessageContent(latest.content).trim() : "";
+        const text = latest ? extractStringFromMessageContent(latest).trim() : "";
         if (!text) {
           toast.error("当前没有可复制的助手回复。");
           return false;
@@ -1543,6 +1543,10 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
             toast.error("当前会话尚未创建，无法压缩上下文。");
             return;
           }
+          if (!compactThread) {
+            toast.error("当前运行时不支持手动压缩上下文。");
+            return;
+          }
           void compactThread()
             .then(() => toast.success("已开始压缩当前会话上下文。"))
             .catch((error: unknown) => toast.error(error instanceof Error ? error.message : "无法压缩上下文。"));
@@ -1793,7 +1797,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
           }
         }
       }
-      const visibleMessages = messages.filter((message: Message, index) => {
+      const visibleMessages = messages.filter((message: Message, index: number) => {
         if (staleSiblingIndexes.has(index)) return false;
         const messageMetadata = stream.getMessagesMetadata(message, index);
         const branchOptions = messageMetadata?.branchOptions;
@@ -1924,7 +1928,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     const getResponseVersions = useCallback(
       (message: Message) => {
         const messageIndex = messages.findIndex(
-          (candidate) => candidate.id === message.id
+          (candidate: Message) => candidate.id === message.id
         );
         if (messageIndex < 0) return;
         let turnStart = 0;
@@ -1996,7 +2000,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       (message: Message) => {
         if (message.type !== "human") return;
         const messageIndex = messages.findIndex(
-          (candidate) => candidate.id === message.id
+          (candidate: Message) => candidate.id === message.id
         );
         if (messageIndex < 0) return;
         const metadata = stream.getMessagesMetadata(message, messageIndex);

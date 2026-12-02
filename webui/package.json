@@ -45,13 +45,15 @@
     "build": "next build && node scripts/assemble-standalone.mjs",
     "start": "next start --port 4716",
     "start:dist": "node dist/server.js",
-    "test": "node --test test/*.test.js",
+    "test": "node --experimental-strip-types --test test/*.test.js",
     "test:ui": "playwright test",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "prepack": "npm run build"
+    "prepack": "npm run build",
+    "typecheck": "tsc --noEmit",
+    "prepare": "patch-package"
   },
   "dependencies": {
     "@assistant-ui/react": "0.15.38",
@@ -112,6 +114,7 @@
     "eslint-config-next": "16",
     "eslint-plugin-react-hooks": "^5.2.0",
     "eslint-plugin-react-refresh": "^0.4",
+    "patch-package": "^8.0.1",
     "postcss": "^8.5.6",
     "prettier": "^2.8.8",
     "prettier-plugin-tailwindcss": "^0.3.0",

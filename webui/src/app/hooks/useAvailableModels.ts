@@ -18,6 +18,8 @@ export interface ModelRegistry {
   entries: ReadonlyArray<ModelRegistryEntry>;
   /** The deployment default saved in model management. */
   defaultEntry: { name: string; provider: string | null } | null;
+  /** Non-fatal model-list retrieval warning shown instead of a hard failure. */
+  warning?: string | null;
 }
 
 interface RegistryStatusResponse {
@@ -37,8 +39,6 @@ interface ProviderModelsResponse {
 }
 
 const EMPTY: ModelRegistry = { entries: [], defaultEntry: null };
-
-type ManagedRegistryResult = ModelRegistry & { warning: string | null };
 
 function errorMessage(value: unknown, fallback: string): string {
   return typeof value === "string" && value.trim() ? value : fallback;
@@ -103,7 +103,7 @@ async function fetchManagedRegistry(): Promise<ModelRegistry> {
     })),
     defaultEntry: configuredModel ? { name: configuredModel, provider } : null,
     warning,
-  } satisfies ManagedRegistryResult;
+  };
 }
 
 /**
@@ -132,7 +132,7 @@ export function useAvailableModels(): {
         .then((result) => {
           if (cancelled || currentRequest !== requestId) return;
           setRegistry(result);
-          setError(result.warning);
+          setError(result.warning ?? null);
         })
         .catch((err: unknown) => {
           if (cancelled || currentRequest !== requestId) return;
