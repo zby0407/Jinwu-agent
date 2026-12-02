@@ -152,9 +152,9 @@ function ProviderAvatar({ spec, large = false }: { spec: ProviderSpec; large?: b
         className={cn(
           "flex shrink-0 items-center justify-center rounded-xl border font-semibold",
           large ? "size-11 text-sm" : "size-8 text-[11px]",
-          kind === "local" && "border-emerald-200 bg-emerald-50 text-emerald-700",
-          kind === "custom" && "border-violet-200 bg-violet-50 text-violet-700",
-          kind === "cloud" && "border-sky-200 bg-sky-50 text-sky-700"
+          kind === "local" && "border-emerald-200 bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-200",
+          kind === "custom" && "border-violet-200 bg-violet-50 text-violet-700 dark:bg-violet-950 dark:text-violet-200",
+          kind === "cloud" && "border-border bg-accent text-[var(--brand)]"
         )}
       >
         {providerInitials(spec)}
@@ -469,7 +469,7 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
 
   if (loading) {
     return (
-      <div className="flex min-h-full items-center justify-center bg-slate-50 text-sm text-slate-500">
+      <div className="flex min-h-full items-center justify-center bg-background text-sm text-muted-foreground">
         <Loader2 className="mr-2 size-4 animate-spin" />
         正在读取模型配置…
       </div>
@@ -478,7 +478,7 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
 
   if (loadError) {
     return (
-      <div className="flex min-h-full flex-col items-center justify-center gap-3 bg-slate-50 text-center">
+      <div className="flex min-h-full flex-col items-center justify-center gap-3 bg-background text-center">
         <AlertCircle className="size-5 text-red-600" />
         <p className="text-sm text-red-600">{loadError}</p>
         <Button variant="outline" size="sm" onClick={() => void load()}>
@@ -501,9 +501,9 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
     );
     if (embedded) return notice;
     return (
-      <div className="min-h-full bg-slate-50 px-6 py-8 text-slate-900">
-        <div className="mx-auto max-w-3xl rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
-          <p className="text-xs font-semibold tracking-[0.16em] text-sky-700">MODEL PROVIDERS</p>
+      <div className="min-h-full bg-background px-6 py-8 text-foreground">
+        <div className="mx-auto max-w-3xl rounded-2xl border border-border bg-card p-8 shadow-sm">
+          <p className="text-xs font-semibold tracking-[0.16em] text-[var(--brand)]">MODEL PROVIDERS</p>
           <h2 className="mt-2 text-2xl font-semibold tracking-tight">模型管理</h2>
           <div className="mt-6">{notice}</div>
         </div>
@@ -512,13 +512,13 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
   }
 
   return (
-    <div className={embedded ? "text-slate-900" : "min-h-full bg-slate-50 text-slate-900"}>
+    <div className={embedded ? "text-foreground" : "min-h-full bg-background text-foreground"}>
       <div className={embedded ? "" : "mx-auto max-w-7xl px-4 py-5 sm:px-7 sm:py-7"}>
         {!embedded && <header className="mb-5 flex flex-wrap items-start justify-between gap-4">
           <div>
-            <p className="text-xs font-semibold tracking-[0.16em] text-sky-700">MODEL PROVIDERS</p>
+            <p className="text-xs font-semibold tracking-[0.16em] text-[var(--brand)]">MODEL PROVIDERS</p>
             <h2 className="mt-1.5 text-2xl font-semibold tracking-tight">模型管理</h2>
-            <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-600">
+            <p className="mt-2 max-w-2xl text-sm leading-6 text-muted-foreground">
               管理云端提供商、自定义兼容接口和本地模型。密钥只写入本机受保护配置，不会保存在浏览器中。
             </p>
           </div>
@@ -528,26 +528,26 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
           </Button>
         </header>}
 
-        <div className="grid overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm lg:grid-cols-[290px_minmax(0,1fr)]">
-          <aside className="border-b border-slate-200 bg-slate-50/80 lg:border-b-0 lg:border-r">
-            <div className="border-b border-slate-200 p-3">
+        <div className="grid overflow-hidden rounded-2xl border border-border bg-card shadow-sm lg:grid-cols-[290px_minmax(0,1fr)]">
+          <aside className="border-b border-border bg-background/80 lg:border-b-0 lg:border-r">
+            <div className="border-b border-border p-3">
               <label className="relative block">
-                <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
+                <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-tertiary" />
                 <input
                   value={providerSearch}
                   onChange={(event) => setProviderSearch(event.target.value)}
                   placeholder="搜索提供商…"
-                  className="h-10 w-full rounded-lg border border-slate-200 bg-white pl-9 pr-3 text-sm outline-none transition focus:border-sky-400 focus:ring-2 focus:ring-sky-100"
+                  className="h-10 w-full rounded-lg border border-border bg-card pl-9 pr-3 text-sm outline-none transition focus:border-sky-400 focus:ring-2 focus:ring-sky-100"
                 />
               </label>
             </div>
             <div className="max-h-[680px] overflow-y-auto p-2.5">
               {providerGroups.length === 0 ? (
-                <p className="px-2 py-8 text-center text-sm text-slate-500">没有匹配的提供商</p>
+                <p className="px-2 py-8 text-center text-sm text-muted-foreground">没有匹配的提供商</p>
               ) : (
                 providerGroups.map((group) => (
                   <section key={group.id} className="mb-4 last:mb-0">
-                    <h3 className="px-2 pb-1.5 text-[11px] font-semibold tracking-wide text-slate-500">{group.title}</h3>
+                    <h3 className="px-2 pb-1.5 text-[11px] font-semibold tracking-wide text-muted-foreground">{group.title}</h3>
                     <div className="grid gap-1">
                       {group.specs.map((spec) => {
                         const active = status.provider === spec.id;
@@ -562,19 +562,19 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
                             className={cn(
                               "flex w-full items-center gap-2.5 rounded-xl border px-2.5 py-2.5 text-left transition",
                               selected
-                                ? "border-sky-300 bg-sky-50 shadow-sm"
-                                : "border-transparent hover:border-slate-200 hover:bg-white"
+                                ? "border-primary/40 bg-accent shadow-sm"
+                                : "border-transparent hover:border-border hover:bg-card"
                             )}
                           >
                             <ProviderAvatar spec={spec} />
                             <span className="min-w-0 flex-1">
-                              <span className="block truncate text-sm font-medium text-slate-800">{spec.label}</span>
-                              <span className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-500">
+                              <span className="block truncate text-sm font-medium text-foreground">{spec.label}</span>
+                              <span className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
                                 <span className={cn("size-1.5 rounded-full", statusDot(spec, active, credential))} />
                                 {providerMeta(spec, active, credential)}
                               </span>
                             </span>
-                            <ChevronRight className={cn("size-4", selected ? "text-sky-600" : "text-slate-300")} />
+                            <ChevronRight className={cn("size-4", selected ? "text-sky-600" : "text-tertiary")} />
                           </button>
                         );
                       })}
@@ -583,22 +583,22 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
                 ))
               )}
             </div>
-            <p className="border-t border-slate-200 px-4 py-3 text-xs leading-5 text-slate-500">
+            <p className="border-t border-border px-4 py-3 text-xs leading-5 text-muted-foreground">
               自定义 OpenAI / Anthropic 兼容接口和本地 Ollama 已保留在列表中。
             </p>
           </aside>
 
-          <section className="min-w-0 bg-white">
+          <section className="min-w-0 bg-card">
             {currentSpec ? (
               <>
-                <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 px-5 py-5 sm:px-7">
+                <div className="flex flex-wrap items-start justify-between gap-4 border-b border-border px-5 py-5 sm:px-7">
                   <div className="flex min-w-0 items-start gap-3">
                     <ProviderAvatar spec={currentSpec} large />
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <h3 className="text-xl font-semibold tracking-tight">{currentSpec.label}</h3>
                         {status.provider === currentSpec.id && (
-                          <span className="rounded-full bg-sky-100 px-2 py-0.5 text-xs font-semibold text-sky-800">当前默认</span>
+                          <span className="rounded-full bg-accent px-2 py-0.5 text-xs font-semibold text-[var(--brand)]">当前默认</span>
                         )}
                         {isLocalProvider && (
                           <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-800">本地模型</span>
@@ -606,16 +606,16 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
                         {!isLocalProvider && (
                           <span className={cn(
                             "rounded-full px-2 py-0.5 text-xs font-semibold",
-                            knownCredential ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600"
+                            knownCredential ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200" : "bg-muted text-muted-foreground"
                           )}>
                             {knownCredential ? "密钥已配置" : "待配置"}
                           </span>
                         )}
                       </div>
-                      <p className="mt-1.5 max-w-2xl text-sm leading-6 text-slate-600">{providerDescription(currentSpec)}</p>
+                      <p className="mt-1.5 max-w-2xl text-sm leading-6 text-muted-foreground">{providerDescription(currentSpec)}</p>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-600">
+                  <div className="flex items-center gap-2 rounded-full border border-border bg-background px-3 py-1.5 text-xs text-muted-foreground">
                     {isLocalProvider ? <Server className="size-3.5" /> : <Cloud className="size-3.5" />}
                     {isLocalProvider ? "本地接口" : currentSpec.requiresApiKey ? "需要 API Key" : "无需 API Key"}
                   </div>
@@ -682,7 +682,7 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
                         aria-expanded={modelOptionsOpen}
                         onMouseDown={(event) => event.preventDefault()}
                         onClick={() => setModelOptionsOpen((open) => !open)}
-                        className="absolute right-1.5 top-1/2 grid size-7 -translate-y-1/2 place-items-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-slate-700"
+                        className="absolute right-1.5 top-1/2 grid size-7 -translate-y-1/2 place-items-center rounded-md text-muted-foreground transition hover:bg-muted hover:text-foreground"
                       >
                         <ChevronDown className={cn("size-4 transition-transform", modelOptionsOpen && "rotate-180")} />
                       </button>
@@ -690,7 +690,7 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
                         <div
                           id="model-name-options"
                           role="listbox"
-                          className="absolute left-0 right-0 top-full z-50 mt-1 max-h-64 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 shadow-xl"
+                          className="absolute left-0 right-0 top-full z-50 mt-1 max-h-64 overflow-y-auto rounded-xl border border-border bg-card p-1 shadow-xl"
                         >
                           {visibleModelSuggestions.length > 0 ? (
                             visibleModelSuggestions.map((name, index) => {
@@ -706,8 +706,8 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
                                   onClick={() => chooseModel(name)}
                                   className={cn(
                                     "flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm transition",
-                                    index === activeModelIndex && "bg-slate-100",
-                                    selected ? "font-medium text-sky-700" : "text-slate-700"
+                                    index === activeModelIndex && "bg-muted",
+                                    selected ? "font-medium text-[var(--brand)]" : "text-foreground"
                                   )}
                                 >
                                   <span className="min-w-0 flex-1 truncate font-mono text-[13px]">{name}</span>
@@ -716,14 +716,14 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
                               );
                             })
                           ) : (
-                            <div className="px-3 py-6 text-center text-sm text-slate-500">
+                            <div className="px-3 py-6 text-center text-sm text-muted-foreground">
                               没有匹配的模型建议；仍可手动输入模型 ID。
                             </div>
                           )}
                         </div>
                       )}
                     </div>
-                    <p className="text-xs leading-5 text-slate-500">
+                    <p className="text-xs leading-5 text-muted-foreground">
                       {modelsLoading
                         ? `正在从 ${currentSpec.label} 获取模型列表…`
                         : modelsProvider === provider && onlineModels.length > 0
@@ -739,11 +739,11 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
                       <Label htmlFor="model-api-key">
                         API Key
                         {knownCredential && !apiKey ? (
-                          <span className="ml-2 text-xs font-normal text-slate-500">已保存</span>
+                          <span className="ml-2 text-xs font-normal text-muted-foreground">已保存</span>
                         ) : null}
                       </Label>
                       <div className="relative">
-                        <KeyRound className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-slate-400" />
+                        <KeyRound className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-tertiary" />
                         <Input
                           id="model-api-key"
                           name="api-key"
@@ -766,12 +766,12 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
                           type="button"
                           aria-label={showApiKey ? "隐藏 API Key" : "显示 API Key"}
                           onClick={() => setShowApiKey((value) => !value)}
-                          className="absolute right-2 top-1/2 grid size-7 -translate-y-1/2 place-items-center rounded-md text-slate-500 hover:bg-slate-100"
+                          className="absolute right-2 top-1/2 grid size-7 -translate-y-1/2 place-items-center rounded-md text-muted-foreground hover:bg-muted"
                         >
                           {showApiKey ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
                         </button>
                       </div>
-                      <p className="text-xs leading-5 text-slate-500">
+                      <p className="text-xs leading-5 text-muted-foreground">
                         密钥只提交给本机桌面进程并写入受保护的配置文件，不会保存在浏览器中。
                       </p>
                     </div>
@@ -793,7 +793,7 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
                           if (feedback) setFeedback(null);
                         }}
                       />
-                      <p className="text-xs leading-5 text-slate-500">
+                      <p className="text-xs leading-5 text-muted-foreground">
                         {isLocalProvider
                           ? "留空则沿用已保存地址；未保存时使用默认本机 Ollama 地址 http://127.0.0.1:11434，也可填写局域网或自定义本地推理服务地址。"
                           : "自定义兼容接口必须填写 Base URL。"}
@@ -801,8 +801,8 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
                     </div>
                   )}
 
-                  <div className="flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs leading-5 text-slate-600">
-                    <Cpu className="mt-0.5 size-4 shrink-0 text-sky-700" />
+                  <div className="flex items-start gap-3 rounded-xl border border-border bg-background px-4 py-3 text-xs leading-5 text-muted-foreground">
+                    <Cpu className="mt-0.5 size-4 shrink-0 text-[var(--brand)]" />
                     <div>
                       保存后会把该提供商设为本机金乌的默认模型，并重启后端应用配置。
                       {status.configPath ? <span className="mt-1 block break-all">配置文件：{status.configPath}</span> : null}
@@ -815,9 +815,9 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
                       aria-live="polite"
                       className={cn(
                         "flex items-start gap-2 rounded-xl border px-4 py-3 text-sm leading-6",
-                        feedback.tone === "success" && "border-emerald-200 bg-emerald-50 text-emerald-700",
-                        feedback.tone === "error" && "border-red-200 bg-red-50 text-red-700",
-                        feedback.tone === "info" && "border-slate-200 bg-slate-50 text-slate-600"
+                        feedback.tone === "success" && "border-emerald-200 bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-200",
+                        feedback.tone === "error" && "border-red-200 bg-red-50 text-red-700 dark:bg-red-950 dark:text-red-200",
+                        feedback.tone === "info" && "border-border bg-background text-muted-foreground"
                       )}
                     >
                       {feedback.tone === "success" ? (
@@ -830,7 +830,7 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
                   )}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 border-t border-slate-200 bg-slate-50/70 px-5 py-4 sm:px-7">
+                <div className="flex flex-wrap items-center gap-2 border-t border-border bg-background/70 px-5 py-4 sm:px-7">
                   <Button size="sm" onClick={() => void handleSave()} disabled={saving}>
                     {saving ? <Loader2 className="mr-2 size-3.5 animate-spin" /> : null}
                     保存并应用
@@ -842,7 +842,7 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
                 </div>
               </>
             ) : (
-              <div className="flex min-h-[420px] items-center justify-center text-sm text-slate-500">
+              <div className="flex min-h-[420px] items-center justify-center text-sm text-muted-foreground">
                 请选择左侧的模型提供商。
               </div>
             )}

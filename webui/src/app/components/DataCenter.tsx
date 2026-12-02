@@ -322,7 +322,7 @@ function DatasetDetail({
           <p>{source.description || "系统内置数据源。"}</p>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600">
+          <div className="flex items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs font-medium text-muted-foreground">
             <span>{source.enabled ? "已启用" : "已停用"}</span>
             <ToggleSwitch
               checked={source.enabled}

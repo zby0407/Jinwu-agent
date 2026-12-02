@@ -127,7 +127,7 @@ export function WorkbenchSolarBrief({ backendReady, onView }: {
   const imageTime = imageMeta?.observed_at ? `${observationTime(imageMeta.observed_at, "UTC")} UTC` : "观测时间待公布";
   const protonFlux = protons?.latest_gte10;
   const xrayClass = xray?.current.class;
-  const accentColor = (xrayClass && flareColor[xrayClass[0]]) || "#0369a1";
+  const accentColor = (xrayClass && flareColor[xrayClass[0]]) || "var(--brand)";
   const metrics = [
     { label: "可见活动区", value: regions ? String(visible.length) : "—" },
     { label: "当前 X 射线级别", value: xrayClass ?? "—", tone: flareTone(xrayClass) },
@@ -193,7 +193,7 @@ export function WorkbenchSolarBrief({ backendReady, onView }: {
             {metrics.map(({ label, value, unit, tone }) => (
               <div key={label}>
                 <dt>{label}</dt>
-                <dd className={cn("font-mono", tone ?? "text-[#15222e]")}>{value}{unit && <span>{unit}</span>}</dd>
+                <dd className={cn("font-mono", tone ?? "text-foreground")}>{value}{unit && <span>{unit}</span>}</dd>
               </div>
             ))}
           </dl>

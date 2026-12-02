@@ -123,8 +123,8 @@ export function SolarSeriesChart({ title, unit, series, formatTime, formatDetail
           setCursor(start + Math.max(0, Math.min(1, fraction)) * spread);
         }}>
         {zoomable && <defs><clipPath id={clipId}><rect x={left} y={top} width={right - left} height={bottom - top} /></clipPath></defs>}
-        {yTicks.map(({ position }) => <line key={position} x1={left} x2={right} y1={position} y2={position} stroke="#d4dee8" />)}
-        {xTicks.map(({ position }) => <line key={position} x1={position} x2={position} y1={top} y2={bottom} stroke="#e0e8ef" />)}
+        {yTicks.map(({ position }) => <line key={position} x1={left} x2={right} y1={position} y2={position} stroke="var(--color-border)" />)}
+        {xTicks.map(({ position }) => <line key={position} x1={position} x2={position} y1={top} y2={bottom} stroke="var(--color-border-light)" />)}
         {series.map((item) => {
           if (bars) return <g key={item.label}>{item.points.map(([time, value]) => value !== null && <rect key={time} fill={item.color} x={x(time) - barWidth / 2} y={y(value)} width={barWidth} height={bottom - y(value)} />)}</g>;
           let previous: number | undefined;

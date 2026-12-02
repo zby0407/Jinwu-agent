@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { NuqsAdapter } from "nuqs/adapters/next/app";
-import { ThemedToaster } from "@/providers/ThemeProvider";
+import { ThemeProvider } from "@/providers/ThemeProvider";
+import { themeBootstrap } from "@/lib/platformTheme";
 import "katex/dist/katex.min.css";
 import "./globals.css";
 
@@ -22,8 +23,7 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#23211d",
-  colorScheme: "dark",
+  colorScheme: "light dark",
 };
 
 export default function RootLayout({
@@ -32,16 +32,10 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html
-      lang="zh-CN"
-      className="dark"
-      style={{ colorScheme: "dark" }}
-    >
+    <html lang="zh-CN" suppressHydrationWarning>
+      <head><script dangerouslySetInnerHTML={{ __html: themeBootstrap }} /></head>
       <body className="font-sans">
-        <NuqsAdapter>
-          {children}
-          <ThemedToaster />
-        </NuqsAdapter>
+        <ThemeProvider><NuqsAdapter>{children}</NuqsAdapter></ThemeProvider>
       </body>
     </html>
   );

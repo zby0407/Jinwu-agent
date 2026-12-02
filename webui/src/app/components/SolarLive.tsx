@@ -72,7 +72,7 @@ function SolarImage({ imageKey, section, alt, zone, overlay, wide, large, histor
 }) {
   const [failed, setFailed] = useState<string | null>(null);
   if (!history && section.status !== "ok") {
-    return <div className="solar-disk-frame grid aspect-square place-items-center text-sm text-slate-400">图像暂不可用</div>;
+    return <div className="solar-disk-frame grid aspect-square place-items-center text-sm text-tertiary">图像暂不可用</div>;
   }
   const meta = section.status === "ok" ? section : null;
   const src = history ? history.src : meta ? liveImageUrl(imageKey, meta) : "";
@@ -81,7 +81,7 @@ function SolarImage({ imageKey, section, alt, zone, overlay, wide, large, histor
       <div className={cn("solar-disk-frame relative", wide ? "aspect-[1024/960]" : "aspect-square")}>
         <div className="absolute inset-0 overflow-hidden rounded-[11px]">
           {failed === src ? (
-            <div className="grid h-full place-items-center text-sm text-slate-400">图像暂不可用</div>
+            <div className="grid h-full place-items-center text-sm text-tertiary">图像暂不可用</div>
           ) : (
             <img src={src} alt={alt} className="absolute inset-0 h-full w-full object-contain" onError={() => setFailed(src)} />
           )}
@@ -152,7 +152,7 @@ function RegionOverlay({ rows, b0, labels, grid }: { rows: LiveRegion[]; b0: num
 function Toggle({ pressed, onClick, children }: { pressed: boolean; onClick: () => void; children: ReactNode }) {
   return (
     <button type="button" aria-pressed={pressed} onClick={onClick}
-      className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:text-slate-900 aria-pressed:border-sky-300 aria-pressed:bg-sky-50 aria-pressed:text-sky-900">
+      className="inline-flex items-center gap-1.5 rounded-full border border-border px-2.5 py-1 text-xs font-medium text-muted-foreground transition hover:border-input hover:text-foreground aria-pressed:border-primary/40 aria-pressed:bg-accent aria-pressed:text-accent-foreground">
       <span className={cn("size-1.5 rounded-full", pressed ? "bg-sky-600" : "bg-slate-300")} aria-hidden="true" />
       {children}
     </button>
@@ -213,23 +213,23 @@ function SunspotSection({ data, zone, hist }: { data: SolarLiveOverview; zone: s
                 <div className="overflow-x-auto">
                   <table className="w-full whitespace-nowrap text-left text-xs sm:text-[13px]">
                     <caption className="sr-only">日面可见活动区</caption>
-                    <thead className="bg-slate-50/80 text-[11px] text-slate-500">
-                      <tr>{["活动区", "黑子数", "磁类型", "McIntosh", "位置", "C / M / X 概率"].map((label) => <th key={label} scope="col" className="border-b border-slate-200/70 px-3 py-2 font-medium">{label}</th>)}</tr>
+                    <thead className="bg-background/80 text-[11px] text-muted-foreground">
+                      <tr>{["活动区", "黑子数", "磁类型", "McIntosh", "位置", "C / M / X 概率"].map((label) => <th key={label} scope="col" className="border-b border-border/70 px-3 py-2 font-medium">{label}</th>)}</tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 tabular-nums">
                       {visible.map((row) => (
-                        <tr key={row.number} className="hover:bg-sky-50/40">
+                        <tr key={row.number} className="hover:bg-accent/40">
                           <th scope="row" className="px-3 py-2.5">
                             <span className={cn("rounded px-1.5 py-0.5 font-mono text-xs font-semibold text-white", regionTone(row.mag_class))}>{row.number}</span>
                           </th>
                           <td className="px-3 py-2.5 font-mono">{row.spots ?? "—"}</td>
-                          <td className="px-3 py-2.5 font-medium text-slate-900">{magneticLabel(row.mag_class) ?? "—"}</td>
-                          <td className="px-3 py-2.5 font-mono text-slate-700">{row.spot_class ?? "—"}</td>
-                          <td className="px-3 py-2.5 font-mono text-xs text-slate-600">{row.location}</td>
-                          <td className="px-3 py-2.5 font-mono text-slate-600">{[row.c_probability, row.m_probability, row.x_probability].map((value) => value === null ? "—" : `${value}%`).join(" / ")}</td>
+                          <td className="px-3 py-2.5 font-medium text-foreground">{magneticLabel(row.mag_class) ?? "—"}</td>
+                          <td className="px-3 py-2.5 font-mono text-foreground">{row.spot_class ?? "—"}</td>
+                          <td className="px-3 py-2.5 font-mono text-xs text-muted-foreground">{row.location}</td>
+                          <td className="px-3 py-2.5 font-mono text-muted-foreground">{[row.c_probability, row.m_probability, row.x_probability].map((value) => value === null ? "—" : `${value}%`).join(" / ")}</td>
                         </tr>
                       ))}
-                      {!visible.length && <tr><td colSpan={6} className="px-3 py-5 text-slate-500">当前日面无编号活动区。</td></tr>}
+                      {!visible.length && <tr><td colSpan={6} className="px-3 py-5 text-muted-foreground">当前日面无编号活动区。</td></tr>}
                     </tbody>
                   </table>
                 </div>
@@ -295,11 +295,11 @@ function LogTimeChart({ title, series, start, end, floor, ceiling, yLabel, ticks
   const readout = cursor === null ? null : series.map((item) => ({ item, point: nearest(item.points, cursor) }));
   return (
     <figure>
-      <div className="flex min-h-5 flex-wrap items-center justify-between gap-x-3 text-xs text-slate-500">
-        <figcaption className="font-medium text-slate-700">{title}</figcaption>
+      <div className="flex min-h-5 flex-wrap items-center justify-between gap-x-3 text-xs text-muted-foreground">
+        <figcaption className="font-medium text-foreground">{title}</figcaption>
         {readout ? <span className="tabular-nums">{observationTime(cursor as number, zone)}{readout.map(({ item, point }) => <span key={item.label} className="ml-2" style={{ color: item.color }}>{item.label} {point ? formatValue(point[1] as number) : "—"}</span>)}</span> : null}
       </div>
-      <svg viewBox="0 0 600 222" className="mt-1 block w-full touch-none select-none text-slate-500" role="img" aria-label={title}
+      <svg viewBox="0 0 600 222" className="mt-1 block w-full touch-none select-none text-muted-foreground" role="img" aria-label={title}
         onPointerMove={(event) => {
           const rect = event.currentTarget.getBoundingClientRect();
           const svgX = (event.clientX - rect.left) / rect.width * 600;
@@ -313,10 +313,10 @@ function LogTimeChart({ title, series, start, end, floor, ceiling, yLabel, ticks
           </g>
         ))}
         {Array.from({ length: ceiling - floor }, (_, index) => floor + index).flatMap((power) =>
-          [2, 3, 4, 5, 6, 7, 8, 9].map((step) => <line key={`${power}-${step}`} x1={left} x2={right} y1={y(power + Math.log10(step))} y2={y(power + Math.log10(step))} stroke="#e2e8f0" strokeWidth="0.6" />))}
+          [2, 3, 4, 5, 6, 7, 8, 9].map((step) => <line key={`${power}-${step}`} x1={left} x2={right} y1={y(power + Math.log10(step))} y2={y(power + Math.log10(step))} stroke="var(--color-border-light)" strokeWidth="0.6" />))}
         {Array.from({ length: ceiling - floor + 1 }, (_, index) => floor + index).map((power) => (
           <g key={power}>
-            <line x1={left} x2={right} y1={y(power)} y2={y(power)} stroke="#cbd5e1" />
+            <line x1={left} x2={right} y1={y(power)} y2={y(power)} stroke="var(--color-border)" />
             <text x={left - 7} y={y(power) + 4} textAnchor="end" fontSize="11" fill="currentColor">{yLabel(power)}</text>
           </g>
         ))}
@@ -328,10 +328,10 @@ function LogTimeChart({ title, series, start, end, floor, ceiling, yLabel, ticks
         ))}
         <line x1={left} x2={right} y1={bottom} y2={bottom} stroke="#94a3b8" />
         {paths.map((path) => <path key={path.key} d={path.d} fill="none" stroke={path.color} strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round" />)}
-        {cursor !== null && <line x1={x(cursor)} x2={x(cursor)} y1={top} y2={bottom} stroke="#0f172a" strokeOpacity="0.35" strokeDasharray="3 3" />}
+        {cursor !== null && <line x1={x(cursor)} x2={x(cursor)} y1={top} y2={bottom} stroke="var(--color-text-primary)" strokeOpacity="0.35" strokeDasharray="3 3" />}
       </svg>
       {series.length > 1 && (
-        <div className="mt-1 flex flex-wrap justify-center gap-x-4 gap-y-1 text-xs text-slate-600">
+        <div className="mt-1 flex flex-wrap justify-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
           {series.map((item) => <span key={item.label} className="inline-flex items-center gap-1.5"><span className="h-0.5 w-4 rounded" style={{ background: item.color }} />{item.label}</span>)}
         </div>
       )}
@@ -385,7 +385,7 @@ function FlareSection({ data, zone, hist }: { data: SolarLiveOverview; zone: str
               </dl>
               <div className="solar-chart-well">
                 <LogTimeChart title="过去两小时的太阳活动" zone={zone} maxGap={3 * 60_000}
-                  series={[{ label: "0.1–0.8 nm", color: "#047857", points: xray.points, colorAt: (value) => flareColor[flareLetter(Math.floor(Math.log10(value)))] ?? "#047857" }]}
+                  series={[{ label: "0.1–0.8 nm", color: flareColor.B, points: xray.points, colorAt: (value) => flareColor[flareLetter(Math.floor(Math.log10(value)))] ?? flareColor.B }]}
                   start={chart.start} end={chart.end} floor={chart.floor} ceiling={chart.ceiling} yLabel={flareLetter}
                   ticks={alignedTicks(chart.start, chart.end, HOUR / 2, zone)} tickLabel={(time) => observationTime(time, zone, false)}
                   formatValue={(value) => `${value.toExponential(2)} W/m²`} />
@@ -398,10 +398,10 @@ function FlareSection({ data, zone, hist }: { data: SolarLiveOverview; zone: str
                   </div>
                   <ul className="divide-y divide-slate-100 text-xs sm:text-[13px]">
                     {flares.events.slice(0, 6).map((event) => (
-                      <li key={event.begin_at} className="flex items-center justify-between gap-3 px-3 py-2 tabular-nums hover:bg-sky-50/40">
+                      <li key={event.begin_at} className="flex items-center justify-between gap-3 px-3 py-2 tabular-nums hover:bg-accent/40">
                         <span className={cn("w-12 font-mono font-semibold", flareTone(event.class))}>{event.class}</span>
-                        <span className="text-slate-600">峰值 {event.peak_at ? observationTime(event.peak_at, zone) : "—"}</span>
-                        <span className="font-mono text-xs text-slate-500">{observationTime(event.begin_at, zone, false)} – {event.end_at ? observationTime(event.end_at, zone, false) : "进行中"}</span>
+                        <span className="text-muted-foreground">峰值 {event.peak_at ? observationTime(event.peak_at, zone) : "—"}</span>
+                        <span className="font-mono text-xs text-muted-foreground">{observationTime(event.begin_at, zone, false)} – {event.end_at ? observationTime(event.end_at, zone, false) : "进行中"}</span>
                       </li>
                     ))}
                   </ul>
@@ -428,7 +428,7 @@ function CoronalHoleSection({ data, zone, hist }: { data: SolarLiveOverview; zon
           <dl className="solar-kpi-strip solar-kpi-strip-3">
             <div>
               <dt>观测波段</dt>
-              <dd className="font-mono text-sky-800">193 Å</dd>
+              <dd className="font-mono text-[var(--brand)]">193 Å</dd>
             </div>
             <div>
               <dt>特征温度</dt>
@@ -493,12 +493,12 @@ function CmeSection({ data, zone, hist }: { data: SolarLiveOverview; zone: strin
                   const section = data.images[key];
                   const ok = section.status === "ok";
                   return (
-                    <li key={key} className={cn("flex items-center justify-between gap-3 px-3 py-2.5", active === key && "bg-sky-50/55")}>
+                    <li key={key} className={cn("flex items-center justify-between gap-3 px-3 py-2.5", active === key && "bg-accent/55")}>
                       <div className="min-w-0">
-                        <strong className="font-semibold text-slate-900">{label}</strong>
-                        <p className="text-[11px] text-slate-500">{desc}</p>
+                        <strong className="font-semibold text-foreground">{label}</strong>
+                        <p className="text-[11px] text-muted-foreground">{desc}</p>
                       </div>
-                      <span className={cn("shrink-0 font-mono text-[11px]", ok ? "text-emerald-700" : "text-slate-400")}>
+                      <span className={cn("shrink-0 font-mono text-[11px]", ok ? "text-emerald-700" : "text-tertiary")}>
                         {ok ? (section.observed_at ? observationTime(section.observed_at, zone) : "在线") : "暂不可用"}
                       </span>
                     </li>
@@ -545,7 +545,7 @@ function ProtonSection({ data, zone, hist }: { data: SolarLiveOverview; zone: st
           <dl className="solar-kpi-strip solar-kpi-strip-3">
             <div>
               <dt>≥10 MeV 最新通量</dt>
-              <dd className="font-mono">{protons.latest_gte10 == null ? "—" : Number(protons.latest_gte10.toPrecision(3))} <span className="text-xs font-normal text-slate-500">pfu</span></dd>
+              <dd className="font-mono">{protons.latest_gte10 == null ? "—" : Number(protons.latest_gte10.toPrecision(3))} <span className="text-xs font-normal text-muted-foreground">pfu</span></dd>
             </div>
             <div>
               <dt>NOAA 辐射风暴等级</dt>
@@ -555,7 +555,7 @@ function ProtonSection({ data, zone, hist }: { data: SolarLiveOverview; zone: st
             </div>
             <div>
               <dt>监测通道与窗口</dt>
-              <dd className="font-mono text-slate-700">≥10 / 50 / 100 MeV · 3 天</dd>
+              <dd className="font-mono text-foreground">≥10 / 50 / 100 MeV · 3 天</dd>
             </div>
           </dl>
           <div className="solar-chart-well">

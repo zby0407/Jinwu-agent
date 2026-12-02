@@ -445,7 +445,7 @@ export const ChatMessage = React.memo<ChatMessageProps>(
                 event.preventDefault();
                 submitEdit();
               }}
-              className="mt-4 overflow-hidden rounded-xl rounded-br-none border border-sky-300 bg-white shadow-sm"
+              className="mt-4 overflow-hidden rounded-xl rounded-br-none border border-primary/40 bg-card shadow-sm"
             >
               <textarea
                 ref={editTextareaRef}
