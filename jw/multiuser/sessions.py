@@ -55,7 +55,9 @@ class SessionSigner:
         return _b64e(digest)
 
     def encode(self, payload: dict[str, Any]) -> str:
-        raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode(
+            "utf-8"
+        )
         payload_b64 = _b64e(raw)
         return f"{payload_b64}.{self._signature(payload_b64)}"
 

@@ -164,9 +164,7 @@ class UserSupervisor:
 
     def _allocate_ports(self) -> dict[str, int]:
         reserved = {
-            port
-            for record in self._users.values()
-            for port in record.ports.values()
+            port for record in self._users.values() for port in record.ports.values()
         }
         needed = ["runtime", "webui", "appserver"]
         found: dict[str, int] = {}
@@ -340,7 +338,9 @@ class UserSupervisor:
         if live is None:
             return
         async with live.lock:
-            await asyncio.to_thread(self._terminate, live.runtime_proc, f"runtime[{uid}]")
+            await asyncio.to_thread(
+                self._terminate, live.runtime_proc, f"runtime[{uid}]"
+            )
             await asyncio.to_thread(self._terminate, live.webui_proc, f"webui[{uid}]")
             live.runtime_proc = None
             live.webui_proc = None

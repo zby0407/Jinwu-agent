@@ -94,7 +94,10 @@ class OIDCClient:
                         errors.append(f"{url}: HTTP {response.status_code}")
                         continue
                     metadata = response.json()
-                    if not isinstance(metadata, dict) or "authorization_endpoint" not in metadata:
+                    if (
+                        not isinstance(metadata, dict)
+                        or "authorization_endpoint" not in metadata
+                    ):
                         errors.append(f"{url}: malformed discovery document")
                         continue
                     self._metadata = metadata
@@ -134,7 +137,9 @@ class OIDCClient:
                 # First pass uses cached keys; on a miss (key rotation) reload.
                 await self._load_jwks()
             for key_dict in self._jwks_keys:
-                if key_dict.get("kid") == kid or (kid is None and len(self._jwks_keys) == 1):
+                if key_dict.get("kid") == kid or (
+                    kid is None and len(self._jwks_keys) == 1
+                ):
                     try:
                         return jwt.PyJWK.from_dict(key_dict).key
                     except jwt.exceptions.PyJWKError as exc:
@@ -195,7 +200,15 @@ class OIDCClient:
             claims = jwt.decode(
                 id_token,
                 key=key,
-                algorithms=["RS256", "RS384", "RS512", "ES256", "ES384", "ES512", "EdDSA"],
+                algorithms=[
+                    "RS256",
+                    "RS384",
+                    "RS512",
+                    "ES256",
+                    "ES384",
+                    "ES512",
+                    "EdDSA",
+                ],
                 audience=self.client_id,
                 issuer=expected_issuer,
                 options={"require": ["exp", "iat", "iss", "sub"]},
@@ -209,12 +222,17 @@ class OIDCClient:
             raise OIDCError("id_token nonce mismatch")
         return claims
 
-    async def end_session_url(self, *, id_token: str, post_logout_redirect: str) -> str | None:
+    async def end_session_url(
+        self, *, id_token: str, post_logout_redirect: str
+    ) -> str | None:
         metadata = await self.discover()
         endpoint = metadata.get("end_session_endpoint")
         if not endpoint:
             return None
         params = urlencode(
-            {"id_token_hint": id_token, "post_logout_redirect_uri": post_logout_redirect}
+            {
+                "id_token_hint": id_token,
+                "post_logout_redirect_uri": post_logout_redirect,
+            }
         )
         return f"{endpoint}?{params}"

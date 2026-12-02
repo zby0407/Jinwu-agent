@@ -26,7 +26,9 @@ async def get_info(_request: Request) -> JSONResponse:
     )
 
 
-LOCAL_ORIGIN_PATTERN = r"^https?://((([a-z0-9-]+\.)*localhost)|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$"
+LOCAL_ORIGIN_PATTERN = (
+    r"^https?://((([a-z0-9-]+\.)*localhost)|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$"
+)
 LOCAL_ORIGIN = re.compile(LOCAL_ORIGIN_PATTERN)
 
 

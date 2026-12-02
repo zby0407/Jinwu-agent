@@ -86,7 +86,7 @@ async def proxy_request(
     client = _shared_client()
     path = request.url.path
     if strip_prefix and path.startswith(strip_prefix):
-        path = path[len(strip_prefix):] or "/"
+        path = path[len(strip_prefix) :] or "/"
     target = f"{target_base}{path}"
     if request.url.query:
         target = f"{target}?{request.url.query}"

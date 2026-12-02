@@ -101,7 +101,9 @@ def load_gateway_config() -> GatewayConfig:
     config = GatewayConfig(
         host=_env("JW_GW_HOST", "127.0.0.1"),
         port=_env_int("JW_GW_PORT", 8080),
-        state_dir=Path(_env("JW_GW_STATE_DIR", str(Path.home() / ".jw-gateway"))).expanduser(),
+        state_dir=Path(
+            _env("JW_GW_STATE_DIR", str(Path.home() / ".jw-gateway"))
+        ).expanduser(),
         oidc_issuer=_env("JW_GW_OIDC_ISSUER").rstrip("/"),
         oidc_client_id=_env("JW_GW_OIDC_CLIENT_ID"),
         oidc_client_secret=_env("JW_GW_OIDC_CLIENT_SECRET"),

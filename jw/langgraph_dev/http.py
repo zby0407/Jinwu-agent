@@ -128,7 +128,6 @@ async def get_coding_plan_usage(request: Request) -> JSONResponse:
     return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
 
-
 async def get_runtime_status(_request: Request) -> JSONResponse:
     status = runtime_status()
     if status.get("agentRuntime") == "codex":

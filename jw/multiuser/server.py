@@ -54,8 +54,14 @@ logger = logging.getLogger(__name__)
 
 SESSION_COOKIE = "jw_session"
 OIDC_COOKIE = "jw_oidc_txn"
+
+
 def _dev_user(config: GatewayConfig) -> dict[str, str]:
-    return {"sub": "dev-local", "email": config.dev_user_email, "name": config.dev_user_name}
+    return {
+        "sub": "dev-local",
+        "email": config.dev_user_email,
+        "name": config.dev_user_name,
+    }
 
 
 def _is_navigation(request: Request) -> bool:
@@ -106,7 +112,9 @@ class Gateway:
         if self.config.public_origin:
             return self.config.public_origin
         proto = request.headers.get("x-forwarded-proto", request.url.scheme)
-        host = request.headers.get("x-forwarded-host", request.headers.get("host", "localhost"))
+        host = request.headers.get(
+            "x-forwarded-host", request.headers.get("host", "localhost")
+        )
         return f"{proto}://{host}"
 
     def current_session(self, request: Request) -> dict[str, Any] | None:
@@ -176,15 +184,21 @@ class Gateway:
 
     async def auth_callback(self, request: Request) -> Response:
         if self.oidc is None:
-            return PlainTextResponse("OIDC provider is not configured.", status_code=500)
+            return PlainTextResponse(
+                "OIDC provider is not configured.", status_code=500
+            )
         txn_cookie = request.cookies.get(OIDC_COOKIE, "")
         txn = self.signer.decode(txn_cookie)
         if not txn or txn.get("exp", 0) < time.time():
-            return PlainTextResponse("login transaction expired; please sign in again", status_code=400)
+            return PlainTextResponse(
+                "login transaction expired; please sign in again", status_code=400
+            )
         error = request.query_params.get("error")
         if error:
             description = request.query_params.get("error_description", "")
-            return PlainTextResponse(f"identity provider error: {error} {description}", status_code=400)
+            return PlainTextResponse(
+                f"identity provider error: {error} {description}", status_code=400
+            )
         code = request.query_params.get("code", "")
         state = request.query_params.get("state", "")
         if not code or not state or state != txn.get("state"):
@@ -202,7 +216,9 @@ class Gateway:
             return PlainTextResponse(f"login failed: {exc}", status_code=401)
         sub = str(claims.get("sub") or "")
         if not sub:
-            return PlainTextResponse("identity provider did not return a subject", status_code=401)
+            return PlainTextResponse(
+                "identity provider did not return a subject", status_code=401
+            )
         email = str(claims.get("email") or "")
         name = str(claims.get("name") or email or sub)
         session = build_session(
@@ -298,7 +314,12 @@ class Gateway:
         return live
 
     async def proxy_for_user(
-        self, request: Request, live: UserRuntime, *, target_base: str, strip_prefix: str = ""
+        self,
+        request: Request,
+        live: UserRuntime,
+        *,
+        target_base: str,
+        strip_prefix: str = "",
     ) -> Response:
         live.touch()
         live.active_requests += 1
@@ -319,7 +340,9 @@ class Gateway:
             on_complete=release,
         )
 
-    async def proxy_runtime(self, request: Request, session: dict[str, Any]) -> Response:
+    async def proxy_runtime(
+        self, request: Request, session: dict[str, Any]
+    ) -> Response:
         live = await self.ensure_user(session)
         port = live.record.ports["runtime"]
         fresh = live.runtime_proc is not None and live.runtime_proc.poll() is None
