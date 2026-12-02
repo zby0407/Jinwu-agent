@@ -133,7 +133,7 @@ def _read_state(kind: str) -> dict[str, Any]:
     if isinstance(payload.get("history"), list):
         state["history"] = [
             item for item in payload["history"] if isinstance(item, dict)
-        ][: _HISTORY_LIMIT]
+        ][:_HISTORY_LIMIT]
     return state
 
 
@@ -682,19 +682,17 @@ class UpdateCenter:
         result: dict[str, Any],
     ) -> None:
         with self._lock:
-            running = self._running.pop(kind, None)
+            running = self._running.get(kind)
         if running is None or running.get("run_id") != run_id:
             return
         items = copy.deepcopy(running.get("items") or [])
-        catastrophic = result.get("status") == "error" and result.get("summary", {}).get(
-            "message"
-        )
+        catastrophic = result.get("status") == "error" and result.get(
+            "summary", {}
+        ).get("message")
         for item in items:
             if item.get("status") in {"pending", "running"}:
                 item["status"] = "failed" if catastrophic else "skipped"
-                item["message"] = str(
-                    catastrophic or "更新未完成（后端可能已重启）"
-                )
+                item["message"] = str(catastrophic or "更新未完成（后端可能已重启）")
                 item["finished_at"] = utc_now()
         counts = _finish_counts(items)
         status = str(result.get("status") or "") or _overall_status(items)
@@ -721,7 +719,17 @@ class UpdateCenter:
             "summary": summary,
             "items": items,
         }
-        _record_finished_run(kind, run)
+        try:
+            # Keep the run visible as running until its receipt is durable.
+            # Otherwise a snapshot can briefly report both ``is_running=False``
+            # and ``last_run=None``; slower Windows filesystems made that race
+            # visible in CI.
+            _record_finished_run(kind, run)
+        finally:
+            with self._lock:
+                current = self._running.get(kind)
+                if current is not None and current.get("run_id") == run_id:
+                    self._running.pop(kind, None)
 
     def snapshot_kind(self, kind: str) -> dict[str, Any]:
         state = _read_state(kind)

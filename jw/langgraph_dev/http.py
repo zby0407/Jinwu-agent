@@ -190,7 +190,9 @@ async def lifespan(_app):
         if update_task is not None:
             update_task.cancel()
             tasks.append(update_task)
-        await asyncio.gather(*(item for item in tasks if item is not None), return_exceptions=True)
+        await asyncio.gather(
+            *(item for item in tasks if item is not None), return_exceptions=True
+        )
 
 
 async def get_models(_request: Request) -> JSONResponse:
