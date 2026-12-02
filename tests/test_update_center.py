@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from pathlib import Path
 
 import pytest
@@ -74,6 +75,50 @@ async def test_data_update_versions_payloads_and_marks_unchanged(
     assert snapshot["last_run"]["summary"]["updated_count"] == 1
     assert Path(snapshot["last_run"]["items"][0]["data_path"]) != first_relative
     assert "updates" in snapshot["last_run"]["items"][0]["data_path"]
+
+
+@pytest.mark.asyncio
+async def test_snapshot_stays_running_until_receipt_is_durable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = tmp_path / "workspace"
+    monkeypatch.setattr(update_center_module, "WORKSPACE_ROOT", workspace)
+    monkeypatch.setattr(update_center_module, "DATA_DIR", tmp_path / "state")
+    monkeypatch.setattr(registrations_module, "WORKSPACE_ROOT", workspace)
+
+    payload = b"date,value\n2020-01,10\n"
+    monkeypatch.setattr(
+        solar_data_catalog,
+        "_acquire_silso",
+        lambda: (payload, {"source_url": "https://example.test/silso.csv"}),
+    )
+
+    original_record = update_center_module._record_finished_run
+    write_started = threading.Event()
+    allow_write = threading.Event()
+
+    def slow_record(kind: str, run: dict) -> None:
+        write_started.set()
+        if not allow_write.wait(timeout=5):
+            raise RuntimeError("test did not release receipt write")
+        original_record(kind, run)
+
+    monkeypatch.setattr(update_center_module, "_record_finished_run", slow_record)
+
+    center = UpdateCenter()
+    outcome, _snapshot = await center.start_update(
+        "data", trigger="manual", item_ids=["silso-monthly-total-v2"]
+    )
+    assert outcome == "started"
+    assert await asyncio.to_thread(write_started.wait, 2)
+
+    snapshot = center.snapshot_kind("data")
+    assert snapshot["is_running"] is True
+    assert snapshot["last_run"] is None
+
+    allow_write.set()
+    snapshot = await _wait_for_idle(center, "data")
+    assert snapshot["last_run"]["status"] == "ok"
 
 
 @pytest.mark.asyncio

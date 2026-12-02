@@ -42,8 +42,11 @@ import { DataCenter } from "@/app/components/DataCenter";
 import { SolarActivity, type SolarTab } from "@/app/components/SolarActivity";
 
 const historySidebarId = "research-history-sidebar";
+const compactNavigationWidth = 60;
 const historyMinWidth = 224;
 const workspaceMinWidth = 304;
+const chatMinWidthWithWorkspace = 260;
+const agentPanelWidthWithHandle = 305;
 const fitWidth = (width: number, min: number, max: number) => Math.max(min, Math.min(max, width));
 
 interface HomePageInnerProps {
@@ -97,19 +100,25 @@ function HomePageInner({
   const [preferredWorkspaceWidth, setPreferredWorkspaceWidth] = useState<number | null>(null);
   const isDesktopLayout = viewportWidth >= 768;
   const historyMaxWidth = Math.max(historyMinWidth,
-    Math.min(448, viewportWidth - 60 - 360 - (showAgentSidebar ? 300 : 0)));
+    Math.min(448, viewportWidth - compactNavigationWidth - 360 - (showAgentSidebar ? 300 : 0)));
   const historyDefault = fitWidth(Math.round(viewportWidth * 0.22), historyMinWidth, 272);
   const historyWidth = fitWidth(
     preferredHistoryWidth ?? historyDefault,
     historyMinWidth,
     historyMaxWidth
   );
-  const workspaceMaxWidth = Math.max(workspaceMinWidth,
-    Math.min(560, viewportWidth - 48));
+  const chatRoom = viewportWidth - compactNavigationWidth - historyWidth;
+  const showDesktopAgentSidebar = showAgentSidebar && isDesktopLayout && (
+    !inspectorOpen || chatRoom >= chatMinWidthWithWorkspace + agentPanelWidthWithHandle + workspaceMinWidth
+  );
+  const workspaceMaxWidth = Math.min(560, Math.max(0,
+    chatRoom - chatMinWidthWithWorkspace - (showDesktopAgentSidebar ? agentPanelWidthWithHandle : 0),
+  ));
+  const workspaceMin = Math.min(workspaceMinWidth, workspaceMaxWidth);
   const workspaceDefault = viewportWidth >= 1100
     ? fitWidth(Math.round(viewportWidth * 0.29), workspaceMinWidth, 416)
     : 352;
-  const workspaceWidth = fitWidth(preferredWorkspaceWidth ?? workspaceDefault, workspaceMinWidth, workspaceMaxWidth);
+  const workspaceWidth = fitWidth(preferredWorkspaceWidth ?? workspaceDefault, workspaceMin, workspaceMaxWidth);
   const [chatSessionRevision, setChatSessionRevision] = useState(0);
   // "Submit a message on the main thread" — registered by ChatInterface while
   // it is mounted and used by the automatic running-agent panel to loop an
@@ -280,7 +289,7 @@ function HomePageInner({
   return (
     <>
       <div className="flex h-screen flex-col">
-        <header className="platform-header flex h-14 items-center justify-between border-b border-slate-200 bg-white px-3 sm:px-5 md:hidden">
+        <header className="platform-header flex h-14 items-center justify-between border-b border-border bg-card px-3 sm:px-5 md:hidden">
           <div className="flex min-w-0 items-center gap-3">
             <Dialog open={isDesktopLayout === false && mobileSidebar === "navigation"} onOpenChange={open => setMobileSidebar(open ? "navigation" : null)}>
               <DialogTrigger asChild>
@@ -300,7 +309,7 @@ function HomePageInner({
             >
               <Image src="/jw-logo.jpg" alt="" width={30} height={30} className="size-8 rounded-full object-cover" priority />
             </button>
-            <h1 className="truncate text-sm font-semibold tracking-wide text-slate-900 sm:text-base">怀柔基地 · 金乌智能科研平台</h1>
+            <h1 className="truncate text-sm font-semibold tracking-wide text-foreground sm:text-base">怀柔基地 · 金乌智能科研平台</h1>
           </div>
           <div className="flex shrink-0 items-center gap-1 sm:gap-2">
             {showChat && (
@@ -320,7 +329,7 @@ function HomePageInner({
           </div>
         </header>
 
-        <div className="platform-shell relative flex-1 overflow-hidden bg-slate-50">
+        <div className="platform-shell relative flex-1 overflow-hidden bg-background">
           <RealtimeActivityProvider>
             <div className="relative z-10 flex h-full min-w-0">
               {isDesktopLayout && (
@@ -368,9 +377,9 @@ function HomePageInner({
             <ResizablePanelGroup
               direction="horizontal"
               autoSaveId="jw-chat"
-              className="relative z-10"
+              className="relative z-10 min-w-0 flex-1"
             >
-                <ResizablePanel id="chat" className="relative flex flex-col" order={2}>
+                <ResizablePanel id="chat" className="relative flex min-w-0 flex-col" order={2}>
                 {/* Chat stays mounted across view switches. We hide it via
                   `display:none` (rather than unmounting) so flipping to
                   Skills/Memory and back is instant — no thread re-fetch, no
@@ -419,10 +428,10 @@ function HomePageInner({
                 {(view === "schedule" || view === "workflow") && <ScheduledTasksPanel />}
               </ResizablePanel>
 
-              {showAgentSidebar && isDesktopLayout && (
+              {showDesktopAgentSidebar && (
                 <>
                   <ResizableHandle />
-                  <ResizablePanel id="agents" order={3} defaultSize={26} minSize={20} className="relative min-w-[300px] overflow-y-auto border-l border-slate-200 bg-slate-50 p-4 text-slate-900">
+                  <ResizablePanel id="agents" order={3} defaultSize={26} minSize={20} className="relative min-w-[300px] overflow-y-auto border-l border-border bg-background p-4 text-foreground">
                     <h2 className="mb-3 text-sm font-semibold">智能体协同 · 运行中</h2>
                     <AgentsPanel onReportToMainChat={notifyMainChat} />
                   </ResizablePanel>
@@ -433,7 +442,7 @@ function HomePageInner({
                 <InspectorPanel
                   open={inspectorOpen}
                   tab={activeInspectorTab}
-                  size={isDesktopLayout ? { width: workspaceWidth, minWidth: workspaceMinWidth, maxWidth: workspaceMaxWidth, onResize: setPreferredWorkspaceWidth } : undefined}
+                  size={isDesktopLayout ? { width: workspaceWidth, minWidth: workspaceMin, maxWidth: workspaceMaxWidth, onResize: setPreferredWorkspaceWidth } : undefined}
                   onTabChange={setInspectorTab}
                   onToggle={toggleInspector}
                 />

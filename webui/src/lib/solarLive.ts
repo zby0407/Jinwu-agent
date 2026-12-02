@@ -103,25 +103,25 @@ export function liveImageUrl(key: LiveImageKey, meta: LiveImageMeta) {
 export function flareTone(label: string | null | undefined) {
   switch (label?.[0]) {
     case "X":
-      return "text-fuchsia-700";
+      return "text-fuchsia-700 dark:text-fuchsia-300";
     case "M":
-      return "text-red-600";
+      return "text-red-600 dark:text-red-300";
     case "C":
-      return "text-orange-600";
+      return "text-orange-600 dark:text-orange-300";
     case "A":
     case "B":
-      return "text-emerald-700";
+      return "text-emerald-700 dark:text-emerald-300";
     default:
-      return "text-slate-500";
+      return "text-muted-foreground";
   }
 }
 
 export const flareColor: Record<string, string> = {
-  A: "#047857",
-  B: "#047857",
-  C: "#ea580c",
-  M: "#dc2626",
-  X: "#a21caf",
+  A: "light-dark(#047857, #6ee7b7)",
+  B: "light-dark(#047857, #6ee7b7)",
+  C: "light-dark(#ea580c, #fdba74)",
+  M: "light-dark(#dc2626, #fca5a5)",
+  X: "light-dark(#a21caf, #f0abfc)",
 };
 
 const greek: Record<string, string> = { A: "α", B: "β", G: "γ", D: "δ" };

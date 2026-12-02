@@ -578,7 +578,7 @@ export function ThreadList({
           }
           onClose?.();
         }}
-        className="platform-blue-hover mx-3 mt-3 flex shrink-0 items-center gap-2 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2.5 text-left text-sm font-semibold text-sky-900 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        className="platform-blue-hover mx-3 mt-3 flex shrink-0 items-center gap-2 rounded-lg border border-border bg-accent px-3 py-2.5 text-left text-sm font-semibold text-accent-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         <Telescope
           className="size-4"

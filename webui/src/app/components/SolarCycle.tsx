@@ -11,8 +11,8 @@ const silso = "https://www.sidc.be/SILSO/datafiles";
 const extrema = "https://www.sidc.be/SILSO/DATA/Cycles/TableCyclesMiMa.txt";
 const noaa = "https://services.swpc.noaa.gov/json/solar-cycle/observed-solar-cycle-indices.json";
 const monthGap = 45 * 86_400_000;
-const blue = "#0369a1";
-const amber = "#b45309";
+const blue = "var(--brand)";
+const amber = "light-dark(#b45309, #fbbf24)";
 
 function observations(rows: [string, number | null][], start?: string, end?: string): SolarPoint[] {
   return rows.filter(([month]) => (!start || month >= start) && (!end || month < end))
@@ -38,7 +38,7 @@ function CycleCharts({ archive }: { archive: CycleArchive }) {
     return available.length ? [[number, Math.max(...available)]] : [];
   });
   const series = [
-    { label: "月均黑子数", color: "#b91c1c", points: monthly },
+    { label: "月均黑子数", color: "light-dark(#b91c1c, #fca5a5)", points: monthly },
     { label: "13 个月平滑", color: blue, points: smoothed },
   ];
   const lastMonth = archive.monthly.at(-1)?.[0];
@@ -144,7 +144,7 @@ export function SolarCycle() {
         </p>
         {!isLoading && (
           <p className="solar-cycle-empty-hint">
-            可在项目根目录运行 <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-700">python scripts/refresh_solar_cycle.py</code> 生成长期周期曲线，或直接展开下方「查询权威数据表」浏览后端实时同步的月度黑子数与极值表。
+            可在项目根目录运行 <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">python scripts/refresh_solar_cycle.py</code> 生成长期周期曲线，或直接展开下方「查询权威数据表」浏览后端实时同步的月度黑子数与极值表。
           </p>
         )}
       </div>}

@@ -56,19 +56,19 @@ function HistoryCalendar({ value, onChange }: { value: string; onChange: (date: 
       <div className="flex items-center justify-between">
         <button type="button" aria-label="上个月" disabled={!canPrev}
           onClick={() => { if (canPrev) setMonth(shiftMonth(month, -1)); }}
-          className="grid size-7 place-items-center rounded text-slate-600 hover:bg-slate-100 disabled:opacity-30">
+          className="grid size-7 place-items-center rounded text-muted-foreground hover:bg-muted disabled:opacity-30">
           <ChevronLeft className="size-4" aria-hidden="true" />
         </button>
-        <span className="text-sm font-semibold tabular-nums text-slate-800">{month}</span>
+        <span className="text-sm font-semibold tabular-nums text-foreground">{month}</span>
         <button type="button" aria-label="下个月" disabled={!canNext}
           onClick={() => { if (canNext) setMonth(shiftMonth(month, 1)); }}
-          className="grid size-7 place-items-center rounded text-slate-600 hover:bg-slate-100 disabled:opacity-30">
+          className="grid size-7 place-items-center rounded text-muted-foreground hover:bg-muted disabled:opacity-30">
           <ChevronRight className="size-4" aria-hidden="true" />
         </button>
       </div>
       <div role="grid" aria-label="选择 UTC 日期" className="mt-1 grid grid-cols-7 gap-px text-center">
         {["一", "二", "三", "四", "五", "六", "日"].map((day) => (
-          <span key={day} className="py-1 text-xs font-medium text-slate-500">{day}</span>
+          <span key={day} className="py-1 text-xs font-medium text-muted-foreground">{day}</span>
         ))}
         {cells.map((date, index) => date === null ? (
           <span key={`pad-${index}`} />
@@ -82,7 +82,7 @@ function HistoryCalendar({ value, onChange }: { value: string; onChange: (date: 
             }}
             className={cn(
               "rounded py-1 text-sm tabular-nums transition",
-              "text-slate-700 hover:bg-sky-50 hover:text-sky-900 disabled:text-slate-300 disabled:hover:bg-transparent",
+              "text-foreground hover:bg-accent hover:text-accent-foreground disabled:text-tertiary disabled:hover:bg-transparent",
               "focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-700",
               date === value && "bg-sky-700 font-semibold text-white hover:bg-sky-700 hover:text-white",
               date === max && date !== value && "underline decoration-slate-300 underline-offset-2",
@@ -143,23 +143,23 @@ export function HistoryControls({ selection, onChange, listing, loading, loadErr
       <HistoryCalendar value={selection.date} onChange={(date) => onChange({ ...selection, date })} />
       <div className="min-w-0 lg:pt-1">
         <div className="flex items-center justify-between text-sm">
-          <span className="font-semibold tabular-nums text-slate-800">{stamp ? formatHistoryTime(stamp) : "—"}</span>
-          <span className="text-xs tabular-nums text-slate-500">{reference.length ? `第 ${index + 1} / ${reference.length} 帧` : ""}</span>
+          <span className="font-semibold tabular-nums text-foreground">{stamp ? formatHistoryTime(stamp) : "—"}</span>
+          <span className="text-xs tabular-nums text-muted-foreground">{reference.length ? `第 ${index + 1} / ${reference.length} 帧` : ""}</span>
         </div>
         <div className="mt-1.5 flex max-w-md items-center gap-2">
           <button type="button" aria-label="上一帧" disabled={!reference.length || index === 0} onClick={() => pick(index - 1)}
-            className="grid size-7 shrink-0 place-items-center rounded border border-slate-200 text-slate-600 hover:bg-slate-100 disabled:opacity-30">
+            className="grid size-7 shrink-0 place-items-center rounded border border-border text-muted-foreground hover:bg-muted disabled:opacity-30">
             <StepBack className="size-3.5" aria-hidden="true" />
           </button>
           <input type="range" aria-label="选择时刻" min={0} max={Math.max(reference.length - 1, 0)} value={index}
             disabled={!reference.length} onChange={(event) => pick(Number(event.target.value))}
             className="h-1.5 min-w-0 flex-1 accent-sky-700 disabled:opacity-30" />
           <button type="button" aria-label="下一帧" disabled={!reference.length || index >= reference.length - 1} onClick={() => pick(index + 1)}
-            className="grid size-7 shrink-0 place-items-center rounded border border-slate-200 text-slate-600 hover:bg-slate-100 disabled:opacity-30">
+            className="grid size-7 shrink-0 place-items-center rounded border border-border text-muted-foreground hover:bg-muted disabled:opacity-30">
             <StepForward className="size-3.5" aria-hidden="true" />
           </button>
         </div>
-        <p className="mt-2 text-xs leading-5 text-slate-500">
+        <p className="mt-2 text-xs leading-5 text-muted-foreground">
           {loading ? `正在读取 ${selection.date} 的档案清单…` : loadError ? `${selection.date} 暂无档案图像` : "档案按 UTC 日期组织 · 各通道自动对齐到相近时刻"}
           {" · 数据 "}
           {listing ? <SourceLink href={listing.source_url}>NASA SDO 快视图档案</SourceLink> : "NASA SDO 快视图档案"}

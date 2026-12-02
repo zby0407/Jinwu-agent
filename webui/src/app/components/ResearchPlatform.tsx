@@ -239,7 +239,7 @@ export function ResearchWorkbench({ onView, onNewResearch, onOpenThread }: {
                   <li key={thread.id}>
                     <button type="button" onClick={() => onOpenThread(thread.id)} className="workbench-entry workbench-thread-item">
                       <span className="workbench-thread-mark" aria-hidden="true">
-                        {thread.pinned ? <Pin className="size-3.5 text-sky-700" /> : <FileText className="size-3.5" />}
+                        {thread.pinned ? <Pin className="size-3.5 text-[var(--brand)]" /> : <FileText className="size-3.5" />}
                       </span>
                       <span className="workbench-entry-text">
                         <strong className="truncate">{thread.title}</strong>
@@ -303,13 +303,13 @@ export function ResearchWorkbench({ onView, onNewResearch, onOpenThread }: {
 }
 
 export function PlatformPlaceholder({ title, description, onChat, image }: { title: string; description: string; onChat: () => void; image?: string }) {
-  return <main className="platform-workbench h-full overflow-y-auto bg-slate-50 p-6 text-slate-900">
+  return <main className="platform-workbench h-full overflow-y-auto bg-background p-6 text-foreground">
     <div className="mx-auto max-w-3xl pt-4 sm:pt-8">
       {image && <div className="relative mb-5 h-44 overflow-hidden rounded-2xl sm:h-60"><Image src={image} alt="怀柔基地观测设施实景" fill sizes="(max-width: 768px) 100vw, 768px" className="object-cover object-center" /></div>}
-      <div className="rounded-xl border border-slate-200 bg-white p-6 sm:p-8">
+      <div className="rounded-xl border border-border bg-card p-6 sm:p-8">
         <h2 className="text-xl font-semibold">{title}</h2>
-        <p className="mt-3 text-sm leading-6 text-slate-600">{description}</p>
-        <button type="button" onClick={onChat} className="platform-blue-hover mt-5 rounded-lg border border-sky-700 px-3 py-2 text-sm text-sky-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-700">前往科研助手</button>
+        <p className="mt-3 text-sm leading-6 text-muted-foreground">{description}</p>
+        <button type="button" onClick={onChat} className="platform-blue-hover mt-5 rounded-lg border border-sky-700 px-3 py-2 text-sm text-[var(--brand)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-700">前往科研助手</button>
       </div>
     </div>
   </main>;

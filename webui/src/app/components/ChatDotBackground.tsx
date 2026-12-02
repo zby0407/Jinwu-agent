@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { TILE_DATA, TILE_SIZE } from "@/lib/chatDotTile";
+import type { PlatformTheme } from "@/lib/platformTheme";
+import { usePlatformTheme } from "@/providers/ThemeProvider";
 
 const pitch = 4.2;
 const angle = -22 * Math.PI / 180;
@@ -14,40 +16,10 @@ const damping = 0.88;
 const frameMs = 1000 / 60;
 const ambientFrameMs = 100;
 const tau = 2 * Math.PI;
-type Theme = "light" | "dark";
 const palettes = {
   light: ["rgba(100, 116, 139, 0.10)", "rgba(71, 85, 105, 0.18)"],
   dark: ["rgba(100, 116, 139, 0.09)", "rgba(148, 163, 184, 0.17)"],
 };
-
-const themeAt = (hour: number): Theme => hour >= 7 && hour < 21 ? "light" : "dark";
-
-function useChatDaylight() {
-  const [theme, setTheme] = useState(() => themeAt(new Date().getHours()));
-  useEffect(() => {
-    let timer: number;
-    function update() {
-      window.clearTimeout(timer);
-      const now = new Date();
-      const hour = now.getHours();
-      setTheme(themeAt(hour));
-      const boundary = new Date(now);
-      boundary.setHours(themeAt(hour) === "light" ? 21 : 7, 0, 0, 0);
-      if (hour >= 21) boundary.setDate(boundary.getDate() + 1);
-      // Recheck occasionally in case the device clock or time zone changes.
-      timer = window.setTimeout(update, Math.min(60_000, +boundary - +now));
-    }
-    update();
-    window.addEventListener("focus", update);
-    document.addEventListener("visibilitychange", update);
-    return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener("focus", update);
-      document.removeEventListener("visibilitychange", update);
-    };
-  }, []);
-  return theme;
-}
 
 interface Dot {
   kind: number;
@@ -125,7 +97,7 @@ function mergeBounds(a: Bounds | null, b: Bounds | null) {
   } : a ?? b;
 }
 
-function ChatDotBackground({ enabled, theme }: { enabled: boolean; theme: Theme }) {
+function ChatDotBackground({ enabled, theme }: { enabled: boolean; theme: PlatformTheme }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const redrawRef = useRef<(() => void) | null>(null);
 
@@ -152,7 +124,8 @@ function ChatDotBackground({ enabled, theme }: { enabled: boolean; theme: Theme 
     let lastFullPaint = -ambientFrameMs;
     let previousBounds: Bounds | null = null;
     let pointer: { x: number; y: number } | null = null;
-    let palette = palettes[canvas.dataset.palette as Theme];
+    const readPalette = () => palettes[canvas.dataset.palette === "dark" ? "dark" : "light"];
+    let palette = readPalette();
 
     function paint(time: number, animate: boolean, bounds?: Bounds) {
       const waveSin = animate ? Math.sin(time * 0.0014) : 0;
@@ -306,7 +279,7 @@ function ChatDotBackground({ enabled, theme }: { enabled: boolean; theme: Theme 
     }
 
     redrawRef.current = () => {
-      palette = palettes[canvas.dataset.palette as Theme];
+      palette = readPalette();
       if (!document.hidden) paint(elapsed, !motion.matches);
     };
     const observer = new ResizeObserver(resize);
@@ -346,14 +319,14 @@ function ChatDotBackground({ enabled, theme }: { enabled: boolean; theme: Theme 
 }
 
 export function ChatSurface({ visible, children }: { visible: boolean; children: ReactNode }) {
-  const theme = useChatDaylight();
+  const theme = usePlatformTheme();
   return (
     <div
       className={`chat-surface relative isolate h-full min-h-0 flex-1 flex-col ${visible ? "flex" : "hidden"}`}
       data-chat-theme={theme}
     >
       <ChatDotBackground enabled={visible} theme={theme} />
-      <div className="relative z-[1] flex min-h-0 flex-1 flex-col">{children}</div>
+      <div className="chat-content relative z-[1] flex min-h-0 min-w-0 flex-1 flex-col">{children}</div>
     </div>
   );
 }

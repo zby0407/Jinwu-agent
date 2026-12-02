@@ -87,7 +87,7 @@ export function InspectorPanel({ open, tab, size, onTabChange, onToggle }: Inspe
       <div id={panelId} className="chat-workspace-drawer" inert={!open} aria-hidden={!open}>
         {(open || keepContent) && (
           <>
-            <div role="tablist" aria-label="研究工作区" className="grid shrink-0 grid-cols-3 gap-1 border-b border-border bg-sky-50/60 p-2">
+            <div role="tablist" aria-label="研究工作区" className="grid shrink-0 grid-cols-3 gap-1 border-b border-border bg-muted p-2">
               {tabs.map(({ id, label, Icon }, index) => (
                 <button
                   key={id}
@@ -110,9 +110,9 @@ export function InspectorPanel({ open, tab, size, onTabChange, onToggle }: Inspe
                     onTabChange(tabs[next].id);
                     event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>("[role=tab]")[next]?.focus();
                   }}
-                  className="platform-blue-hover flex min-h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-1 py-1.5 text-xs font-medium text-slate-600 aria-selected:bg-sky-100 aria-selected:text-sky-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  className="platform-blue-hover flex min-h-8 items-center justify-center gap-1 whitespace-nowrap rounded-md px-1 py-1.5 text-xs font-medium text-muted-foreground aria-selected:bg-accent aria-selected:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 >
-                  <Icon className="size-3.5 shrink-0 text-sky-700" aria-hidden="true" />
+                  <Icon className="size-3.5 shrink-0 text-[var(--brand)]" aria-hidden="true" />
                   {label}
                 </button>
               ))}
