@@ -33,6 +33,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
+from jw.coding_plan_usage import collect_coding_plan_usage
 from jw.config import get_effective_config
 from jw.langgraph_dev.codex_api import CODEX_ROUTES
 from jw.langgraph_dev.data_sources_api import DATA_SOURCE_ROUTES
@@ -111,6 +112,20 @@ async def start_update_center_refresh(request: Request) -> JSONResponse:
         status_code=202 if outcome == "started" else 200,
         headers={"Cache-Control": "no-store"},
     )
+
+
+async def get_coding_plan_usage(request: Request) -> JSONResponse:
+    """Return normalized, credential-free Coding Plan quota snapshots."""
+    refresh = request.query_params.get("refresh") in {"1", "true", "yes"}
+    provider = request.query_params.get("provider")
+    if provider is not None and len(provider) > 100:
+        provider = provider[:100]
+    payload = await collect_coding_plan_usage(
+        include_codex=_codex_runtime_active(),
+        active_provider=provider,
+        refresh=refresh,
+    )
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
 
 async def get_runtime_status(_request: Request) -> JSONResponse:
@@ -330,6 +345,7 @@ app = Starlette(
         Route("/api/runtime/turns", post_runtime_turn, methods=["POST"]),
         Route("/api/desktop-maintenance", desktop_maintenance, methods=["POST"]),
         Route("/api/models", get_models, methods=["GET"]),
+        Route("/api/coding-plan-usage", get_coding_plan_usage, methods=["GET"]),
         Route("/api/update-center/status", get_update_center_status, methods=["GET"]),
         Route(
             "/api/update-center/{kind}/refresh",

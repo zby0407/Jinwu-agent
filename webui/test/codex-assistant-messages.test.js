@@ -118,6 +118,29 @@ test("keeps legacy withdrawn-marked user messages visible after the revert migra
 });
 
 
+test("preserves MCP arguments as visible tool input", async () => {
+  const { codexItemsToThreadMessages } = await loadConverter();
+  const messages = codexItemsToThreadMessages([
+    {
+      type: "mcpToolCall",
+      id: "mcp1",
+      server: "jw",
+      tool: "jw_data_sources_list",
+      status: "completed",
+      arguments: { includeDisabled: false, filter: { kind: "literature" } },
+      result: { content: [{ type: "text", text: "ok" }] },
+    },
+  ]);
+
+  const part = messages[0].content[0];
+  assert.equal(part.type, "tool-call");
+  assert.deepEqual(part.args, {
+    includeDisabled: false,
+    filter: { kind: "literature" },
+  });
+  assert.equal(part.argsText, JSON.stringify(part.args));
+});
+
 test("collapses Jinwu subagent MCP calls into one subagent trace item", async () => {
   const { codexItemsToThreadMessages } = await loadConverter();
   const startPayload = JSON.stringify({ status: "ok", job_id: "job1", state: "running", agent: "research-agent" });
@@ -249,4 +272,195 @@ test("hydrates native child progress independently for multiple receivers", asyn
   assert.equal(second.result.progress.at(-1).name, "shell command");
   assert.equal(first.result.result.result, "result A");
   assert.equal(second.result.result.result, "result B");
+});
+
+test("folds commentary agent messages into the execution trace and keeps only the final answer visible", async () => {
+  const { codexItemsToThreadMessages } = await loadConverter();
+  const messages = codexItemsToThreadMessages([
+    {
+      type: "userMessage",
+      id: "u1",
+      content: [{ type: "text", text: "make a chart" }],
+    },
+    {
+      type: "agentMessage",
+      id: "a-commentary",
+      phase: "commentary",
+      text: "I will inspect the data first.",
+    },
+    {
+      type: "commandExecution",
+      id: "cmd1",
+      command: "python chart.py",
+      status: "completed",
+      aggregatedOutput: "wrote chart.png",
+    },
+    {
+      type: "agentMessage",
+      id: "a-final",
+      phase: "final_answer",
+      text: "Done — the chart is ready.",
+      completedAtMs: 10,
+    },
+  ]);
+
+  assert.equal(messages.length, 3);
+  assert.equal(messages[1].metadata.custom.jwKind, "codex-trace");
+  assert.deepEqual(
+    messages[1].content.map((part) => part.type),
+    ["text", "tool-call"]
+  );
+  assert.equal(messages[1].content[0].text, "I will inspect the data first.");
+  assert.equal(messages[2].content[0].text, "Done — the chart is ready.");
+  assert.equal(
+    messages.some((message) =>
+      message.content.some(
+        (part) => part.type === "text" && part.text === "I will inspect the data first." && message.metadata.custom.jwKind !== "codex-trace"
+      )
+    ),
+    false
+  );
+});
+
+test("infers the trailing unphased agent message as the visible answer in legacy threads", async () => {
+  const { codexItemsToThreadMessages } = await loadConverter();
+  const messages = codexItemsToThreadMessages([
+    {
+      type: "userMessage",
+      id: "u1",
+      content: [{ type: "text", text: "run task" }],
+    },
+    { type: "agentMessage", id: "a-progress", text: "Working on it." },
+    {
+      type: "commandExecution",
+      id: "cmd1",
+      command: "python run.py",
+      status: "completed",
+    },
+    { type: "agentMessage", id: "a-final", text: "Finished." },
+  ]);
+
+  assert.equal(messages.length, 3);
+  assert.equal(messages[1].metadata.custom.jwKind, "codex-trace");
+  assert.equal(messages[1].content[0].text, "Working on it.");
+  assert.equal(messages[2].content[0].text, "Finished.");
+});
+
+test("converts Codex imageView items into native image parts", async () => {
+  const { codexItemsToThreadMessages } = await loadConverter();
+  const path = "/Users/me/project/runs/run_1/outputs/lightcurve.png";
+  const messages = codexItemsToThreadMessages([
+    { type: "imageView", id: "img1", path },
+  ]);
+
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].metadata.custom.jwKind, "codex-trace");
+  const part = messages[0].content[0];
+  assert.equal(part.type, "data");
+  assert.equal(part.name, "jw-image");
+  assert.equal(part.data.path, path);
+  assert.equal(part.data.filename, "lightcurve.png");
+});
+
+test("surfaces active-turn commentary as standalone messages outside the trace", async () => {
+  const { codexItemsToThreadMessages } = await loadConverter();
+  const items = [
+    {
+      type: "userMessage",
+      id: "u1",
+      content: [{ type: "text", text: "make a chart" }],
+    },
+    {
+      type: "commandExecution",
+      id: "cmd1",
+      turnId: "turn-1",
+      command: "python prepare.py",
+      status: "completed",
+      aggregatedOutput: "ok",
+    },
+    {
+      type: "agentMessage",
+      id: "a-commentary",
+      turnId: "turn-1",
+      phase: "commentary",
+      text: "Data ready, plotting now.",
+    },
+    {
+      type: "commandExecution",
+      id: "cmd2",
+      turnId: "turn-1",
+      command: "python plot.py",
+      status: "completed",
+      aggregatedOutput: "wrote chart.png",
+    },
+    {
+      type: "agentMessage",
+      id: "a-final",
+      turnId: "turn-1",
+      phase: "final_answer",
+      text: "Done — the chart is ready.",
+      completedAtMs: 10,
+    },
+  ];
+
+  const streaming = codexItemsToThreadMessages(items, [], "turn-1");
+  assert.equal(streaming.length, 5);
+  assert.equal(streaming[1].metadata.custom.jwKind, "codex-trace");
+  assert.deepEqual(
+    streaming[1].content.map((part) => part.type),
+    ["tool-call"]
+  );
+  const update = streaming[2];
+  assert.equal(update.metadata.custom.jwKind, "codex-update");
+  assert.equal(update.role, "assistant");
+  assert.equal(update.content[0].text, "Data ready, plotting now.");
+  assert.equal(streaming[3].metadata.custom.jwKind, "codex-trace");
+  assert.deepEqual(
+    streaming[3].content.map((part) => part.type),
+    ["tool-call"]
+  );
+  assert.equal(streaming[3].content[0].toolName, "commandExecution");
+  assert.equal(streaming[4].content[0].text, "Done — the chart is ready.");
+
+  // Once the turn settles (no active run), the same items fold back into one
+  // trace in original order — commentary included.
+  const settled = codexItemsToThreadMessages(items, [], null);
+  assert.equal(settled.length, 3);
+  assert.equal(settled[1].metadata.custom.jwKind, "codex-trace");
+  assert.deepEqual(
+    settled[1].content.map((part) => part.type),
+    ["tool-call", "text", "tool-call"]
+  );
+  assert.equal(settled[1].content[1].text, "Data ready, plotting now.");
+});
+
+test("keeps commentary inside the trace when its turn is not the active one", async () => {
+  const { codexItemsToThreadMessages } = await loadConverter();
+  const messages = codexItemsToThreadMessages(
+    [
+      {
+        type: "agentMessage",
+        id: "a-commentary",
+        turnId: "turn-old",
+        phase: "commentary",
+        text: "Earlier turn narration.",
+      },
+      {
+        type: "commandExecution",
+        id: "cmd1",
+        turnId: "turn-old",
+        command: "python plot.py",
+        status: "completed",
+      },
+    ],
+    [],
+    "turn-new"
+  );
+
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].metadata.custom.jwKind, "codex-trace");
+  assert.deepEqual(
+    messages[0].content.map((part) => part.type),
+    ["text", "tool-call"]
+  );
 });

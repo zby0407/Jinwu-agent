@@ -64,6 +64,9 @@ def test_sync_jw_agents_generates_native_roles_and_registration_overrides(tmp_pa
     assert role["features"]["shell_tool"] is False
     assert "sci_data_run" in role["developer_instructions"]
     assert "jw_specialist_tool_call" in role["developer_instructions"]
+    assert "within 24 model inference calls" in role["developer_instructions"]
+    assert result["roles"]["scientific-data"]["modelCallLimit"] == 24
+    assert result["roles"]["solar-planner"]["modelCallLimit"] == 48
     assert role["skills"]["config"]
 
     research = tomllib.loads(
@@ -223,6 +226,64 @@ async def test_specialist_tool_invocation_supports_async_langchain_tools(tmp_pat
     assert result == "async:ok"
 
 
+def test_specialist_bridge_serializes_structured_values_for_json_string_parameters():
+    from jw.codex_runtime.mcp_bridge import _serialized_json_string_arguments
+    from jw.tools.scientific_data import sci_data_acquire_only
+
+    updated, normalized = _serialized_json_string_arguments(
+        sci_data_acquire_only,
+        {
+            "request_json": {"research_goal": "locate data"},
+            "urls_json": [{"url": "https://example.org/data.csv"}],
+            "allow_network": False,
+        },
+    )
+
+    assert normalized == ["request_json", "urls_json"]
+    assert json.loads(updated["request_json"]) == {"research_goal": "locate data"}
+    assert json.loads(updated["urls_json"]) == [{"url": "https://example.org/data.csv"}]
+    assert updated["allow_network"] is False
+
+
+@pytest.mark.asyncio
+async def test_specialist_bridge_returns_actionable_error_for_observed_bad_contract_payload(
+    tmp_path,
+):
+    from jw.codex_runtime.mcp_bridge import jw_specialist_tool_call
+    from jw.workspaces import ensure_thread_workspace
+
+    binding = ensure_thread_workspace(
+        "scientific-data-validation-test",
+        tmp_path,
+        first_request="Validate scientific-data request errors without network access.",
+    )
+    raw = await jw_specialist_tool_call(
+        "scientific-data",
+        "sci_data_acquire_only",
+        {
+            "request_json": {
+                "research_goal": "Locate exact SN2011fe photometry.",
+                "domain": "astronomy",
+                "observables": ["mjd", "band", "magnitude", "mag_err"],
+                "coverage_window": "any",
+                "budget": "small",
+            },
+            "urls_json": [{"url": "https://example.org/data.csv"}],
+            "allow_network": False,
+        },
+        workspace=binding.workspace,
+    )
+
+    payload = json.loads(raw)
+    assert payload["status"] == "error"
+    assert "request_json.budget must be a JSON object" in payload["error"]
+    assert "dictionary update sequence element" not in payload["error"]
+    assert payload["bridge_argument_normalization"]["fields"] == [
+        "request_json",
+        "urls_json",
+    ]
+
+
 def test_pretool_hook_enforces_restricted_boundary_and_rewrites_workspace():
     from jw.codex_runtime.hook import _pretool_result
 
@@ -271,6 +332,128 @@ def test_pretool_hook_rejects_cross_agent_specialist_impersonation():
     )
 
     assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def _append_specialist_attempt(
+    transcript: Path,
+    call_id: str,
+    arguments: dict,
+    *,
+    failed: bool,
+    tool_name: str = "sci_data_acquire_only",
+) -> None:
+    outer = {
+        "agent": "scientific-data",
+        "tool_name": tool_name,
+        "arguments": arguments,
+    }
+    status = "error" if failed else "ok"
+    records = [
+        {
+            "payload": {
+                "type": "function_call",
+                "name": "jw_specialist_tool_call",
+                "call_id": call_id,
+                "arguments": json.dumps(outer),
+            }
+        },
+        {
+            "payload": {
+                "type": "function_call_output",
+                "call_id": call_id,
+                "output": json.dumps({"result": json.dumps({"status": status})}),
+            }
+        },
+    ]
+    with transcript.open("a", encoding="utf-8") as handle:
+        for record in records:
+            handle.write(json.dumps(record) + "\n")
+
+
+def test_pretool_loop_guard_blocks_identical_repeated_specialist_failure(tmp_path):
+    from jw.codex_runtime.hook import _pretool_result
+
+    transcript = tmp_path / "rollout.jsonl"
+    transcript.write_text("", encoding="utf-8")
+    arguments = {
+        "request_json": json.dumps(
+            {
+                "research_goal": "locate SN2011fe photometry",
+                "coverage_window": "any",
+                "budget": "small",
+            }
+        )
+    }
+    for index in range(2):
+        _append_specialist_attempt(transcript, f"call-{index}", arguments, failed=True)
+
+    result = _pretool_result(
+        {
+            "agent_type": "scientific-data",
+            "cwd": str(tmp_path),
+            "transcript_path": str(transcript),
+            "tool_name": "mcp__jw__jw_specialist_tool_call",
+            "tool_input": {
+                "agent": "scientific-data",
+                "tool_name": "sci_data_acquire_only",
+                "arguments": arguments,
+            },
+        }
+    )
+
+    output = result["hookSpecificOutput"]
+    assert output["permissionDecision"] == "deny"
+    assert "identical arguments" in output["permissionDecisionReason"]
+
+
+def test_pretool_loop_guard_resets_after_success_but_bounds_same_tool_failures(
+    tmp_path,
+):
+    from jw.codex_runtime.hook import _pretool_result
+
+    transcript = tmp_path / "rollout.jsonl"
+    transcript.write_text("", encoding="utf-8")
+    arguments = {"request_json": json.dumps({"research_goal": "locate data"})}
+    _append_specialist_attempt(transcript, "failed-0", arguments, failed=True)
+    _append_specialist_attempt(transcript, "success", arguments, failed=False)
+
+    allowed = _pretool_result(
+        {
+            "agent_type": "scientific-data",
+            "cwd": str(tmp_path),
+            "transcript_path": str(transcript),
+            "tool_name": "mcp__jw__jw_specialist_tool_call",
+            "tool_input": {
+                "agent": "scientific-data",
+                "tool_name": "sci_data_acquire_only",
+                "arguments": arguments,
+            },
+        }
+    )
+    assert allowed["hookSpecificOutput"]["permissionDecision"] == "allow"
+
+    for index in range(4):
+        varied = dict(arguments)
+        varied["urls_json"] = json.dumps([{"url": f"https://example.org/{index}"}])
+        _append_specialist_attempt(transcript, f"varied-{index}", varied, failed=True)
+    blocked = _pretool_result(
+        {
+            "agent_type": "scientific-data",
+            "cwd": str(tmp_path),
+            "transcript_path": str(transcript),
+            "tool_name": "mcp__jw__jw_specialist_tool_call",
+            "tool_input": {
+                "agent": "scientific-data",
+                "tool_name": "sci_data_acquire_only",
+                "arguments": dict(
+                    arguments, urls_json='[{"url":"https://example.org/next"}]'
+                ),
+            },
+        }
+    )
+    output = blocked["hookSpecificOutput"]
+    assert output["permissionDecision"] == "deny"
+    assert "failed 4 consecutive times" in output["permissionDecisionReason"]
 
 
 def test_memory_record_preserves_native_agent_and_thread_provenance(

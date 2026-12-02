@@ -6,6 +6,8 @@ import csv
 import json
 from pathlib import Path
 
+import pytest
+
 from jw.scientific_data.contracts import IssueCode, IssueState, RepairMode
 from jw.scientific_data.human_loop import RequestState
 from jw.scientific_data.workflow import (
@@ -111,6 +113,27 @@ def test_contract_compilation_records_ambiguities():
     assert explicit.research_goal == "light curves"
     assert explicit.coverage_window == ("2005-01-01", "2006-01-01")
     assert explicit.observables[0].unit == "mag"
+
+
+def test_contract_compilation_rejects_scalar_budget_and_coverage_with_actionable_errors():
+    with pytest.raises(ValueError, match=r"request_json\.budget must be a JSON object"):
+        contract_from_request(
+            {
+                "research_goal": "light curves",
+                "budget": "small",
+            }
+        )
+
+    with pytest.raises(
+        ValueError,
+        match=r"request_json\.coverage_window must be a two-element JSON array",
+    ):
+        contract_from_request(
+            {
+                "research_goal": "light curves",
+                "coverage_window": "any",
+            }
+        )
 
 
 def test_end_to_end_pipeline_produces_a_package(tmp_path):

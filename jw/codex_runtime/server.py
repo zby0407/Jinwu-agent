@@ -26,7 +26,10 @@ async def get_info(_request: Request) -> JSONResponse:
     )
 
 
-LOCAL_ORIGIN = re.compile(r"^https?://(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$")
+LOCAL_ORIGIN_PATTERN = (
+    r"^https?://((([a-z0-9-]+\.)*localhost)|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$"
+)
+LOCAL_ORIGIN = re.compile(LOCAL_ORIGIN_PATTERN)
 
 
 def _allow_local_browser(
@@ -66,7 +69,7 @@ async def codex_root_app(scope: dict[str, Any], receive: Any, send: Any) -> None
 
 cors_api_app = CORSMiddleware(
     jw_api_app,
-    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$",
+    allow_origin_regex=LOCAL_ORIGIN_PATTERN,
     allow_credentials=False,
     allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "X-Api-Key"],

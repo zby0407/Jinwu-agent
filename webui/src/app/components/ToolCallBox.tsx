@@ -7,34 +7,88 @@ import React, {
   useMemo,
   useCallback,
 } from "react";
-import {
-  ChevronDown,
-  ChevronUp,
-  Terminal,
-  AlertCircle,
-  Loader2,
-  CircleCheckBigIcon,
-  StopCircle,
-} from "lucide-react";
-import { Button } from "@/components/ui/button";
 import { ToolCall, ActionRequest, ReviewConfig } from "@/app/types/types";
-import { cn } from "@/lib/utils";
 import { LoadExternalComponent } from "@langchain/langgraph-sdk/react-ui";
 import { ToolApprovalInterrupt } from "@/app/components/ToolApprovalInterrupt";
 import { formatToolLabel } from "@/lib/toolLabel";
 import { stringifyUnknown } from "@/app/utils/utils";
-
-// One-line preview of a tool-call argument value, shown next to the key in
-// the collapsed args row. Strings have newlines collapsed; non-strings are
-// JSON.stringify'd. Both truncated so the row stays one line.
-function previewArgValue(value: unknown): string {
-  const MAX = 80;
-  const s = formatValue(value, { pretty: false }).replace(/\s+/g, " ").trim();
-  return s.length > MAX ? s.slice(0, MAX - 1) + "…" : s;
-}
+import {
+  CardMonoBlock,
+  TraceStepRow,
+  compact as traceCompact,
+  type CardStatus,
+  type ToolKind,
+} from "@/components/trace/TraceCard";
 
 function formatValue(value: unknown, options?: { pretty?: boolean }): string {
   return stringifyUnknown(value, options?.pretty ? 2 : 0);
+}
+
+function firstLine(value: string, length = 120): string {
+  const first =
+    value
+      .split("\n")
+      .map((line) => line.trim())
+      .find(Boolean) || "";
+  return traceCompact(first.replace(/\s+/g, " "), length);
+}
+
+function toolKindFor(name: string): ToolKind {
+  const n = name.toLowerCase();
+  if (
+    n === "execute" ||
+    n === "shell" ||
+    n.includes("command") ||
+    n.includes("terminal") ||
+    n.includes("bash")
+  ) {
+    return "terminal";
+  }
+  if (
+    n === "write_file" ||
+    n === "edit_file" ||
+    n === "read_file" ||
+    n.includes("file")
+  ) {
+    return "file";
+  }
+  if (n.includes("search") || n.includes("web") || n.includes("fetch")) {
+    return "web";
+  }
+  return "generic";
+}
+
+/** Small mono preview of the most meaningful argument, shown next to the
+ *  tool title in the collapsed row (like the command/query preview in the
+ *  assistant-ui trace). */
+function metaPreview(args: Record<string, unknown>): string | null {
+  const priority = [
+    "command",
+    "query",
+    "path",
+    "file_path",
+    "url",
+    "task",
+    "description",
+  ];
+  for (const key of priority) {
+    const value = args[key];
+    if (typeof value === "string" && value.trim()) {
+      return traceCompact(value.replace(/\s+/g, " "), 110);
+    }
+  }
+  return null;
+}
+
+function resultSummary(
+  result: unknown,
+  status: ToolCall["status"]
+): string | null {
+  if (result === undefined || result === null) return null;
+  const s = typeof result === "string" ? result : formatValue(result);
+  if (!s.trim()) return null;
+  const line = firstLine(s, 130);
+  return status === "error" ? `错误：${line}` : line;
 }
 
 interface ToolCallBoxProps {
@@ -51,6 +105,9 @@ interface ToolCallBoxProps {
   isLoading?: boolean;
   autoApprove?: boolean;
   compact?: boolean;
+  /** @deprecated Kept for call-site compatibility — the timeline connector
+   *  no longer exists in the Codex-style visual. */
+  isLast?: boolean;
 }
 
 export const ToolCallBox = React.memo<ToolCallBoxProps>(
@@ -67,7 +124,6 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
     onResume,
     isLoading,
     autoApprove,
-    compact = false,
   }) => {
     const [isExpanded, setIsExpanded] = useState(
       () => !!uiComponent || (!!actionRequest && !autoApprove)
@@ -120,9 +176,6 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
       // args view, so Object.keys/entries never run on a string.
       const rawArgs: unknown = toolCall.args;
       return {
-        // Targeted label overrides only (read_file/write_file/edit_file on
-        // /memories → "Reading memory"/"Updating memory", think_tool →
-        // "Reflection"); every other tool keeps its raw name.
         name: formatToolLabel(toolCall.name, rawArgs),
         args:
           rawArgs && typeof rawArgs === "object"
@@ -133,40 +186,19 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
       };
     }, [toolCall]);
 
-    const statusIcon = useMemo(() => {
-      switch (status) {
-        case "completed":
-          return <CircleCheckBigIcon />;
-        case "error":
-          return (
-            <AlertCircle
-              size={14}
-              className="text-destructive"
-            />
-          );
-        case "pending":
-          return (
-            <Loader2
-              size={14}
-              className="animate-spin"
-            />
-          );
-        case "interrupted":
-          return (
-            <StopCircle
-              size={14}
-              className="text-orange-500"
-            />
-          );
-        default:
-          return (
-            <Terminal
-              size={14}
-              className="text-muted-foreground"
-            />
-          );
+    // assistant-ui style lifecycle: while a tool is running/failed the row is
+    // open, once it settles it folds back to the one-line summary. Manual
+    // toggles still win because we only re-apply on status transitions.
+    const prevRunningRef = useRef(status === "pending" || status === "error");
+    useEffect(() => {
+      const active = status === "pending" || status === "error";
+      if (active !== prevRunningRef.current) {
+        prevRunningRef.current = active;
+        if (!actionRequest || autoApprove) {
+          setIsExpanded(active);
+        }
       }
-    }, [status]);
+    }, [status, actionRequest, autoApprove]);
 
     const toggleExpanded = useCallback(() => {
       setIsExpanded((prev) => !prev);
@@ -188,176 +220,121 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
       onResume &&
       (!actionRequestKey || !isActionRequestSubmitted);
 
-    return (
-      <div
-        className={cn(
-          "w-full overflow-hidden rounded-lg border-none shadow-none outline-none transition-colors duration-200 focus-within:ring-2 focus-within:ring-ring hover:bg-accent",
-          compact && "rounded-md",
-          isExpanded && hasContent && "bg-accent"
-        )}
-      >
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={toggleExpanded}
-          className={cn(
-            "flex w-full items-center justify-between gap-2 border-none px-2 py-2 text-left shadow-none outline-none disabled:cursor-default",
-            compact && "h-auto min-h-8 py-1.5"
-          )}
-          disabled={!hasContent}
-        >
-          <div className="flex w-full items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              {statusIcon}
-              <span
-                className={cn(
-                  "text-[15px] font-medium tracking-[-0.6px] text-foreground",
-                  compact && "text-xs tracking-normal"
-                )}
-              >
-                {name}
-              </span>
-            </div>
-            {hasContent &&
-              (isExpanded ? (
-                <ChevronUp
-                  size={14}
-                  className="shrink-0 text-muted-foreground"
-                />
-              ) : (
-                <ChevronDown
-                  size={14}
-                  className="shrink-0 text-muted-foreground"
-                />
-              ))}
-          </div>
-        </Button>
+    const traceStatus: CardStatus =
+      status === "error"
+        ? "error"
+        : status === "pending"
+          ? "running"
+          : status === "interrupted"
+            ? "interrupted"
+            : "complete";
 
-        {isExpanded && hasContent && (
-          <div className={cn("px-4 pb-4", compact && "px-2 pb-2")}>
-            {uiComponent && stream && graphId ? (
-              <div className="mt-4">
-                <LoadExternalComponent
-                  key={uiComponent.id}
-                  stream={stream}
-                  message={uiComponent}
-                  namespace={graphId}
-                  meta={{ status, args, result: result ?? "暂无结果" }}
-                />
-              </div>
-            ) : showApproval ? (
-              // Show tool approval UI when there's an action request but no GenUI
-              <div className="mt-4">
-                <ToolApprovalInterrupt
-                  key={actionRequestKey}
-                  actionRequest={actionRequest}
-                  reviewConfig={reviewConfig}
-                  onResume={onResume}
-                  isLoading={isLoading}
-                  onSubmitted={() => {
-                    setSubmittedActionRequestKey(actionRequestKey);
-                    if (actionRequestKey) {
-                      onActionRequestSubmitted?.(actionRequestKey);
-                    }
-                    setIsExpanded(false);
-                  }}
-                />
-              </div>
-            ) : (
-              <>
-                {Object.keys(args).length > 0 && (
-                  <div className={cn("mt-4", compact && "mt-2")}>
-                    <h4 className="mb-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                      参数
-                    </h4>
-                    <div className="space-y-2">
-                      {Object.entries(args).map(([key, value]) => {
-                        const preview = previewArgValue(value);
-                        const fullText = formatValue(value, { pretty: true });
-                        // No fold when the preview already shows the value
-                        // verbatim — saves a click on short single-line args.
-                        const isFoldable = preview !== fullText;
-                        const isOpen = isFoldable && !!expandedArgs[key];
-                        const rowInner = (
-                          <span className="flex min-w-0 flex-1 items-baseline gap-2">
-                            <span className="shrink-0 font-mono">{key}:</span>
-                            <span className="truncate font-mono font-normal text-muted-foreground">
+    const expandable =
+      hasContent || !!uiComponent || !!showApproval;
+
+    return (
+      <TraceStepRow
+        kind={toolKindFor(toolCall.name)}
+        name={name}
+        meta={metaPreview(args)}
+        summary={resultSummary(result, status)}
+        status={traceStatus}
+        open={isExpanded && expandable}
+        onToggle={toggleExpanded}
+        expandable={expandable}
+      >
+        {uiComponent && stream && graphId ? (
+          <LoadExternalComponent
+            key={uiComponent.id}
+            stream={stream}
+            message={uiComponent}
+            namespace={graphId}
+            meta={{ status, args, result: result ?? "暂无结果" }}
+          />
+        ) : showApproval ? (
+          // Show tool approval UI when there's an action request but no GenUI
+          <ToolApprovalInterrupt
+            key={actionRequestKey}
+            actionRequest={actionRequest}
+            reviewConfig={reviewConfig}
+            onResume={onResume}
+            isLoading={isLoading}
+            onSubmitted={() => {
+              setSubmittedActionRequestKey(actionRequestKey);
+              if (actionRequestKey) {
+                onActionRequestSubmitted?.(actionRequestKey);
+              }
+              setIsExpanded(false);
+            }}
+          />
+        ) : (
+          <div className="space-y-2.5">
+            {Object.keys(args).length > 0 && (
+              <CardMonoBlock label="输入">
+                <div className="space-y-0.5">
+                  {Object.entries(args).map(([key, value]) => {
+                    const preview = traceCompact(
+                      String(formatValue(value, { pretty: false }))
+                        .replace(/\s+/g, " ")
+                        .trim(),
+                      80
+                    );
+                    const fullText = formatValue(value, { pretty: true });
+                    // No fold when the preview already shows the value
+                    // verbatim — saves a click on short single-line args.
+                    const isFoldable = preview !== fullText;
+                    const isOpen = isFoldable && !!expandedArgs[key];
+                    return (
+                      <div key={key}>
+                        {isFoldable ? (
+                          <button
+                            type="button"
+                            onClick={() => toggleArgExpanded(key)}
+                            aria-expanded={isOpen}
+                            className="flex w-full items-baseline gap-2 rounded px-1 py-0.5 text-left font-mono text-[11px] leading-5 transition-colors hover:bg-zinc-500/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            <span className="shrink-0 font-medium text-foreground">
+                              {key}:
+                            </span>
+                            <span className="min-w-0 flex-1 truncate text-foreground">
                               {preview}
                             </span>
-                          </span>
-                        );
-                        return (
-                          <div
-                            key={key}
-                            className="rounded-sm border border-border"
-                          >
-                            {isFoldable ? (
-                              <button
-                                type="button"
-                                onClick={() => toggleArgExpanded(key)}
-                                className="flex w-full items-center justify-between gap-2 bg-muted/30 p-2 text-left text-xs font-medium transition-colors hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                              >
-                                {rowInner}
-                                {isOpen ? (
-                                  <ChevronUp
-                                    size={12}
-                                    className="shrink-0 text-muted-foreground"
-                                  />
-                                ) : (
-                                  <ChevronDown
-                                    size={12}
-                                    className="shrink-0 text-muted-foreground"
-                                  />
-                                )}
-                              </button>
-                            ) : (
-                              <div className="flex items-center gap-2 bg-muted/30 p-2 text-xs font-medium">
-                                {rowInner}
-                              </div>
-                            )}
-                            {isOpen && (
-                              <div
-                                className={cn(
-                                  "border-t border-border bg-muted/20 p-2",
-                                  compact && "p-1.5"
-                                )}
-                              >
-                                <pre
-                                  className={cn(
-                                    "m-0 overflow-x-auto whitespace-pre-wrap break-all font-mono text-xs leading-6 text-foreground",
-                                    compact && "text-[11px] leading-5"
-                                  )}
-                                >
-                                  {fullText}
-                                </pre>
-                              </div>
-                            )}
+                            <span className="shrink-0 text-[10px] text-zinc-400/80">
+                              {isOpen ? "收起" : "展开"}
+                            </span>
+                          </button>
+                        ) : (
+                          <div className="flex items-baseline gap-2 px-1 py-0.5 font-mono text-[11px] leading-5">
+                            <span className="shrink-0 font-medium text-foreground">
+                              {key}:
+                            </span>
+                            <span className="min-w-0 flex-1 break-words text-foreground">
+                              {preview}
+                            </span>
                           </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-                {hasResult && (
-                  <div className={cn("mt-4", compact && "mt-2")}>
-                    <h4 className="mb-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                      结果
-                    </h4>
-                    <pre
-                      className={cn(
-                        "m-0 overflow-x-auto whitespace-pre-wrap break-all rounded-sm border border-border bg-muted/40 p-2 font-mono text-xs leading-7 text-foreground",
-                        compact && "p-1.5 text-[11px] leading-5"
-                      )}
-                    >
-                      {formatValue(result, { pretty: true })}
-                    </pre>
-                  </div>
-                )}
-              </>
+                        )}
+                        {isOpen && (
+                          <pre className="ml-1 mt-1 max-h-48 overflow-auto font-mono text-[11px] leading-5 text-foreground whitespace-pre-wrap break-words">
+                            {fullText}
+                          </pre>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </CardMonoBlock>
+            )}
+            {hasResult && (
+              <CardMonoBlock
+                label={status === "error" ? "错误" : "结果"}
+                value={formatValue(result, { pretty: true })}
+                tone={status === "error" ? "error" : "default"}
+                className="[&_pre]:max-h-72"
+              />
             )}
           </div>
         )}
-      </div>
+      </TraceStepRow>
     );
   }
 );

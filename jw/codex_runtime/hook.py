@@ -14,7 +14,14 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-_HOOK_LOG = Path.home() / ".config" / "jw" / "codex_runtime" / "hook-events.jsonl"
+
+def _hook_log_path() -> Path:
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(xdg).expanduser() / "jw" if xdg else Path.home() / ".config" / "jw"
+    return base / "codex_runtime" / "hook-events.jsonl"
+
+
+_HOOK_LOG = _hook_log_path()
 _STAGE_BY_AGENT = {
     "solar-planner": "planning",
     "solar-data": "data",
@@ -673,6 +680,132 @@ def _spawn_research_action(
     return action, ""
 
 
+_SPECIALIST_EXACT_FAILURE_LIMIT = 3
+_SPECIALIST_TOOL_FAILURE_LIMIT = 5
+
+
+def _stable_json(value: Any) -> str:
+    try:
+        return json.dumps(
+            value,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        )
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _specialist_call_parts(encoded_arguments: str) -> tuple[str, str, str]:
+    try:
+        outer = json.loads(encoded_arguments)
+    except (TypeError, json.JSONDecodeError):
+        return "", "", ""
+    if not isinstance(outer, dict):
+        return "", "", ""
+    agent = str(outer.get("agent") or "")
+    tool = str(outer.get("tool_name") or "")
+    arguments = (
+        outer.get("arguments") if isinstance(outer.get("arguments"), dict) else {}
+    )
+    return agent, tool, _stable_json(arguments)
+
+
+def _specialist_output_failed(output: str) -> bool:
+    normalized = output.replace("\\", "").replace(" ", "")
+    return "ValidationError" in output or '"status":"error"' in normalized
+
+
+def _consecutive_specialist_failures(
+    transcript_path: str, tool_input: dict[str, Any]
+) -> tuple[int, int]:
+    """Count failed attempts immediately preceding the proposed specialist call.
+
+    Hook processes are short-lived, so the rollout transcript is the durable
+    state. Other tools do not reset the count; a successful result for the same
+    specialist tool does.
+    """
+    target_agent = str(tool_input.get("agent") or "")
+    target_tool = str(tool_input.get("tool_name") or "")
+    target_arguments = _stable_json(
+        tool_input.get("arguments")
+        if isinstance(tool_input.get("arguments"), dict)
+        else {}
+    )
+    if not transcript_path or not target_tool:
+        return 0, 0
+    pending: dict[str, int] = {}
+    attempts: list[list[Any]] = []
+    try:
+        with open(transcript_path, "rb") as handle:
+            handle.seek(0, 2)
+            size = handle.tell()
+            handle.seek(max(0, size - 4 * 1024 * 1024))
+            if handle.tell():
+                handle.readline()
+            lines = handle.read().decode("utf-8", errors="replace").splitlines()
+        for line in lines:
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            payload = record.get("payload")
+            if not isinstance(payload, dict):
+                continue
+            if (
+                payload.get("type") == "function_call"
+                and payload.get("name") == "jw_specialist_tool_call"
+            ):
+                agent, tool, arguments = _specialist_call_parts(
+                    str(payload.get("arguments") or "")
+                )
+                if not tool:
+                    continue
+                pending[str(payload.get("call_id") or "")] = len(attempts)
+                attempts.append([agent, tool, arguments, None])
+            elif payload.get("type") == "function_call_output":
+                index = pending.get(str(payload.get("call_id") or ""))
+                if index is not None:
+                    attempts[index][3] = _specialist_output_failed(
+                        str(payload.get("output") or "")
+                    )
+    except OSError:
+        return 0, 0
+
+    exact_failures = 0
+    tool_failures = 0
+    for agent, tool, arguments, failed in reversed(attempts):
+        if agent != target_agent or tool != target_tool:
+            continue
+        if failed is not True:
+            break
+        tool_failures += 1
+        if arguments == target_arguments:
+            exact_failures += 1
+    return exact_failures, tool_failures
+
+
+def _specialist_loop_guard_reason(
+    payload: dict[str, Any], tool_input: dict[str, Any]
+) -> str:
+    exact_failures, tool_failures = _consecutive_specialist_failures(
+        str(payload.get("transcript_path") or ""), tool_input
+    )
+    tool = str(tool_input.get("tool_name") or "specialist tool")
+    if exact_failures >= _SPECIALIST_EXACT_FAILURE_LIMIT - 1:
+        return (
+            f"JW loop guard: {tool} with identical arguments has already failed {exact_failures} times in this thread. "
+            "Do not retry the same call unchanged. Read the validation error, correct the argument types, use a different verified source/tool, or report the blocking failure."
+        )
+    if tool_failures >= _SPECIALIST_TOOL_FAILURE_LIMIT - 1:
+        return (
+            f"JW loop guard: {tool} has failed {tool_failures} consecutive times in this thread. "
+            "Stop retrying this tool in a loop; use a different verified tool/path or return the failure explicitly."
+        )
+    return ""
+
+
 def _deny_pretool(reason: str) -> dict[str, Any]:
     return {
         "hookSpecificOutput": {
@@ -730,6 +863,11 @@ def _pretool_result(payload: dict[str, Any]) -> dict[str, Any]:
                 "permissionDecisionReason": f"{payload_agent_type} cannot invoke specialist capabilities as another agent.",
             }
         }
+
+    if canonical == "jw_specialist_tool_call":
+        loop_reason = _specialist_loop_guard_reason(payload, tool_input)
+        if loop_reason:
+            return _deny_pretool(loop_reason)
 
     if not payload_agent_type and canonical == "spawn_agent":
         _action, reservation_error = _spawn_research_action(payload, tool_input)

@@ -23,6 +23,9 @@ import { MemoryPanel } from "@/app/components/MemoryPanel";
 import { KnowledgePanel } from "@/app/components/KnowledgePanel";
 import { ScheduledTasksPanel } from "@/app/components/ScheduledTasksPanel";
 import { HealthIndicator } from "@/app/components/HealthIndicator";
+import { GatewayUserChip } from "@/app/components/GatewayUserChip";
+import { useGatewayMe } from "@/lib/gatewayMode";
+import { installGatewayAuthRedirect } from "@/lib/gatewayMode";
 import { useMemoryActivity } from "@/app/hooks/useMemoryActivity";
 import { RealtimeActivityBridge } from "@/app/components/RealtimeActivityBridge";
 import { RealtimeActivityProvider } from "@/providers/RealtimeActivityProvider";
@@ -57,6 +60,7 @@ function HomePageInner({
 }: HomePageInnerProps) {
   const client = useClient();
   const runtime = useRuntimeStatus();
+  const gatewayMe = useGatewayMe();
   const [threadId, setThreadId] = useQueryState("threadId");
   const [view, setView] = useQueryState("view");
   const [solarTab, setSolarTab] = useQueryState("solarTab", parseAsStringLiteral<SolarTab>(["live", "cycle"]).withDefault("live"));
@@ -331,20 +335,25 @@ function HomePageInner({
               {isDesktopLayout && (
                 <>
                   <aside className="platform-primary-sidebar flex h-full shrink-0 flex-col border-r border-border bg-card" data-compact={compactNavigation}>
-                    <button
-                      type="button"
-                      className="platform-sidebar-brand platform-brand-home"
-                      aria-label="返回工作台"
-                      title="返回工作台"
-                      onClick={() => navigate("home")}
-                    >
-                      <Image src="/jw-logo.jpg" alt="" width={26} height={26} className="size-7 shrink-0 rounded-full object-cover" priority />
-                      <span className="platform-sidebar-brand-text">金乌智能科研平台</span>
-                    </button>
-                    <PlatformNavigation view={navigationView} compact={compactNavigation} onView={navigate} />
-                    <div className="platform-sidebar-footer">
-                      <HealthIndicator deploymentUrl={config.deploymentUrl} onReconnect={(url) => handleSaveConfig({ ...config, deploymentUrl: url })} />
+                    <div className="platform-sidebar-brand-row">
+                      <button
+                        type="button"
+                        className="platform-sidebar-brand platform-brand-home"
+                        aria-label="返回工作台"
+                        title="返回工作台"
+                        onClick={() => navigate("home")}
+                      >
+                        <Image src="/jw-logo.jpg" alt="" width={26} height={26} className="size-7 shrink-0 rounded-full object-cover" priority />
+                        <span className="platform-sidebar-brand-text">金乌智能科研平台</span>
+                      </button>
+                      <HealthIndicator minimal deploymentUrl={config.deploymentUrl} onReconnect={(url) => handleSaveConfig({ ...config, deploymentUrl: url })} />
                     </div>
+                    <PlatformNavigation view={navigationView} compact={compactNavigation} onView={navigate} />
+                    {gatewayMe && (
+                      <div className="platform-sidebar-footer">
+                        <GatewayUserChip me={gatewayMe} />
+                      </div>
+                    )}
                   </aside>
                   <aside
                     id={historySidebarId}
@@ -462,7 +471,18 @@ function HomePageContent() {
       try {
         const response = await fetch("/api/jw-config", { signal: controller.signal, cache: "no-store" });
         const detected = response.ok ? await response.json() : null;
-        if (detected?.desktopManaged && detected.deploymentUrl) {
+        if (detected?.gatewayManaged) {
+          // Multi-user gateway deployment: the agent runtime is mounted on the
+          // same origin under /be, and the gateway owns authentication. The
+          // saved single-user endpoint must not win over the same-origin mount.
+          resolved = {
+            ...(resolved ?? { deploymentUrl: "", assistantId: DEFAULT_ASSISTANT_ID }),
+            deploymentUrl: `${window.location.origin}/be`,
+            assistantId: DEFAULT_ASSISTANT_ID,
+          };
+          saveConfig(resolved);
+          installGatewayAuthRedirect();
+        } else if (detected?.desktopManaged && detected.deploymentUrl) {
           resolved = { ...resolved, deploymentUrl: detected.deploymentUrl, assistantId: DEFAULT_ASSISTANT_ID };
           if (!cancelled) saveConfig(resolved);
         }

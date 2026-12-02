@@ -76,6 +76,39 @@ def _skill_config_paths(codex_home: Path) -> list[Path]:
     return [deduplicated[key] for key in sorted(deduplicated)]
 
 
+def _positive_call_limit(value: object, fallback: int | None) -> int | None:
+    if isinstance(value, bool):
+        return fallback
+    if isinstance(value, int):
+        return value if value > 0 else None
+    return fallback
+
+
+def _native_subagent_model_call_limit(spec: dict[str, object]) -> int | None:
+    """Mirror the legacy subagent model budget, including its default."""
+    try:
+        from jw.config import get_effective_config
+        from jw.config.settings import DEFAULT_SUBAGENT_MODEL_CALL_LIMIT
+
+        config = get_effective_config()
+    except Exception:
+        config = None
+        DEFAULT_SUBAGENT_MODEL_CALL_LIMIT = 24
+    override = spec.get("_model_call_limit")
+    configured = (
+        override
+        if override is not None
+        else getattr(config, "subagent_model_call_limit", None)
+    )
+    limit = _positive_call_limit(configured, DEFAULT_SUBAGENT_MODEL_CALL_LIMIT)
+    hard_limit = _positive_call_limit(
+        getattr(config, "subagent_model_call_hard_limit", None), None
+    )
+    if limit is not None and hard_limit is not None:
+        limit = min(limit, hard_limit)
+    return limit
+
+
 def sync_jw_agents(
     codex_home: Path, repo_root: Path | None = None
 ) -> dict[str, object]:
@@ -132,7 +165,7 @@ def sync_jw_agents(
         assigned_skills = {
             str(entry).removeprefix("/skills/") for entry in raw_assigned_skills
         }
-        model_call_limit = spec.get("_model_call_limit")
+        model_call_limit = _native_subagent_model_call_limit(spec)
         contract = [
             "",
             "---",
@@ -255,7 +288,9 @@ When delegating, use the native Codex spawn_agent tool and pass `agent_type` exa
 
 Use forked context only when the child genuinely needs the parent conversation; otherwise use no forked context and put all needed facts in the child prompt. Wait with native wait_agent only when the result blocks the next critical-path step. Do not delegate trivial shell commands, simple file edits, simple factual questions, or work already nearly complete.
 
-For direct knowledge/memory/literature lookup, use the corresponding JW MCP tool yourself. For solar-cycle research, inspect the task data context; if required authoritative curated solar datasets are missing, acquire them through `jw_data_acquire_solar` before dispatching `solar-data`. When deterministic research routing reaches `prepare_release`, call `jw_research_release_prepare` with a coherent reader-facing draft and exact claim citations; after final-release acceptance, read it with `jw_research_release_get_accepted`. For an explicit current 24-hour flare forecast request, call `jw_flare_forecast_24h` exactly once and return only its verified delivery or explicit failure. Preserve provenance and distinguish canonical knowledge, single-source literature, and unverified inference."""
+For direct knowledge/memory/literature lookup, use the corresponding JW MCP tool yourself. For solar-cycle research, inspect the task data context; if required authoritative curated solar datasets are missing, acquire them through `jw_data_acquire_solar` before dispatching `solar-data`. When deterministic research routing reaches `prepare_release`, call `jw_research_release_prepare` with a coherent reader-facing draft and exact claim citations; after final-release acceptance, read it with `jw_research_release_get_accepted`. For an explicit current 24-hour flare forecast request, call `jw_flare_forecast_24h` exactly once and return only its verified delivery or explicit failure. Preserve provenance and distinguish canonical knowledge, single-source literature, and unverified inference.
+
+When the work produces image artifacts (plots, diagrams, light curves, maps), embed them in the final chat answer as markdown images using the workspace-relative path, e.g. `![ROC curve](outputs/roc_curves.png)` — the chat interface renders them inline. A bare file path in backticks is NOT displayed as an image; the markdown image syntax is required. Embed each produced figure once, next to the sentence that states its result. Do not embed images that were not actually produced."""
 
 
 def sync_jw_hook_trust(

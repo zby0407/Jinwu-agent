@@ -3,6 +3,7 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   // Keep the Next.js dev badge clear of the chat composer controls.
   devIndicators: false,
+  allowedDevOrigins: ["127.0.0.1"],
   // Self-contained server bundle for the npm package (the bin launcher runs
   // dist/server.js). Needed because /api/skills is a server route.
   output: "standalone",

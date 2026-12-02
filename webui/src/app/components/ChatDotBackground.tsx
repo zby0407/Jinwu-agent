@@ -17,8 +17,8 @@ const frameMs = 1000 / 60;
 const ambientFrameMs = 100;
 const tau = 2 * Math.PI;
 const palettes = {
-  light: ["rgba(100, 116, 139, 0.20)", "rgba(71, 85, 105, 0.36)"],
-  dark: ["rgba(100, 116, 139, 0.18)", "rgba(148, 163, 184, 0.34)"],
+  light: ["rgba(100, 116, 139, 0.10)", "rgba(71, 85, 105, 0.18)"],
+  dark: ["rgba(100, 116, 139, 0.09)", "rgba(148, 163, 184, 0.17)"],
 };
 
 interface Dot {

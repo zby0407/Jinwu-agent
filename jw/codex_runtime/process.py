@@ -35,10 +35,20 @@ MIN_CODEX_VERSION = (0, 172, 0)
 DEFAULT_CODEX_BINARY = "codex"
 
 
-def managed_codex_binary() -> Path:
+def default_runtime_state_dir() -> Path:
+    """Per-installation Codex runtime state directory.
+
+    Respects ``XDG_CONFIG_HOME`` so multi-user deployments can point each
+    user's runtime at an isolated config root; otherwise falls back to the
+    historical ``~/.config/jw/codex-runtime`` location.
+    """
     xdg = os.environ.get("XDG_CONFIG_HOME")
     base = Path(xdg).expanduser() / "jw" if xdg else Path.home() / ".config" / "jw"
-    return base / "codex_runtime" / "bin" / "codex"
+    return base / "codex_runtime"
+
+
+def managed_codex_binary() -> Path:
+    return default_runtime_state_dir() / "bin" / "codex"
 
 
 def codex_binary_path() -> str:
@@ -270,7 +280,7 @@ class CodexAppServerProcess:
 
     def __init__(self, port: int | None = None, state_dir: Path | None = None):
         self.port = port or int(os.environ.get("JW_CODEX_APPSERVER_PORT", "4721"))
-        self.state_dir = state_dir or Path.home() / ".config" / "jw" / "codex_runtime"
+        self.state_dir = state_dir or default_runtime_state_dir()
         self.binary = bootstrap_managed_codex_binary()
         self.codex_home = isolated_codex_home(self.state_dir)
         self.token_path = self.state_dir / "capability-token"

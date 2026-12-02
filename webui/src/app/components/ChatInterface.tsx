@@ -128,6 +128,7 @@ import {
   type ModelOverride,
 } from "@/lib/modelCommand";
 import { useAvailableModels } from "@/app/hooks/useAvailableModels";
+import { CodingPlanUsageIndicator } from "@/app/components/CodingPlanUsageIndicator";
 import { ModelPickerDialog, type ManagedModelOption } from "@/app/components/ModelPickerDialog";
 import { useClient } from "@/providers/ClientProvider";
 import { getConfig } from "@/lib/config";
@@ -2029,9 +2030,8 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     const { value: collapseAgentActions } = useCollapseAgentActions();
 
     // Detect whether an AI message has any actual rendered text content (as
-    // opposed to being pure tool-call carriage). Tool-only AI messages are what
-    // the ActionGroup wraps; AI messages with text (the assistant's "answer")
-    // stay outside the fold so the user always sees it without expanding.
+    // opposed to being pure tool-call carriage). The turn grouping below keeps
+    // only the trailing text-bearing AI message outside the fold as the answer.
     const aiHasTextContent = (message: Message): boolean => {
       const content = (message as { content?: unknown }).content;
       if (typeof content === "string") return content.trim().length > 0;
@@ -2044,31 +2044,47 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       return false;
     };
 
-    // Group consecutive tool-only AI entries into a single foldable action
-    // block. Anything else (human messages, AI messages with text) is rendered
-    // as before. Reuses the same ProcessedMessage shape — the ActionGroup is
-    // pure presentation, no data transformation beyond grouping.
+    // Group everything before the final visible answer of each user turn into
+    // one foldable activity block. Tool-only messages are the common case, but
+    // intermediate status/narration messages are part of the execution trace
+    // too; leaving them outside the fold makes the final summary feel buried in
+    // already-consumed work. The last text-bearing AI message stays outside the
+    // fold so the answer itself is always visible. If a later tool message
+    // arrives, that text stops being the tail and is folded back into the trace
+    // on the next render.
     type RenderedItem =
       | { kind: "message"; data: (typeof processedMessages)[number] }
       | { kind: "action-group"; items: GroupedActionItem[] };
     const renderedItems = useMemo<RenderedItem[]>(() => {
       const out: RenderedItem[] = [];
+      let turnMessages: Array<(typeof processedMessages)[number]> = [];
+
+      const flushTurn = () => {
+        if (turnMessages.length === 0) return;
+        const last = turnMessages[turnMessages.length - 1];
+        const endsWithVisibleAnswer =
+          last.message.type === "ai" && aiHasTextContent(last.message);
+        const activityItems = endsWithVisibleAnswer
+          ? turnMessages.slice(0, -1)
+          : turnMessages;
+        if (activityItems.length > 0) {
+          out.push({ kind: "action-group", items: activityItems });
+        }
+        if (endsWithVisibleAnswer) {
+          out.push({ kind: "message", data: last });
+        }
+        turnMessages = [];
+      };
+
       for (const entry of processedMessages) {
-        const isToolOnly =
-          entry.message.type === "ai" &&
-          entry.toolCalls.length > 0 &&
-          !aiHasTextContent(entry.message);
-        if (isToolOnly) {
-          const last = out[out.length - 1];
-          if (last?.kind === "action-group") {
-            last.items.push(entry);
-          } else {
-            out.push({ kind: "action-group", items: [entry] });
-          }
-        } else {
+        if (entry.message.type === "human") {
+          flushTurn();
           out.push({ kind: "message", data: entry });
+        } else {
+          turnMessages.push(entry);
         }
       }
+      flushTurn();
       return out;
     }, [processedMessages]);
 
@@ -2097,9 +2113,9 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     }, [summarizationEvent, messages, processedMessages]);
 
     const groupedTodos = {
-      in_progress: todos.filter((t) => t.status === "in_progress"),
-      pending: todos.filter((t) => t.status === "pending"),
-      completed: todos.filter((t) => t.status === "completed"),
+      in_progress: todos.filter((t: TodoItem) => t.status === "in_progress"),
+      pending: todos.filter((t: TodoItem) => t.status === "pending"),
+      completed: todos.filter((t: TodoItem) => t.status === "completed"),
     };
 
     const hasTasks = todos.length > 0;
@@ -2714,7 +2730,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                   <>
                     {(() => {
                       const activeTask = todos.find(
-                        (t) => t.status === "in_progress"
+                        (t: TodoItem) => t.status === "in_progress"
                       );
 
                       const totalTasks = todos.length;
@@ -2890,7 +2906,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                                 }
                               </h3>
                               <div className="grid grid-cols-[auto_1fr] gap-3 rounded-sm p-1 pl-0 text-sm">
-                                {todos.map((todo, index) => (
+                                {todos.map((todo: TodoItem, index: number) => (
                                   <Fragment
                                     key={`${status}_${todo.id}_${index}`}
                                   >
@@ -3184,6 +3200,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                       />
                     </div>
                   )}
+                  <CodingPlanUsageIndicator activeProvider={modelOverride?.model_provider} />
                   <div ref={autoApproveMenuRef} className="relative">
                     <button
                       type="button"

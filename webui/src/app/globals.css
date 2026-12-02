@@ -235,11 +235,28 @@ body {
 .platform-brand-home { cursor: pointer; }
 .platform-brand-home:hover img { box-shadow: 0 0 0 3px #dbeafe; }
 .platform-brand-home:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
-.platform-sidebar-footer { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: auto; border-top: 1px solid light-dark(#e9edef, var(--color-border-light)); padding: 10px 12px; }
+.platform-sidebar-brand-row { display: flex; align-items: center; gap: 4px; padding-right: 8px; }
+.platform-sidebar-brand-row .platform-sidebar-brand { flex: 1; min-width: 0; }
+.platform-sidebar-footer { display: flex; align-items: center; gap: 6px; margin-top: auto; border-top: 1px solid light-dark(#e9edef, var(--color-border-light)); padding: 10px 12px; }
+
+/* Gateway user panel: the sidebar footer's single occupant in multi-user
+   deployments — avatar, identity lines and logout in one full-width row. */
+.gateway-user-panel { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; border-radius: 8px; padding: 4px 6px; }
+.gateway-user-avatar { display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; flex-shrink: 0; border-radius: 9999px; background: light-dark(#e0e9f2, var(--color-border-light)); color: light-dark(#36516e, var(--color-text-secondary)); font-size: 13px; font-weight: 600; }
+.gateway-user-text { display: flex; flex-direction: column; min-width: 0; flex: 1; line-height: 1.25; }
+.gateway-user-name { overflow: hidden; font-size: 12px; font-weight: 600; color: light-dark(#17232f, var(--color-text-primary)); white-space: nowrap; text-overflow: ellipsis; }
+.gateway-user-email { overflow: hidden; font-size: 11px; color: light-dark(#8296a8, var(--color-text-tertiary)); white-space: nowrap; text-overflow: ellipsis; }
+.gateway-user-dev-badge { display: inline-block; margin-left: 5px; border-radius: 4px; background: light-dark(#fef3c7, #44403c); padding: 0 4px; font-size: 10px; font-weight: 600; color: light-dark(#92400e, #fbbf24); vertical-align: 1px; }
+.gateway-user-logout { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; border-radius: 6px; padding: 4px 6px; font-size: 11px; color: light-dark(#64748b, var(--color-text-tertiary)); }
+.gateway-user-logout:hover { background: light-dark(#f1f5f9, var(--color-surface)); color: light-dark(#b91c1c, var(--color-error)); }
 .platform-primary-sidebar[data-compact="true"] .platform-sidebar-brand { justify-content: center; padding-inline: 0; }
 .platform-primary-sidebar[data-compact="true"] .platform-sidebar-brand-text { display: none; }
 .platform-primary-sidebar[data-compact="true"] .platform-sidebar-footer { flex-direction: column; padding-inline: 0; }
 .platform-primary-sidebar[data-compact="true"] .platform-sidebar-footer button span:not([aria-hidden="true"]) { display: none; }
+.platform-primary-sidebar[data-compact="true"] .platform-sidebar-brand-row { flex-direction: column; padding-right: 0; gap: 0; }
+.platform-primary-sidebar[data-compact="true"] .gateway-user-panel { flex-direction: column; gap: 4px; padding-inline: 0; }
+.platform-primary-sidebar[data-compact="true"] .gateway-user-text { display: none; }
+.platform-primary-sidebar[data-compact="true"] .gateway-user-logout-text { display: none; }
 
 @media (min-width: 1280px) {
   .platform-primary-sidebar:not([data-compact="true"]) {
@@ -722,6 +739,29 @@ button {
 }
 
 .scrollbar-pretty::-webkit-scrollbar-thumb:hover {
+  background-color: hsl(var(--muted-foreground) / 0.6);
+}
+
+.chat-surface pre {
+  scrollbar-color: hsl(var(--border)) transparent;
+  scrollbar-width: thin;
+}
+
+.chat-surface pre::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.chat-surface pre::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.chat-surface pre::-webkit-scrollbar-thumb {
+  background-color: hsl(var(--border));
+  border-radius: 9999px;
+}
+
+.chat-surface pre::-webkit-scrollbar-thumb:hover {
   background-color: hsl(var(--muted-foreground) / 0.6);
 }
 

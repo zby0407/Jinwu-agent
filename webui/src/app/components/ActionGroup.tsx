@@ -1,13 +1,27 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, ChevronUp, Loader2 } from "lucide-react";
+import {
+  Bot,
+  Brain,
+  ChevronUp,
+  Loader2,
+  MessageSquareText,
+} from "lucide-react";
 import type { Message } from "@langchain/langgraph-sdk";
 import type { ActionRequest, ReviewConfig, ToolCall } from "@/app/types/types";
 import type { SubAgentStep } from "@/lib/subAgentActivity";
 import { ChatMessage } from "./ChatMessage";
 import { CompactionSummary } from "./CompactionSummary";
-import { cn } from "@/lib/utils";
+import { MarkdownContent } from "./MarkdownContent";
+import { MessageToolCalls } from "./MessageToolCalls";
+import { extractStringFromMessageContent } from "@/app/utils/utils";
+import { formatToolLabel } from "@/lib/toolLabel";
+import {
+  TraceGroupShell,
+  TraceStepRow,
+  compact,
+} from "@/components/trace/TraceCard";
 
 export interface GroupedActionItem {
   message: Message;
@@ -54,6 +68,65 @@ function lastToolName(items: GroupedActionItem[]): string {
     if (tcs.length > 0) return tcs[tcs.length - 1].name || "tool";
   }
   return "action";
+}
+
+function reasoningOf(message: Message): string | null {
+  const r = (message.additional_kwargs as Record<string, unknown> | undefined)
+    ?.reasoning_content;
+  return typeof r === "string" && r.trim() ? r.trim() : null;
+}
+
+/** Thinking step — Codex trace style: a muted single-line row that expands
+ *  into scrollable reasoning text. */
+function ReasoningRow({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const normalized = text.replace(/\s+/g, " ").trim();
+  return (
+    <TraceStepRow
+      icon={Brain}
+      name={
+        <span className="font-sans text-foreground">
+          思考过程
+        </span>
+      }
+      summary={open ? null : compact(normalized, 130)}
+      status="complete"
+      open={open}
+      onToggle={() => setOpen((v) => !v)}
+      expandable={normalized.length > 0}
+    >
+      <div className="max-h-72 overflow-y-auto text-[12.5px] leading-relaxed text-foreground">
+        <p className="whitespace-pre-wrap break-words italic">{text}</p>
+      </div>
+    </TraceStepRow>
+  );
+}
+
+/** Mid-run narrative text ("AGENT 更新") as a trace row — summary while
+ *  folded, markdown when expanded. */
+function TextUpdateRow({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const normalized = text.replace(/\s+/g, " ").trim();
+  return (
+    <TraceStepRow
+      icon={MessageSquareText}
+      name={
+        <span className="font-sans text-foreground">
+          Agent 更新
+        </span>
+      }
+      summary={open ? null : compact(normalized, 130)}
+      status="complete"
+      open={open}
+      onToggle={() => setOpen((v) => !v)}
+      expandable={normalized.length > 0}
+    >
+      <MarkdownContent
+        content={text}
+        className="prose-sm max-w-none text-xs leading-5 text-foreground [&_p]:mb-2 [&_p:last-child]:mb-0 [&_ul]:my-2 [&_ol]:my-2"
+      />
+    </TraceStepRow>
+  );
 }
 
 export const ActionGroup = React.memo<ActionGroupProps>(function ActionGroup({
@@ -129,41 +202,152 @@ export const ActionGroup = React.memo<ActionGroupProps>(function ActionGroup({
     }
   }, [isStreaming, hasPendingApproval, defaultCollapsed, isAtBottom]);
 
-  // One AI message can carry several tool calls, so count the actual actions
-  // rather than the number of message containers in this group.
-  const count = items.reduce((total, item) => total + item.toolCalls.length, 0);
+  // One AI message can carry several tool calls, and intermediate narrative
+  // updates are part of the same trace. Count both as foldable steps.
+  const count = items.reduce(
+    (total, item) =>
+      total +
+      item.toolCalls.length +
+      (extractStringFromMessageContent(item.message).trim() ? 1 : 0),
+    0
+  );
   const toolName = lastToolName(items);
+
+  // Did any step in this group end in error? Drives the header sub-line.
+  const hasError = useMemo(
+    () =>
+      items.some((item) =>
+        item.toolCalls.some((tc) => tc.status === "error")
+      ),
+    [items]
+  );
   const headerText = isStreaming
-    ? `执行轨迹 · ${items.length} 个执行阶段 · 正在执行 ${toolName}`
-    : `执行轨迹 · ${items.length} 个执行阶段 / ${count} 个操作`;
+    ? `执行轨迹 · ${count} 步 · 正在执行 ${formatToolLabel(toolName, null)}`
+    : `执行轨迹 · ${count} 步`;
 
   return (
     <div className="my-2">
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-label={`${open ? "收起" : "展开"}${headerText}`}
-        title={headerText}
-        onClick={handleToggle}
-        className={cn(
-          "group flex w-full items-center gap-2 rounded-md border border-border bg-[var(--color-surface)] px-3 py-2 text-left text-sm text-muted-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        )}
+      <TraceGroupShell
+        open={open}
+        onToggle={handleToggle}
+        header={
+          <>
+            <span className="min-w-0 flex-1 truncate text-[13px] font-medium leading-5 text-foreground">
+              {headerText}
+            </span>
+            {isStreaming && (
+              <Loader2
+                className="size-3.5 shrink-0 animate-spin text-muted-foreground"
+                aria-label="进行中"
+              />
+            )}
+            {hasError && !isStreaming && (
+              <span className="shrink-0 text-[11px] leading-4 text-red-500 dark:text-red-400">
+                含失败步骤
+              </span>
+            )}
+          </>
+        }
       >
-        <ChevronRight
-          aria-hidden="true"
-          className={cn(
-            "size-3.5 shrink-0 transition-transform",
-            open && "rotate-90"
-          )}
-        />
-        {isStreaming && (
-          <Loader2
-            aria-hidden="true"
-            className="size-3.5 shrink-0 animate-spin text-[var(--brand)]"
-          />
-        )}
-        <span className="truncate">{headerText}</span>
-      </button>
+        {items.map((item) => {
+          const isLastOverall = item.message.id === lastMessageId;
+          const messageUi = ui?.filter(
+            (u) => u.metadata?.message_id === item.message.id
+          );
+          const showCompactionBefore =
+            compactionAnchorId === item.message.id;
+          const reasoning = reasoningOf(item.message);
+          const text = extractStringFromMessageContent(item.message).trim();
+          const hasToolRows = item.toolCalls.some((tc) => tc.name !== "task");
+          const hasTaskRow = item.toolCalls.some((tc) => tc.name === "task");
+
+          return (
+            <React.Fragment key={item.message.id}>
+              {showCompactionBefore && summarizationEvent && (
+                <CompactionSummary
+                  content={summarizationEvent.content}
+                  summarizedCount={summarizationEvent.cutoffIndex}
+                />
+              )}
+              {reasoning && <ReasoningRow text={reasoning} />}
+              {text && <TextUpdateRow text={text} />}
+              {hasToolRows && (
+                <MessageToolCalls
+                  toolCalls={item.toolCalls}
+                  actionRequests={
+                    isLastOverall ? actionRequests : undefined
+                  }
+                  submittedActionRequestKeys={submittedActionRequestKeys}
+                  onActionRequestSubmitted={onActionRequestSubmitted}
+                  reviewConfigsMap={
+                    isLastOverall ? reviewConfigsMap ?? undefined : undefined
+                  }
+                  ui={messageUi}
+                  stream={stream}
+                  graphId={graphId}
+                  onResumeInterrupt={onResumeInterrupt}
+                  isLoading={isLoading}
+                  autoApprove={autoApprove}
+                />
+              )}
+              {/* task sub-agent blocks & interactive controls keep the
+                  full ChatMessage chrome — but only when ChatMessage
+                  would render something the trace doesn't cover:
+                  sub-agents (task calls). Narrative text/thinking are
+                  already in the trace, so we don't render the whole
+                  message again. */}
+              {hasTaskRow && (
+                <TraceStepRow
+                  icon={Bot}
+                  name={
+                    <span className="font-sans text-foreground">
+                      子代理任务
+                    </span>
+                  }
+                  status="complete"
+                  open
+                  expandable={false}
+                >
+                  <ChatMessage
+                    message={{
+                      ...item.message,
+                      content: "",
+                    }}
+                    toolCalls={item.toolCalls}
+                    isLoading={isLoading}
+                    isStreaming={isStreaming && isLastOverall}
+                    actionRequests={
+                      isLastOverall ? actionRequests : undefined
+                    }
+                    submittedActionRequestKeys={submittedActionRequestKeys}
+                    onActionRequestSubmitted={onActionRequestSubmitted}
+                    reviewConfigsMap={
+                      isLastOverall ? reviewConfigsMap ?? undefined : undefined
+                    }
+                    ui={messageUi}
+                    stream={stream}
+                    onResumeInterrupt={onResumeInterrupt}
+                    graphId={graphId}
+                    autoApprove={autoApprove}
+                    subAgentSteps={subAgentSteps}
+                    threadId={threadId}
+                  />
+                </TraceStepRow>
+              )}
+            </React.Fragment>
+          );
+        })}
+        {/* Bottom collapse button — easy reach after scrolling through a long group. */}
+        <button
+          type="button"
+          onClick={handleCollapse}
+          className="mt-1 flex w-full items-center justify-center gap-1.5 rounded-md py-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-zinc-500/[0.06] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          aria-label={`收起 ${count} 个步骤`}
+        >
+          <ChevronUp aria-hidden="true" className="size-3.5" />
+          收起
+        </button>
+      </TraceGroupShell>
       {/* Collapsed approval preview — renders the single approval-bearing
           message so the user can act without expanding the full timeline.
           When open, this is empty and the same item renders inside the body. */}
@@ -197,74 +381,6 @@ export const ActionGroup = React.memo<ActionGroupProps>(function ActionGroup({
           </div>
         );
       })()}
-      {open && (
-        <div className="mt-2 space-y-3">
-          {items.map((item, itemIndex) => {
-            const isLastOverall = item.message.id === lastMessageId;
-            const messageUi = ui?.filter(
-              (u) => u.metadata?.message_id === item.message.id
-            );
-            const showCompactionBefore = compactionAnchorId === item.message.id;
-            const toolSummary = Array.from(
-              new Set(item.toolCalls.map((toolCall) => toolCall.name || "tool"))
-            ).join(" / ");
-            return (
-              <section
-                key={item.message.id}
-                className="rounded-lg border border-border/70 bg-background/45 px-3 py-2"
-                aria-label={`执行 ${itemIndex + 1}`}
-              >
-                <div className="flex items-center gap-2 text-[11px] font-medium text-muted-foreground">
-                  <span className="shrink-0">执行 {itemIndex + 1}</span>
-                  {toolSummary && (
-                    <span className="truncate font-mono text-[10px] text-muted-foreground/75">
-                      {toolSummary}
-                    </span>
-                  )}
-                </div>
-                {showCompactionBefore && summarizationEvent && (
-                  <CompactionSummary
-                    content={summarizationEvent.content}
-                    summarizedCount={summarizationEvent.cutoffIndex}
-                  />
-                )}
-                <ChatMessage
-                  message={item.message}
-                  toolCalls={item.toolCalls}
-                  isLoading={isLoading}
-                  isStreaming={isStreaming && isLastOverall}
-                  actionRequests={isLastOverall ? actionRequests : undefined}
-                  submittedActionRequestKeys={submittedActionRequestKeys}
-                  onActionRequestSubmitted={onActionRequestSubmitted}
-                  reviewConfigsMap={
-                    isLastOverall ? reviewConfigsMap ?? undefined : undefined
-                  }
-                  ui={messageUi}
-                  stream={stream}
-                  onResumeInterrupt={onResumeInterrupt}
-                  graphId={graphId}
-                  autoApprove={autoApprove}
-                  subAgentSteps={subAgentSteps}
-                  threadId={threadId}
-                />
-              </section>
-            );
-          })}
-          {/* Bottom collapse button — easy reach after scrolling through a long group. */}
-          <button
-            type="button"
-            onClick={handleCollapse}
-            className="flex w-full items-center justify-center gap-1.5 rounded-md py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            aria-label={`收起 ${count} 个操作`}
-          >
-            <ChevronUp
-              aria-hidden="true"
-              className="size-3.5"
-            />
-            收起
-          </button>
-        </div>
-      )}
     </div>
   );
 });
