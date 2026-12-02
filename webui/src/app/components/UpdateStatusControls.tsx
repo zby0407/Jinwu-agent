@@ -171,38 +171,38 @@ export function UpdateStatusControls({
     <section
       aria-label={`${heading}状态`}
       className={cn(
-        "rounded-xl border border-sky-100 bg-white/90 px-3 py-2.5 shadow-sm",
+        "rounded-xl border border-border bg-card/90 px-3 py-2.5 shadow-sm",
         className
       )}
     >
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <ShieldCheck className="size-4 text-sky-700" aria-hidden="true" />
-            <h2 className="text-sm font-semibold text-slate-900">{heading}</h2>
+            <ShieldCheck className="size-4 text-[var(--brand)]" aria-hidden="true" />
+            <h2 className="text-sm font-semibold text-foreground">{heading}</h2>
             {active ? (
-              <span className="rounded-full bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700">
+              <span className="rounded-full bg-accent px-2 py-0.5 text-[11px] font-medium text-accent-foreground">
                 正在更新 {active.completed_items}/{active.total_items}
               </span>
             ) : lastRun ? (
               <span
                 className={cn(
                   "rounded-full px-2 py-0.5 text-[11px] font-medium",
-                  lastRun.status === "ok" && "bg-emerald-50 text-emerald-700",
-                  lastRun.status === "partial" && "bg-amber-50 text-amber-700",
+                  lastRun.status === "ok" && "bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-200",
+                  lastRun.status === "partial" && "bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-200",
                   (lastRun.status === "error" || lastRun.status === "busy") &&
-                    "bg-rose-50 text-rose-700"
+                    "bg-rose-50 text-rose-700 dark:bg-rose-950 dark:text-rose-200"
                 )}
               >
                 上次{statusLabel(lastRun.status)}
               </span>
             ) : (
-              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+              <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
                 尚未更新
               </span>
             )}
           </div>
-          <p className="mt-1 text-xs leading-5 text-slate-600">
+          <p className="mt-1 text-xs leading-5 text-muted-foreground">
             {active
               ? `${active.message ?? "正在更新"}${
                   currentItem?.title ? `：${currentItem.title}` : ""
@@ -217,7 +217,7 @@ export function UpdateStatusControls({
                   ? "从权威源重新校验并登记内置观测数据。"
                   : "按订阅方向检索最新文献候选。")}
           </p>
-          <p className="mt-0.5 flex items-center gap-1 text-[11px] leading-4 text-slate-500">
+          <p className="mt-0.5 flex items-center gap-1 text-[11px] leading-4 text-muted-foreground">
             <CalendarClock className="size-3" aria-hidden="true" />
             {autoText(service)}
             {error ? ` · 状态读取失败：${error}` : ""}
@@ -230,7 +230,7 @@ export function UpdateStatusControls({
           disabled={starting || running}
           onClick={() => void start()}
           aria-label={actionLabel}
-          className="shrink-0 bg-white"
+          className="shrink-0 bg-card"
         >
           {starting || running ? (
             <Loader2 className="size-4 animate-spin" aria-hidden="true" />
@@ -241,16 +241,16 @@ export function UpdateStatusControls({
         </Button>
       </div>
       {active && (
-        <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-sky-100" aria-hidden="true">
+        <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-accent" aria-hidden="true">
           <div
-            className="h-full rounded-full bg-sky-600 transition-all duration-500"
+            className="h-full rounded-full bg-[var(--brand)] transition-all duration-500"
             style={{ width: `${progress}%` }}
           />
         </div>
       )}
       {(active || lastRun?.items?.length) && (
-        <details className="mt-2 text-xs text-slate-600">
-          <summary className="cursor-pointer select-none text-[11px] font-medium text-slate-500">
+        <details className="mt-2 text-xs text-muted-foreground">
+          <summary className="cursor-pointer select-none text-[11px] font-medium">
             查看本次更新明细
           </summary>
           <ul className="mt-1.5 space-y-1">
@@ -269,10 +269,10 @@ export function UpdateStatusControls({
                   aria-hidden="true"
                 />
                 <span className="min-w-0 flex-1 truncate" title={item.message}>
-                  <span className="font-medium text-slate-700">
+                  <span className="font-medium text-foreground">
                     {item.title ?? item.id}
                   </span>
-                  <span className="mx-1.5 text-slate-400">·</span>
+                  <span className="mx-1.5 text-tertiary">·</span>
                   {itemStatusLabel(item.status)}
                   {item.message ? ` · ${item.message}` : ""}
                 </span>

@@ -92,6 +92,36 @@ def test_execution_state_uses_atomic_replace(
     assert calls[0][0].name.endswith(".tmp")
 
 
+@pytest.mark.parametrize("winerror", [5, 32])
+def test_progress_retries_when_windows_reader_blocks_replace(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    winerror: int,
+) -> None:
+    store = ExecutionStateStore(tmp_path / "execution_state.json")
+    store.start(stage="data", owner="solar-data")
+    real_replace = execution_state.os.replace
+    calls = 0
+
+    def temporarily_blocked_replace(source: Path, destination: Path) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            error = PermissionError("execution state is open for reading")
+            error.winerror = winerror
+            raise error
+        real_replace(source, destination)
+
+    monkeypatch.setattr(execution_state.os, "replace", temporarily_blocked_replace)
+
+    record = store.progress(stage="data", owner="solar-data", action="model_wait")
+
+    assert calls == 2
+    assert store.snapshot() == record
+    assert record["action"] == "model_wait"
+    assert not list(tmp_path.glob("*.tmp"))
+
+
 def test_repeated_progress_preserves_start_time(tmp_path: Path) -> None:
     store = ExecutionStateStore(tmp_path / "execution_state.json")
     first = store.progress(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -105,7 +106,18 @@ class ExecutionStateStore:
             json.dumps(record, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
-        os.replace(temporary, self.path)
+        try:
+            for attempt in range(6):
+                try:
+                    os.replace(temporary, self.path)
+                    break
+                except PermissionError as exc:
+                    # On Windows, a reader can briefly block an atomic replace.
+                    if getattr(exc, "winerror", None) not in (5, 32) or attempt == 5:
+                        raise
+                    time.sleep(0.01 * 2**attempt)
+        finally:
+            temporary.unlink(missing_ok=True)
         return record
 
     def start(

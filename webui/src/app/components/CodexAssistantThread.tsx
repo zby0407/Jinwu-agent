@@ -437,10 +437,10 @@ function UserMessage({ message }: { message: ThreadMessage }) {
 
   return (
     <MessagePrimitive.Root className="group mb-5 flex justify-end">
-      <div className="max-w-[85%]">
+      <div className="min-w-0 max-w-[85%]">
         <div className={cn(
           "rounded-2xl rounded-br-md bg-primary px-4 py-2.5 text-primary-foreground shadow-sm",
-          editing && "w-[min(36rem,72vw)]"
+          editing && "w-[min(36rem,72vw)] max-w-full"
         )}>
           {editing ? (
             <div>
@@ -478,7 +478,7 @@ function UserMessage({ message }: { message: ThreadMessage }) {
                   type="button"
                   onClick={() => void submitEdit()}
                   disabled={submitting || !draft.trim()}
-                  className="rounded-full bg-white px-2.5 py-1 text-xs font-medium text-primary transition-colors hover:bg-white/90 disabled:cursor-not-allowed disabled:opacity-50"
+                  className="rounded-full bg-card px-2.5 py-1 text-xs font-medium text-primary transition-colors hover:bg-card/90 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {submitting ? "发送中…" : "保存并发送"}
                 </button>
