@@ -18,10 +18,6 @@ function utcToday() {
   return new Date().toISOString().slice(0, 10);
 }
 
-function utcYesterday() {
-  return new Date(Date.now() - DAY_MS).toISOString().slice(0, 10);
-}
-
 function monthOf(date: string) {
   return date.slice(0, 7);
 }

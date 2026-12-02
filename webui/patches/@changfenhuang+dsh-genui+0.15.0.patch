@@ -1,0 +1,26 @@
+diff --git a/node_modules/@changfenhuang/dsh-genui/src/client/blocks/charts.tsx b/node_modules/@changfenhuang/dsh-genui/src/client/blocks/charts.tsx
+index 8fd2ac9..bb2bccc 100644
+--- a/node_modules/@changfenhuang/dsh-genui/src/client/blocks/charts.tsx
++++ b/node_modules/@changfenhuang/dsh-genui/src/client/blocks/charts.tsx
+@@ -528,7 +528,7 @@ function ChartTip({ tip }: { tip: TipState | null }) {
+ 
+ /** Measured plot width. Charts draw in CSS pixels: 1 SVG unit = 1px, so axis
+  *  text keeps its designed size at every container width. */
+-function useMeasuredWidth(): [RefObject<HTMLDivElement>, number] {
++function useMeasuredWidth(): [RefObject<HTMLDivElement | null>, number] {
+   const ref = useRef<HTMLDivElement>(null)
+   const [width, setWidth] = useState(560)
+   useLayoutEffect(() => {
+diff --git a/node_modules/@changfenhuang/dsh-genui/src/client/blocks/map.tsx b/node_modules/@changfenhuang/dsh-genui/src/client/blocks/map.tsx
+index 7776d71..7471e1b 100644
+--- a/node_modules/@changfenhuang/dsh-genui/src/client/blocks/map.tsx
++++ b/node_modules/@changfenhuang/dsh-genui/src/client/blocks/map.tsx
+@@ -18,7 +18,7 @@ export function MapNode({ node: raw, answers }: { node: GenuiMap; answers?: Answ
+   const selected = node.locations.some(location => location.id === candidate) ? candidate : ''
+   const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading')
+   const canvas = useRef<HTMLDivElement>(null)
+-  const controller = useRef<MapController>()
++  const controller = useRef<MapController | undefined>(undefined)
+   const uid = useId()
+   const latest = useRef({ node, selected, answers, t })
+   latest.current = { node, selected, answers, t }

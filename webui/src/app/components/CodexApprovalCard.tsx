@@ -41,10 +41,11 @@ export function CodexApprovalCard({
     <div className="mt-4 rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 shadow-sm">
       <div className="mb-3 text-sm font-medium text-foreground">等待手动批准</div>
       <div className="space-y-3">
-        {requests.map((request) => {
+        {requests.map((request, index) => {
           const summary = approvalSummary(request);
+          const approvalId = typeof request.id === "string" ? request.id : "";
           return (
-            <div key={request.id} className="rounded-xl border border-border bg-background/80 p-3">
+            <div key={approvalId || `${request.name}-${index}`} className="rounded-xl border border-border bg-background/80 p-3">
               <div className="text-sm font-medium text-foreground">{summary.title}</div>
               <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-muted/60 p-2 text-xs text-muted-foreground">
                 {summary.detail}
@@ -54,17 +55,17 @@ export function CodexApprovalCard({
                   type="button"
                   variant="outline"
                   size="sm"
-                  disabled={isLoading}
-                  onClick={() => onDecision(String(request.id), "decline")}
+                  disabled={isLoading || !approvalId}
+                  onClick={() => onDecision(approvalId, "decline")}
                 >
                   拒绝
                 </Button>
                 <Button
                   type="button"
                   size="sm"
-                  disabled={isLoading}
+                  disabled={isLoading || !approvalId}
                   className="bg-green-600 text-white hover:bg-green-700"
-                  onClick={() => onDecision(String(request.id), "accept")}
+                  onClick={() => onDecision(approvalId, "accept")}
                 >
                   批准
                 </Button>
