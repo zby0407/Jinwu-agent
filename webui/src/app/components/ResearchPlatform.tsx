@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import Image from "next/image";
 import Link from "next/link";
 import useSWR from "swr";
-import { ArrowRight, ChevronLeft, ChevronRight, Plus, Search, FileText, BookOpen, Bot, BrainCircuit, CalendarClock, Database, FlaskConical, Home, Library, Orbit, Pin, Sun, Telescope, Wrench, Blocks } from "lucide-react";
+import { ArrowRight, Plus, Search, FileText, BookOpen, Bot, BrainCircuit, CalendarClock, Database, FlaskConical, Home, Library, Orbit, Pin, Sun, Telescope, Wrench, Blocks } from "lucide-react";
 import { WorkbenchSolarBrief } from "@/app/components/WorkbenchSolarBrief";
 import { useThreads } from "@/app/hooks/useThreads";
 import { fetchDataSources } from "@/lib/dataSources";
@@ -99,12 +99,6 @@ const capabilities = [
   { title: "报告生成", desc: "从科研助手发起报告任务", view: "chat", icon: BookOpen },
 ];
 
-const stationPhotos = [
-  { src: "/platform/huairou-campus.jpg", alt: "湖畔观测站建筑与圆顶" },
-  { src: "/platform/huairou-telescope.jpg", alt: "观测站望远镜与圆顶" },
-  { src: "/platform/huairou-sunset.jpg", alt: "夕阳下的观测站圆顶" },
-];
-
 function greetingFor(hour: number) {
   if (hour < 6) return "凌晨好";
   if (hour < 9) return "早上好";
@@ -114,30 +108,12 @@ function greetingFor(hour: number) {
   return "晚上好";
 }
 
-function StationBanner() {
-  const [slide, setSlide] = useState(0);
-  const [paused, setPaused] = useState(false);
+function WorkbenchGreeting() {
   const [greeting, setGreeting] = useState("");
   useEffect(() => {
     setGreeting(greetingFor(new Date().getHours()));
   }, []);
-  useEffect(() => {
-    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
-    if (motion.matches || paused) return;
-    const timer = window.setInterval(() => {
-      if (!document.hidden) setSlide(current => (current + 1) % stationPhotos.length);
-    }, 6000);
-    return () => window.clearInterval(timer);
-  }, [paused]);
-  return <section className="station-banner" aria-label="观测站照片轮播" onMouseEnter={() => setPaused(true)} onMouseLeave={() => setPaused(false)} onFocusCapture={() => setPaused(true)} onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget)) setPaused(false); }}>
-    {stationPhotos.map((photo, index) => <div key={photo.src} className="station-banner-slide" data-active={index === slide} aria-hidden={index !== slide}><Image src={photo.src} alt={index === slide ? photo.alt : ""} fill priority={index === 0} sizes="(max-width: 768px) 100vw, 1220px" className="object-cover" /></div>)}
-    <div className="station-banner-greeting">
-      <div className="station-banner-greeting-inner">
-        {greeting && <p className="station-banner-hello">{greeting}</p>}
-      </div>
-    </div>
-    <div className="station-banner-controls"><span className="station-banner-index" aria-hidden="true">{String(slide + 1).padStart(2, "0")} / {String(stationPhotos.length).padStart(2, "0")}</span><button type="button" aria-label="上一张观测站照片" onClick={() => setSlide(current => (current - 1 + stationPhotos.length) % stationPhotos.length)}><ChevronLeft className="size-4" /></button><button type="button" aria-label="下一张观测站照片" onClick={() => setSlide(current => (current + 1) % stationPhotos.length)}><ChevronRight className="size-4" /></button></div>
-  </section>;
+  return greeting ? <p className="text-2xl font-semibold tracking-tight sm:text-[28px]">{greeting}</p> : null;
 }
 
 const workbenchSwrOptions = {
@@ -185,8 +161,8 @@ export function ResearchWorkbench({ onView, onNewResearch, onOpenThread }: {
 
   return <main className="research-page h-full overflow-y-auto" aria-labelledby="workbench-title">
     <h2 id="workbench-title" className="sr-only">科研工作台</h2>
-    <StationBanner />
-    <div className="research-page-inner research-page-inner-overlap workbench-content">
+    <div className="research-page-inner workbench-content">
+      <WorkbenchGreeting />
       <section className="workbench-dock" aria-labelledby="capabilities-title">
         <div className="workbench-dock-bar">
           <h3 id="capabilities-title">科研能力</h3>
