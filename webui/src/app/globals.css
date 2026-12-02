@@ -736,7 +736,6 @@ button {
 /* Research workspace and data catalog share a restrained editorial rhythm. */
 .research-page { background: #f2f5f8; color: #17232f; }
 .research-page-inner-narrow { max-width: 920px; padding-top: 40px; }
-.research-page-inner-overlap { position: relative; z-index: 2; margin-top: -62px; }
 .research-page-inner { max-width: 1220px; margin: 0 auto; padding: 16px clamp(16px,3vw,40px) 44px; }
 .research-eyebrow { color: #547485; font-size: 11px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; }
 .research-action { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; gap: 8px; min-height: 42px; border-radius: 8px; padding: 0 16px; font-size: 13px; font-weight: 650; }
@@ -1313,18 +1312,6 @@ button {
   .workbench-primary-btn,
   .workbench-solar-channels button { transition: none; }
 }
-.station-banner { position: relative; height: clamp(168px,18vw,222px); overflow: hidden; background: #132535; }
-.station-banner-slide { position: absolute; inset: 0; opacity: 0; transition: opacity 900ms ease; }
-.station-banner-slide[data-active="true"] { opacity: 1; }
-.station-banner::before { content: ""; position: absolute; z-index: 1; inset: 0 0 auto; height: 64%; pointer-events: none; background: linear-gradient(to bottom, rgba(7, 20, 32, 0.52) 0%, rgba(7, 20, 32, 0.16) 58%, rgba(7, 20, 32, 0) 100%); }
-.station-banner::after { content: ""; position: absolute; z-index: 1; inset: auto 0 0; height: 64%; pointer-events: none; background: linear-gradient(to bottom, rgba(242, 245, 248, 0) 0%, rgba(242, 245, 248, 0.58) 54%, rgba(242, 245, 248, 0.94) 84%, #f2f5f8 100%); }
-.station-banner-greeting { position: absolute; z-index: 2; inset: 0 0 auto; pointer-events: none; }
-.station-banner-greeting-inner { max-width: 1220px; margin: 0 auto; padding: clamp(18px,2.5vw,28px) clamp(16px,3vw,40px) 0; }
-.station-banner-hello { font-size: clamp(22px,2.3vw,28px); font-weight: 650; letter-spacing: -.03em; color: #fff; text-shadow: 0 2px 14px #0619268c; }
-.station-banner-controls { position: absolute; z-index: 2; right: clamp(16px,3vw,40px); top: 14px; display: flex; align-items: center; gap: 6px; }
-.station-banner-index { margin-right: 4px; color: #fff; font-size: 11px; font-variant-numeric: tabular-nums; letter-spacing: .08em; text-shadow: 0 1px 4px #0009; }
-.station-banner-controls button { display: grid; place-items: center; width: 30px; height: 30px; border: 1px solid #ffffff66; border-radius: 50%; background: #0d2233a6; color: #fff; backdrop-filter: blur(4px); }
-.station-banner-controls button:hover { background: #0d2233d9; }
 .research-surface { overflow: hidden; border: 1px solid #dde5e9; border-radius: 12px; background: #fff; box-shadow: 0 2px 9px #29465708; }
 .research-section-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 24px 10px; }
 .research-section-header h3 { font-size: 17px; font-weight: 650; letter-spacing: -.02em; }
@@ -2256,7 +2243,6 @@ button {
 
 @media(max-width:640px) {
   .research-page-inner { padding: 24px 16px 48px; }
-  .research-page-inner-overlap { margin-top: -56px; }
   .research-page-header { align-items: start; flex-direction: column; gap: 18px; margin-bottom: 24px; }
   .research-page-actions { width: 100%; padding-top: 0; }
   .research-page-actions .research-action { flex: 1; width: auto; }
