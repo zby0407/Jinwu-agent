@@ -3,6 +3,53 @@ import { readFile } from "node:fs/promises";
 
 const config = { deploymentUrl: "http://127.0.0.1:1", assistantId: "JW" };
 
+function updateService(kind) {
+  return {
+    kind,
+    is_running: false,
+    running: null,
+    last_run: {
+      run_id: `${kind}-run-1`,
+      kind,
+      trigger: "automatic",
+      started_at: "2026-11-27T03:00:00+00:00",
+      finished_at: "2026-11-27T03:02:00+00:00",
+      status: "ok",
+      summary: {
+        message: "更新完成",
+        total_items: 1,
+        updated_count: kind === "data" ? 1 : 0,
+        unchanged_count: 0,
+        failed_count: 0,
+        skipped_count: 0,
+        result_count: kind === "literature" ? 4 : 0,
+        new_source_count: kind === "literature" ? 2 : 0,
+        new_family_count: kind === "literature" ? 1 : 0,
+      },
+      items: [],
+    },
+    history: [],
+    auto_update: {
+      enabled: true,
+      scheduler_enabled: true,
+      frequency: "daily",
+      hour_utc: 3,
+      due_now: false,
+      next_due_at: "2026-11-28T03:00:00+00:00",
+    },
+  };
+}
+
+function updateCenterPayload() {
+  return {
+    status: "ok",
+    schema_version: "jw-update-center-v1",
+    generated_at: "2026-11-27T04:00:00+00:00",
+    data: updateService("data"),
+    literature: updateService("literature"),
+  };
+}
+
 test.beforeEach(async ({ page }) => {
   await page.route("**/api/jw-config", route => route.fulfill({ json: { desktopManaged: false } }));
   await page.route(`${config.deploymentUrl}/**`, route => route.abort());
@@ -71,17 +118,13 @@ test("views with section navigation reuse compact desktop navigation", async ({ 
   await expect(navigation).toHaveAttribute("data-compact", "false");
 });
 
-test("connections can scroll through both source sections", async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 520 });
+test("connections keeps only external tool services", async ({ page }) => {
   await page.goto("/?view=tools");
   const content = page.getByRole("main", { name: "连接" });
-  for (const name of ["数据源", "文献源"]) {
-    await content.getByRole("tab", { name }).click();
-    await content.evaluate(element => { element.scrollTop = 0; });
-    await content.getByRole("heading", { name, exact: true }).hover();
-    await page.mouse.wheel(0, 320);
-    await expect.poll(() => content.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
-  }
+  await expect(content.getByRole("heading", { name: "MCP 工具", exact: true })).toBeVisible();
+  await expect(content.getByRole("tab", { name: "数据源" })).toHaveCount(0);
+  await expect(content.getByRole("tab", { name: "文献源" })).toHaveCount(0);
+  await expect(content.getByText("观测数据请前往数据中心，文献订阅已归入知识库。")).toBeVisible();
 });
 
 test("model management hides agent collaboration and consolidates system settings", async ({ page }) => {
@@ -167,12 +210,9 @@ test("model management hides agent collaboration and consolidates system setting
 
   await page.getByRole("navigation", { name: "平台导航" }).getByRole("button", { name: "连接" }).click();
   await expect(page).toHaveURL(/view=tools/);
-  await expect(page.getByRole("heading", { name: "数据源", exact: true })).toBeVisible();
-  await expect(page.getByRole("tab", { name: "数据源" })).toHaveAttribute("aria-selected", "true");
-  await page.getByRole("tab", { name: "文献源" }).click();
-  await expect(page.getByRole("heading", { name: "文献源", exact: true })).toBeVisible();
-  await page.getByRole("tab", { name: "MCP 工具" }).click();
   await expect(page.getByRole("heading", { name: "MCP 工具", exact: true })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "数据源" })).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: "文献源" })).toHaveCount(0);
 });
 
 test("model management recognition API settings keep edits scoped and save existing payload", async ({ page }) => {
@@ -242,32 +282,6 @@ test("data center lists built-in sources and opens preview and query panels", as
     enabled: true,
     registration: null,
   };
-  const feed = {
-    id: "solar_cycle_prediction",
-    title_zh: "太阳活动周预测与前兆",
-    query: "solar cycle prediction precursor amplitude",
-    providers: ["arxiv"],
-    lookback_years: 3,
-    sort: "relevance",
-    limit: 25,
-    enabled: true,
-    custom: false,
-    required_terms: [],
-    required_any_terms: [],
-    source_count: 1,
-    latest_run: {
-      id: 1,
-      feed_id: "solar_cycle_prediction",
-      providers: ["arxiv"],
-      status: "ok",
-      result_count: 1,
-      new_source_count: 1,
-      new_family_count: 1,
-      diagnostics: {},
-      started_at: "2026-11-20T00:00:00Z",
-      completed_at: "2026-11-20T00:00:01Z",
-    },
-  };
   await page.route(`${config.deploymentUrl}/api/data-sources`, route => route.fulfill({ json: { status: "ok", sources: [localSource, onlineSource] } }));
   await page.route(`${config.deploymentUrl}/api/data-sources/silso-monthly-total-v2/preview`, route => route.fulfill({ json: {
     status: "ok",
@@ -317,38 +331,36 @@ test("data center lists built-in sources and opens preview and query panels", as
     contentType: "text/csv",
     body: ["year,month,sunspot_number", ...Array.from({ length: 405 }, (_, index) => `1749,1,${index + 1}`)].join("\n"),
   }));
-  await page.route(`${config.deploymentUrl}/api/kb/literature/feeds`, route => route.fulfill({ json: { status: "ok", schema_version: "literature-feed-catalog-v1", total_sources: 1, feeds: [feed] } }));
-  await page.route(`${config.deploymentUrl}/api/kb/sources*`, route => route.fulfill({ json: [{
-    source_id: "src-1",
-    family_id: "fam-1",
-    canonical_source_id: "src-1",
-    provider: "arxiv",
-    source_version: "v1",
-    content_fingerprint: "fp",
-    title: "Solar cycle prediction with polar precursors",
-    authors: ["A. Researcher"],
-    year: 2026,
-    publication_date: "2026-01-01",
-    doi: "",
-    url: "https://example.org/paper",
-    is_refereed: false,
-    is_retracted: false,
-    abstract_chars: 120,
-    fetched_at: "2026-11-20T00:00:00Z",
-    first_seen_at: "2026-11-20T00:00:00Z",
-    last_seen_at: "2026-11-20T00:00:00Z",
-    distillation_count: 0,
-    stage: "fetched",
-  }] }));
+  let dataSourceUpdate = null;
+  await page.route(`${config.deploymentUrl}/api/data-sources/silso-monthly-total-v2`, route => {
+    dataSourceUpdate = route.request().postDataJSON();
+    return route.fulfill({ json: { id: localSource.id, enabled: dataSourceUpdate.enabled } });
+  });
+  let literatureFeedRequests = 0;
+  await page.route(`${config.deploymentUrl}/api/kb/literature/feeds`, route => {
+    literatureFeedRequests += 1;
+    return route.fulfill({ json: { status: "ok", schema_version: "literature-feed-catalog-v1", total_sources: 0, feeds: [] } });
+  });
+  let dataRefreshRequest = null;
+  await page.route(`${config.deploymentUrl}/api/update-center/status`, route => route.fulfill({ json: updateCenterPayload() }));
+  await page.route(`${config.deploymentUrl}/api/update-center/data/refresh`, route => {
+    dataRefreshRequest = route.request().postDataJSON();
+    return route.fulfill({ status: 202, json: { status: "ok", outcome: "started", update: updateService("data") } });
+  });
 
   await page.goto("/?view=data");
   await expect(page.getByLabel("数据源统计")).toBeVisible();
   await expect(page.getByRole("button", { name: "配置", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /PDF 表格识别/ })).toHaveCount(0);
-  await expect(page.getByText("3 个数据源")).toBeVisible();
+  await expect(page.getByText("2 个数据源")).toBeVisible();
+  await expect(page.getByLabel("内置数据更新状态")).toContainText("每天 03:00 UTC 自动检查");
+  await page.getByRole("button", { name: "立即更新数据" }).click();
+  expect(dataRefreshRequest).toEqual({ dataset_ids: [] });
   await expect(page.getByRole("button", { name: /SILSO 月度总黑子数/ })).toBeVisible();
   await expect(page.getByRole("button", { name: /NOAA GOES XRS/ })).toBeVisible();
-  await expect(page.getByRole("button", { name: /太阳活动周预测与前兆/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^文献订阅/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /太阳活动周预测与前兆/ })).toHaveCount(0);
+  expect(literatureFeedRequests).toBe(0);
 
   const toolbar = page.locator(".dc-command");
   await expect(page.getByRole("main", { name: "数据中心" })).toHaveCSS("scrollbar-gutter", "stable");
@@ -357,6 +369,11 @@ test("data center lists built-in sources and opens preview and query panels", as
   expect(await toolbar.boundingBox()).toEqual(allBounds);
   await page.getByRole("button", { name: /SILSO 月度总黑子数/ }).click();
   await expect(page.getByRole("heading", { name: "SILSO 月度总黑子数 V2.0" })).toBeVisible();
+  const enableSwitch = page.getByRole("switch", { name: "启用 SILSO 月度总黑子数 V2.0" });
+  await expect(enableSwitch).toHaveAttribute("aria-checked", "true");
+  await enableSwitch.click();
+  expect(dataSourceUpdate).toEqual({ enabled: false });
+  await expect(enableSwitch).toHaveAttribute("aria-checked", "false");
   await expect(page.getByText("覆盖范围")).toBeVisible();
   const sample = page.getByRole("table", { name: "本地数据样例" });
   await expect(sample.getByRole("columnheader", { name: "sunspot_number" })).toBeVisible();
@@ -395,10 +412,151 @@ test("data center lists built-in sources and opens preview and query panels", as
   await page.getByRole("button", { name: "查询" }).click();
   await expect(page.getByRole("table", { name: "在线查询结果" }).getByRole("cell", { name: "2026-11-27 00:00Z" })).toBeVisible();
   await page.getByRole("button", { name: "返回数据源目录" }).click();
+});
 
-  await page.getByRole("button", { name: /太阳活动周预测与前兆/ }).click();
-  await expect(page.getByRole("heading", { name: "太阳活动周预测与前兆" })).toBeVisible();
+
+test("knowledge base hosts literature subscription management", async ({ page }) => {
+  const feed = {
+    id: "solar_cycle_prediction",
+    title_zh: "太阳活动周预测与前兆",
+    query: "solar cycle prediction precursor amplitude",
+    providers: ["arxiv"],
+    lookback_years: 3,
+    sort: "relevance",
+    limit: 25,
+    enabled: true,
+    custom: false,
+    required_terms: [],
+    required_any_terms: [],
+    source_count: 1,
+    latest_run: {
+      id: 1,
+      feed_id: "solar_cycle_prediction",
+      providers: ["arxiv"],
+      status: "ok",
+      result_count: 1,
+      new_source_count: 1,
+      new_family_count: 1,
+      diagnostics: {},
+      started_at: "2026-11-20T00:00:00Z",
+      completed_at: "2026-11-20T00:00:01Z",
+    },
+  };
+  await page.route(`${config.deploymentUrl}/api/kb/builtin`, route => route.fulfill({ json: {
+    available: true,
+    wiki_id: "solar-activity",
+    version: "v1",
+    status: "ready",
+    language: "zh-CN",
+    design_basis: "test",
+    purpose: {},
+    scope: {},
+    always_load: [],
+    task_bundles: [],
+    catalog_entries: [],
+    stats: {
+      catalog_total: 0,
+      seeded_total: 0,
+      seeded_live: 0,
+      canonical_live: 0,
+      planned_total: 0,
+      task_bundle_total: 0,
+      state_counts: {},
+      module_counts: {},
+    },
+  } }));
+  let dataSourceRequests = 0;
+  await page.route(`${config.deploymentUrl}/api/data-sources`, route => {
+    dataSourceRequests += 1;
+    return route.fulfill({ json: { status: "ok", sources: [] } });
+  });
+  let createdFeedRequest = null;
+  await page.route(`${config.deploymentUrl}/api/kb/literature/feeds`, route => {
+    if (route.request().method() === "POST") {
+      createdFeedRequest = route.request().postDataJSON();
+      return route.fulfill({ status: 201, json: {
+        ...feed,
+        ...createdFeedRequest,
+        custom: true,
+        source_count: 0,
+        latest_run: null,
+      } });
+    }
+    return route.fulfill({ json: { status: "ok", schema_version: "literature-feed-catalog-v1", total_sources: 1, feeds: [feed] } });
+  });
+  let feedUpdate = null;
+  await page.route(`${config.deploymentUrl}/api/kb/literature/feeds/solar_cycle_prediction`, route => {
+    feedUpdate = route.request().postDataJSON();
+    return route.fulfill({ json: { id: feed.id, enabled: feedUpdate.enabled } });
+  });
+  let literatureRefreshRequest = null;
+  await page.route(`${config.deploymentUrl}/api/update-center/status`, route => route.fulfill({ json: updateCenterPayload() }));
+  await page.route(`${config.deploymentUrl}/api/update-center/literature/refresh`, route => {
+    literatureRefreshRequest = route.request().postDataJSON();
+    return route.fulfill({ status: 202, json: { status: "ok", outcome: "started", update: updateService("literature") } });
+  });
+  await page.route(`${config.deploymentUrl}/api/kb/sources*`, route => route.fulfill({ json: [{
+    source_id: "src-1",
+    family_id: "fam-1",
+    canonical_source_id: "src-1",
+    provider: "arxiv",
+    source_version: "v1",
+    content_fingerprint: "fp",
+    title: "Solar cycle prediction with polar precursors",
+    authors: ["A. Researcher"],
+    year: 2026,
+    publication_date: "2026-01-01",
+    doi: "",
+    url: "https://example.org/paper",
+    is_refereed: false,
+    is_retracted: false,
+    abstract_chars: 120,
+    fetched_at: "2026-11-20T00:00:00Z",
+    first_seen_at: "2026-11-20T00:00:00Z",
+    last_seen_at: "2026-11-20T00:00:00Z",
+    distillation_count: 0,
+    stage: "fetched",
+  }] }));
+
+  await page.goto("/?view=wiki");
+  const subscriptionsTab = page.getByRole("tab", { name: /文献订阅/ });
+  await expect(subscriptionsTab).toBeVisible();
+  await subscriptionsTab.click();
+  await expect(subscriptionsTab).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("button", { name: /接入自定义文献订阅/ })).toBeVisible();
+  await expect(page.getByLabel("文献库更新状态")).toContainText("每天 03:00 UTC 自动检查");
+  await page.getByRole("button", { name: "立即更新文献" }).click();
+  expect(literatureRefreshRequest).toEqual({ feed_ids: [] });
+  await expect(page.getByRole("heading", { name: "太阳活动周预测与前兆", exact: true })).toBeVisible();
+  const feedSwitch = page.getByRole("switch", { name: "启用 太阳活动周预测与前兆" });
+  await expect(feedSwitch).toHaveAttribute("aria-checked", "true");
+  await feedSwitch.click();
+  expect(feedUpdate).toEqual({ enabled: false });
+  await expect(feedSwitch).toHaveAttribute("aria-checked", "false");
+  await expect(page.getByText("文献主题订阅 · 命中仅进入来源候选层")).toBeVisible();
   await expect(page.getByText("Solar cycle prediction with polar precursors")).toBeVisible();
+
+  await page.getByRole("button", { name: /接入自定义文献订阅/ }).click();
+  await page.getByLabel("订阅 ID").fill("coronal_hole_streams");
+  await page.getByLabel("名称").fill("日冕洞与高速流");
+  await page.getByLabel("检索式").fill("coronal hole high speed stream solar wind");
+  await page.getByLabel("必须包含词（可选）").fill("solar");
+  await page.getByLabel("任意匹配词（可选）").fill("coronal hole, high speed stream");
+  await page.getByLabel("标题关键词（可选）").fill("coronal hole");
+  await page.getByRole("button", { name: "创建订阅" }).click();
+  await expect.poll(() => createdFeedRequest).toEqual({
+    id: "coronal_hole_streams",
+    title_zh: "日冕洞与高速流",
+    query: "coronal hole high speed stream solar wind",
+    providers: ["arxiv"],
+    lookback_years: 3,
+    limit: 25,
+    sort: "relevance",
+    required_terms: ["solar"],
+    required_any_terms: ["coronal hole", "high speed stream"],
+    required_any_title_terms: ["coronal hole"],
+  });
+  expect(dataSourceRequests).toBe(0);
 });
 
 
@@ -740,6 +898,7 @@ test("a stopped scheduled task can be deleted while its results remain available
     };
     const json = (body, status = 200) => route.fulfill({ headers, status, json: body });
     if (request.method() === "OPTIONS") return route.fulfill({ headers, status: 204 });
+    if (path === "/api/runtime-status") return json({ backendReady: true, canSend: true, agentRuntime: "deepagents", elapsedMs: 0 });
     if (path === "/ok") return json({ ok: true });
     if (path === "/runs/crons/search") return json(task ? [task] : []);
     if (path === `/runs/crons/${taskId}` && request.method() === "PATCH") {

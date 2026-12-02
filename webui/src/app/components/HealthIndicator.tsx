@@ -16,6 +16,9 @@ interface HealthIndicatorProps {
   // Switch the app to a newly-detected backend URL (saves config + reconnects).
   // When omitted, the "reconnect to detected backend" affordance is hidden.
   onReconnect?: (url: string) => void;
+  // Minimal renders only the status dot (full details move into the tooltip);
+  // used in the sidebar brand row where horizontal space is scarce.
+  minimal?: boolean;
 }
 
 const POLL_INTERVAL_MS = 10_000;
@@ -100,6 +103,7 @@ async function probeInfo(base: string): Promise<boolean> {
 export function HealthIndicator({
   deploymentUrl,
   onReconnect,
+  minimal = false,
 }: HealthIndicatorProps) {
   const runtime = useRuntimeStatus();
   const [status, setStatus] = useState<HealthStatus>("checking");
@@ -219,17 +223,61 @@ export function HealthIndicator({
   }, [check]);
 
   const meta = STATUS_META[status];
+  const statusDetail = runtime.maintenance
+    ? "正在应用连接设置"
+    : runtime.agent?.state === "failed"
+    ? "智能体初始化失败"
+    : runtime.canSend
+    ? "本机服务就绪 · 模型连接未测试"
+    : runtime.backendReady
+    ? `智能体准备中 · ${Math.floor(runtime.elapsedMs / 1000)} 秒`
+    : meta.label;
   const title =
     status === "online"
       ? `已连接到 ${deploymentUrl}${
           runtime.agentRuntime === "codex" ? " · codex runtime" : info?.version ? ` · langgraph ${info.version}` : ""
-        }`
+        } · ${statusDetail}`
       : status === "offline"
       ? `无法连接到 ${deploymentUrl} 的后端。请确认后端正在运行，点击可重试。`
       : `正在检查与 ${deploymentUrl} 的连接…`;
 
   const showReconnect =
     status === "offline" && suggestedUrl !== null && onReconnect !== undefined;
+
+  if (minimal) {
+    // Dot-only rendering for the sidebar brand row. Clicking re-checks; when
+    // the saved URL is dead but a different reachable backend was detected,
+    // clicking instead performs the one-click reconnect (the tooltip says so).
+    const reconnectUrl = showReconnect ? suggestedUrl : null;
+    const minimalTitle = reconnectUrl
+      ? `无法连接到 ${deploymentUrl}。检测到后端 ${reconnectUrl} — 点击重新连接。`
+      : title;
+    return (
+      <Button
+        variant="ghost"
+        size="icon"
+        onClick={() => {
+          if (reconnectUrl) {
+            setSuggestedUrl(null);
+            setStatus("checking");
+            onReconnect?.(reconnectUrl);
+          } else {
+            check();
+          }
+        }}
+        title={minimalTitle}
+        aria-label={minimalTitle}
+        className="size-7 shrink-0"
+      >
+        <span
+          className={`size-2 rounded-full ${meta.dot} ${
+            meta.pulse ? "animate-pulse" : ""
+          }`}
+          aria-hidden="true"
+        />
+      </Button>
+    );
+  }
 
   return (
     <div className="flex items-center gap-1">
@@ -247,7 +295,7 @@ export function HealthIndicator({
           }`}
           aria-hidden="true"
         />
-        <span className="hidden sm:inline">{runtime.maintenance ? '正在应用连接设置' : runtime.agent?.state === 'failed' ? '智能体初始化失败' : runtime.canSend ? '本机服务就绪 · 模型连接未测试' : runtime.backendReady ? `智能体准备中 · ${Math.floor(runtime.elapsedMs / 1000)} 秒` : meta.label}</span>
+        <span className="hidden sm:inline">{statusDetail}</span>
       </Button>
       {showReconnect && (
         <Button

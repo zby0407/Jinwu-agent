@@ -8,7 +8,7 @@ import React, {
   useRef,
 } from "react";
 import { SubAgentIndicator } from "@/app/components/SubAgentIndicator";
-import { ToolCallBox } from "@/app/components/ToolCallBox";
+import { MessageToolCalls } from "@/app/components/MessageToolCalls";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
 import { ResearchTerminalNotice } from "@/app/components/ResearchTerminalNotice";
 import { SubAgentSteps } from "@/app/components/SubAgentSteps";
@@ -35,11 +35,9 @@ import {
 import {
   extractSubAgentContent,
   extractStringFromMessageContent,
-  stringifyUnknown,
 } from "@/app/utils/utils";
 import { cn } from "@/lib/utils";
 import { copyText } from "@/lib/clipboard";
-import { submitApprovalDecision } from "@/lib/approvalDecisions.js";
 import { toast } from "sonner";
 import { parseResearchTerminalMessage } from "@/lib/researchReviewTerminal";
 
@@ -233,84 +231,8 @@ export const ChatMessage = React.memo<ChatMessageProps>(
         });
     }, [toolCalls]);
 
-    // Bind each pending approval request to the tool call it belongs to, keyed
-    // by tool-call id. Action requests carry no id, so match by (name, order of
-    // appearance): walk this message's tool calls in order and hand out the
-    // same-named requests in sequence. This makes two `execute` calls in one
-    // turn each show their OWN args (a plain name→request map would collapse
-    // both onto the last request), while a tool that needs no approval simply
-    // consumes none.
-    const actionRequestByToolCallId = useMemo(() => {
-      const out = new Map<
-        string,
-        { actionRequest: ActionRequest; actionIndex: number }
-      >();
-      if (!actionRequests || actionRequests.length === 0) return out;
-      const queues = new Map<
-        string,
-        { actionRequest: ActionRequest; actionIndex: number }[]
-      >();
-      actionRequests.forEach((ar, actionIndex) => {
-        const list = queues.get(ar.name);
-        const entry = {
-          actionRequest: ar,
-          actionIndex,
-        };
-        if (list) list.push(entry);
-        else queues.set(ar.name, [entry]);
-      });
-      const cursor = new Map<string, number>();
-      for (const tc of toolCalls) {
-        if (tc.status !== "interrupted") continue;
-        const list = queues.get(tc.name);
-        if (!list) continue;
-        const i = cursor.get(tc.name) ?? 0;
-        if (i < list.length) {
-          out.set(tc.id, list[i]);
-          cursor.set(tc.name, i + 1);
-        }
-      }
-      return out;
-    }, [actionRequests, toolCalls]);
-
-    const actionRequestsKey = useMemo(() => {
-      return stringifyUnknown(
-        (actionRequests ?? []).map((ar) => ({
-          name: ar.name,
-          args: ar.args,
-        })),
-        0
-      );
-    }, [actionRequests]);
-    const pendingReviewDecisionsRef = useRef<Record<number, unknown>>({});
-    useEffect(() => {
-      pendingReviewDecisionsRef.current = {};
-    }, [actionRequestsKey]);
-
-    const handleResumeActionRequest = useCallback(
-      async (actionIndex: number, value: any) => {
-        const decisions = value?.decisions;
-        if (!Array.isArray(decisions) || !actionRequests?.length) {
-          return (await onResumeInterrupt?.(value)) ?? false;
-        }
-        if (
-          actionRequests.length === 1 ||
-          decisions.length === actionRequests.length
-        ) {
-          return (await onResumeInterrupt?.(value)) ?? false;
-        }
-
-        return submitApprovalDecision(
-          pendingReviewDecisionsRef,
-          actionRequests.length,
-          actionIndex,
-          decisions[0],
-          async (batch) => (await onResumeInterrupt?.(batch)) ?? false
-        );
-      },
-      [actionRequests, onResumeInterrupt]
-    );
-
+    // Approval plumbing (action-request matching, resume batching) lives in
+    // MessageToolCalls now — shared with the ActionGroup execution trace.
     const [thinkingOpen, setThinkingOpen] = useState(false);
     const [copied, setCopied] = useState(false);
     const copiedSourceRef = useRef(messageContent);
@@ -445,7 +367,7 @@ export const ChatMessage = React.memo<ChatMessageProps>(
                 event.preventDefault();
                 submitEdit();
               }}
-              className="mt-4 overflow-hidden rounded-xl rounded-br-none border border-sky-300 bg-white shadow-sm"
+              className="mt-4 overflow-hidden rounded-xl rounded-br-none border border-[var(--color-border)] bg-[var(--color-surface)] shadow-sm"
             >
               <textarea
                 ref={editTextareaRef}
@@ -680,53 +602,19 @@ export const ChatMessage = React.memo<ChatMessageProps>(
           )}
           {hasToolCalls && (
             <div className="mt-4 flex w-full flex-col">
-              {toolCalls.map((toolCall: ToolCall) => {
-                if (toolCall.name === "task") return null;
-                const toolCallGenUiComponent = ui?.find(
-                  (u) => u.metadata?.tool_call_id === toolCall.id
-                );
-                const actionRequestEntry = actionRequestByToolCallId.get(
-                  toolCall.id
-                );
-                const actionRequest = actionRequestEntry?.actionRequest;
-                // Key the "already submitted" dedup by the tool-call id, which is
-                // unique per occurrence. Keying by name+args (as before) made two
-                // identical interrupts (e.g. two `execute pwd` in a row) collide,
-                // permanently hiding the second approval card.
-                const actionRequestKey = actionRequestEntry
-                  ? toolCall.id
-                  : undefined;
-                const reviewConfig = reviewConfigsMap?.get(toolCall.name);
-                return (
-                  <ToolCallBox
-                    key={toolCall.id}
-                    toolCall={toolCall}
-                    uiComponent={toolCallGenUiComponent}
-                    stream={stream}
-                    graphId={graphId}
-                    actionRequest={actionRequest}
-                    actionRequestKey={actionRequestKey}
-                    actionRequestSubmitted={
-                      actionRequestKey
-                        ? submittedActionRequestKeys?.has(actionRequestKey)
-                        : undefined
-                    }
-                    onActionRequestSubmitted={onActionRequestSubmitted}
-                    reviewConfig={reviewConfig}
-                    onResume={
-                      actionRequestEntry
-                        ? (value) =>
-                            handleResumeActionRequest(
-                              actionRequestEntry.actionIndex,
-                              value
-                            )
-                        : onResumeInterrupt
-                    }
-                    isLoading={isLoading}
-                    autoApprove={autoApprove}
-                  />
-                );
-              })}
+              <MessageToolCalls
+                toolCalls={toolCalls}
+                actionRequests={actionRequests}
+                submittedActionRequestKeys={submittedActionRequestKeys}
+                onActionRequestSubmitted={onActionRequestSubmitted}
+                reviewConfigsMap={reviewConfigsMap}
+                ui={ui}
+                stream={stream}
+                graphId={graphId}
+                onResumeInterrupt={onResumeInterrupt}
+                isLoading={isLoading}
+                autoApprove={autoApprove}
+              />
             </div>
           )}
           {!isUser && subAgents.length > 0 && (

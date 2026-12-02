@@ -34,6 +34,75 @@ const PROJECT_ANSWER = {
   type: "ai",
   content: `## 观测摘要\n\n登记输入：\`${PROJECT_INPUT_PATH}\`\n\n- 来源已登记\n\n| 观测 | 状态 |\n| --- | --- |\n| HMI | 可读 |`,
 };
+const ACTIVITY_TOOL_CALL = {
+  id: "activity-tool-call",
+  type: "ai",
+  content: "",
+  additional_kwargs: {
+    tool_calls: [
+      {
+        id: "activity-tool-1",
+        type: "function",
+        function: {
+          name: "execute",
+          arguments: JSON.stringify({ command: "cat cycles.txt" }),
+        },
+      },
+    ],
+  },
+};
+const ACTIVITY_TOOL_RESULT = {
+  id: "activity-tool-result",
+  type: "tool",
+  tool_call_id: "activity-tool-1",
+  content: "cycles fixture output",
+};
+const ACTIVITY_PROGRESS = {
+  id: "activity-progress",
+  type: "ai",
+  content: "先检查输入文件。",
+};
+const ACTIVITY_ANSWER = {
+  id: "activity-answer",
+  type: "ai",
+  content: "## 最终总结\n\n输入检查完成。",
+};
+const CODEX_ITEMS = [
+  {
+    type: "userMessage",
+    id: "codex-user-1",
+    turnId: "codex-turn-1",
+    content: [{ type: "text", text: HUMAN.content }],
+    status: "completed",
+    completedAtMs: 1,
+  },
+  {
+    type: "reasoning",
+    id: "codex-reasoning-1",
+    turnId: "codex-turn-1",
+    summary: ["先检查输入。"],
+    status: "completed",
+    completedAtMs: 2,
+  },
+  {
+    type: "commandExecution",
+    id: "codex-command-1",
+    turnId: "codex-turn-1",
+    command: "cat cycles.txt",
+    cwd: "/fixture",
+    aggregatedOutput: "cycles fixture output",
+    status: "completed",
+    completedAtMs: 3,
+  },
+  {
+    type: "agentMessage",
+    id: "codex-answer-1",
+    turnId: "codex-turn-1",
+    text: "## 最终总结\n\n输入检查完成。",
+    status: "completed",
+    completedAtMs: 4,
+  },
+];
 const observations = new WeakMap();
 
 test.afterEach(async ({ page }, testInfo) => {
@@ -78,6 +147,8 @@ async function installBackend(
     replay = false,
     versions = false,
     projectPreview = false,
+    activityTurn = false,
+    codex = false,
     empty = false,
     extraThreads = 0,
     threadTitle = "隔离回放测试",
@@ -112,6 +183,14 @@ async function installBackend(
           "003",
           empty
             ? []
+            : activityTurn
+            ? [
+                HUMAN,
+                ACTIVITY_TOOL_CALL,
+                ACTIVITY_TOOL_RESULT,
+                ACTIVITY_PROGRESS,
+                ACTIVITY_ANSWER,
+              ]
             : projectPreview
             ? [HUMAN, PROJECT_ANSWER]
             : persisted
@@ -153,6 +232,39 @@ async function installBackend(
     }
     if (path.startsWith(backendPrefix)) {
       const apiPath = path.slice(backendPrefix.length);
+      if (method === "GET" && apiPath === `/api/codex/threads/${THREAD_ID}/events`) {
+        return route.fulfill({
+          status: 200,
+          contentType: "text/event-stream",
+          headers: { "Cache-Control": "no-cache" },
+          body: "retry: 5000\n\n",
+        });
+      }
+      if (method === "GET" && apiPath === `/api/codex/threads/${THREAD_ID}`) {
+        return json({
+          messages: [],
+          items: CODEX_ITEMS,
+          activeTurnId: null,
+          pendingApprovals: [],
+          goal: null,
+          events: [],
+        });
+      }
+      if (method === "GET" && apiPath === "/api/codex/threads/list") {
+        return json({
+          threads: [
+            {
+              id: THREAD_ID,
+              updatedAt: 1_767_206_400,
+              status: "idle",
+              title: threadTitle,
+              description: "",
+              pinned: false,
+              needsUserInput: false,
+            },
+          ],
+        });
+      }
       if (method === "POST" && apiPath === "/assistants/search")
         return json([assistant]);
       if (method === "POST" && apiPath === "/threads/search") {
@@ -222,7 +334,12 @@ async function installBackend(
       if (apiPath === "/api/models")
         return json({ entries: [], default: null });
       if (apiPath === "/api/runtime-status")
-        return json({ backendReady: true, canSend: true, elapsedMs: 0 });
+        return json({
+          backendReady: true,
+          canSend: true,
+          elapsedMs: 0,
+          agentRuntime: codex ? "codex" : "deepagents",
+        });
       if (method === "GET" && apiPath === "/api/solar-live/overview") {
         const unavailable = { status: "error", error: "No observations in chat fixture" };
         return json({ status: "partial", xray: unavailable, flares: unavailable, protons: unavailable, regions: unavailable, images: {} });
@@ -443,6 +560,38 @@ test("desktop research history, icon hints and the chat palette work with existi
   await expect(page.getByRole("textbox", { name: "消息", exact: true })).toHaveValue("");
 });
 
+test("completed turns fold intermediate work and keep the final summary visible", async ({ page, baseURL }) => {
+  await installBackend(page, baseURL, { activityTurn: true });
+  await page.goto(`/?threadId=${THREAD_ID}`);
+
+  const trace = page.getByRole("button", { name: /执行轨迹/ });
+  await expect(trace).toHaveCount(1);
+  await expect(trace).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByRole("heading", { name: "最终总结" })).toBeVisible();
+  await expect(page.locator('[data-message-role="assistant"]').getByText("先检查输入文件。", { exact: true })).toHaveCount(0);
+
+  await trace.click();
+  await expect(trace).toHaveAttribute("aria-expanded", "true");
+  await expect(page.locator('[data-message-role="assistant"]').getByText("先检查输入文件。", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "最终总结" })).toBeVisible();
+});
+
+test("codex traces collapse as one group after the final answer", async ({ page, baseURL }) => {
+  await installBackend(page, baseURL, { codex: true });
+  await page.goto(`/?threadId=${THREAD_ID}`);
+
+  const trace = page.getByRole("button", { name: /执行轨迹/ });
+  await expect(trace).toHaveCount(1);
+  await expect(trace).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByRole("heading", { name: "最终总结" })).toBeVisible();
+  await expect(page.getByText("cat cycles.txt", { exact: true })).toHaveCount(0);
+
+  await trace.click();
+  await expect(trace).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByRole("button", { name: /运行命令 cat cycles\.txt/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "最终总结" })).toBeVisible();
+});
+
 test("research workspace slides both ways and stays in the current conversation", async ({ page, baseURL }) => {
   await installBackend(page, baseURL, { projectPreview: true });
   await page.goto(`/?threadId=${THREAD_ID}`);
@@ -580,18 +729,23 @@ test.describe("chat daylight background", () => {
   test("uses local 07:00 and 21:00 boundaries and redraws after returning", async ({ page, baseURL }) => {
     await page.clock.install({ time: new Date("2026-11-29T06:59:50+08:00") });
     await installBackend(page, baseURL, { projectPreview: true });
-    await page.goto("/");
+    await page.goto(`/?threadId=${THREAD_ID}`);
     const chat = page.locator(".chat-surface");
     const canvas = page.locator(".chat-workspace-background canvas");
+    const userMessage = chat.locator('[data-message-role="user"] [data-message-content]');
     await expect(chat).toHaveAttribute("data-chat-theme", "dark");
     await expect(canvas).toHaveAttribute("data-palette", "dark");
     await expect(chat).toHaveCSS("background-color", "rgb(15, 19, 26)");
+    await expect(userMessage).toHaveCSS("background-color", "rgb(33, 106, 150)");
+    await expect(userMessage.locator("p")).toHaveCSS("color", "rgb(248, 251, 255)");
     const composer = chat.locator("textarea");
     await expect(composer).toHaveCSS("color", "rgb(231, 236, 243)");
     await page.clock.fastForward(10_000);
     await expect(chat).toHaveAttribute("data-chat-theme", "light");
     await expect(canvas).toHaveAttribute("data-palette", "light");
     await expect(chat).toHaveCSS("background-color", "rgb(255, 255, 255)");
+    await expect(userMessage).toHaveCSS("background-color", "rgb(53, 117, 180)");
+    await expect(userMessage.locator("p")).toHaveCSS("color", "rgb(255, 255, 255)");
 
     await page.clock.setSystemTime(new Date("2026-11-29T20:59:50+08:00"));
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));

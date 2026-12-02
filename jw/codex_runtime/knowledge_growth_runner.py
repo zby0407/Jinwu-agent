@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -10,13 +11,14 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-_STATE = (
-    Path.home()
-    / ".config"
-    / "jw"
-    / "codex_runtime"
-    / "knowledge-growth-last-result.json"
-)
+
+def _state_path() -> Path:
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(xdg).expanduser() / "jw" if xdg else Path.home() / ".config" / "jw"
+    return base / "codex_runtime" / "knowledge-growth-last-result.json"
+
+
+_STATE = _state_path()
 
 
 def main() -> None:

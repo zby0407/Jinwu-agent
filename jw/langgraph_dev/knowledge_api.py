@@ -53,8 +53,10 @@ except ImportError:  # packaged installs without the repo's src/ tree
 
 
 try:
-    from knowledge_base.literature import default_literature_feeds_path
-    from knowledge_base.literature import load_literature_feeds
+    from knowledge_base.literature import (
+        default_literature_feeds_path,
+        load_literature_feeds,
+    )
 except ImportError:  # packaged installs without the literature module
     default_literature_feeds_path = None  # type: ignore[assignment]
     load_literature_feeds = None  # type: ignore[assignment]
@@ -783,7 +785,7 @@ def _fetch_literature_feeds() -> dict[str, Any]:
 # literature feed catalog writes (settings dialog)
 # ----------------------------------------------------------------------
 _FEED_ID_PATTERN = re.compile(r"[a-z0-9_]{3,80}")
-_FEED_PROVIDERS = ("ads", "openalex", "arxiv", "crossref")
+_FEED_PROVIDERS = ("ads", "inspirehep", "openalex", "arxiv", "crossref")
 _FEED_SORTS = ("relevance", "recent")
 
 
@@ -904,6 +906,9 @@ def create_custom_feed(body: Any) -> dict[str, Any]:
         ),
         "required_any_terms": _normalized_term_list(
             body.get("required_any_terms"), "required_any_terms", 20
+        ),
+        "required_any_title_terms": _normalized_term_list(
+            body.get("required_any_title_terms"), "required_any_title_terms", 20
         ),
         "providers": list(dict.fromkeys(providers)),
         "lookback_years": _bounded_int(body.get("lookback_years"), 3, 1, 10),

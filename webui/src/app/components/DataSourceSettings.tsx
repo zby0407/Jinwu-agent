@@ -30,6 +30,7 @@ import {
 } from "@/lib/knowledgeBase";
 import { DatasetPreview, FeedPreview } from "@/app/components/SourcePreview";
 import { AstronomyQueryPanel } from "@/app/components/DataSourceQueryPanel";
+import { UpdateStatusControls } from "@/app/components/UpdateStatusControls";
 
 const PROVIDER_OPTIONS = [
   "ads",
@@ -207,7 +208,9 @@ interface CustomFeedFormState {
   lookback_years: string;
   limit: string;
   sort: "relevance" | "recent";
+  required_terms: string;
   required_any_terms: string;
+  required_any_title_terms: string;
 }
 
 const EMPTY_FORM: CustomFeedFormState = {
@@ -218,14 +221,18 @@ const EMPTY_FORM: CustomFeedFormState = {
   lookback_years: "3",
   limit: "25",
   sort: "relevance",
+  required_terms: "",
   required_any_terms: "",
+  required_any_title_terms: "",
 };
 
 export function DataSourceSettings({
   section = "all",
+  onFeedsChanged,
 }: {
-  /** "data" = 仅观测数据源；"literature" = 仅论文源与文献凭据；"all" = 全部。 */
+  /** "data" = 仅观测数据源；"literature" = 仅文献订阅与文献凭据；"all" = 全部。 */
   section?: "all" | "data" | "literature";
+  onFeedsChanged?: () => void;
 }) {
   const dataOnly = section === "data";
   const litOnly = section === "literature";
@@ -249,13 +256,13 @@ export function DataSourceSettings({
     setLoading(true);
     setActionError(null);
     const [sourcesResult, feedsResult] = await Promise.allSettled([
-      fetchDataSources(),
-      fetchKbLiteratureFeeds(),
+      litOnly ? Promise.resolve(null) : fetchDataSources(),
+      dataOnly ? Promise.resolve(null) : fetchKbLiteratureFeeds(),
     ]);
     if (sourcesResult.status === "fulfilled") {
-      setSources(sourcesResult.value.sources);
+      setSources(sourcesResult.value?.sources ?? null);
       setSourcesError(null);
-    } else {
+    } else if (!litOnly) {
       setSources(null);
       setSourcesError(
         sourcesResult.reason instanceof Error
@@ -264,22 +271,22 @@ export function DataSourceSettings({
       );
     }
     if (feedsResult.status === "fulfilled") {
-      setFeeds(feedsResult.value.feeds);
+      setFeeds(feedsResult.value?.feeds ?? null);
       setFeedsError(
-        feedsResult.value.status === "ok"
+        !feedsResult.value || feedsResult.value.status === "ok"
           ? null
-          : feedsResult.value.diagnostic || "论文源订阅目录不可用。"
+          : feedsResult.value.diagnostic || "文献订阅目录不可用。"
       );
-    } else {
+    } else if (!dataOnly) {
       setFeeds(null);
       setFeedsError(
         feedsResult.reason instanceof Error
           ? feedsResult.reason.message
-          : "无法读取论文源订阅。"
+          : "无法读取文献订阅。"
       );
     }
     setLoading(false);
-  }, []);
+  }, [dataOnly, litOnly]);
 
   useEffect(() => {
     void load();
@@ -290,7 +297,7 @@ export function DataSourceSettings({
   useEffect(() => {
     if (showFeedForm || showCredentials) return;
     if (litOnly) {
-      // 文献源视图只认 feed 选择。
+      // 文献订阅视图只认 feed 选择。
       if (selection?.kind === "feed") {
         if ((feeds ?? []).some((item) => item.id === selection.id)) return;
       }
@@ -364,9 +371,10 @@ export function DataSourceSettings({
           item.id === feed.id ? { ...item, enabled: next } : item
         )
       );
+      onFeedsChanged?.();
     } catch (error) {
       setActionError(
-        error instanceof Error ? error.message : "切换论文源失败。"
+        error instanceof Error ? error.message : "切换文献订阅失败。"
       );
     } finally {
       setBusyId(null);
@@ -389,7 +397,15 @@ export function DataSourceSettings({
         lookback_years: Number(form.lookback_years) || 3,
         limit: Number(form.limit) || 25,
         sort: form.sort,
+        required_terms: form.required_terms
+          .split(/[,，]/)
+          .map((term) => term.trim())
+          .filter(Boolean),
         required_any_terms: form.required_any_terms
+          .split(/[,，]/)
+          .map((term) => term.trim())
+          .filter(Boolean),
+        required_any_title_terms: form.required_any_title_terms
           .split(/[,，]/)
           .map((term) => term.trim())
           .filter(Boolean),
@@ -399,9 +415,10 @@ export function DataSourceSettings({
       const catalog = await fetchKbLiteratureFeeds();
       setFeeds(catalog.feeds);
       setSelection({ kind: "feed", id: created.id });
+      onFeedsChanged?.();
     } catch (error) {
       setFormError(
-        error instanceof Error ? error.message : "创建自定义论文源失败。"
+        error instanceof Error ? error.message : "创建自定义文献订阅失败。"
       );
     } finally {
       setSubmitting(false);
@@ -440,6 +457,13 @@ export function DataSourceSettings({
         </p>
       )}
 
+      {litOnly && (
+        <UpdateStatusControls
+          kind="literature"
+          onSettled={() => void load()}
+        />
+      )}
+
       <div className="grid min-h-0 flex-1 gap-4 overflow-y-auto md:grid-cols-[minmax(240px,282px)_minmax(0,1fr)] md:overflow-hidden">
         {/* 左栏：数据源列表 + 添加入口 */}
         <aside
@@ -448,7 +472,7 @@ export function DataSourceSettings({
         >
           <div className="mb-2 flex items-center justify-between px-1">
             <p className="text-[11px] font-medium text-muted-foreground">
-              {litOnly ? "文献源" : "数据源"}
+              {litOnly ? "文献订阅" : "数据源"}
             </p>
             <button
               type="button"
@@ -471,7 +495,7 @@ export function DataSourceSettings({
                     aria-hidden="true"
                   />
                 }
-                title="论文源"
+                title={litOnly ? "文献订阅" : "论文源"}
                 count={feeds?.length}
               >
                 {feedsError && (
@@ -528,7 +552,7 @@ export function DataSourceSettings({
                     className="size-3"
                     aria-hidden="true"
                   />
-                  接入自定义论文源
+                  {litOnly ? "接入自定义文献订阅" : "接入自定义论文源"}
                 </button>
               </SidebarGroup>
             )}
@@ -660,9 +684,11 @@ export function DataSourceSettings({
             <LiteratureCredentials />
           ) : showFeedForm ? (
             <div>
-              <h3 className="text-sm font-semibold">接入自定义论文源</h3>
+              <h3 className="text-sm font-semibold">
+                {litOnly ? "接入自定义文献订阅" : "接入自定义论文源"}
+              </h3>
               <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                新建一个文献主题订阅，写入订阅目录后可由维护流程同步命中。
+                新建一个文献主题订阅，写入知识库订阅目录后可由维护流程同步命中。
               </p>
               <div className="mt-4 grid gap-3">
                 <div className="grid gap-3 sm:grid-cols-2">
@@ -712,6 +738,25 @@ export function DataSourceSettings({
                   </p>
                 </div>
                 <div className="grid gap-1.5">
+                  <Label htmlFor="feed-required-terms">必须包含词（可选）</Label>
+                  <Input
+                    id="feed-required-terms"
+                    value={form.required_terms}
+                    onChange={(event) =>
+                      setForm({
+                        ...form,
+                        required_terms: event.target.value,
+                      })
+                    }
+                    placeholder="solar, sunspot"
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                  <p className="text-[11px] text-muted-foreground">
+                    逗号分隔；所有词都命中才进入候选，适合排除跨领域噪声
+                  </p>
+                </div>
+                <div className="grid gap-1.5">
                   <Label htmlFor="feed-any-terms">任意匹配词（可选）</Label>
                   <Input
                     id="feed-any-terms"
@@ -728,6 +773,25 @@ export function DataSourceSettings({
                   />
                   <p className="text-[11px] text-muted-foreground">
                     逗号分隔；命中任意一个词才进入候选
+                  </p>
+                </div>
+                <div className="grid gap-1.5">
+                  <Label htmlFor="feed-title-terms">标题关键词（可选）</Label>
+                  <Input
+                    id="feed-title-terms"
+                    value={form.required_any_title_terms}
+                    onChange={(event) =>
+                      setForm({
+                        ...form,
+                        required_any_title_terms: event.target.value,
+                      })
+                    }
+                    placeholder="coronal hole, north-south asymmetry"
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                  <p className="text-[11px] text-muted-foreground">
+                    逗号分隔；标题命中任意一个词才保留，适合高精度跟踪
                   </p>
                 </div>
                 <fieldset>
@@ -1007,6 +1071,10 @@ export function DataSourceSettings({
                     "任意匹配词",
                     (selectedFeed.required_any_terms ?? []).join("、") || "—",
                   ],
+                  [
+                    "标题关键词",
+                    (selectedFeed.required_any_title_terms ?? []).join("、") || "—",
+                  ],
                   ["回溯年限", `${selectedFeed.lookback_years} 年`],
                   ["单次上限", String(selectedFeed.limit)],
                   [
@@ -1027,7 +1095,9 @@ export function DataSourceSettings({
             </div>
           ) : (
             <div className="flex h-full min-h-40 items-center justify-center rounded-lg border border-dashed border-border px-4 text-center text-xs text-muted-foreground">
-              请选择左侧的数据源，在右侧查看详情与预览。
+              {litOnly
+                ? "请选择左侧的文献订阅，在右侧查看详情与预览。"
+                : "请选择左侧的数据源，在右侧查看详情与预览。"}
             </div>
           )}
         </section>

@@ -14,7 +14,13 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-_HOOK_LOG = Path.home() / ".config" / "jw" / "codex_runtime" / "hook-events.jsonl"
+def _hook_log_path() -> Path:
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(xdg).expanduser() / "jw" if xdg else Path.home() / ".config" / "jw"
+    return base / "codex_runtime" / "hook-events.jsonl"
+
+
+_HOOK_LOG = _hook_log_path()
 _STAGE_BY_AGENT = {
     "solar-planner": "planning",
     "solar-data": "data",

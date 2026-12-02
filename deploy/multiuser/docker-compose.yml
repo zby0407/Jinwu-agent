@@ -1,0 +1,44 @@
+# Rauthy identity provider for the JW multi-user deployment.
+#
+# This compose file runs ONLY the identity provider. The JW gateway itself
+# runs on the host (it needs the repo's Python environment, Node.js and the
+# webui distribution to spawn per-user processes) — see gateway.env.example
+# and README.md.
+#
+# Rauthy stores everything in its embedded Hiqlite (SQLite) database under
+# /app/data; no external database is required.
+
+services:
+  rauthy:
+    image: ghcr.io/sebadob/rauthy:0.38.0
+    container_name: jw-rauthy
+    restart: unless-stopped
+    environment:
+      # LOCAL_TEST loads a minimal demo config with hardcoded secrets and only
+      # works on localhost. Acceptable for evaluation; for production mount a
+      # proper config instead (see README.md).
+      - LOCAL_TEST=true
+      # SMTP is required for user invitations and password resets. Point these
+      # at your mail relay; mailcrab below is a catch-all test mailbox.
+      - SMTP_URL=mailcrab
+      - SMTP_PORT=1025
+      - SMTP_TLS_MODE=danger-insecure
+    volumes:
+      - rauthy-data:/app/data
+    ports:
+      - "8443:8443"
+    depends_on:
+      - mailcrab
+
+  # Catch-all SMTP test server: every email Rauthy sends (invitations,
+  # password resets) is readable in its web UI at http://localhost:1080.
+  # Remove this service once a real SMTP relay is configured.
+  mailcrab:
+    image: marlonb/mailcrab:latest
+    container_name: jw-mailcrab
+    restart: unless-stopped
+    ports:
+      - "1080:1080"
+
+volumes:
+  rauthy-data:

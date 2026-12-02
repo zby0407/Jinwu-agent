@@ -721,6 +721,7 @@ def start_langgraph_dev(
     sub_env["JW_WORKSPACE_DIR"] = str(workspace_dir)
     sub_env["PYTHONIOENCODING"] = "utf-8"
     sub_env["PYTHONUTF8"] = "1"
+    sub_env.setdefault("JW_UPDATE_SCHEDULER", "1")
 
     # By default, let langgraph dev write its full ``.langgraph_api/`` cache
     # so future use cases — cross-session async tasks, Store API persistence,

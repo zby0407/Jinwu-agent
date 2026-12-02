@@ -198,12 +198,28 @@ async def test_standalone_http_host_exposes_health_info_and_cors():
     ) as client:
         ok = await client.get("/ok")
         info = await client.get("/info", headers={"Origin": "http://127.0.0.1:4716"})
+        lody_origin = "http://lody-651881c4dd54f0b948ffa85e55d669a4.localhost:49208"
+        lody_info = await client.get("/info", headers={"Origin": lody_origin})
+        lody_preflight = await client.options(
+            "/api/runtime-status",
+            headers={
+                "Origin": lody_origin,
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "X-Api-Key",
+            },
+        )
+        remote_info = await client.get(
+            "/info", headers={"Origin": "https://example.trycloudflare.com"}
+        )
 
     assert ok.status_code == 200
     assert ok.text == "ok"
     assert info.status_code == 200
     assert info.json()["runtime"] == "codex"
     assert info.headers["access-control-allow-origin"] == "http://127.0.0.1:4716"
+    assert lody_info.headers["access-control-allow-origin"] == lody_origin
+    assert lody_preflight.headers["access-control-allow-origin"] == lody_origin
+    assert "access-control-allow-origin" not in remote_info.headers
 
 
 @pytest.mark.asyncio

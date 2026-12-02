@@ -18,6 +18,7 @@ import {
   FILE_LINK_HREF_PREFIX,
   rehypePathLinks,
 } from "@/lib/fileLink";
+import { resolveWorkspaceImage } from "@/lib/workspaceImage";
 
 interface MarkdownContentProps {
   content: string;
@@ -34,38 +35,14 @@ interface MarkdownContentProps {
   genuiFenceKey?: string | number;
 }
 
-/** Rewrite an image src from the model's markdown into a workspace file URL.
- *
- * Accepted forms:
- * - "outputs/roc.png" / "./outputs/roc.png" — workspace-relative (the form the
- *   system prompt asks the model to use);
- * - "/abs/run_dir/outputs/roc.png" or a macOS absolute path that contains a
- *   "/runs/<run-dir>/" segment — the part after the run dir is used relative
- *   to the thread workspace.
- * Returns null for anything else (external URLs pass through unchanged).
- */
-function resolveWorkspaceImageSrc(
-  src: string | undefined,
-  threadId: string | undefined
-): string | null {
-  if (!src) return null;
-  if (/^https?:\/\//i.test(src)) return src;
-  let rel = src;
-  if (/^\/Users\//.test(src) || src.startsWith("/")) {
-    const runsMatch = src.match(/\/runs\/[^/]+\/(.+)$/);
-    if (!runsMatch) return null;
-    rel = runsMatch[1];
-  }
-  rel = rel.replace(/^\.\//, "").replace(/^\//, "");
-  if (!rel) return null;
-  const params = new URLSearchParams({ path: rel });
-  if (threadId) params.set("threadId", threadId);
-  return `/api/workspace/file?${params.toString()}`;
-}
 const FileLinkLabelContext = React.createContext(false);
 
 const sanitizeSchema = {
   ...defaultSchema,
+  protocols: {
+    ...defaultSchema.protocols,
+    src: [...(defaultSchema.protocols?.src || []), "file", "sandbox"],
+  },
   attributes: {
     ...defaultSchema.attributes,
     code: [
@@ -74,6 +51,60 @@ const sanitizeSchema = {
     ],
   },
 };
+
+function MarkdownImage({
+  src,
+  alt,
+  threadId,
+}: {
+  src?: string;
+  alt?: string;
+  threadId?: string;
+}) {
+  const [failed, setFailed] = React.useState(false);
+  React.useEffect(() => {
+    setFailed(false);
+  }, [src, threadId]);
+  const resolved = resolveWorkspaceImage(src, threadId);
+  if (!resolved || failed) {
+    return <span className="opacity-70">[图片无法加载]</span>;
+  }
+  const workspacePath = resolved.workspacePath;
+  const openWorkspaceImage = workspacePath
+    ? () =>
+        dispatchFileLink({
+          kind: "workspace",
+          display: workspacePath,
+          path: workspacePath,
+        })
+    : undefined;
+  return (
+    <img
+      src={resolved.src}
+      alt={alt ?? ""}
+      loading="lazy"
+      onError={() => setFailed(true)}
+      onClick={openWorkspaceImage}
+      onKeyDown={(event) => {
+        if (!openWorkspaceImage) return;
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          openWorkspaceImage();
+        }
+      }}
+      tabIndex={openWorkspaceImage ? 0 : undefined}
+      role={openWorkspaceImage ? "button" : undefined}
+      title={
+        openWorkspaceImage ? `打开 ${workspacePath}` : (alt ?? workspacePath)
+      }
+      className={cn(
+        "my-2 h-auto max-w-full rounded-md border border-border",
+        openWorkspaceImage &&
+          "cursor-zoom-in transition-shadow hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      )}
+    />
+  );
+}
 
 export const MarkdownContent = React.memo<MarkdownContentProps>(
   ({
@@ -179,24 +210,16 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
                 </div>
               );
             },
-            img({ src, alt }: { src?: string; alt?: string }) {
+            img({ src, alt }: { src?: string | Blob; alt?: string }) {
               // Workspace image artifacts: the model embeds produced figures
               // with markdown image syntax and a workspace-relative path
               // (e.g. outputs/roc.png) or an absolute run path. Serve the
               // bytes through the workspace file API so they render inline.
-              const resolved = resolveWorkspaceImageSrc(
-                src,
-                genuiSessionId ?? undefined
-              );
-              if (!resolved) {
-                return <span className="opacity-70">[图片无法解析]</span>;
-              }
               return (
-                <img
-                  src={resolved}
-                  alt={alt ?? ""}
-                  loading="lazy"
-                  className="my-2 h-auto max-w-full rounded-md border border-border"
+                <MarkdownImage
+                  src={typeof src === "string" ? src : undefined}
+                  alt={alt}
+                  threadId={genuiSessionId ?? undefined}
                 />
               );
             },

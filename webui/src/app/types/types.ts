@@ -41,6 +41,8 @@ export interface InterruptData {
 }
 
 export interface ActionRequest {
+  /** Approval identifier when the runtime provides one (Codex approvals do). */
+  id?: string;
   name: string;
   args: Record<string, unknown>;
   description?: string;

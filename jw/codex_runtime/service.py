@@ -15,7 +15,12 @@ from jw.cli.file_mentions import resolve_file_mentions
 
 from .client import CodexAppServerClient, CodexRpcError
 from .hook import _update_research_question
-from .process import MIN_CODEX_VERSION, CodexAppServerProcess, migrate_legacy_sessions
+from .process import (
+    MIN_CODEX_VERSION,
+    CodexAppServerProcess,
+    default_runtime_state_dir,
+    migrate_legacy_sessions,
+)
 
 
 class CodexRuntimeError(RuntimeError):
@@ -122,7 +127,7 @@ class CodexRuntimeService:
     """Owns the app-server connection, thread mapping, event log and approvals."""
 
     def __init__(self, state_dir: Path | None = None):
-        self.state_dir = state_dir or Path.home() / ".config" / "jw" / "codex_runtime"
+        self.state_dir = state_dir or default_runtime_state_dir()
         self.state_path = self.state_dir / "runtime-state.json"
         self.process = CodexAppServerProcess(state_dir=self.state_dir)
         self.client: CodexAppServerClient | None = None
@@ -738,20 +743,30 @@ class CodexRuntimeService:
             lines.append(f"  … 另有 {len(unique) - 100} 个")
         return "\n".join(lines)
 
+    async def read_usage_snapshot(self) -> dict[str, Any]:
+        """Read Codex account quota/token payloads without formatting them.
+
+        The slash command needs human-readable text while the WebUI quota
+        endpoint needs structured data; both share the same two app-server RPCs.
+        """
+        client = await self._ensure_client()
+        rate_limits = await client.request("account/rateLimits/read", {}, timeout=20)
+        usage = await client.request("account/usage/read", {}, timeout=20)
+        return {"rateLimits": rate_limits, "usage": usage}
+
     async def read_info(
         self, kind: str, thread_id: str | None = None
     ) -> dict[str, Any]:
         client = await self._ensure_client()
         try:
             if kind == "usage":
-                rate_limits = await client.request(
-                    "account/rateLimits/read", {}, timeout=20
-                )
-                usage = await client.request("account/usage/read", {}, timeout=20)
+                snapshot = await self.read_usage_snapshot()
                 return {
                     "kind": kind,
                     "title": "账户用量",
-                    "text": self._format_usage_info(rate_limits, usage),
+                    "text": self._format_usage_info(
+                        snapshot["rateLimits"], snapshot["usage"]
+                    ),
                 }
             if kind == "mcp":
                 payload = await client.request("mcpServerStatus/list", {}, timeout=20)

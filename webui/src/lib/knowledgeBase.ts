@@ -212,6 +212,7 @@ export interface KbLiteratureFeed {
   custom?: boolean;
   required_terms?: string[];
   required_any_terms?: string[];
+  required_any_title_terms?: string[];
   source_count: number;
   latest_run: KbLiteratureFeedRun | null;
 }
@@ -226,6 +227,7 @@ export interface NewLiteratureFeedInput {
   sort?: "relevance" | "recent";
   required_terms?: string[];
   required_any_terms?: string[];
+  required_any_title_terms?: string[];
 }
 
 export interface KbLiteratureFeedCatalog {
@@ -418,7 +420,7 @@ function kbRequest(path: string): {
   return { url: `${base}${path}`, headers };
 }
 
-async function kbFetch<T>(path: string): Promise<T> {
+export async function kbGet<T>(path: string): Promise<T> {
   const { url, headers } = kbRequest(path);
   const r = await fetch(url, { headers, cache: "no-store" });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -463,19 +465,19 @@ export async function fetchKbEntries(filters: {
   if (filters.q) params.set("q", filters.q);
   if (filters.limit) params.set("limit", String(filters.limit));
   const qs = params.toString();
-  return kbFetch<KbEntrySummary[]>(`/api/kb/entries${qs ? `?${qs}` : ""}`);
+  return kbGet<KbEntrySummary[]>(`/api/kb/entries${qs ? `?${qs}` : ""}`);
 }
 
 export async function fetchKbOverview(): Promise<KbOverview> {
-  return kbFetch<KbOverview>("/api/kb/overview");
+  return kbGet<KbOverview>("/api/kb/overview");
 }
 
 export async function fetchKbBuiltInWiki(): Promise<KbBuiltInWiki> {
-  return kbFetch<KbBuiltInWiki>("/api/kb/builtin");
+  return kbGet<KbBuiltInWiki>("/api/kb/builtin");
 }
 
 export async function fetchKbEntry(id: string): Promise<KbEntryDetail> {
-  return kbFetch<KbEntryDetail>(`/api/kb/entries/${encodeURIComponent(id)}`);
+  return kbGet<KbEntryDetail>(`/api/kb/entries/${encodeURIComponent(id)}`);
 }
 
 export async function fetchKbSources(filters: {
@@ -492,11 +494,11 @@ export async function fetchKbSources(filters: {
   if (filters.feed_id) params.set("feed_id", filters.feed_id);
   if (filters.limit) params.set("limit", String(filters.limit));
   const qs = params.toString();
-  return kbFetch<KbSourceSummary[]>(`/api/kb/sources${qs ? `?${qs}` : ""}`);
+  return kbGet<KbSourceSummary[]>(`/api/kb/sources${qs ? `?${qs}` : ""}`);
 }
 
 export async function fetchKbLiteratureFeeds(): Promise<KbLiteratureFeedCatalog> {
-  return kbFetch<KbLiteratureFeedCatalog>("/api/kb/literature/feeds");
+  return kbGet<KbLiteratureFeedCatalog>("/api/kb/literature/feeds");
 }
 
 export async function setLiteratureFeedEnabled(
@@ -528,7 +530,7 @@ export async function fetchKbLiteratureDeltas(filters: {
   if (filters.include_baseline) params.set("include_baseline", "true");
   if (filters.limit) params.set("limit", String(filters.limit));
   const qs = params.toString();
-  return kbFetch<KbLiteratureDelta[]>(
+  return kbGet<KbLiteratureDelta[]>(
     `/api/kb/literature/deltas${qs ? `?${qs}` : ""}`
   );
 }
@@ -545,7 +547,7 @@ export async function fetchKbLiteratureImpacts(filters: {
   if (filters.status) params.set("status", filters.status);
   if (filters.limit) params.set("limit", String(filters.limit));
   const qs = params.toString();
-  return kbFetch<KbLiteratureImpact[]>(
+  return kbGet<KbLiteratureImpact[]>(
     `/api/kb/literature/impacts${qs ? `?${qs}` : ""}`
   );
 }
@@ -560,30 +562,30 @@ export async function fetchKbWikiPatches(filters: {
   if (filters.entry_id) params.set("entry_id", filters.entry_id);
   if (filters.limit) params.set("limit", String(filters.limit));
   const qs = params.toString();
-  return kbFetch<KbWikiCandidatePatch[]>(
+  return kbGet<KbWikiCandidatePatch[]>(
     `/api/kb/wiki/patches${qs ? `?${qs}` : ""}`
   );
 }
 
 export async function fetchKbSource(id: string): Promise<KbSourceDetail> {
-  return kbFetch<KbSourceDetail>(`/api/kb/sources/${encodeURIComponent(id)}`);
+  return kbGet<KbSourceDetail>(`/api/kb/sources/${encodeURIComponent(id)}`);
 }
 
 export async function fetchKbGraph(limit = 200): Promise<KbGraph> {
-  return kbFetch<KbGraph>(`/api/kb/graph?limit=${limit}`);
+  return kbGet<KbGraph>(`/api/kb/graph?limit=${limit}`);
 }
 
 export async function fetchKbUsage(runId = ""): Promise<KbUsageRow[]> {
   const qs = runId ? `?run_id=${encodeURIComponent(runId)}` : "";
-  return kbFetch<KbUsageRow[]>(`/api/kb/usage${qs}`);
+  return kbGet<KbUsageRow[]>(`/api/kb/usage${qs}`);
 }
 
 export async function fetchKbGrowth(): Promise<KbGrowthDashboard> {
-  return kbFetch<KbGrowthDashboard>("/api/kb/growth");
+  return kbGet<KbGrowthDashboard>("/api/kb/growth");
 }
 
 export async function fetchKbConflicts(limit = 50): Promise<KbConflictList> {
-  return kbFetch<KbConflictList>(`/api/kb/conflicts?limit=${limit}`);
+  return kbGet<KbConflictList>(`/api/kb/conflicts?limit=${limit}`);
 }
 
 export async function adjudicateKbConflict(input: {

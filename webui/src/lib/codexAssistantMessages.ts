@@ -52,7 +52,7 @@ function itemStatus(item: CodexItem): "running" | "completed" | "failed" {
   return "running";
 }
 
-function toolIO(item: CodexItem): { args: JsonObject; result: unknown } {
+function toolIO(item: CodexItem): { args: JsonObject; result: JsonObject } {
   const type = String(item.type || "item");
   if (type === "commandExecution") {
     return {
@@ -102,8 +102,9 @@ function toolIO(item: CodexItem): { args: JsonObject; result: unknown } {
     };
   }
   if (type === "mcpToolCall" || type === "collabToolCall" || type === "customToolCall") {
+    const input = item.arguments ?? item.input;
     return {
-      args: isObject(item.input) ? jsonClone(item.input) : compactObject({ input: item.input }),
+      args: isObject(input) ? jsonClone(input) : compactObject({ input }),
       result: compactObject({ output: item.output, result: item.result, error: item.error, progress: item.progress, status: item.status }),
     };
   }
@@ -138,6 +139,29 @@ function tracePart(item: CodexItem): NonNullable<Exclude<ThreadMessageLike["cont
   const id = String(item.id || "");
   if (!id) return null;
   const type = String(item.type || "item");
+  if (type === "agentMessage") {
+    const text = typeof item.text === "string" ? item.text : "";
+    if (!text.trim()) return null;
+    return {
+      type: "text",
+      id,
+      text,
+      parentId: typeof item.turnId === "string" ? item.turnId : undefined,
+    };
+  }
+  if (type === "imageView") {
+    const path = typeof item.path === "string" ? item.path : "";
+    if (!path.trim()) return null;
+    return {
+      type: "data",
+      id,
+      name: "jw-image",
+      data: {
+        path,
+        filename: path.split("/").filter(Boolean).at(-1),
+      },
+    };
+  }
   if (type === "reasoning") {
     const text = reasoningText(item);
     return {
@@ -395,6 +419,46 @@ function collapseSubagentToolItems(items: readonly unknown[]): unknown[] {
   return out;
 }
 
+function visibleUnphasedAgentMessageIds(items: readonly unknown[]): Set<string> {
+  const visible = new Set<string>();
+  let segment: CodexItem[] = [];
+
+  const flushSegment = () => {
+    for (let index = 0; index < segment.length; index += 1) {
+      const item = segment[index];
+      if (String(item.type || "") !== "agentMessage") continue;
+      if (typeof item.phase === "string" && item.phase) continue;
+      const id = String(item.id || "");
+      if (!id) continue;
+      let hasSuccessor = false;
+      for (let next = index + 1; next < segment.length; next += 1) {
+        if (String(segment[next].type || "") === "contextCompaction") continue;
+        hasSuccessor = true;
+        break;
+      }
+      if (!hasSuccessor) visible.add(id);
+    }
+    segment = [];
+  };
+
+  for (const raw of items) {
+    if (!isObject(raw)) continue;
+    if (String(raw.type || "") === "userMessage") {
+      flushSegment();
+      continue;
+    }
+    segment.push(raw);
+  }
+  flushSegment();
+  return visible;
+}
+
+function agentMessageIsVisible(item: CodexItem, unphasedVisibleIds: Set<string>): boolean {
+  const phase = typeof item.phase === "string" ? item.phase.toLowerCase() : "";
+  if (phase) return phase === "final_answer" || phase === "final";
+  return unphasedVisibleIds.has(String(item.id || ""));
+}
+
 /** Convert persisted Codex app-server items into assistant-ui thread messages.
  *
  * Consecutive execution items are grouped into one assistant message so
@@ -407,6 +471,7 @@ export function codexItemsToThreadMessages(
   activeRunId?: string | null
 ): ThreadMessageLike[] {
   items = collapseSubagentToolItems(items);
+  const unphasedVisibleIds = visibleUnphasedAgentMessageIds(items);
   const streamedText = new Map<string, string>();
   for (const message of backendMessages) {
     if (message.id) streamedText.set(String(message.id), messageText(message));
@@ -447,8 +512,35 @@ export function codexItemsToThreadMessages(
       continue;
     }
     if (type === "agentMessage") {
-      flushTrace();
       const text = streamedText.get(id) || (typeof raw.text === "string" ? raw.text : "");
+      if (!agentMessageIsVisible(raw, unphasedVisibleIds)) {
+        if (!text.trim()) continue;
+        // Mid-turn narrative update. While its turn is still active, surface it
+        // as a standalone assistant message in the conversation flow (Codex-style
+        // running commentary) instead of clamping it between tool rows inside the
+        // trace. Once the turn settles — activeRunId clears or moves to another
+        // turn — the update folds back into the execution trace in item order.
+        const inActiveTurn =
+          Boolean(activeRunId) &&
+          typeof raw.turnId === "string" &&
+          raw.turnId === activeRunId;
+        if (inActiveTurn) {
+          flushTrace();
+          out.push({
+            id,
+            role: "assistant",
+            content: [{ type: "text", id, text }],
+            metadata: {
+              runId: typeof raw.turnId === "string" ? raw.turnId : undefined,
+              custom: { jwKind: "codex-update" },
+            },
+          });
+          continue;
+        }
+        trace.push({ ...raw, text });
+        continue;
+      }
+      flushTrace();
       out.push({
         id,
         role: "assistant",

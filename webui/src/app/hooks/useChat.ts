@@ -2174,5 +2174,15 @@ export function useChat({
     runtime,
     failure,
     recoverFailedRun: () => failure && recoverTransientModelRun(failure.error, failure.run),
+    // Codex-only extensions are absent in the LangGraph runtime. Explicit
+    // undefined fields keep the two hook branches structurally compatible.
+    withdrawMessage: undefined,
+    editUserMessage: undefined,
+    compactThread: undefined,
+    goalCommand: undefined,
+    readCodexInfo: undefined,
+    codexGoal: undefined,
+    codexItems: undefined,
+    codexActiveTurnId: undefined,
   };
 }

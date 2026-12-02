@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -12,7 +13,14 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-_STATE_DIR = Path.home() / ".config" / "jw" / "codex_runtime" / "memory-workers"
+
+def _default_state_dir() -> Path:
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(xdg).expanduser() / "jw" if xdg else Path.home() / ".config" / "jw"
+    return base / "codex_runtime" / "memory-workers"
+
+
+_STATE_DIR = _default_state_dir()
 _DELEGATION_NAMES = {
     "spawn_agent",
     "wait_agent",

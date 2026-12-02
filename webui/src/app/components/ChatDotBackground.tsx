@@ -16,8 +16,8 @@ const ambientFrameMs = 100;
 const tau = 2 * Math.PI;
 type Theme = "light" | "dark";
 const palettes = {
-  light: ["rgba(100, 116, 139, 0.20)", "rgba(71, 85, 105, 0.36)"],
-  dark: ["rgba(100, 116, 139, 0.18)", "rgba(148, 163, 184, 0.34)"],
+  light: ["rgba(100, 116, 139, 0.10)", "rgba(71, 85, 105, 0.18)"],
+  dark: ["rgba(100, 116, 139, 0.09)", "rgba(148, 163, 184, 0.17)"],
 };
 
 const themeAt = (hour: number): Theme => hour >= 7 && hour < 21 ? "light" : "dark";

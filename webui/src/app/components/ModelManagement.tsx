@@ -36,7 +36,7 @@ function InterfacePreferences() {
         <span>
           <span className="block font-medium text-slate-900">默认折叠 Agent 操作</span>
           <span className="mt-1 block text-xs leading-5 text-slate-500">
-            工具调用序列在运行期间和完成后保持折叠，审批控件仍会显示。
+            工具调用和中间过程在运行期间和完成后保持折叠，审批控件仍会显示。
           </span>
         </span>
       </label>
