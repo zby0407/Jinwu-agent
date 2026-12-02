@@ -13,7 +13,6 @@ import {
   Database,
   Download,
   ExternalLink,
-  FileText,
   Loader2,
   RefreshCw,
   Satellite,
@@ -24,16 +23,15 @@ import { cn } from "@/lib/utils";
 import {
   downloadDataSourceCsv,
   fetchDataSources,
+  setDataSourceEnabled,
   type ObservationalDataSource,
 } from "@/lib/dataSources";
-import {
-  fetchKbLiteratureFeeds,
-  type KbLiteratureFeed,
-} from "@/lib/knowledgeBase";
-import { DatasetPreview, FeedPreview } from "@/app/components/SourcePreview";
+import { ToggleSwitch } from "@/components/ui/switch";
+import { DatasetPreview } from "@/app/components/SourcePreview";
 import { AstronomyQueryPanel } from "@/app/components/DataSourceQueryPanel";
+import { UpdateStatusControls } from "@/app/components/UpdateStatusControls";
 
-type Selection = { kind: "dataset" | "feed"; id: string };
+type Selection = { kind: "dataset"; id: string };
 
 function formatDate(value: string | null | undefined): string {
   if (!value) return "—";
@@ -241,45 +239,15 @@ function datasetRowMeta(source: ObservationalDataSource): string {
   return parts.join(" · ");
 }
 
-function feedBadges(feed: KbLiteratureFeed) {
-  return (
-    <>
-      <DataBadge
-        tone={
-          feed.latest_run?.status === "ok"
-            ? "success"
-            : feed.latest_run
-            ? "warning"
-            : "muted"
-        }
-      >
-        {feed.latest_run
-          ? `已同步 · ${
-              feed.latest_run.status === "ok"
-                ? "完成"
-                : feed.latest_run.status === "partial"
-                ? "部分完成"
-                : "不可用"
-            }`
-          : "文献订阅 · 未同步"}
-      </DataBadge>
-      {feed.custom && <DataBadge>自定义</DataBadge>}
-      {!feed.enabled && <DataBadge tone="warning">已停用</DataBadge>}
-    </>
-  );
-}
-
-function feedRowMeta(feed: KbLiteratureFeed): string {
-  return [
-    feed.providers.join(" / "),
-    `候选 ${formatCount(feed.source_count)} 篇`,
-    feed.latest_run
-      ? `上次同步 ${formatDate(feed.latest_run.started_at)}`
-      : "尚未同步",
-  ].join(" · ");
-}
-
-function DatasetDetail({ source }: { source: ObservationalDataSource }) {
+function DatasetDetail({
+  source,
+  toggleBusy,
+  onToggle,
+}: {
+  source: ObservationalDataSource;
+  toggleBusy: boolean;
+  onToggle: (next: boolean) => void;
+}) {
   const [downloading, setDownloading] = useState(false);
   const registration = source.registration;
   const isLocal = source.query_mode === "local_dataset";
@@ -354,6 +322,15 @@ function DatasetDetail({ source }: { source: ObservationalDataSource }) {
           <p>{source.description || "系统内置数据源。"}</p>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600">
+            <span>{source.enabled ? "已启用" : "已停用"}</span>
+            <ToggleSwitch
+              checked={source.enabled}
+              disabled={toggleBusy}
+              onChange={onToggle}
+              label={`启用 ${source.title_zh}`}
+            />
+          </div>
           {isLocal && (
             <button
               type="button"
@@ -401,93 +378,29 @@ function DatasetDetail({ source }: { source: ObservationalDataSource }) {
   );
 }
 
-function FeedDetail({ feed }: { feed: KbLiteratureFeed }) {
-  return (
-    <article className="research-detail-panel">
-      <header className="research-detail-header">
-        <div className="min-w-0">
-          <p className="research-eyebrow">LITERATURE FEED</p>
-          <div className="research-data-title-line research-detail-title-line">
-            <h3>{feed.title_zh}</h3>
-            {feedBadges(feed)}
-          </div>
-          <p>文献主题订阅，同步命中的论文进入来源候选层。</p>
-        </div>
-      </header>
-      <MetaItems
-        items={[
-          ["ID", feed.id],
-          ["检索式", feed.query],
-          ["检索来源", feed.providers.join(" / ")],
-          ["回溯范围", `${feed.lookback_years} 年`],
-          ["单次上限", String(feed.limit)],
-          ["排序", feed.sort === "recent" ? "最新优先" : "相关性优先"],
-          ["候选论文", `${formatCount(feed.source_count)} 篇`],
-          [
-            "上次同步",
-            feed.latest_run
-              ? `${formatDate(feed.latest_run.started_at)} · ${
-                  feed.latest_run.result_count
-                } 个命中`
-              : "尚未同步",
-          ],
-        ]}
-      />
-      <div className="research-detail-body">
-        <div className="research-detail-body-heading">
-          <h4>论文预览</h4>
-          <p>查看该订阅最近命中的论文，展开可读摘要。</p>
-        </div>
-        <FeedPreview feedId={feed.id} />
-      </div>
-    </article>
-  );
-}
-
-type CategoryFilter = "all" | "local" | "online" | "feeds";
+type CategoryFilter = "all" | "local" | "online";
 
 export function DataCenter() {
   const [sources, setSources] = useState<ObservationalDataSource[] | null>(
     null
   );
   const [sourcesError, setSourcesError] = useState<string | null>(null);
-  const [feeds, setFeeds] = useState<KbLiteratureFeed[] | null>(null);
-  const [feedsError, setFeedsError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [selection, setSelection] = useState<Selection | null>(null);
+  const [busySourceId, setBusySourceId] = useState<string | null>(null);
   const [category, setCategory] = useState<CategoryFilter>("all");
   const [query, setQuery] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
-    const [sourcesResult, feedsResult] = await Promise.allSettled([
-      fetchDataSources(),
-      fetchKbLiteratureFeeds(),
-    ]);
-    if (sourcesResult.status === "fulfilled") {
-      setSources(sourcesResult.value.sources);
+    try {
+      const catalog = await fetchDataSources();
+      setSources(catalog.sources);
       setSourcesError(null);
-    } else {
+    } catch (error) {
       setSources(null);
       setSourcesError(
-        sourcesResult.reason instanceof Error
-          ? sourcesResult.reason.message
-          : "无法读取内置数据源目录。"
-      );
-    }
-    if (feedsResult.status === "fulfilled") {
-      setFeeds(feedsResult.value.feeds);
-      setFeedsError(
-        feedsResult.value.status === "ok"
-          ? null
-          : feedsResult.value.diagnostic || "文献订阅目录不可用。"
-      );
-    } else {
-      setFeeds(null);
-      setFeedsError(
-        feedsResult.reason instanceof Error
-          ? feedsResult.reason.message
-          : "无法读取文献订阅目录。"
+        error instanceof Error ? error.message : "无法读取内置数据源目录。"
       );
     }
     setLoading(false);
@@ -497,22 +410,36 @@ export function DataCenter() {
     void load();
   }, [load]);
 
+  const toggleSource = useCallback(
+    async (source: ObservationalDataSource, next: boolean) => {
+      setBusySourceId(source.id);
+      try {
+        await setDataSourceEnabled(source.id, next);
+        setSources((current) =>
+          (current ?? []).map((item) =>
+            item.id === source.id ? { ...item, enabled: next } : item
+          )
+        );
+      } catch (error) {
+        toast.error(
+          error instanceof Error ? error.message : "切换观测数据源失败。"
+        );
+      } finally {
+        setBusySourceId(null);
+      }
+    },
+    []
+  );
+
   useEffect(() => {
     if (!selection) return;
-    const exists =
-      selection.kind === "dataset"
-        ? (sources ?? []).some((item) => item.id === selection.id)
-        : (feeds ?? []).some((item) => item.id === selection.id);
-    if ((sources !== null || feeds !== null) && !exists) setSelection(null);
-  }, [feeds, selection, sources]);
+    const exists = (sources ?? []).some((item) => item.id === selection.id);
+    if (sources !== null && !exists) setSelection(null);
+  }, [selection, sources]);
 
   const selectedDataset =
     selection?.kind === "dataset"
       ? (sources ?? []).find((item) => item.id === selection.id) ?? null
-      : null;
-  const selectedFeed =
-    selection?.kind === "feed"
-      ? (feeds ?? []).find((item) => item.id === selection.id) ?? null
       : null;
 
   const localDatasets = useMemo(
@@ -525,11 +452,10 @@ export function DataCenter() {
       (sources ?? []).filter((source) => source.query_mode !== "local_dataset"),
     [sources]
   );
-  const literatureFeeds = useMemo(() => feeds ?? [], [feeds]);
   const ingestedCount = localDatasets.filter((source) =>
     Boolean(source.registration)
   ).length;
-  const totalCount = (sources ?? []).length + literatureFeeds.length;
+  const totalCount = (sources ?? []).length;
 
   const normalizedQuery = query.trim().toLocaleLowerCase();
   const matchSource = useCallback(
@@ -548,17 +474,6 @@ export function DataCenter() {
     },
     [normalizedQuery]
   );
-  const matchFeed = useCallback(
-    (feed: KbLiteratureFeed) => {
-      if (!normalizedQuery) return true;
-      return [feed.title_zh, feed.query, feed.id, ...feed.providers]
-        .join(" ")
-        .toLocaleLowerCase()
-        .includes(normalizedQuery);
-    },
-    [normalizedQuery]
-  );
-
   const visibleLocal = useMemo(
     () =>
       category === "all" || category === "local"
@@ -573,14 +488,6 @@ export function DataCenter() {
         : [],
     [category, matchSource, onlineSources]
   );
-  const visibleFeeds = useMemo(
-    () =>
-      category === "all" || category === "feeds"
-        ? literatureFeeds.filter(matchFeed)
-        : [],
-    [category, literatureFeeds, matchFeed]
-  );
-
   const filterTabs: Array<{
     id: CategoryFilter;
     label: string;
@@ -589,12 +496,16 @@ export function DataCenter() {
     { id: "all", label: "全部", count: totalCount },
     { id: "local", label: "太阳观测数据集", count: localDatasets.length },
     { id: "online", label: "在线观测与档案服务", count: onlineSources.length },
-    { id: "feeds", label: "文献订阅", count: literatureFeeds.length },
   ];
 
-  if (selectedDataset || selectedFeed) {
+  if (selectedDataset) {
     return (
       <div className="research-data-center">
+        <UpdateStatusControls
+          kind="data"
+          className="mb-3"
+          onSettled={() => void load()}
+        />
         <button
           type="button"
           className="research-text-action research-back-action"
@@ -606,17 +517,16 @@ export function DataCenter() {
           />
           返回数据源目录
         </button>
-        {selectedDataset ? (
-          <DatasetDetail source={selectedDataset} />
-        ) : selectedFeed ? (
-          <FeedDetail feed={selectedFeed} />
-        ) : null}
+        <DatasetDetail
+          source={selectedDataset}
+          toggleBusy={busySourceId === selectedDataset.id}
+          onToggle={(next) => void toggleSource(selectedDataset, next)}
+        />
       </div>
     );
   }
 
-  const visibleTotal =
-    visibleLocal.length + visibleOnline.length + visibleFeeds.length;
+  const visibleTotal = visibleLocal.length + visibleOnline.length;
 
   return (
     <div className="research-data-center dc-root">
@@ -635,9 +545,6 @@ export function DataCenter() {
             </span>
             <span className="dc-stat-pill">
               <em className="font-mono not-italic">{onlineSources.length}</em> 个在线服务
-            </span>
-            <span className="dc-stat-pill">
-              <em className="font-mono not-italic">{literatureFeeds.length}</em> 个文献订阅
             </span>
           </div>
           <div className="dc-command-actions">
@@ -668,6 +575,11 @@ export function DataCenter() {
             </button>
           </div>
         </div>
+        <UpdateStatusControls
+          kind="data"
+          className="mb-3"
+          onSettled={() => void load()}
+        />
         <div
           className="dc-filter-bar"
           role="group"
@@ -688,7 +600,7 @@ export function DataCenter() {
         </div>
       </header>
 
-      {loading && !sources && !feeds ? (
+      {loading && !sources ? (
         <div
           className="research-loading"
           role="status"
@@ -701,13 +613,12 @@ export function DataCenter() {
         </div>
       ) : (
         <>
-          {(sourcesError || feedsError) && (
+          {sourcesError && (
             <div
               className="research-data-errors"
               role="alert"
             >
-              {sourcesError && <p>观测数据源：{sourcesError}</p>}
-              {feedsError && <p>文献订阅：{feedsError}</p>}
+              <p>观测数据源：{sourcesError}</p>
             </div>
           )}
 
@@ -749,26 +660,7 @@ export function DataCenter() {
             ))}
           </SourceGroup>
 
-          <SourceGroup
-            title="文献订阅"
-            subtitle="定期追踪主题论文进入知识库候选层"
-            count={visibleFeeds.length}
-          >
-            {visibleFeeds.map((feed) => (
-              <SourceRow
-                key={feed.id}
-                icon={<FileText className="size-3.5" />}
-                title={feed.title_zh}
-                description={feed.query}
-                meta={feedRowMeta(feed)}
-                badges={feedBadges(feed)}
-                actionLabel="预览"
-                onOpen={() => setSelection({ kind: "feed", id: feed.id })}
-              />
-            ))}
-          </SourceGroup>
-
-          {!sourcesError && !feedsError && totalCount === 0 && (
+          {!sourcesError && totalCount === 0 && (
             <div className="research-detail-empty">
               后端尚未返回任何内置数据源。
             </div>

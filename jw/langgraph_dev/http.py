@@ -49,6 +49,12 @@ from jw.langgraph_dev.scientific_data_interfaces_api import (
 from jw.langgraph_dev.solar_activity_api import SOLAR_ACTIVITY_ROUTES
 from jw.langgraph_dev.solar_live_api import SOLAR_LIVE_ROUTES
 from jw.runtime_api import RuntimeService
+from jw.update_center import (
+    UPDATE_KINDS,
+    run_update_scheduler,
+    update_center,
+    update_scheduler_enabled,
+)
 
 
 async def list_model_picker_entries(*args, **kwargs):
@@ -61,6 +67,50 @@ def _codex_runtime_active() -> bool:
     import os
 
     return os.environ.get("JW_AGENT_RUNTIME", "codex") == "codex"
+
+
+async def get_update_center_status(_request: Request) -> JSONResponse:
+    snapshot = await asyncio.to_thread(update_center().snapshot)
+    return JSONResponse(
+        snapshot,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def start_update_center_refresh(request: Request) -> JSONResponse:
+    kind = str(request.path_params["kind"])
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if body is None:
+        body = {}
+    if not isinstance(body, dict):
+        return JSONResponse(
+            {"status": "error", "error": "request body must be a JSON object"},
+            status_code=400,
+        )
+    key = "dataset_ids" if kind == "data" else "feed_ids"
+    item_ids = body.get(key)
+    if item_ids is None:
+        singular = "dataset_id" if kind == "data" else "feed_id"
+        item_ids = body.get(singular)
+    if item_ids is None:
+        item_ids = body.get("ids")
+    try:
+        outcome, snapshot = await update_center().start_update(
+            kind, trigger="manual", item_ids=item_ids
+        )
+    except ValueError as exc:
+        return JSONResponse(
+            {"status": "error", "error": str(exc)},
+            status_code=400 if kind in UPDATE_KINDS else 404,
+        )
+    return JSONResponse(
+        {"status": "ok", "outcome": outcome, "update": snapshot},
+        status_code=202 if outcome == "started" else 200,
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 async def get_runtime_status(_request: Request) -> JSONResponse:
@@ -130,12 +180,17 @@ async def lifespan(_app):
             pass
 
     task = asyncio.create_task(warm_main())
+    update_task = None
+    if update_scheduler_enabled():
+        update_task = asyncio.create_task(run_update_scheduler())
     try:
         yield
     finally:
-        if task is not None:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        tasks = [task]
+        if update_task is not None:
+            update_task.cancel()
+            tasks.append(update_task)
+        await asyncio.gather(*(item for item in tasks if item is not None), return_exceptions=True)
 
 
 async def get_models(_request: Request) -> JSONResponse:
@@ -273,6 +328,12 @@ app = Starlette(
         Route("/api/runtime/turns", post_runtime_turn, methods=["POST"]),
         Route("/api/desktop-maintenance", desktop_maintenance, methods=["POST"]),
         Route("/api/models", get_models, methods=["GET"]),
+        Route("/api/update-center/status", get_update_center_status, methods=["GET"]),
+        Route(
+            "/api/update-center/{kind}/refresh",
+            start_update_center_refresh,
+            methods=["POST"],
+        ),
         *CODEX_ROUTES,
         # Read-only knowledge-base surface (see knowledge_api.py).
         *KB_ROUTES,

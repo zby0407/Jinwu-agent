@@ -14,6 +14,7 @@ import {
   Search,
 } from "lucide-react";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
+import { DataSourceSettings as LiteratureSubscriptionSettings } from "@/app/components/DataSourceSettings";
 import { cn } from "@/lib/utils";
 import {
   adjudicateKbConflict,
@@ -718,9 +719,9 @@ export function KnowledgePanel({
   refreshSignal?: number;
 }) {
   const [wiki, setWiki] = useState<KbBuiltInWiki | null>(null);
-  const [viewMode, setViewMode] = useState<"wiki" | "sources" | "growth">(
-    "wiki"
-  );
+  const [viewMode, setViewMode] = useState<
+    "wiki" | "feeds" | "sources" | "growth"
+  >("wiki");
   const [selectedTask, setSelectedTask] = useState("all");
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
@@ -728,6 +729,7 @@ export function KnowledgePanel({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [feeds, setFeeds] = useState<KbLiteratureFeed[]>([]);
+  const [literatureRefreshKey, setLiteratureRefreshKey] = useState(0);
   const [literatureTotal, setLiteratureTotal] = useState(0);
   const [selectedFeedId, setSelectedFeedId] = useState("");
   const [sources, setSources] = useState<KbSourceSummary[]>([]);
@@ -801,7 +803,7 @@ export function KnowledgePanel({
     return () => {
       cancelled = true;
     };
-  }, [refreshKey, refreshSignal]);
+  }, [refreshKey, refreshSignal, literatureRefreshKey]);
 
   useEffect(() => {
     if (viewMode !== "sources" || !selectedFeedId) return;
@@ -838,7 +840,7 @@ export function KnowledgePanel({
     return () => {
       cancelled = true;
     };
-  }, [selectedFeedId, viewMode, refreshKey, refreshSignal]);
+  }, [selectedFeedId, viewMode, refreshKey, refreshSignal, literatureRefreshKey]);
 
   useEffect(() => {
     if (viewMode !== "growth") return;
@@ -993,6 +995,10 @@ export function KnowledgePanel({
           {[
             ["wiki", "内置知识"],
             [
+              "feeds",
+              feeds.length ? `文献订阅（${feeds.length}）` : "文献订阅",
+            ],
+            [
               "sources",
               literatureTotal ? `研究来源（${literatureTotal}）` : "研究来源",
             ],
@@ -1004,7 +1010,7 @@ export function KnowledgePanel({
               role="tab"
               aria-selected={viewMode === mode}
               onClick={() =>
-                setViewMode(mode as "wiki" | "sources" | "growth")
+                setViewMode(mode as "wiki" | "feeds" | "sources" | "growth")
               }
               className={cn(
                 "rounded-t-md px-3 py-2 text-sm transition-colors",
@@ -1088,6 +1094,17 @@ export function KnowledgePanel({
             error={growthError}
             onAdjudicate={adjudicateConflict}
           />
+        </main>
+      ) : viewMode === "feeds" ? (
+        <main className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6 lg:px-8">
+          <div className="mx-auto flex min-h-[620px] w-full max-w-6xl flex-col">
+            <LiteratureSubscriptionSettings
+              section="literature"
+              onFeedsChanged={() =>
+                setLiteratureRefreshKey((key) => key + 1)
+              }
+            />
+          </div>
         </main>
       ) : viewMode === "sources" ? (
         <main className="min-h-0 flex-1 overflow-y-auto px-5 py-7 sm:px-8 lg:px-12 lg:py-10">
