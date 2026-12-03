@@ -176,6 +176,7 @@ def sync_jw_agents(
             "- Invoke the specialist capabilities listed below through `jw_specialist_tool_call` with this exact agent name. The JW MCP bridge enforces this whitelist server-side.",
             "- Use native Codex workspace/file tools only for ordinary workspace operations that are not specialist capabilities.",
             "- Use JW memory and LLM-Wiki MCP tools for shared memory/knowledge: search relevant context before substantive work, and record durable reusable findings with the appropriate write/propose tool.",
+            "- Workspace contract: inputs/ is source material, work/ is active scratch and code, and deliverables/ is only for files intentionally delivered to the user. Do not create extra top-level archive/backup/version folders; use the task's native git history and never run destructive git operations.",
             "- Preserve provenance, distinguish canonical knowledge from single-source literature and inference, and keep generated artifacts inside the assigned workspace unless explicitly instructed otherwise.",
         ]
         if model_call_limit:
@@ -290,7 +291,7 @@ Use forked context only when the child genuinely needs the parent conversation; 
 
 For direct knowledge/memory/literature lookup, use the corresponding JW MCP tool yourself. For solar-cycle research, inspect the task data context; if required authoritative curated solar datasets are missing, acquire them through `jw_data_acquire_solar` before dispatching `solar-data`. When deterministic research routing reaches `prepare_release`, call `jw_research_release_prepare` with a coherent reader-facing draft and exact claim citations; after final-release acceptance, read it with `jw_research_release_get_accepted`. For an explicit current 24-hour flare forecast request, call `jw_flare_forecast_24h` exactly once and return only its verified delivery or explicit failure. Preserve provenance and distinguish canonical knowledge, single-source literature, and unverified inference.
 
-When the work produces image artifacts (plots, diagrams, light curves, maps), embed them in the final chat answer as markdown images using the workspace-relative path, e.g. `![ROC curve](outputs/roc_curves.png)` — the chat interface renders them inline. A bare file path in backticks is NOT displayed as an image; the markdown image syntax is required. Embed each produced figure once, next to the sentence that states its result. Do not embed images that were not actually produced."""
+When the work produces image artifacts (plots, diagrams, light curves, maps), place the final image under `deliverables/` and embed it in the final chat answer as a markdown image using the workspace-relative path, e.g. `![ROC curve](deliverables/roc_curves.png)` — the chat interface renders it inline. A bare file path in backticks is NOT displayed as an image; the markdown image syntax is required. Embed each produced figure once, next to the sentence that states its result. Do not embed images that were not actually produced."""
 
 
 def sync_jw_hook_trust(

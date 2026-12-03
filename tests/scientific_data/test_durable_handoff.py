@@ -78,7 +78,7 @@ def test_framework_failure_never_becomes_a_saved_report(tmp_path, monkeypatch, r
     monkeypatch.setattr(
         "jw.middleware.research_router.workspace_root_from_config", lambda c: tmp_path
     )
-    user = HumanMessage("保存报告到 outputs/report.md", id="limit-test")
+    user = HumanMessage("保存报告到 deliverables/report.md", id="limit-test")
     call = {
         "name": "task",
         "args": {"subagent_type": "scientific-data"},
@@ -131,7 +131,7 @@ def test_reply_survives_projection_retry_and_report_is_saved_once(
     )
     middleware = ResearchRouterMiddleware(model=MagicMock())
     user = HumanMessage(
-        "查找公开科学资料，保存报告到 outputs/source_report.md", id="user-1"
+        "查找公开科学资料，保存报告到 deliverables/source_report.md", id="user-1"
     )
     call = {
         "name": "task",
@@ -202,7 +202,7 @@ def test_reply_survives_projection_retry_and_report_is_saved_once(
     response = middleware.wrap_model_call(model_request, handler)
     save_call = response.result[0].tool_calls[0]
     assert save_call["name"] == "write_file" and save_call["args"]["content"] == raw
-    assert save_call["args"]["file_path"] == "/outputs/source_report.md"
+    assert save_call["args"]["file_path"] == "/deliverables/source_report.md"
     saved = [
         *durable,
         response.result[0],

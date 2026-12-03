@@ -348,7 +348,7 @@ def test_frontend_graph_one_native_tool_and_verified_download_paths(
     assert "90.00%" in final and "30.00%" in final
     assert "2026-10-14 18:00:00" in final
     assert "report.md" in final and "report.html" in final
-    assert len(list((tmp_path / "outputs").rglob("issued_forecast.json"))) == 1
+    assert len(list((tmp_path / "deliverables").rglob("issued_forecast.json"))) == 1
 
 
 def test_native_graph_delivers_real_full_renderer_output(tmp_path, monkeypatch):
@@ -390,7 +390,7 @@ def test_native_graph_delivers_real_full_renderer_output(tmp_path, monkeypatch):
     )
     final = result["messages"][-1].content
     assert "91.00%" in final and "37.00%" in final and "report.html" in final
-    reports = list((tmp_path / "outputs").rglob("report.html"))
+    reports = list((tmp_path / "deliverables").rglob("report.html"))
     assert len(reports) == 1 and reports[0].read_text("utf-8").count("<img ") == 8
     receipt = read(next((tmp_path / "receipts").rglob("*.json")))
     assert receipt["status"] == "completed"

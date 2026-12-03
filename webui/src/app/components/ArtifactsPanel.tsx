@@ -146,12 +146,12 @@ export function ArtifactsPanel() {
       <div className="flex shrink-0 items-center justify-between border-b border-border px-3 py-2">
         <div>
           <h2 className="text-sm font-semibold text-foreground">
-            当前会话产物
+            交付产物
           </h2>
           <p className="text-[11px] text-muted-foreground">
             {isRunning
               ? "实验运行中，每 5 秒自动更新"
-              : `${artifacts.length} 项可交付成果`}
+              : `${artifacts.length} 项交付文件`}
           </p>
         </div>
         <button
@@ -185,7 +185,10 @@ export function ArtifactsPanel() {
         ) : artifacts.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-2 py-16 text-center text-muted-foreground">
             <FileArchive className="text-[var(--brand)]/70 size-8" />
-            <p className="text-sm">暂无产物</p>
+            <p className="text-sm">暂无交付文件</p>
+            <p className="max-w-56 text-[11px] leading-relaxed">
+              面向用户的报告、图表和数据包应写入 `deliverables/`；系统核验的数据产品也会出现在这里。
+            </p>
           </div>
         ) : (
           <div className="space-y-4">

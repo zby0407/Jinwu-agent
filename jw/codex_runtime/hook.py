@@ -102,6 +102,25 @@ def _runtime_context(workspace: Path | None) -> str:
     ]
     if workspace is not None:
         lines.append(f"Task workspace: {workspace}")
+        lines.extend(
+            [
+                "Workspace governance (capture → process → deliver):",
+                "- inputs/: user-uploaded or project-provided source material. Treat as read-only; do not put generated files there.",
+                "- work/: active laboratory space for analysis scripts, notes, scratch and intermediate files.",
+                "- deliverables/: only files intentionally delivered to the user. Before finishing file-producing work, write/copy final reports, figures, data packages and archives there and reference those paths in the final answer.",
+                "- This workspace is a native git repository with automatic turn checkpoints. Use git status/log/diff and normal commits for history instead of archive/, backup/, timestamped copies, or *_v1 duplicate trees; never run destructive git operations such as reset --hard, clean, rebase, or deleting .git.",
+                "- Keep the root minimal: do not create extra top-level folders unless the user explicitly asks; use subfolders inside work/ only when they materially clarify active work.",
+            ]
+        )
+        project_shared: Path | None = None
+        if workspace.parent.name == "runs":
+            shared_candidate = workspace.parent.parent / "shared"
+            if shared_candidate.is_dir():
+                project_shared = shared_candidate.resolve()
+                lines.append(
+                    "Project shared data root (read-only host path): "
+                    f"{project_shared} — virtual manifest paths under /project/ resolve here."
+                )
         task = _task(workspace)
         question = str(task.get("research_question") or "").strip()
         if question:
@@ -119,12 +138,29 @@ def _runtime_context(workspace: Path | None) -> str:
         if inputs:
             lines.append("")
             lines.append(
-                "Task-bound project inputs are available read-only. Inspect relevant files before downloading substitutes:"
+                "Task-bound inputs are available read-only. Inspect relevant files before downloading substitutes:"
             )
             for item in inputs[:50]:
                 if isinstance(item, dict):
+                    raw_path = str(item.get("path", ""))
+                    concrete_path = ""
+                    if raw_path.startswith("/project/") and project_shared is not None:
+                        concrete_path = str(
+                            project_shared / raw_path.removeprefix("/project/")
+                        )
+                    elif raw_path.startswith("/inputs/"):
+                        concrete_path = str(
+                            workspace / "inputs" / raw_path.removeprefix("/inputs/")
+                        )
+                    elif raw_path.startswith("inputs/"):
+                        concrete_path = str(workspace / raw_path)
+                    suffix = (
+                        f" → {concrete_path}"
+                        if concrete_path and concrete_path != raw_path
+                        else ""
+                    )
                     lines.append(
-                        f"- {item.get('path', '')} [{item.get('role', 'primary_data')}]"
+                        f"- {raw_path} [{item.get('role', 'primary_data')}]{suffix}"
                     )
             if len(inputs) > 50:
                 lines.append(f"- … {len(inputs) - 50} more in input_manifest.json")

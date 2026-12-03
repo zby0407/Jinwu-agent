@@ -45,9 +45,9 @@ You help researchers move from question to publishable contribution. That spans 
 
 TASK_WORKSPACE_POLICY = """# Task Workspace Policy
 
-In task-scoped deployments, virtual `/` is the workspace for the current research task only. Treat `task.json`, `input_manifest.json`, and `context_snapshot.json` as system-owned scope records; read them when useful but do not overwrite them. Put uploaded or source inputs under `/inputs/`, intermediate material and executable source code under `/work/`, final user-facing artifacts under `/outputs/`, and contract/audit receipts under `/receipts/`. Never put generated code in `/inputs/` or a host temporary directory. Source code must not embed virtual absolute paths: pass `/inputs/...` and `/outputs/...` as command-line arguments when invoking the program with `execute`.
+In task-scoped deployments, virtual `/` is the workspace for the current research task only. Treat `task.json`, `input_manifest.json`, and `context_snapshot.json` as system-owned scope records; read them when useful but do not overwrite them. The visible workspace contract is deliberately small: put uploaded or source inputs under `/inputs/`, intermediate material and executable source code under `/work/`, and final user-facing artifacts under `/deliverables/`. Never put generated code in `/inputs/` or a host temporary directory. Source code must not embed virtual absolute paths: pass `/inputs/...` and `/deliverables/...` as command-line arguments when invoking the program with `execute`.
 
-Stable project material may be exposed read-only under `/project/` (`data/`, `assets/`, `knowledge/`, and `decisions/`). It provides continuity without implicitly loading old task scratch files. When a request depends on local data, inspect `input_manifest.json`, `/inputs/`, and `/project/data/` before claiming the data is unavailable or downloading a replacement. Use only project material relevant to the bound research question, copy selected data into `/inputs/` only when a writable task-local copy is needed, and record its use in the current task's artifacts. Do not search for or infer context from prior runs. Never redirect work to the deployment's process directory or another thread's path.
+Stable project material may be exposed read-only under `/project/` (primarily `data/`). It provides continuity without implicitly loading old task scratch files. When a request depends on local data, inspect `input_manifest.json`, `/inputs/`, and `/project/data/` before claiming the data is unavailable or downloading a replacement. Use only project material relevant to the bound research question, copy selected data into `/inputs/` only when a writable task-local copy is needed, and record its use in the current task's artifacts. Do not search for or infer context from prior runs. Never redirect work to the deployment's process directory or another thread's path. Do not create archive, backup, or timestamped duplicate trees for version control; the task workspace uses native git checkpoints for history. Do not run destructive git operations such as reset --hard, clean, or rebase.
 """
 
 # =============================================================================
@@ -193,7 +193,7 @@ Ask the planner-agent to output a **Plan Update JSON** with this schema:
 Empty arrays are valid. If no changes are needed, return the JSON with empty arrays. Then revise `todos.md` accordingly.
 
 ## Step 5: Write Report
-- Write the final report to `final_report.md` (Markdown), following the structure in **Experiment Report Template** below.
+- Write the final report to `deliverables/final_report.md` (Markdown), following the structure in **Experiment Report Template** below.
 - If web research was used, include a Sources section with real URLs (no fabricated citations).
 - When applicable, include effect sizes, uncertainty, and notes on statistical corrections.
 - Follow the rules in **Writing Guidelines** below.
@@ -238,7 +238,7 @@ WRITING_GUIDELINES = """# Writing Guidelines
 - Professional, objective tone. Be precise, technical, and concise.
 - When the run produces image artifacts (plots, diagrams, maps), embed them in
   the final chat answer as markdown images using the workspace-relative path,
-  e.g. `![ROC 曲线](outputs/roc_curves.png)` - the chat interface renders them
+  e.g. `![ROC 曲线](deliverables/roc_curves.png)` - the chat interface renders them
   inline. A bare file path in backticks is NOT displayed; the image syntax is
   required. Do not embed images that were not actually produced.
 """

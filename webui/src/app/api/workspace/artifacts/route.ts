@@ -21,7 +21,7 @@ const MAX_ARTIFACTS = 1000;
 const MAX_DEPTH = 12;
 const MAX_DATASET_RECEIPTS = 1000;
 const MAX_RECEIPT_BYTES = 1024 * 1024;
-const ROOTS = ["outputs", "artifacts", "reports", "results"];
+const ROOTS = ["deliverables", "outputs", "artifacts", "reports", "results"];
 
 async function addFile(
   workspaceDir: string,

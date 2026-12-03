@@ -1,4 +1,4 @@
-请在独立新会话中完成“SC3/4 向 SC5/6 低活动阶段转变：候选机制与历史重建不确定性”的全文证据综述，保存完整中文报告为 `outputs/sc5_sc6_low_activity_evidence_report.md`。保留两份旧报告，不覆盖 `sc5_sc6_low_activity_report.md`。不预设唯一主要原因。
+请在独立新会话中完成“SC3/4 向 SC5/6 低活动阶段转变：候选机制与历史重建不确定性”的全文证据综述，保存完整中文报告为 `deliverables/sc5_sc6_low_activity_evidence_report.md`。保留两份旧报告，不覆盖 `sc5_sc6_low_activity_report.md`。不预设唯一主要原因。
 
 ## 1. 输入门槛：缺失即停止报告生成
 
@@ -36,7 +36,7 @@
 
 注明“文献与既有数据证据综述；未进行新的数值实验”。本轮没有实际自动科研审查就写 `review_status = not_reviewed`；文件落盘和 run success 不等于科学验收。
 
-完成前置门槛和必读要求后，调用 `literature_report_save` 保存 `outputs/sc5_sc6_low_activity_evidence_report.md`。只有成功回执才报告实际路径；保留字节数/哈希，工具允许时读回核验，不能读回则明确边界。保存失败或阅读未完成不得声称报告已完成。
+完成前置门槛和必读要求后，调用 `literature_report_save` 保存 `deliverables/sc5_sc6_low_activity_evidence_report.md`。只有成功回执才报告实际路径；保留字节数/哈希，工具允许时读回核验，不能读回则明确边界。保存失败或阅读未完成不得声称报告已完成。
 
 ## 5. 指定来源（路径后缀仅用于识别）
 

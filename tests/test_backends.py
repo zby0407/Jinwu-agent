@@ -217,6 +217,18 @@ class TestConvertVirtualPaths:
         assert "Path('./outputs/results.csv')" in argv[2]
         assert "Path('/outputs/results.csv')" not in argv[2]
 
+    def test_python_inline_source_rewrites_deliverables_virtual_path(self):
+        command = (
+            'python3 -c "from pathlib import Path; '
+            "print(Path('/deliverables/report.md').read_text())\""
+        )
+
+        result = convert_virtual_paths_in_command(command)
+        source = shlex.split(result)[2]
+
+        assert "Path('./deliverables/report.md')" in source
+        assert "Path('/deliverables/report.md')" not in source
+
     def test_python_inline_source_resolves_registered_skill_path(
         self, monkeypatch, tmp_path
     ):
@@ -1262,13 +1274,13 @@ class TestWindowsShellCommandNormalization:
         monkeypatch.setattr(backends, "_is_windows", lambda: True)
 
         prepared, error = prepare_sandbox_command(
-            "mkdir -p /inputs /work /outputs",
+            "mkdir -p /inputs /work /deliverables",
             tmp_workspace,
             virtual_mode=True,
         )
 
         assert error is None
-        assert prepared == "mkdir ./inputs ./work ./outputs"
+        assert prepared == "mkdir ./inputs ./work ./deliverables"
 
     def test_windows_normalizes_each_local_command_segment(
         self, tmp_workspace, monkeypatch

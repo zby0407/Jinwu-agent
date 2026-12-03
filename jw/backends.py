@@ -843,7 +843,7 @@ def _guard_bare_absolute(result: str | None) -> str | None:
 
 _QUOTED_VIRTUAL_PATH_TOKEN = re.compile(
     r"(?P<prefix>^|\s)"
-    r"(?P<path>/(?:work|inputs|outputs|receipts|skills|memories|project)"
+    r"(?P<path>/(?:work|inputs|outputs|deliverables|receipts|skills|memories|project)"
     r"(?:/[^\s'\";|&<>)]*)?)"
     r"(?=$|\s)",
     re.IGNORECASE,
@@ -896,7 +896,7 @@ def _rewrite_quoted_path(
 
 
 _INLINE_CODE_VIRTUAL_LITERAL = re.compile(
-    r"(?P<quote>['\"])(?P<path>/(?:work|inputs|outputs|receipts|skills|memories|project)"
+    r"(?P<quote>['\"])(?P<path>/(?:work|inputs|outputs|deliverables|receipts|skills|memories|project)"
     r"(?:/[^'\"\r\n]*)?)(?P=quote)",
     re.IGNORECASE,
 )

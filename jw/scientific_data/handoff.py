@@ -171,7 +171,7 @@ def delegation_state(messages) -> tuple[set[str], Any]:
 
 def requested_report_path(text: str) -> str | None:
     match = re.search(
-        r"(?:保存|另存|写入|save|write|persist).{0,100}?(/?outputs/[\w./-]+\.(?:md|txt))",
+        r"(?:保存|另存|写入|save|write|persist).{0,100}?(/?deliverables/[\w./-]+\.(?:md|txt))",
         text,
         re.IGNORECASE | re.DOTALL,
     )

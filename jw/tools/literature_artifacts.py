@@ -2,7 +2,7 @@
 
 These tools never run analysis or grant a scientific-review verdict. Sources
 must belong to the active task's hash-bound input manifest; reports can only be
-saved as Markdown directly inside that task's outputs directory.
+saved as Markdown directly inside that task's deliverables directory.
 """
 
 from __future__ import annotations
@@ -147,15 +147,15 @@ def literature_report_save(
     overwrite: bool = False,
     config: RunnableConfig = None,
 ) -> str:
-    """Save and verify a literature report as outputs/<filename>.md in this task.
+    """Save and verify a literature report as deliverables/<filename>.md in this task.
 
-    Only a single Markdown filename directly under outputs is allowed. No
+    Only a single Markdown filename directly under deliverables is allowed. No
     inputs, project files, code or review records can be changed. A successful
     save proves file persistence only, never scientific acceptance. Keep source
     citations and evidence gaps in the report; do not claim independent review.
 
     Args:
-        path: Task-relative outputs/<filename>.md, optionally prefixed with /.
+        path: Task-relative deliverables/<filename>.md, optionally prefixed with /.
         markdown: Complete nonempty report text, at most 1 MiB in UTF-8.
         overwrite: Explicitly replace an existing report when true.
         config: Runtime-injected task workspace configuration.
@@ -169,7 +169,7 @@ def literature_report_save(
         parts = relative.split("/")
         if (
             len(parts) != 2
-            or parts[0] != "outputs"
+            or parts[0] != "deliverables"
             or not parts[1]
             or parts[1].startswith(".")
             or not parts[1].lower().endswith(".md")
@@ -177,16 +177,16 @@ def literature_report_save(
             or any(ord(character) < 32 for character in relative)
         ):
             raise ValueError(
-                "path must be outputs/<filename>.md with no traversal or subdirectories"
+                "path must be deliverables/<filename>.md with no traversal or subdirectories"
             )
         encoded = markdown.encode("utf-8")
         if not markdown.strip() or len(encoded) > _MAX_REPORT_BYTES:
             raise ValueError(
                 "report must contain 1..1048576 UTF-8 bytes of nonempty Markdown"
             )
-        outputs = root / "outputs"
+        deliverables = root / "deliverables"
         target = root / relative
-        if outputs.resolve() != outputs or target.resolve() != target:
+        if deliverables.resolve() != deliverables or target.resolve() != target:
             raise ValueError(
                 "report path must not use symlinks or redirected directories"
             )

@@ -5,6 +5,7 @@ export type ArtifactCategory =
   | "code"
   | "other";
 export type ArtifactSource =
+  | "deliverables"
   | "outputs"
   | "legacy"
   | "experiment-report"

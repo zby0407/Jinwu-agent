@@ -258,7 +258,14 @@ export async function ensureThreadWorkspace(
   }
   const base = await getBaseWorkspaceDir();
   const existing = await getWorkspaceBinding(threadId, base);
-  if (existing) return existing;
+  if (existing) {
+    await Promise.all(
+      ["inputs", "work", "deliverables"].map((name) =>
+        fs.mkdir(join(existing.workspace, name), { recursive: true })
+      )
+    );
+    return existing;
+  }
   const project = projectSlug(projectId);
   const projectRoot = join(base, "projects", project);
   const shared = join(projectRoot, "shared");
@@ -267,13 +274,9 @@ export async function ensureThreadWorkspace(
   const createdAt = new Date().toISOString();
   await Promise.all(
     [
-      join(shared, "assets"),
-      join(shared, "knowledge"),
-      join(shared, "decisions"),
       join(workspace, "inputs"),
       join(workspace, "work"),
-      join(workspace, "outputs"),
-      join(workspace, "receipts"),
+      join(workspace, "deliverables"),
       WORKSPACE_BINDINGS_DIR,
     ].map((directory) => fs.mkdir(directory, { recursive: true }))
   );
@@ -396,6 +399,8 @@ export async function resetGeneratedWorkspace(
     "task.json",
     "input_manifest.json",
     "context_snapshot.json",
+    ".git",
+    ".gitignore",
   ]);
   const entries = await fs.readdir(workspace, { withFileTypes: true });
 
@@ -411,7 +416,7 @@ export async function resetGeneratedWorkspace(
   }
 
   await Promise.all(
-    ["work", "outputs", "receipts"].map((name) =>
+    ["work", "deliverables"].map((name) =>
       fs.mkdir(join(workspace, name), { recursive: true })
     )
   );

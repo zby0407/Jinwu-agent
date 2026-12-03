@@ -25,19 +25,36 @@ workspace/
 ├── papers/                     跨任务保留的研究说明与报告
 ├── projects/
 │   └── <project_id>/
-│       ├── shared/data/        任务只读的数据镜像
+│       ├── shared/data/        注册后的项目权威数据（按需创建）
 │       ├── shared/data_manifest.json
-│       └── runs/               每个任务隔离的工作目录和产物
+│       └── runs/               每个任务隔离的原生 git 工作区
 ├── knowledge_base/             知识库 Markdown 镜像
 ├── runtime/contracts/          独立合同工具的临时运行状态
 └── archive/                    迁移前的历史合同产物
 ```
 
+任务工作区采用有意压缩的三段治理模型（capture → process → deliver）：
+
+```text
+runs/<run_id>/
+├── inputs/         用户上传或项目注入的源材料，原则上只读
+├── work/           分析代码、笔记、中间文件和实验过程
+├── deliverables/   唯一面向用户的交付区；侧边栏“产物”优先展示这里
+├── task.json       系统绑定的任务范围记录（界面中默认隐藏）
+└── .git/           每个任务的原生 git 历史，turn 完成后自动 checkpoint
+```
+
+治理约定：不把 `archive/`、`backup/`、时间戳副本或 `*_v1` 目录当作版本机制；
+需要回看时直接使用该任务工作区里的 git 历史；agent 只应进行非破坏性检查/提交，不应 reset --hard、clean 或 rebase。确定性工具仍可能按需创建
+`outputs/`、`receipts/` 等兼容目录，但它们不再是每个空任务的默认骨架；最终
+面向用户的文件应复制或写入 `deliverables/`。项目共享数据继续通过 manifest 和
+hash 校验绑定到当前任务，不通过搜索历史 run 隐式继承上下文。
+
 数据维护规则：
 
 1. 复现套件冻结的权威输入位于 `projects/default/shared/data/`，并由
    `projects/default/shared/project_data_catalog.json` 记录来源、字节数和 SHA-256。
-2. `projects/default/runs/`、共享决策、知识导出和其他运行期状态只保留在本地，不进入 Git。
+2. `projects/default/runs/`、共享决策、知识导出和其他运行期状态只保留在本地，不进入本仓库的主 Git；单个 run 内部的 `.git/` 是该任务的本地 checkpoint 历史。
 3. 使用其他工作区时，不直接编辑 `<workspace>/projects/*/shared/data/`；应通过数据获取脚本
    生成或刷新项目数据清单。
 4. 示例、fixture、估算值和模拟观测不得注册为 `primary_data`。

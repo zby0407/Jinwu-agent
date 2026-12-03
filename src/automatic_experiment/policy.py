@@ -249,8 +249,18 @@ class CodeVisitor(ast.NodeVisitor):
     @staticmethod
     def _is_hardcoded_sandbox_path(value: str) -> bool:
         normalized = value.replace("\\", "/").lstrip("./").casefold()
-        return normalized in {"inputs", "outputs"} or normalized.startswith(
-            ("inputs/", "outputs/", "workspace/input", "workspace/output")
+        return normalized in {
+            "inputs",
+            "outputs",
+            "deliverables",
+        } or normalized.startswith(
+            (
+                "inputs/",
+                "outputs/",
+                "deliverables/",
+                "workspace/input",
+                "workspace/output",
+            )
         )
 
     def _contains_hardcoded_path(self, node: ast.AST) -> bool:
@@ -415,7 +425,7 @@ class CodeVisitor(ast.NodeVisitor):
                 )
             if inspected is not None and self._contains_hardcoded_path(inspected):
                 self.errors.append(
-                    f"line {node.lineno}: hard-coded inputs/outputs paths are not allowed; "
+                    f"line {node.lineno}: hard-coded inputs/outputs/deliverables paths are not allowed; "
                     "use context['input_files'] and context['output_dir']"
                 )
         self.generic_visit(node)

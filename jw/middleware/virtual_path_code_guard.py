@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 _CODE_SUFFIXES = (".py", ".ipynb", ".js", ".mjs", ".ts", ".r", ".jl", ".m")
 _EMBEDDED_VIRTUAL_PATH = re.compile(
-    r"(?P<quote>['\"])/(?:work|inputs|outputs|receipts|skills|memories|project)"
+    r"(?P<quote>['\"])/(?:work|inputs|outputs|deliverables|receipts|skills|memories|project)"
     r"(?:/|['\"])",
     re.IGNORECASE,
 )
@@ -106,7 +106,7 @@ class VirtualPathCodeGuardMiddleware(AgentMiddleware[Any, Any, Any]):
             _EMBEDDED_VIRTUAL_PATH.search(fragment) for fragment in content_fragments
         ):
             blocked_reason = (
-                "Source code cannot embed /work, /inputs, /outputs, /receipts, "
+                "Source code cannot embed /work, /inputs, /outputs, /deliverables, /receipts, "
                 "/skills, /memories, or /project as literal absolute paths."
             )
         else:
@@ -133,7 +133,7 @@ class VirtualPathCodeGuardMiddleware(AgentMiddleware[Any, Any, Any]):
                 "Write executable source under /work/ (never /inputs/ or a "
                 "host temporary directory), accept data/output paths through "
                 "sys.argv or equivalent, then invoke it with a shell command such "
-                "as `python /work/analyze.py /inputs/data.csv /outputs/result.csv`. "
+                "as `python /work/analyze.py /inputs/data.csv /deliverables/result.csv`. "
                 "Virtual paths are translated in that shell command."
             ),
             tool_call_id=str(

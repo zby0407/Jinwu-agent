@@ -5,21 +5,28 @@ its own run directory under that base.  The binding registry lives outside the
 workspace so the WebUI and backend can resolve the same thread after either
 process restarts.
 
-New task layout::
+Task layout::
 
     <base>/projects/<project_id>/
       project.json
-      shared/{assets,knowledge,decisions,data}/
+      shared/data/                 # created lazily for registered project data
       shared/data_manifest.json
       runs/<run_id>/
         task.json
         input_manifest.json
         context_snapshot.json
-        inputs/ work/ outputs/ receipts/
+        inputs/ work/ deliverables/
 
-Only ``runs/<run_id>`` is mounted as the agent's default ``/``.  Stable project
-material is available through the explicit ``/project/`` route, which points to
-``shared/`` and therefore does not expose previous run scratch space.
+Only ``runs/<run_id>`` is mounted as the agent's default working directory.
+Stable project material is exposed to legacy scoped tools through the explicit
+``/project/`` route, which points to ``shared/`` and therefore does not expose
+previous run scratch space. Codex receives the concrete read-only host path in
+runtime context because its native file tools operate on the real filesystem.
+The visible task contract is intentionally small: source material in
+``inputs/``, active work in ``work/``, and user-facing files in
+``deliverables/``.  Internal tools may create compatibility directories such
+as ``receipts/`` lazily, but they are not part of the default user-facing
+layout.
 """
 
 from __future__ import annotations
@@ -382,9 +389,9 @@ def _sync_legacy_shared_data(base_workspace: Path, shared: Path) -> None:
 
     source_root = base_workspace / "data"
     destination_root = shared / "data"
-    destination_root.mkdir(parents=True, exist_ok=True)
     if not source_root.is_dir() or source_root.resolve() == destination_root.resolve():
         return
+    destination_root.mkdir(parents=True, exist_ok=True)
 
     previous_files: dict[str, Mapping[str, Any]] = {}
     manifest_path = shared / "data_manifest.json"
@@ -525,14 +532,12 @@ def _ensure_project_layout(
     base_workspace: Path,
 ) -> Path:
     shared = project_root / "shared"
-    for directory in (
-        shared / "assets",
-        shared / "knowledge",
-        shared / "decisions",
-        shared / "data",
-        project_root / "runs",
-    ):
-        directory.mkdir(parents=True, exist_ok=True)
+    # Keep project structure lazy and sparse.  Only the run container is part
+    # of the stable skeleton; shared/data appears when authoritative project
+    # data is registered or legacy data is imported.  The previous
+    # assets/knowledge/decisions folders were almost always empty and made the
+    # continuity model look more complicated than the actual contract.
+    (project_root / "runs").mkdir(parents=True, exist_ok=True)
     _write_initial_file(
         project_root / "project.json",
         {
@@ -813,7 +818,10 @@ def _refresh_run_scope_records(binding: WorkspaceBinding) -> None:
 
 def _ensure_run_layout(binding: WorkspaceBinding, first_request: str = "") -> None:
     run_root = Path(binding.workspace)
-    for name in ("inputs", "work", "outputs", "receipts"):
+    # Capture → process → deliver.  Compatibility directories such as
+    # outputs/receipts are created lazily by deterministic tools that truly
+    # need them rather than being part of every empty task.
+    for name in ("inputs", "work", "deliverables"):
         (run_root / name).mkdir(parents=True, exist_ok=True)
     task_path = run_root / "task.json"
     if not task_path.exists():
