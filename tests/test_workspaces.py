@@ -7,9 +7,9 @@ import hashlib
 import json
 import os
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
-from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from langchain_core.messages import HumanMessage
@@ -325,7 +325,7 @@ def test_binding_filename_cannot_be_controlled_by_thread_id(tmp_path, monkeypatc
     registry = tmp_path / "registry"
     monkeypatch.setenv("JW_WORKSPACE_BINDINGS_DIR", str(registry))
     path = binding_path("../../outside/\nthread", tmp_path / "base")
-    assert path.parent == registry
+    assert path.parent == tmp_path.resolve() / "base" / ".jw-workspace-bindings"
     assert path.suffix == ".json"
     assert "outside" not in path.name
 
@@ -346,6 +346,79 @@ def test_same_thread_id_is_scoped_independently_per_base_workspace(
     assert first.workspace != second.workspace
     assert read_binding("shared-thread-id", first_base) == first
     assert read_binding("shared-thread-id", second_base) == second
+
+
+def test_binding_is_portable_after_renaming_the_base(tmp_path, monkeypatch):
+    from jw import paths
+    from jw.workspaces import workspace_root_from_config
+
+    base = tmp_path / "before"
+    base.mkdir()
+    binding = ensure_thread_workspace(
+        "portable", base, project_id="solar-flare-forecast"
+    )
+    (Path(binding.workspace) / "work" / "evidence.txt").write_text("original")
+    locator = json.loads(binding_path("portable", base).read_text("utf-8"))
+    assert locator["workspace_path"] == binding.workspace_path
+    assert "base_workspace" not in locator
+    assert "workspace" not in locator
+
+    moved = base.rename(tmp_path / "after")
+    monkeypatch.setattr(paths, "WORKSPACE_ROOT", moved)
+    config = {
+        "configurable": {"thread_id": "portable"},
+        "metadata": {"base_workspace_dir": str(base)},
+    }
+    resumed = workspace_root_from_config(config)
+    assert resumed == moved / locator["workspace_path"]
+    assert (resumed / "work" / "evidence.txt").read_text() == "original"
+    assert not base.exists()
+
+
+def test_moved_v2_task_is_recovered_from_verified_task_identity(tmp_path, monkeypatch):
+    from jw.workspaces import _legacy_binding_path
+
+    base = tmp_path / "before"
+    base.mkdir()
+    registry = tmp_path / "old_index"
+    registry.mkdir()
+    monkeypatch.setenv("JW_WORKSPACE_BINDINGS_DIR", str(registry))
+    # A previously normalized project ID can end in a separator after truncation.
+    project = "f" * 47 + "-"
+    binding = ensure_thread_workspace("old-task", base, project_id=project + "orecast")
+    assert binding.project_id == project
+    old = _legacy_binding_path("old-task", base)
+    old.write_text(
+        json.dumps(
+            {
+                field: getattr(binding, field)
+                for field in (
+                    "thread_id",
+                    "project_id",
+                    "run_id",
+                    "created_at",
+                    "base_workspace",
+                    "workspace",
+                    "project_root",
+                    "project_shared",
+                    "legacy",
+                )
+            }
+        ),
+        encoding="utf-8",
+    )
+    binding_path("old-task", base).unlink()
+
+    moved = base.rename(tmp_path / "after")
+    assert preload_bindings(moved) == 1
+    recovered = get_cached_binding("old-task", moved)
+    assert recovered.workspace_path == binding.workspace_path
+    assert Path(recovered.workspace) == moved / binding.workspace_path
+    assert Path(ensure_thread_workspace("old-task", moved).workspace) == Path(
+        recovered.workspace
+    )
+    assert binding_path("old-task", moved).is_file()
+    assert old.is_file()
 
 
 def test_persisted_binding_can_be_preloaded_after_process_restart(

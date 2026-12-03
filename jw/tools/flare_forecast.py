@@ -2,16 +2,14 @@
 
 import hashlib
 import json
-import os
 from datetime import datetime, timezone
 from pathlib import Path
 
 from langchain.tools import ToolRuntime
 from langchain_core.tools import tool
 
-from jw.flare_forecast.assets import child, sha
+from jw.flare_forecast.assets import assets_root, child, sha
 from jw.flare_forecast.chat import bounded_tool_model, is_live_request, latest_request
-from jw.flare_forecast.engine import PACKAGE
 from jw.flare_forecast.model import load_forest
 from jw.flare_forecast.native_data import review_live, write
 from jw.flare_forecast.report import build_report
@@ -20,15 +18,6 @@ from jw.flare_forecast.workflow import fetch_live, issue, read
 from jw.workspaces import workspace_root_from_config
 
 from .registry import register_tool_bundle
-
-
-def assets_root():
-    configured = os.getenv("JW_FLARE_ASSETS_DIR")
-    return (
-        Path(configured).expanduser().resolve()
-        if configured
-        else PACKAGE.parent.parent / "workspace/flare_forecast/assets"
-    )
 
 
 def turn_id(messages):

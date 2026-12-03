@@ -2328,7 +2328,9 @@ class TestCreateCheckpointerForLanggraphApi(unittest.IsolatedAsyncioTestCase):
                         "configurable": {
                             "thread_id": "11111111-1111-1111-1111-111111111111",
                             "checkpoint_ns": "",
-                        }
+                            "base_workspace_dir": "old-workspace-root",
+                        },
+                        "metadata": {"workspace_dir": "old-task-directory"},
                     },
                     _checkpoint("ckpt-main"),
                     {"source": "loop", "step": 1, "graph_id": AGENT_NAME},
@@ -2356,14 +2358,24 @@ class TestCreateCheckpointerForLanggraphApi(unittest.IsolatedAsyncioTestCase):
             main = rows["11111111-1111-1111-1111-111111111111"]
             worker = rows["22222222-2222-2222-2222-222222222222"]
             assert main.get("agent_name") == AGENT_NAME
-            assert main.get("workspace_dir") == "/tmp/test-workspace"
+            assert main["workspace_path"].startswith(
+                "projects/default/runs/run_11111111-"
+            )
+            assert "workspace_dir" not in main
+            assert "base_workspace_dir" not in main
             assert main.get("updated_at"), "updated_at drives /threads ordering"
             assert "agent_name" not in worker
-            assert worker.get("workspace_dir") == "/tmp/test-workspace"
+            assert worker["workspace_path"].startswith(
+                "projects/default/runs/run_22222222-"
+            )
+            assert "workspace_dir" not in worker
+            assert "base_workspace_dir" not in worker
             assert worker.get("updated_at")
 
         with tempfile.TemporaryDirectory() as td:
             db = os.path.join(td, "sessions.db")
+            workspace = os.path.join(td, "workspace")
+            os.mkdir(workspace)
             with (
                 patch(
                     "jw.sessions.get_db_path",
@@ -2371,11 +2383,11 @@ class TestCreateCheckpointerForLanggraphApi(unittest.IsolatedAsyncioTestCase):
                 ),
                 patch.dict(
                     os.environ,
-                    {"JW_WORKSPACE_DIR": "/tmp/test-workspace"},
+                    {"JW_WORKSPACE_DIR": workspace},
                 ),
                 patch(
                     "jw.sessions._api_workspace_dir",
-                    return_value="/tmp/test-workspace",
+                    return_value=workspace,
                 ),
             ):
                 await _run_inner(db)
@@ -2740,10 +2752,11 @@ class TestRestoreWebuiThreadsToGlobalStore(unittest.IsolatedAsyncioTestCase):
                 os.environ,
                 {"JW_WORKSPACE_BINDINGS_DIR": str(binding_dir)},
             ):
-                ensure_thread_workspace(bound, workspace)
+                binding = ensure_thread_workspace(bound, workspace)
                 self._make_db_with_threads(
                     db, [bound, unbound], workspace_dir=str(workspace)
                 )
+                moved = workspace.rename(root / "moved")
                 with (
                     patch("jw.sessions.get_db_path", return_value=_mock_path(db)),
                     patch.dict(
@@ -2751,7 +2764,7 @@ class TestRestoreWebuiThreadsToGlobalStore(unittest.IsolatedAsyncioTestCase):
                     ),
                     patch(
                         "jw.sessions._api_workspace_dir",
-                        return_value=str(workspace),
+                        return_value=str(moved),
                     ),
                 ):
                     await _restore_webui_threads_to_global_store()
@@ -2759,6 +2772,9 @@ class TestRestoreWebuiThreadsToGlobalStore(unittest.IsolatedAsyncioTestCase):
         assert [entry["thread_id"] for entry in mock_store["threads"]] == [
             _uuid_mod.UUID(bound)
         ]
+        metadata = mock_store["threads"][0]["metadata"]
+        assert metadata["workspace_path"] == binding.workspace_path
+        assert "workspace_dir" not in metadata
 
     async def test_purge_removes_only_jwmemory_rows(self):
         """Startup purge drops jwmemory-* residue, leaves everything else."""

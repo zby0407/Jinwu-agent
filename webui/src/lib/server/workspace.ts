@@ -8,11 +8,18 @@
 
 import { promises as fs } from "fs";
 import { basename, dirname, join, relative, resolve, sep } from "path";
-import { createHash, randomUUID } from "crypto";
+import { randomUUID } from "crypto";
 import type { NextRequest } from "next/server";
 import { isCrossOriginRequest } from "@/lib/server/origin-guard.js";
 import { readRegisteredProjectInput } from "@/lib/server/project-inputs.js";
 import { jwConfigDir, workspaceSidecarPath } from "@/lib/server/jwPaths";
+import {
+  bindingFor,
+  getPortableBinding,
+  projectSlug,
+  publishWorkspaceBinding,
+  type WorkspaceBinding,
+} from "@/lib/server/workspace-binding-registry.js";
 
 export const WORKSPACE_SIDECAR = workspaceSidecarPath();
 
@@ -21,54 +28,12 @@ interface WorkspaceSidecar {
   pid?: unknown;
 }
 
-export interface WorkspaceBinding {
-  schema_version: number;
-  thread_id: string;
-  project_id: string;
-  run_id: string;
-  base_workspace: string;
-  project_root: string;
-  project_shared: string;
-  workspace: string;
-  legacy: boolean;
-  created_at: string;
-}
+export type { WorkspaceBinding } from "@/lib/server/workspace-binding-registry.js";
 
-export const WORKSPACE_BINDINGS_DIR =
+const LEGACY_WORKSPACE_BINDINGS_DIR =
   process.env.JW_WORKSPACE_BINDINGS_DIR ||
   process.env.agent_WORKSPACE_BINDINGS_DIR ||
   join(jwConfigDir(), "workspace_bindings");
-
-function bindingPath(threadId: string, baseWorkspace: string): string {
-  const digest = createHash("sha256")
-    .update(`${baseWorkspace}\0${threadId}`, "utf8")
-    .digest("hex");
-  return join(WORKSPACE_BINDINGS_DIR, `${digest}.json`);
-}
-
-function taskRunId(threadId: string): string {
-  const prefix =
-    threadId
-      .trim()
-      .replace(/[^A-Za-z0-9._-]+/g, "-")
-      .replace(/^[-._]+|[-._]+$/g, "")
-      .slice(0, 18) || "thread";
-  const digest = createHash("sha256")
-    .update(threadId, "utf8")
-    .digest("hex")
-    .slice(0, 8);
-  return `run_${prefix}_${digest}`;
-}
-
-function projectSlug(projectId: string): string {
-  return (
-    projectId
-      .trim()
-      .replace(/[^A-Za-z0-9._-]+/g, "-")
-      .replace(/^[-._]+|[-._]+$/g, "")
-      .slice(0, 48) || "default"
-  );
-}
 
 async function writeJsonIfMissing(path: string, value: unknown): Promise<void> {
   try {
@@ -200,55 +165,16 @@ export async function getBaseWorkspaceDir(): Promise<string> {
   return fs.realpath(resolved);
 }
 
-/** Read and validate the persistent thread → task-workspace binding. */
+/** Resolve the thread's portable binding, including isolated tasks moved from an older workspace. */
 export async function getWorkspaceBinding(
   threadId: string,
   baseWorkspace: string
 ): Promise<WorkspaceBinding | null> {
   if (!threadId.trim() || hasControlChar(threadId)) return null;
-  let raw: unknown;
-  try {
-    raw = JSON.parse(
-      await fs.readFile(bindingPath(threadId, baseWorkspace), "utf-8")
-    );
-  } catch {
-    return null;
-  }
-  if (!raw || typeof raw !== "object") return null;
-  const row = raw as Partial<WorkspaceBinding>;
-  if (
-    row.thread_id !== threadId ||
-    row.base_workspace !== baseWorkspace ||
-    typeof row.workspace !== "string" ||
-    typeof row.base_workspace !== "string" ||
-    typeof row.project_root !== "string" ||
-    typeof row.project_shared !== "string" ||
-    typeof row.project_id !== "string" ||
-    typeof row.run_id !== "string" ||
-    typeof row.created_at !== "string"
-  ) {
-    return null;
-  }
-  return {
-    schema_version:
-      typeof row.schema_version === "number" ? row.schema_version : 2,
-    thread_id: row.thread_id,
-    project_id: row.project_id,
-    run_id: row.run_id,
-    base_workspace: row.base_workspace,
-    project_root: row.project_root,
-    project_shared: row.project_shared,
-    workspace: row.workspace,
-    legacy: row.legacy === true,
-    created_at: row.created_at,
-  };
+  return getPortableBinding(threadId, baseWorkspace, LEGACY_WORKSPACE_BINDINGS_DIR);
 }
 
-/**
- * Create a clean task binding before first model submission (used by uploads).
- * Python uses the same deterministic layout and treats this binding as
- * authoritative when the run starts.
- */
+/** Bind uploads and model runs to the same task directory. */
 export async function ensureThreadWorkspace(
   threadId: string,
   projectId = "default"
@@ -257,46 +183,21 @@ export async function ensureThreadWorkspace(
     throw new Error("需要有效的任务会话。" );
   }
   const base = await getBaseWorkspaceDir();
-  const existing = await getWorkspaceBinding(threadId, base);
-  if (existing) {
-    await Promise.all(
-      ["inputs", "work", "deliverables"].map((name) =>
-        fs.mkdir(join(existing.workspace, name), { recursive: true })
-      )
-    );
-    return existing;
-  }
-  const project = projectSlug(projectId);
-  const projectRoot = join(base, "projects", project);
-  const shared = join(projectRoot, "shared");
-  const runId = taskRunId(threadId);
-  const workspace = join(projectRoot, "runs", runId);
-  const createdAt = new Date().toISOString();
+  const candidate = await getWorkspaceBinding(threadId, base) ??
+    await bindingFor(base, threadId, projectSlug(projectId), new Date().toISOString());
+  if (!candidate) throw new Error("任务工作区路径无效。");
+
+  const binding = await publishWorkspaceBinding(candidate);
+  if (binding.legacy) return binding;
+  const { workspace, project_root, project_id, run_id, created_at } = binding;
   await Promise.all(
-    [
-      join(workspace, "inputs"),
-      join(workspace, "work"),
-      join(workspace, "deliverables"),
-      WORKSPACE_BINDINGS_DIR,
-    ].map((directory) => fs.mkdir(directory, { recursive: true }))
+    ["inputs", "work", "deliverables"].map(name => fs.mkdir(join(workspace, name), { recursive: true }))
   );
-  const binding: WorkspaceBinding = {
-    schema_version: 2,
-    thread_id: threadId,
-    project_id: project,
-    run_id: runId,
-    base_workspace: base,
-    project_root: projectRoot,
-    project_shared: shared,
-    workspace,
-    legacy: false,
-    created_at: createdAt,
-  };
   await Promise.all([
-    writeJsonIfMissing(join(projectRoot, "project.json"), {
+    writeJsonIfMissing(join(project_root, "project.json"), {
       schema_version: 2,
-      project_id: project,
-      created_at: createdAt,
+      project_id,
+      created_at,
       continuity_policy: {
         shared_root: "shared",
         task_runs_are_isolated: true,
@@ -306,11 +207,11 @@ export async function ensureThreadWorkspace(
     writeJsonIfMissing(join(workspace, "task.json"), {
       schema_version: 2,
       thread_id: threadId,
-      project_id: project,
-      run_id: runId,
+      project_id,
+      run_id,
       research_question: "",
       status: "active",
-      created_at: createdAt,
+      created_at,
     }),
     writeJsonIfMissing(join(workspace, "input_manifest.json"), {
       schema_version: 2,
@@ -320,20 +221,12 @@ export async function ensureThreadWorkspace(
     writeJsonIfMissing(join(workspace, "context_snapshot.json"), {
       schema_version: 2,
       thread_id: threadId,
-      project_id: project,
+      project_id,
       project_shared_virtual_path: "/project/",
       imported_context: [],
       prior_runs_implicitly_loaded: false,
     }),
   ]);
-
-  // The filename is content-addressed by thread id. A concurrent Python writer
-  // can only choose the same deterministic paths; atomic rename avoids partial
-  // JSON while keeping either complete equivalent binding valid.
-  const target = bindingPath(threadId, base);
-  const temp = `${target}.${process.pid}.${randomUUID()}.tmp`;
-  await fs.writeFile(temp, JSON.stringify(binding, null, 2) + "\n", "utf-8");
-  await fs.rename(temp, target);
   return binding;
 }
 

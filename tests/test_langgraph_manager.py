@@ -103,6 +103,12 @@ class TestLanggraphCliResolution:
 
         assert manager._langgraph_exe() == str(local_langgraph)
 
+    def test_windows_command_bypasses_moved_console_script(self, monkeypatch):
+        monkeypatch.delenv("JW_LANGGRAPH_COMMAND_JSON", raising=False)
+        monkeypatch.setattr(manager.os, "name", "nt")
+        monkeypatch.setattr(manager, "find_spec", lambda _: object())
+        assert manager._langgraph_command() == [sys.executable, "-m", "langgraph_cli"]
+
     def test_explicit_bundled_command_takes_precedence(self, monkeypatch):
         monkeypatch.setenv(
             "JW_LANGGRAPH_COMMAND_JSON",

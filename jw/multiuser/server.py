@@ -392,6 +392,12 @@ class Gateway:
             return await self.jw_config(request)
         if path == "/gw/status":
             return await self.gw_status(request)
+        if path.rstrip("/") == "/be/api/resource-monitor":
+            return JSONResponse(
+                {"status": "disabled"},
+                status_code=403,
+                headers={"Cache-Control": "no-store"},
+            )
         if path == "/be" or path.startswith("/be/"):
             return await self.proxy_runtime(request, session)
         return await self.proxy_webui(request, session)

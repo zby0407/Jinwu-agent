@@ -543,6 +543,11 @@ body {
   }
 }
 
+.chat-inspector-tabs { container-type: inline-size; }
+@container (max-width: 328px) {
+  .chat-inspector-tabs [role="tab"] svg { display: none; }
+}
+
 .chat-workspace-drawer {
   position: absolute;
   inset: 0 auto 0 0;

@@ -85,7 +85,7 @@ function HomePageInner({
   const compactNavigation = showChat || navigationView === "solar" || navigationView === "wiki" || navigationView === "memory" || navigationView === "schedule";
   const inspectorOpen = showChat && (inspector === "1" || legacyInspectorTab !== null);
   const activeInspectorTab: InspectorTab = legacyInspectorTab ?? (
-    inspectorTab === "artifacts" || inspectorTab === "activity" ? inspectorTab : "workspace"
+    inspectorTab === "artifacts" || inspectorTab === "activity" || inspectorTab === "resources" ? inspectorTab : "workspace"
   );
   const [memoryTab, setMemoryTab] = useQueryState("memoryTab");
   const [memoryObs, setMemoryObs] = useQueryState("memoryObs");
@@ -476,6 +476,8 @@ function HomePageInner({
                 <InspectorPanel
                   open={inspectorOpen}
                   tab={activeInspectorTab}
+                  deploymentUrl={config.deploymentUrl}
+                  apiKey={config.langsmithApiKey || process.env.NEXT_PUBLIC_LANGSMITH_API_KEY}
                   size={isDesktopLayout ? { width: workspaceWidth, minWidth: workspaceMin, maxWidth: workspaceMaxWidth, onResize: setPreferredWorkspaceWidth } : undefined}
                   onTabChange={setInspectorTab}
                   onToggle={toggleInspector}

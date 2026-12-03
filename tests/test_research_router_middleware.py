@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -1480,36 +1481,34 @@ def test_hypothesis_task_error_is_humanized(monkeypatch) -> None:
     )
 
 
-def test_hypothesis_receipt_uses_runtime_base_workspace(
+def test_hypothesis_receipt_uses_current_workspace_after_move(
     monkeypatch,
     tmp_path,
 ) -> None:
+    from jw import paths
     from jw.middleware.research_router import _persisted_hypothesis_draft_status
+    from jw.workspaces import ensure_thread_workspace
 
-    task_root = tmp_path / "projects" / "default" / "runs" / "run-1"
-    state_path = task_root / "work" / "scientific_hypothesis_state.json"
-    state_path.parent.mkdir(parents=True)
-    state_path.write_text(
+    monkeypatch.setenv("JW_WORKSPACE_BINDINGS_DIR", str(tmp_path / "old-index"))
+    original = tmp_path / "original"
+    original.mkdir()
+    binding = ensure_thread_workspace("thread-1", original)
+    receipt_path = Path(binding.workspace) / "work" / "scientific_hypothesis_state.json"
+    receipt_path.write_text(
         ('{"latest_draft_sha256":"abc","latest_draft":{"candidates":[{"id":"H0"}]}}'),
         encoding="utf-8",
     )
-    calls = []
-
-    def resolve(config, base_workspace=None):
-        calls.append((config, base_workspace))
-        return task_root
-
-    monkeypatch.setattr(
-        "jw.middleware.research_router.workspace_root_from_config",
-        resolve,
-    )
+    moved = original.rename(tmp_path / "moved").resolve()
+    monkeypatch.setattr(paths, "WORKSPACE_ROOT", moved)
     config = {
         "configurable": {"thread_id": "thread-1"},
-        "metadata": {"base_workspace_dir": str(tmp_path)},
+        "metadata": {"base_workspace_dir": str(original)},
     }
 
-    assert _persisted_hypothesis_draft_status(config) == (True, str(state_path))
-    assert calls == [(config, str(tmp_path))]
+    assert _persisted_hypothesis_draft_status(config) == (
+        True,
+        str(moved / binding.workspace_path / "work" / receipt_path.name),
+    )
 
 
 def test_hypothesis_budget_stop_recovers_persisted_draft(monkeypatch) -> None:

@@ -904,19 +904,8 @@ def _persisted_hypothesis_draft_status(config: object) -> tuple[bool, str] | Non
 
     metadata = config.get("metadata", {}) if isinstance(config, Mapping) else {}
     configurable = config.get("configurable", {}) if isinstance(config, Mapping) else {}
-    base_workspace = None
-    for values in (metadata, configurable):
-        if not isinstance(values, Mapping):
-            continue
-        candidate = values.get("base_workspace_dir")
-        if isinstance(candidate, str) and candidate.strip():
-            base_workspace = candidate
-            break
     try:
-        root = workspace_root_from_config(
-            config,
-            base_workspace=base_workspace,
-        )
+        root = workspace_root_from_config(config)
     except RuntimeError:
         root = None
     if root is None:
@@ -2521,6 +2510,14 @@ class ResearchRouterMiddleware(AgentMiddleware[ResearchRoutingState, Any, Any]):
                 + "\nCurrent request:\n"
                 + description
                 + "\nFor earlier genuine specialist replies, use sci_data_runs(kind='handoff') offline."
+            )
+        if route.get("data_domain") == "snia_light_curve":
+            description += (
+                "\nUse the snia_light_curve photometry contract and identify the source and "
+                "passband of any observations. For a general overview with no named target "
+                "or passband, use SN 2011fe B and V photometry as an illustrative starting "
+                "point and label this choice. Preserve any user-specified target, band or "
+                "source restriction. Report missing evidence from the available tools."
             )
         digest = hashlib.sha256(
             ((_turn_key(latest[1]) if latest else "") + description).encode("utf-8")
