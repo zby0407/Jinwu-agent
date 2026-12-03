@@ -3,15 +3,13 @@
 import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import Image from "next/image";
-import Link from "next/link";
 import useSWR from "swr";
-import { ArrowRight, Plus, Search, FileText, BookOpen, Bot, BrainCircuit, CalendarClock, Database, FlaskConical, Home, Library, Orbit, Pin, Sun, Telescope, Wrench, Blocks } from "lucide-react";
+import { Plus, Search, BookOpen, Bot, BrainCircuit, CalendarClock, Database, Home, Orbit, Pin, Sun, Telescope, Wrench, Blocks } from "lucide-react";
 import { WorkbenchSolarBrief } from "@/app/components/WorkbenchSolarBrief";
 import { useThreads } from "@/app/hooks/useThreads";
 import { fetchDataSources } from "@/lib/dataSources";
 import { fetchKbOverview } from "@/lib/knowledgeBase";
-import { fetchSolarLive, flareTone, solarLiveKey, solarLiveOptions } from "@/lib/solarLive";
-import { formatFullTime } from "@/lib/time";
+import { formatCompactTime } from "@/lib/time";
 import { useRuntimeStatus } from "@/providers/ClientProvider";
 
 type Destination = { label: string; icon: React.ComponentType<{ className?: string }>; view?: string; note?: string };
@@ -85,20 +83,6 @@ export function PlatformNavigation({ view, compact = false, onView, onClose }: {
   );
 }
 
-const researchLinks = [
-  { title: "知识库", desc: "检索文献、资料与已有知识", view: "wiki", icon: BookOpen },
-  { title: "定时任务", desc: "查看已配置的自动研究任务", view: "schedule", icon: CalendarClock },
-  { title: "数据接口", desc: "查看来源配置与接入方式", view: "data", icon: Database },
-];
-
-const capabilities = [
-  { title: "数据检索", desc: "查询科学数据与观测来源", view: "data", icon: Database },
-  { title: "观测与运行状态", desc: "查看望远镜与观测设施 · 遥测未接入", view: "observatories", icon: Telescope },
-  { title: "文献调研", desc: "从科研助手开启文献任务", view: "chat", icon: Library },
-  { title: "科研工作流", desc: "查看和管理定时科研任务", view: "workflow", icon: FlaskConical },
-  { title: "报告生成", desc: "从科研助手发起报告任务", view: "chat", icon: BookOpen },
-];
-
 function greetingFor(hour: number) {
   if (hour < 6) return "凌晨好";
   if (hour < 9) return "早上好";
@@ -108,12 +92,28 @@ function greetingFor(hour: number) {
   return "晚上好";
 }
 
-function WorkbenchGreeting() {
-  const [greeting, setGreeting] = useState("");
+function WorkbenchTopline() {
+  const [now, setNow] = useState<{ date: string; weekday: string; utc: string; greeting: string } | null>(null);
   useEffect(() => {
-    setGreeting(greetingFor(new Date().getHours()));
+    const render = () => {
+      const current = new Date();
+      const date = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long", day: "numeric" }).format(current);
+      const weekday = new Intl.DateTimeFormat("zh-CN", { weekday: "short" }).format(current);
+      const utc = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "UTC" }).format(current);
+      setNow({ date, weekday, utc, greeting: greetingFor(current.getHours()) });
+    };
+    render();
+    const timer = window.setInterval(render, 30_000);
+    return () => window.clearInterval(timer);
   }, []);
-  return greeting ? <p className="text-2xl font-semibold tracking-tight sm:text-[28px]">{greeting}</p> : null;
+  return (
+    <div className="workbench-topline">
+      <div className="workbench-topline-meta font-mono" suppressHydrationWarning>
+        {now ? `${now.date} · ${now.weekday} · UTC ${now.utc}` : ""}
+      </div>
+      <h2 className="workbench-greeting">{now?.greeting ?? ""}</h2>
+    </div>
+  );
 }
 
 const workbenchSwrOptions = {
@@ -135,7 +135,6 @@ export function ResearchWorkbench({ onView, onNewResearch, onOpenThread }: {
 }) {
   const { backendReady } = useRuntimeStatus();
   const { data, error, mutate, isValidating } = useThreads({ enabled: backendReady, limit: 8 });
-  const { data: solarData } = useSWR(backendReady ? solarLiveKey : null, fetchSolarLive, solarLiveOptions);
   const { data: kbOverview } = useSWR(backendReady ? "/api/kb/overview" : null, fetchKbOverview, workbenchSwrOptions);
   const { data: dataSources } = useSWR(backendReady ? "/api/data-sources" : null, fetchDataSources, workbenchSwrOptions);
   const [query, setQuery] = useState("");
@@ -147,155 +146,79 @@ export function ResearchWorkbench({ onView, onNewResearch, onOpenThread }: {
   else if (data) recentStatus = query ? "没有匹配的研究" : "暂无研究会话";
 
   const enabledSourceCount = dataSources?.sources.filter(source => source.enabled).length;
-  const xrayClass = solarData?.xray.status === "ok" ? solarData.xray.current.class : null;
-  const visibleRegionCount =
-    solarData?.regions.status === "ok"
-      ? solarData.regions.rows.filter(region => region.disk.visible).length
-      : null;
-
-  const resourceMeta: Record<string, string | null> = {
-    wiki: kbOverview ? `${kbOverview.entries} 条目 · ${kbOverview.sources} 文献` : null,
-    schedule: null,
-    data: enabledSourceCount != null ? `${enabledSourceCount} 个已启用来源` : null,
-  };
 
   return <main className="research-page h-full overflow-y-auto" aria-labelledby="workbench-title">
     <h2 id="workbench-title" className="sr-only">科研工作台</h2>
-    <div className="research-page-inner workbench-content">
-      <WorkbenchGreeting />
-      <section className="workbench-dock" aria-labelledby="capabilities-title">
-        <div className="workbench-dock-bar">
-          <h3 id="capabilities-title">科研能力</h3>
-          <div className="workbench-telemetry-strip" aria-label="平台实时概览">
-            {xrayClass && (
-              <span className="workbench-telemetry-item">
-                <span>GOES</span>
-                <strong className={`font-mono ${flareTone(xrayClass)}`}>{xrayClass}</strong>
-              </span>
-            )}
-            {visibleRegionCount != null && (
-              <span className="workbench-telemetry-item">
-                <span>可见活动区</span>
-                <strong className="font-mono">{visibleRegionCount}</strong>
-              </span>
-            )}
-            {enabledSourceCount != null && (
-              <span className="workbench-telemetry-item">
-                <span>数据源</span>
-                <strong className="font-mono">{enabledSourceCount}</strong>
-              </span>
-            )}
-            {kbOverview && (
-              <span className="workbench-telemetry-item">
-                <span>知识条目</span>
-                <strong className="font-mono">{kbOverview.entries}</strong>
-              </span>
-            )}
-          </div>
-        </div>
-        <div className="workbench-capabilities">
-          {capabilities.map(item => (
-            <Link key={item.title} href={item.view === "chat" ? "/" : `/?view=${item.view}`}
-              className="workbench-entry workbench-capability"
-              onNavigate={(event) => {
-                event.preventDefault();
-                onView(item.view);
-              }}>
-              <span className="workbench-cap-icon" aria-hidden="true">
-                <item.icon className="size-4" />
-              </span>
-              <span className="workbench-entry-text">
-                <strong>{item.title}</strong>
-                <span>{item.desc}</span>
-              </span>
-              <ArrowRight className="workbench-entry-arrow" aria-hidden="true" />
-            </Link>
-          ))}
-        </div>
-      </section>
+    <div className="workbench-sheet">
+      <WorkbenchSolarBrief backendReady={backendReady} onView={onView} />
 
-      <section className="workbench-stage" aria-label="平台状态">
-        <section className="workbench-zone workbench-zone-threads min-w-0" aria-labelledby="recent-research-title">
-          <div className="workbench-panel-header">
-            <div className="workbench-panel-title-group">
-              <h3 id="recent-research-title">最近研究</h3>
-              {recentThreads.length > 0 && (
-                <span className="workbench-count-badge font-mono">{filtered.length}</span>
-              )}
-            </div>
-            <button type="button" aria-label="新建研究任务" onClick={onNewResearch} className="workbench-primary-btn">
-              <Plus className="size-3.5" aria-hidden="true" /> 新建研究
-            </button>
-          </div>
+      <section className="workbench-workpanel" aria-labelledby="recent-research-title">
+        <div className="workbench-topbar">
+          <WorkbenchTopline />
+          <button type="button" aria-label="新建研究任务" onClick={onNewResearch} className="workbench-primary-btn">
+            <Plus className="size-3.5" aria-hidden="true" /> 新建研究
+          </button>
+        </div>
+
+        <div className="workbench-thread-head">
+          <h3 id="recent-research-title" className="workbench-thread-title-group">
+            最近研究
+            {filtered.length > 0 && <span className="workbench-count-badge font-mono">{filtered.length}</span>}
+          </h3>
           <label className="workbench-search">
             <Search className="size-3.5 shrink-0" aria-hidden="true" />
-            <input aria-label="筛选最近研究" placeholder="搜索最近研究标题…" value={query} onChange={event => setQuery(event.target.value)} />
+            <input aria-label="筛选最近研究" placeholder="搜索研究标题…" value={query} onChange={event => setQuery(event.target.value)} />
           </label>
-          {filtered.length > 0 ? (
-            <ul className="workbench-list">
-              {filtered.map(thread => {
-                const state = threadStateLabel(thread.status, thread.needsUserInput);
-                return (
-                  <li key={thread.id}>
-                    <button type="button" onClick={() => onOpenThread(thread.id)} className="workbench-entry workbench-thread-item">
-                      <span className="workbench-thread-mark" aria-hidden="true">
-                        {thread.pinned ? <Pin className="size-3.5 text-[var(--brand)]" /> : <FileText className="size-3.5" />}
-                      </span>
-                      <span className="workbench-entry-text">
-                        <strong className="truncate">{thread.title}</strong>
-                        <span className="workbench-thread-meta">
-                          <time dateTime={thread.updatedAt.toJSON() ?? undefined}>{formatFullTime(thread.updatedAt)}</time>
-                          {state && <span className="research-status" data-state={state.tone}>{state.text}</span>}
-                        </span>
-                      </span>
-                      <ArrowRight className="workbench-entry-arrow" aria-hidden="true" />
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          ) : (
-            <div role="status" className="workbench-list-status">
-              <span>{recentStatus}</span>
-              {backendReady && error && (
-                <button type="button" className="workbench-action ml-3" disabled={isValidating} onClick={() => void mutate()}>
-                  重试
-                </button>
-              )}
-            </div>
-          )}
-        </section>
+        </div>
 
-        <div className="workbench-side-stack min-w-0">
-          <WorkbenchSolarBrief backendReady={backendReady} onView={onView} />
+        {filtered.length > 0 ? (
+          <ul className="workbench-thread-list">
+            {filtered.map(thread => {
+              const state = threadStateLabel(thread.status, thread.needsUserInput);
+              return (
+                <li key={thread.id}>
+                  <button type="button" onClick={() => onOpenThread(thread.id)} className="workbench-thread-row">
+                    <span className="workbench-thread-left">
+                      {thread.pinned
+                        ? <Pin className="size-3.5 shrink-0 text-[var(--brand)]" aria-label="已置顶" />
+                        : <span className="workbench-thread-dot" aria-hidden="true" />}
+                      <span className="workbench-thread-name truncate" title={thread.title}>{thread.title}</span>
+                    </span>
+                    <span className="workbench-thread-right">
+                      {state && <span className="research-status" data-state={state.tone}>{state.text}</span>}
+                      <time className="font-mono" dateTime={thread.updatedAt.toJSON() ?? undefined}>{formatCompactTime(thread.updatedAt)}</time>
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <div role="status" className="workbench-list-status">
+            <span>{recentStatus}</span>
+            {backendReady && error && (
+              <button type="button" className="workbench-action ml-3" disabled={isValidating} onClick={() => void mutate()}>
+                重试
+              </button>
+            )}
+          </div>
+        )}
 
-          <aside className="workbench-zone workbench-zone-resources min-w-0" aria-labelledby="research-tools-title">
-            <div className="workbench-panel-header workbench-panel-header-subtle">
-              <h3 id="research-tools-title">研究资源</h3>
-            </div>
-            <ul className="workbench-resource-grid">
-              {researchLinks.map(link => {
-                const stat = resourceMeta[link.view];
-                return (
-                  <li key={link.view}>
-                    <button type="button" className="workbench-entry workbench-resource-tile" onClick={() => onView(link.view)}>
-                      <div className="workbench-resource-top">
-                        <span className="workbench-resource-icon" aria-hidden="true">
-                          <link.icon className="size-4" />
-                        </span>
-                        <ArrowRight className="workbench-entry-arrow" aria-hidden="true" />
-                      </div>
-                      <span className="workbench-entry-text">
-                        <strong>{link.title}</strong>
-                        <span>{link.desc}</span>
-                      </span>
-                      {stat && <span className="workbench-resource-stat font-mono">{stat}</span>}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          </aside>
+        <div className="workbench-sheet-footer">
+          <span className="workbench-overview" aria-label="平台概览">
+            平台概览
+            {kbOverview && (
+              <button type="button" className="workbench-overview-link" onClick={() => onView("wiki")}>
+                知识库 {kbOverview.entries} 条目
+              </button>
+            )}
+            {enabledSourceCount != null && (
+              <button type="button" className="workbench-overview-link" onClick={() => onView("data")}>
+                {enabledSourceCount} 个数据源在线
+              </button>
+            )}
+          </span>
+          <span className="font-mono">{backendReady ? "本机服务就绪" : "服务连接中"}</span>
         </div>
       </section>
     </div>
