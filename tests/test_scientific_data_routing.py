@@ -32,6 +32,52 @@ def test_router_accepts_data_integration_specialist():
     )
 
 
+def test_snia_light_curve_uses_scientific_data_when_classifier_returns_chat():
+    middleware = ResearchRouterMiddleware(model=MagicMock())
+    chat_route = {
+        "mode": "fast_answer",
+        "source_mode": "none",
+        "needs_computation": False,
+        "task_intent": "general",
+        "required_specialist": "none",
+        "reason": "Conceptual explanation",
+    }
+    classifier = middleware._model.with_structured_output.return_value
+    classifier.invoke.return_value = chat_route
+    classifier.ainvoke = AsyncMock(return_value=chat_route)
+
+    text = "我想了解1a型超新星的光变曲线"
+    route = middleware._route_sync(text)
+    assert asyncio.run(middleware._route_async(text)) == route
+    assert route["mode"] == "verified_analysis"
+    assert route["required_specialist"] == "scientific-data"
+    assert route["source_mode"] == "external"
+    assert (
+        middleware._route_sync("什么是Ia型超新星的光变曲线？")["mode"] == "fast_answer"
+    )
+    assert (
+        middleware._route_sync("我想了解Ia型超新星光变曲线，不用查数据")["mode"]
+        == "fast_answer"
+    )
+
+    def task(description: str, subagent_type: str):
+        return description
+
+    request = ModelRequest(
+        model=MagicMock(),
+        tools=[StructuredTool.from_function(task, description="Delegate research")],
+        messages=[HumanMessage(text)],
+        state={"research_route": route},
+    )
+    handler = MagicMock()
+    response = middleware.wrap_model_call(request, handler)
+    handler.assert_not_called()
+    dispatched = response.result[0].tool_calls[0]["args"]
+    assert dispatched["subagent_type"] == "scientific-data"
+    assert text in dispatched["description"]
+    assert "snia_light_curve" in dispatched["description"]
+
+
 def test_integration_route_does_not_require_bound_solar_inputs(monkeypatch):
     monkeypatch.setattr("jw.middleware.research_router.disable_thinking", lambda x: x)
     middleware = ResearchRouterMiddleware(model=MagicMock())

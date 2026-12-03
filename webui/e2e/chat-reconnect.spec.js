@@ -615,11 +615,11 @@ test("research workspace slides both ways and stays in the current conversation"
   await expect(drawer).toHaveAttribute("data-last-slide", "out");
   await expect(close).toHaveAttribute("aria-expanded", "true");
   expect((await close.boundingBox()).x).toBeLessThan(closedButton.x - 200);
-  await expect(tabs.getByRole("tab")).toHaveText(["工作区", "产物", "实时活动"]);
+  await expect(tabs.getByRole("tab")).toHaveText(["工作区", "产物", "实时活动", "资源监控"]);
   await expect(page.getByRole("tabpanel", { name: "工作区" }).getByText("目录树")).toBeVisible();
   await tabs.getByRole("tab", { name: "产物" }).click();
-  await expect(page.getByRole("tabpanel", { name: "产物" }).getByText("暂无产物")).toBeVisible();
-  await tabs.getByRole("tab", { name: "产物" }).press("End");
+  await expect(page.getByRole("tabpanel", { name: "产物" }).getByText("暂无交付文件")).toBeVisible();
+  await tabs.getByRole("tab", { name: "产物" }).press("ArrowRight");
   await expect(page.getByRole("tabpanel", { name: "实时活动" }).getByText("空闲")).toBeVisible();
   await expect(page.getByText(HUMAN.content, { exact: true })).toBeVisible();
   await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_ID}`));
@@ -632,6 +632,45 @@ test("research workspace slides both ways and stays in the current conversation"
   await composerWorkspace.click();
   await expect(page.getByRole("tabpanel", { name: "工作区" })).toBeVisible();
   await expect(page).not.toHaveURL(/view=workspace/);
+});
+
+test("resource monitor is opt-in, fits the mobile drawer, and handles unavailable GPUs", async ({ page, baseURL }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.clock.install();
+  await installBackend(page, baseURL, { projectPreview: true });
+  let samples = 0;
+  const gib = 1024 ** 3;
+  await page.route("**/api/resource-monitor", route => {
+    samples++;
+    return route.fulfill({ json: {
+      sampledAt: new Date().toISOString(),
+      cpuPercent: 12.5,
+      memory: { usedBytes: 6 * gib, totalBytes: 16 * gib },
+      workspaceDisk: { freeBytes: 50 * gib, totalBytes: 100 * gib },
+      gpu: { status: "unsupported", source: null, devices: [] },
+    } });
+  });
+
+  await page.goto("/?inspector=1");
+  const tabs = page.getByRole("tablist", { name: "研究工作区" });
+  const workspace = tabs.getByRole("tab", { name: "工作区" });
+  await expect(workspace).toBeVisible();
+  expect(samples).toBe(0);
+  await workspace.press("End");
+  const resourceTab = tabs.getByRole("tab", { name: "资源监控" });
+  await expect(resourceTab).toBeFocused();
+  await expect(page).toHaveURL(/inspectorTab=resources/);
+  const panel = page.getByRole("tabpanel", { name: "资源监控" });
+  await expect(panel.getByText("后端主机 · 整机用量")).toBeVisible();
+  await expect(panel.getByText("12.5%", { exact: true })).toBeVisible();
+  await expect(panel.getByText("50 GiB 可用 / 100 GiB")).toBeVisible();
+  await expect(panel.getByText("当前环境没有可用的 GPU 采集接口。")).toBeVisible();
+  expect(await tabs.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await page.getByRole("button", { name: "收起右侧工作区" }).click();
+  await expect(panel).toBeHidden();
+  const stoppedAt = samples;
+  await page.clock.fastForward(6_000);
+  expect(samples).toBe(stoppedAt);
 });
 
 test("mobile keeps the workspace arrow reachable and can open an old artifacts link", async ({ page, baseURL }) => {

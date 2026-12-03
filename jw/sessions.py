@@ -875,6 +875,22 @@ def _format_relative_time(iso_ts: str | None) -> str:
 # ---------------------------------------------------------------------------
 
 
+async def _checkpoint_workspace(
+    thread_id: str, absolute: str | None, relative: str | None, owner: str | None
+) -> str | None:
+    """Resolve a portable checkpoint only through a binding in the active root."""
+    if relative is None and owner is None:
+        return absolute
+
+    from .paths import WORKSPACE_ROOT
+    from .workspaces import read_binding
+
+    binding = await asyncio.to_thread(read_binding, owner or thread_id, WORKSPACE_ROOT)
+    if binding is not None and (relative is None or binding.workspace_path == relative):
+        return binding.workspace
+    return None
+
+
 async def list_threads(
     limit: int = 20,
     include_message_count: bool = False,
@@ -895,7 +911,9 @@ async def list_threads(
             SELECT thread_id,
                    MAX(json_extract(metadata, '$.updated_at')) as updated_at,
                    json_extract(metadata, '$.workspace_dir') as workspace_dir,
-                   json_extract(metadata, '$.model') as model
+                   json_extract(metadata, '$.model') as model,
+                   json_extract(metadata, '$.workspace_path') as workspace_path,
+                   json_extract(metadata, '$.workspace_scope_thread_id') as workspace_scope
             FROM checkpoints
             WHERE {MAIN_THREAD_FILTER_SQL}
             GROUP BY thread_id
@@ -912,7 +930,7 @@ async def list_threads(
             {
                 "thread_id": r[0],
                 "updated_at": r[1],
-                "workspace_dir": r[2],
+                "workspace_dir": await _checkpoint_workspace(r[0], r[2], r[4], r[5]),
                 "model": r[3],
             }
             for r in rows
@@ -1045,7 +1063,9 @@ async def get_thread_metadata(thread_id: str) -> dict | None:
         query = f"""
             SELECT json_extract(metadata, '$.workspace_dir') as workspace_dir,
                    json_extract(metadata, '$.model') as model,
-                   json_extract(metadata, '$.updated_at') as updated_at
+                   json_extract(metadata, '$.updated_at') as updated_at,
+                   json_extract(metadata, '$.workspace_path') as workspace_path,
+                   json_extract(metadata, '$.workspace_scope_thread_id') as workspace_scope
             FROM checkpoints
             WHERE thread_id = ?
               AND {MAIN_THREAD_FILTER_SQL}
@@ -1057,7 +1077,9 @@ async def get_thread_metadata(thread_id: str) -> dict | None:
             if not row:
                 return None
             return {
-                "workspace_dir": row[0],
+                "workspace_dir": await _checkpoint_workspace(
+                    thread_id, row[0], row[3], row[4]
+                ),
                 "model": row[1],
                 "updated_at": row[2],
             }
@@ -1502,9 +1524,9 @@ class _ApiPruningCheckpointer(PruningCheckpointer):
     """``PruningCheckpointer`` that stamps CLI-compatible ownership metadata.
 
     langgraph-api run metadata carries ``graph_id``/``assistant_id`` but not
-    always the ``workspace_dir`` / ``updated_at`` keys needed to safely
-    rebuild the in-memory thread registry after server restart. Stamping graph
-    rows with the current workspace keeps main and async-subagent threads
+    always the workspace scope or ``updated_at`` needed to safely rebuild the
+    in-memory thread registry after server restart. Stamping graph rows with
+    the relative task path and its owning thread keeps main and async-subagent threads
     restorable without exposing other workspaces. Memory-worker rows still get
     workspace metadata, but remain disposable until worker cloning lands.
 
@@ -1571,14 +1593,26 @@ class _ApiPruningCheckpointer(PruningCheckpointer):
                     "falling back to the deployment workspace.",
                     exc_info=True,
                 )
-            metadata["base_workspace_dir"] = base_workspace
             if binding is not None:
-                metadata["workspace_dir"] = binding.workspace
+                absolute_keys = ("workspace_dir", "base_workspace_dir")
+                for key in absolute_keys:
+                    metadata.pop(key, None)
+                # The SQLite saver also copies scalars from these two maps.
+                config = dict(config)
+                for section in ("metadata", "configurable"):
+                    if isinstance(values := config.get(section), dict):
+                        config[section] = {
+                            key: value
+                            for key, value in values.items()
+                            if key not in absolute_keys
+                        }
+                metadata["workspace_path"] = binding.workspace_path
                 metadata["workspace_scope_thread_id"] = binding.thread_id
                 metadata["project_id"] = binding.project_id
                 metadata["workspace_run_id"] = binding.run_id
                 metadata["workspace_legacy"] = binding.legacy
             else:
+                metadata["base_workspace_dir"] = base_workspace
                 metadata.setdefault("workspace_dir", base_workspace)
             metadata["updated_at"] = datetime.now(UTC).isoformat()
             if metadata.get("graph_id") == AGENT_NAME:
@@ -1768,8 +1802,7 @@ class _RestoredThreadInfo:
     updated_at: str | None
     assistant_id: str | None
     graph_id: str
-    workspace_dir: str
-    base_workspace_dir: str
+    workspace_metadata: dict[str, str]
     model: str | None
 
 
@@ -1785,14 +1818,14 @@ async def _restore_webui_threads_to_global_store() -> None:
     dicts that satisfy ``POST /threads/search``.
 
     Restore scope — UUID-format graph threads owned by this server's
-    workspace (``metadata.workspace_dir`` matches). This includes the main
-    graph and async-subagent graphs. Memory-worker graphs are excluded for now:
+    workspace, verified through its bindings or same-root legacy metadata.
+    This includes the main graph and async-subagent graphs. Memory-worker graphs are excluded for now:
     they are still treated as disposable residue until worker cloning lands.
     The workspace filter is required because sessions.db is machine-global,
     and an unscoped restore would expose every workspace's history on the
     unauthenticated API — worst case ``--tunnel``. CLI/TUI threads (8-char
-    hex IDs, managed by ``list_threads()``) and pre-stamping rows without
-    ``workspace_dir`` are excluded.
+    hex IDs, managed by ``list_threads()``) and rows without verifiable workspace
+    ownership are excluded.
 
     Best-effort: any exception is logged and swallowed so a broken restore
     never prevents the ``langgraph dev`` server from starting.
@@ -1876,11 +1909,11 @@ async def _restore_webui_threads_to_global_store() -> None:
         )
 
         await asyncio.to_thread(preload_bindings, resolved_workspace)
-        bound_thread_ids = {
-            binding.thread_id
+        bindings = {
+            binding.thread_id: binding
             for binding in cached_bindings_for_resolved_base(resolved_workspace)
         }
-        candidate_thread_ids = set(bound_thread_ids)
+        candidate_thread_ids = set(bindings)
         for entry in GLOBAL_STORE.get("threads", []):
             thread_uuid = _to_uuid_safe(entry.get("thread_id"))
             if thread_uuid is not None:
@@ -1905,7 +1938,7 @@ async def _restore_webui_threads_to_global_store() -> None:
                 # broad compatibility scan there. Once bindings exist, they are
                 # the authoritative indexed candidate set and runtime ids are
                 # included only so stale entries can be normalized or dropped.
-                if bound_thread_ids:
+                if bindings:
                     placeholders = ",".join("?" for _ in candidate_thread_ids)
                     candidate_clause = f" AND thread_id IN ({placeholders})"
                     candidate_params = tuple(sorted(candidate_thread_ids))
@@ -1916,6 +1949,8 @@ async def _restore_webui_threads_to_global_store() -> None:
                            MAX(json_extract(metadata, '$.graph_id')) as graph_id,
                            MAX(json_extract(metadata, '$.workspace_dir')) as workspace_dir,
                            MAX(json_extract(metadata, '$.base_workspace_dir')) as base_workspace_dir,
+                           MAX(json_extract(metadata, '$.workspace_path')) as workspace_path,
+                           MAX(json_extract(metadata, '$.workspace_scope_thread_id')) as workspace_scope,
                            MAX(json_extract(metadata, '$.model')) as model,
                            MAX(json_extract(metadata, '$.agent_name')) as agent_name
                     FROM checkpoints
@@ -1939,6 +1974,8 @@ async def _restore_webui_threads_to_global_store() -> None:
                     graph_id,
                     workspace_dir,
                     base_workspace_dir,
+                    workspace_path,
+                    workspace_scope,
                     model,
                     agent_name,
                 ) = row
@@ -1950,17 +1987,36 @@ async def _restore_webui_threads_to_global_store() -> None:
                     restored_graph_id = AGENT_NAME
                 if restored_graph_id is None:
                     continue
-                if not workspace_dir or (
-                    workspace_dir != current_workspace
-                    and base_workspace_dir != current_workspace
+                binding = bindings.get(workspace_scope or thread_id_str)
+                if binding is not None:
+                    if (
+                        workspace_path is not None
+                        and workspace_path != binding.workspace_path
+                    ):
+                        continue
+                    workspace_metadata = {
+                        "workspace_path": binding.workspace_path,
+                        "workspace_scope_thread_id": binding.thread_id,
+                    }
+                elif (
+                    workspace_path is None
+                    and workspace_dir
+                    and (
+                        workspace_dir == current_workspace
+                        or base_workspace_dir == current_workspace
+                    )
                 ):
+                    workspace_metadata = {
+                        "workspace_dir": workspace_dir,
+                        "base_workspace_dir": base_workspace_dir or current_workspace,
+                    }
+                else:
                     continue
                 sqlite_data[thread_uuid] = _RestoredThreadInfo(
                     updated_at=updated_at,
                     assistant_id=assistant_id,
                     graph_id=restored_graph_id,
-                    workspace_dir=workspace_dir,
-                    base_workspace_dir=base_workspace_dir or current_workspace,
+                    workspace_metadata=workspace_metadata,
                     model=model,
                 )
 
@@ -2024,12 +2080,19 @@ async def _restore_webui_threads_to_global_store() -> None:
                 if info.graph_id and "graph_id" not in meta:
                     meta["graph_id"] = info.graph_id
                     changed = True
-                if meta.get("workspace_dir") != info.workspace_dir:
-                    meta["workspace_dir"] = info.workspace_dir
-                    changed = True
-                if meta.get("base_workspace_dir") != info.base_workspace_dir:
-                    meta["base_workspace_dir"] = info.base_workspace_dir
-                    changed = True
+                for key in (
+                    "workspace_dir",
+                    "base_workspace_dir",
+                    "workspace_path",
+                    "workspace_scope_thread_id",
+                ):
+                    if key in info.workspace_metadata:
+                        if meta.get(key) != info.workspace_metadata[key]:
+                            meta[key] = info.workspace_metadata[key]
+                            changed = True
+                    elif key in meta:
+                        del meta[key]
+                        changed = True
                 if info.model and meta.get("model") != info.model:
                     meta["model"] = info.model
                     changed = True
@@ -2055,8 +2118,7 @@ async def _restore_webui_threads_to_global_store() -> None:
                 continue
             stub_metadata: dict[str, Any] = {
                 "graph_id": info.graph_id,
-                "workspace_dir": info.workspace_dir,
-                "base_workspace_dir": info.base_workspace_dir,
+                **info.workspace_metadata,
             }
             if info.assistant_id:
                 # str, not uuid.UUID — same convention as above.
@@ -2111,7 +2173,7 @@ async def create_checkpointer_for_langgraph_api() -> AsyncIterator[PruningCheckp
     context managers and enters them automatically.
 
     The yielded ``_ApiPruningCheckpointer`` stamps graph rows with
-    ``workspace_dir`` / ``updated_at`` so they can be restored into the
+    workspace scope and ``updated_at`` so they can be restored into the
     LangGraph server registry. Main-graph rows also get ``agent_name`` so
     WebUI threads surface in the CLI session commands and participate in
     ``_prune_after_put`` retention.

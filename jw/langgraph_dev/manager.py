@@ -18,9 +18,11 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass
+from importlib.util import find_spec
 from pathlib import Path
 
 import httpx
@@ -319,8 +321,6 @@ def is_async_subagents_available() -> bool:
 
 def _langgraph_exe() -> str | None:
     """Return the path to the langgraph CLI binary, or None if not found."""
-    import sys
-
     executable_dir = os.path.dirname(sys.executable)
     candidate_names = (
         ["langgraph.exe", "langgraph"] if os.name == "nt" else ["langgraph"]
@@ -341,11 +341,14 @@ def _langgraph_command() -> list[str] | None:
     A desktop bundle cannot rely on a console-script shebang after relocating a
     private Python interpreter. The Electron supervisor therefore supplies
     ``JW_LANGGRAPH_COMMAND_JSON`` (for example ``[python, "-m", "langgraph_cli"]``).
-    Source and pip installations keep the previous binary discovery behavior.
+    On Windows, prefer the current interpreter when it has the module.
+    Generated console-script launchers can still point at a moved checkout.
     """
     configured = configured_langgraph_command()
     if configured is not None:
         return configured
+    if os.name == "nt" and find_spec("langgraph_cli") is not None:
+        return [sys.executable, "-m", "langgraph_cli"]
     exe = _langgraph_exe()
     return [exe] if exe is not None else None
 
@@ -722,6 +725,13 @@ def start_langgraph_dev(
     sub_env["PYTHONIOENCODING"] = "utf-8"
     sub_env["PYTHONUTF8"] = "1"
     sub_env.setdefault("JW_UPDATE_SCHEDULER", "1")
+    # The child runs from the workspace; an editable install can still point
+    # to the old checkout after the surrounding directory was renamed.
+    source_root = Path(__file__).resolve().parents[2]
+    if (source_root / "pyproject.toml").is_file():
+        sub_env["PYTHONPATH"] = os.pathsep.join(
+            filter(None, (str(source_root), sub_env.get("PYTHONPATH")))
+        )
 
     # By default, let langgraph dev write its full ``.langgraph_api/`` cache
     # so future use cases — cross-session async tasks, Store API persistence,

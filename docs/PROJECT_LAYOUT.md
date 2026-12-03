@@ -60,8 +60,9 @@ hash 校验绑定到当前任务，不通过搜索历史 run 隐式继承上下�
 4. 示例、fixture、估算值和模拟观测不得注册为 `primary_data`。
 5. 知识库的权威 SQLite 数据库默认位于 `~/.jw/knowledge.db`，对应的可读
    Markdown 镜像位于 `workspace/knowledge_base/`。
-6. `JW_WORKSPACE_DIR` 可以整体迁移运行工作区；`JW_DATA_DIR` 可以迁移
-   `~/.jw/` 中的全局 SQLite 状态。
+6. `JW_WORKSPACE_DIR` 指定运行根目录。根目录中的 `.jw-workspace-bindings/`
+   保存相对任务路径，随工作区一起迁移。已有独立任务可用 `task.json` 的会话、
+   项目和运行标识重新绑定。`JW_DATA_DIR` 可以迁移 `~/.jw/` 中的全局 SQLite 状态。
 
 当前冻结输入包括 WDC-SILSO Version 2.0、MWO/WSO 极区场、WSO 当前极区场和 NOAA
 F10.7 月度数据。来源与许可证见

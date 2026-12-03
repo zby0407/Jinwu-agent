@@ -483,6 +483,7 @@ def jw_data_acquire_solar(
 def jw_flare_forecast_24h(prompt: str, workspace: str = "") -> str:
     try:
         from langchain_core.messages import HumanMessage
+
         from jw.flare_forecast.assets import assets_root
         from jw.tools.flare_forecast import (
             execute_forecast,
@@ -491,7 +492,6 @@ def jw_flare_forecast_24h(prompt: str, workspace: str = "") -> str:
             verified_delivery,
         )
         from jw.workspaces import workspace_root_from_config
-        import uuid
 
         _, _, config = _task_execution_context(
             "codex", workspace or str(WORKSPACE_ROOT)
@@ -616,11 +616,9 @@ def _task_execution_context(
         Path(workspace).expanduser().resolve() if workspace else WORKSPACE_ROOT
     )
     base = task_workspace
-    parts = task_workspace.parts
-    if "projects" in parts:
-        index = parts.index("projects")
-        if index > 0:
-            base = Path(*parts[:index])
+    parents = task_workspace.parents
+    if len(parents) > 3 and parents[0].name == "runs" and parents[2].name == "projects":
+        base = parents[3]
     task: dict[str, Any] = {}
     try:
         raw = json.loads((task_workspace / "task.json").read_text(encoding="utf-8"))

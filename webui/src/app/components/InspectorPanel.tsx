@@ -1,10 +1,11 @@
 "use client";
 
 import { useEffect, useState, type CSSProperties } from "react";
-import { FolderOpen, PackageOpen, Zap } from "lucide-react";
+import { FolderOpen, Gauge, PackageOpen, Zap } from "lucide-react";
 import { ArtifactsPanel } from "@/app/components/ArtifactsPanel";
 import { PanelEdgeToggle } from "@/app/components/PanelEdgeToggle";
 import { RealtimeActivityPanel } from "@/app/components/RealtimeActivityPanel";
+import { ResourceMonitorPanel } from "@/app/components/ResourceMonitorPanel";
 import { SidebarResizeHandle, type SidebarSize } from "@/app/components/SidebarResizeHandle";
 import { WorkspacePanel } from "@/app/components/WorkspacePanel";
 
@@ -12,6 +13,7 @@ const tabs = [
   { id: "workspace", label: "工作区", Icon: FolderOpen },
   { id: "artifacts", label: "产物", Icon: PackageOpen },
   { id: "activity", label: "实时活动", Icon: Zap },
+  { id: "resources", label: "资源监控", Icon: Gauge },
 ] as const;
 
 const panelId = "chat-workspace-drawer";
@@ -22,12 +24,14 @@ export type InspectorTab = (typeof tabs)[number]["id"];
 interface InspectorPanelProps {
   open: boolean;
   tab: InspectorTab;
+  deploymentUrl: string;
+  apiKey?: string;
   size?: SidebarSize;
   onTabChange: (tab: InspectorTab) => void;
   onToggle: () => void;
 }
 
-export function InspectorPanel({ open, tab, size, onTabChange, onToggle }: InspectorPanelProps) {
+export function InspectorPanel({ open, tab, deploymentUrl, apiKey, size, onTabChange, onToggle }: InspectorPanelProps) {
   const [keepContent, setKeepContent] = useState(open);
   const [dragging, setDragging] = useState(false);
   const canResize = open && !!size;
@@ -87,7 +91,7 @@ export function InspectorPanel({ open, tab, size, onTabChange, onToggle }: Inspe
       <div id={panelId} className="chat-workspace-drawer" inert={!open} aria-hidden={!open}>
         {(open || keepContent) && (
           <>
-            <div role="tablist" aria-label="研究工作区" className="grid shrink-0 grid-cols-3 gap-1 border-b border-border bg-muted p-2">
+            <div role="tablist" aria-label="研究工作区" className="chat-inspector-tabs grid shrink-0 grid-cols-4 gap-1 border-b border-border bg-muted p-2">
               {tabs.map(({ id, label, Icon }, index) => (
                 <button
                   key={id}
@@ -121,6 +125,9 @@ export function InspectorPanel({ open, tab, size, onTabChange, onToggle }: Inspe
               {tab === "workspace" && <div className="h-full overflow-y-auto p-3"><WorkspacePanel /></div>}
               {tab === "artifacts" && <ArtifactsPanel />}
               {tab === "activity" && <RealtimeActivityPanel />}
+              {tab === "resources" && (
+                <ResourceMonitorPanel key={deploymentUrl} active={open} deploymentUrl={deploymentUrl} apiKey={apiKey} />
+              )}
             </div>
           </>
         )}

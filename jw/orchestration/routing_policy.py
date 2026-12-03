@@ -282,6 +282,20 @@ _DATA_FALLBACK = re.compile(
 )
 
 
+_SNIA = re.compile(
+    r"(?:[i1\N{ROMAN NUMERAL ONE}]a\s*型?\s*超新星|\b(?:type\s+)?ia\s+supernova\w*|\bsn\s+ia\b)",
+    re.IGNORECASE,
+)
+_LIGHT_CURVE = re.compile(r"光变曲线|\blight[\s-]*curves?\b", re.IGNORECASE)
+_CONCEPT_ONLY = re.compile(
+    r"什么是|是什么|定义|基本概念|简单解释|只(?:想|需|要)?(?:讲|了解)?(?:概念|原理)|"
+    r"(?:不用|不需要|无需|不要|不必)[^。；，,;\n]{0,12}(?:数据|查询|查找|联网|检索|观测)|"
+    r"\b(?:what (?:is|are)|define|concept(?:ual)? only)\b|"
+    r"\b(?:without|no)\s+(?:external\s+)?(?:data|search|lookup)\b",
+    re.IGNORECASE,
+)
+
+
 _DOWNSTREAM_STATISTICS_REQUEST = re.compile(
     r"(?:下游统计|统计分析|相关分析|pearson|spearman|bootstrap|留一|"
     r"generate\s+(?:csv|markdown|png)|直接读取上传|已验证.*(?:csv|table))",
@@ -688,6 +702,25 @@ def _with_analysis_protocol(
                 "literature_only": True,
                 "reason": _LITERATURE_ONLY_REASON,
             }
+        )
+        return normalized
+    request = routing_request_text(text)
+    if (
+        _SNIA.search(request)
+        and _LIGHT_CURVE.search(request)
+        and not _CONCEPT_ONLY.search(request)
+        and not _explicit_full_research(request)
+    ):
+        normalized.update(
+            mode="verified_analysis",
+            source_mode="external"
+            if normalized.get("source_mode") in {"none", None}
+            else normalized["source_mode"],
+            needs_computation=True,
+            task_intent="data_integration",
+            required_specialist="scientific-data",
+            data_domain="snia_light_curve",
+            reason="Type Ia light-curve requests use traceable photometric observations.",
         )
         return normalized
     protocol = detect_analysis_protocol(text)

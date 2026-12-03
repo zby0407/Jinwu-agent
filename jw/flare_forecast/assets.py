@@ -2,10 +2,42 @@
 
 import hashlib
 import json
+import os
 import shutil
 from pathlib import Path
 
-from .engine import inventory
+from jw.paths import default_workspace_dir
+
+from .engine import PACKAGE, inventory
+
+
+def assets_root() -> Path:
+    """Resolve shared forecast assets without using an individual task's directory."""
+    checkout = PACKAGE.parent.parent
+    project = checkout.parent
+    local = checkout / "workspace/flare_forecast/assets"
+    shared = project / "Jinwu-agent/workspace/flare_forecast/assets"
+    shared_available = project.name == "JW-Agent-System" and shared.is_dir()
+    configured = os.getenv("JW_FLARE_ASSETS_DIR", "").strip()
+    if not configured:
+        if not local.exists() and shared_available:
+            return shared.resolve()
+        return local
+
+    path = Path(configured).expanduser()
+    if not path.is_absolute():
+        return (default_workspace_dir() / path).resolve()
+
+    # An older preview launcher stored the absolute path to the shared original
+    # checkout. Rebase that one layout after moving the surrounding JW project.
+    if (
+        shared_available
+        and not path.exists()
+        and path.parts[-5:]
+        == ("JW-Agent-System", "Jinwu-agent", "workspace", "flare_forecast", "assets")
+    ):
+        return shared.resolve()
+    return path.resolve()
 
 
 def sha(path: Path) -> str:

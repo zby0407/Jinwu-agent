@@ -1,9 +1,8 @@
 """Persistent project/run/thread workspace bindings.
 
-The deployment process has one *base* workspace, but each research thread gets
-its own run directory under that base.  The binding registry lives outside the
-workspace so the WebUI and backend can resolve the same thread after either
-process restarts.
+Each deployment has a base workspace. Thread bindings travel with that root
+and contain workspace-relative locations. Runtime readers resolve and verify
+those locations against the currently selected root.
 
 Task layout::
 
@@ -41,17 +40,20 @@ import tempfile
 import threading
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 SCHEMA_VERSION = 2
+BINDING_SCHEMA_VERSION = 3
+_BINDINGS_SUBDIR = ".jw-workspace-bindings"
 DEFAULT_PROJECT_ID = "default"
 _LOCK = threading.RLock()
 _BINDING_CACHE: dict[tuple[str, str], WorkspaceBinding] = {}
 _PROJECT_INPUT_CACHE: dict[str, tuple[dict[str, Any], ...]] = {}
 _SAFE_ID = re.compile(r"[^A-Za-z0-9._-]+")
+_PROJECT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,47}")
 _PRIMARY_DATA_SUFFIXES = frozenset(
     {
         ".arrow",
@@ -176,12 +178,27 @@ def _config_dir() -> Path:
     return root / "jw" / "workspace_bindings"
 
 
-def binding_path(thread_id: str, base_workspace: str | Path) -> Path:
-    """Return a traversal-safe registry path for ``(base, thread_id)``."""
+def _legacy_binding_path(thread_id: str, base_workspace: str | Path) -> Path:
+    """Locate the pre-portable registry entry for the current root."""
 
     base = str(Path(base_workspace).expanduser().resolve())
     digest = hashlib.sha256(f"{base}\0{thread_id}".encode()).hexdigest()
     return _config_dir() / f"{digest}.json"
+
+
+def _binding_dir(base: Path) -> Path:
+    directory = base / _BINDINGS_SUBDIR
+    if directory.resolve() != directory:
+        raise ValueError(
+            "Workspace binding directory cannot redirect outside its location"
+        )
+    return directory
+
+
+def binding_path(thread_id: str, base_workspace: str | Path) -> Path:
+    base = Path(base_workspace).expanduser().resolve()
+    digest = hashlib.sha256(thread_id.encode("utf-8")).hexdigest()
+    return _binding_dir(base) / f"{digest}.json"
 
 
 def _slug(value: str, *, fallback: str, limit: int = 48) -> str:
@@ -195,7 +212,9 @@ def _run_id(thread_id: str) -> str:
     return f"run_{prefix}_{digest}"
 
 
-def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
+def _atomic_write_json(
+    path: Path, payload: Mapping[str, Any], *, create_only: bool = False
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     # Checkpoint reads and running tools can refresh this metadata concurrently
     # within one process. A PID alone is not a unique temporary filename.
@@ -209,6 +228,12 @@ def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
                 json.dumps(dict(payload), ensure_ascii=False, indent=2, sort_keys=True)
                 + "\n"
             )
+        if create_only:
+            try:
+                os.link(temp, path)
+            except FileExistsError:
+                pass
+            return
         for attempt in range(5):
             try:
                 os.replace(temp, path)
@@ -235,33 +260,145 @@ class WorkspaceBinding:
     legacy: bool
     created_at: str
 
-    @classmethod
-    def from_dict(cls, raw: Mapping[str, Any]) -> WorkspaceBinding:
-        required = {
-            "thread_id",
-            "project_id",
-            "run_id",
+    @property
+    def workspace_path(self) -> str:
+        return Path(self.workspace).relative_to(self.base_workspace).as_posix()
+
+
+def _binding_for(
+    base: Path,
+    thread_id: str,
+    project_id: str,
+    created_at: str,
+    *,
+    legacy: bool = False,
+) -> WorkspaceBinding:
+    if not all(
+        isinstance(value, str) and value
+        for value in (thread_id, project_id, created_at)
+    ):
+        raise ValueError("Incomplete workspace identity")
+    if not legacy and _PROJECT_ID.fullmatch(project_id) is None:
+        raise ValueError("Invalid workspace project")
+    project = base if legacy else base / "projects" / project_id
+    run_id = "legacy" if legacy else _run_id(thread_id)
+    run = base if legacy else project / "runs" / run_id
+    shared = base if legacy else project / "shared"
+    if any(path.resolve() != path for path in (project, run, shared)):
+        raise ValueError("Workspace binding crosses a filesystem link")
+    return WorkspaceBinding(
+        schema_version=BINDING_SCHEMA_VERSION,
+        thread_id=thread_id,
+        project_id=project_id,
+        run_id=run_id,
+        base_workspace=str(base),
+        project_root=str(project),
+        project_shared=str(shared),
+        workspace=str(run),
+        legacy=legacy,
+        created_at=created_at,
+    )
+
+
+def _read_record(path: Path) -> dict | None:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _binding_from_record(base: Path, raw: dict, *, relative: bool) -> WorkspaceBinding:
+    thread_id, project, run_id, created_at = (
+        raw[field] for field in ("thread_id", "project_id", "run_id", "created_at")
+    )
+    if not all(
+        isinstance(value, str) for value in (thread_id, project, run_id, created_at)
+    ):
+        raise ValueError("Invalid workspace identity")
+    legacy = raw.get("legacy") is True
+    binding = _binding_for(base, thread_id, project, created_at, legacy=legacy)
+    if run_id != binding.run_id or (legacy and project != "legacy"):
+        raise ValueError("Workspace run does not match its thread")
+    if relative:
+        if (
+            raw.get("schema_version") != BINDING_SCHEMA_VERSION
+            or raw.get("workspace_path") != binding.workspace_path
+        ):
+            raise ValueError("Invalid relative workspace path")
+    elif any(
+        raw.get(key) != getattr(binding, key)
+        for key in (
             "base_workspace",
             "project_root",
             "project_shared",
             "workspace",
-            "created_at",
-        }
-        missing = required.difference(raw)
-        if missing:
-            raise ValueError(f"workspace binding is missing: {sorted(missing)}")
-        return cls(
-            schema_version=int(raw.get("schema_version", SCHEMA_VERSION)),
-            thread_id=str(raw["thread_id"]),
-            project_id=str(raw["project_id"]),
-            run_id=str(raw["run_id"]),
-            base_workspace=str(raw["base_workspace"]),
-            project_root=str(raw["project_root"]),
-            project_shared=str(raw["project_shared"]),
-            workspace=str(raw["workspace"]),
-            legacy=bool(raw.get("legacy", False)),
-            created_at=str(raw["created_at"]),
         )
+    ):
+        raise ValueError("Legacy paths do not belong to this workspace")
+    return binding
+
+
+def _read_registry(
+    path: Path, base: Path, *, relative: bool
+) -> WorkspaceBinding | None:
+    try:
+        if relative and path.resolve() != path:
+            return None
+        raw = _read_record(path)
+        if raw is None:
+            return None
+        binding = _binding_from_record(base, raw, relative=relative)
+        actual = (binding_path if relative else _legacy_binding_path)(
+            binding.thread_id, base
+        )
+        return binding if path == actual else None
+    except (OSError, ValueError, KeyError, RuntimeError):
+        return None
+
+
+def _binding_from_task(path: Path, base: Path) -> WorkspaceBinding | None:
+    try:
+        if path.resolve() != path:
+            return None
+        raw = _read_record(path)
+        if raw is None:
+            return None
+        task = _binding_for(
+            base, raw["thread_id"], raw["project_id"], raw["created_at"]
+        )
+        if raw["run_id"] == task.run_id and path == Path(task.workspace) / "task.json":
+            return task
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        pass
+    return None
+
+
+def _publish_binding(binding: WorkspaceBinding) -> WorkspaceBinding:
+    base = Path(binding.base_workspace)
+    path = binding_path(binding.thread_id, base)
+    if path.exists():
+        published = _read_registry(path, base, relative=True)
+        if published is None:
+            raise ValueError("Invalid workspace binding record")
+        return published
+    _atomic_write_json(
+        path,
+        {
+            "schema_version": BINDING_SCHEMA_VERSION,
+            "thread_id": binding.thread_id,
+            "project_id": binding.project_id,
+            "run_id": binding.run_id,
+            "workspace_path": binding.workspace_path,
+            "legacy": binding.legacy,
+            "created_at": binding.created_at,
+        },
+        create_only=True,
+    )
+    published = _read_registry(path, base, relative=True)
+    if published is None:
+        raise ValueError("Invalid workspace binding record")
+    return published
 
 
 def _binding_cache_key(thread_id: str, base_workspace: str | Path) -> tuple[str, str]:
@@ -316,54 +453,79 @@ def cached_bindings_for_resolved_base(
 
 
 def preload_bindings(base_workspace: str | Path) -> int:
-    """Load persisted bindings for one base workspace into the process cache.
+    """Prewarm current bindings and recover moved isolated task workspaces."""
 
-    Called during graph construction/startup, before LangGraph's async run loop
-    begins.  This is what lets an existing thread resume immediately after a
-    backend restart without synchronous registry reads inside ``abefore_agent``.
-    Invalid, stale-v1, and other-project bindings are ignored.
-    """
+    base = Path(base_workspace).expanduser().resolve()
+    directory = _binding_dir(base)
+    recorded_paths = set(directory.glob("*.json"))
+    authoritative = {}
+    for path in recorded_paths:
+        if (binding := _read_registry(path, base, relative=True)) is not None:
+            authoritative[binding.thread_id] = binding
+    for path in _config_dir().glob("*.json"):
+        binding = _read_registry(path, base, relative=False)
+        if (
+            binding is not None
+            and binding_path(binding.thread_id, base) not in recorded_paths
+        ):
+            authoritative[binding.thread_id] = binding
 
-    base = str(Path(base_workspace).expanduser().resolve())
-    loaded = 0
+    recovered = {}
+    ambiguous = set()
+    for path in (base / "projects").glob("*/runs/run_*/task.json"):
+        binding = _binding_from_task(path, base)
+        if (
+            binding is None
+            or binding.thread_id in authoritative
+            or binding_path(binding.thread_id, base) in recorded_paths
+        ):
+            continue
+        if binding.thread_id in recovered:
+            ambiguous.add(binding.thread_id)
+        else:
+            recovered[binding.thread_id] = binding
+
+    authoritative.update(
+        (thread, binding)
+        for thread, binding in recovered.items()
+        if thread not in ambiguous
+    )
     with _LOCK:
-        for path in _config_dir().glob("*.json"):
-            try:
-                raw = json.loads(path.read_text(encoding="utf-8"))
-                if not isinstance(raw, dict):
-                    continue
-                binding = WorkspaceBinding.from_dict(raw)
-                if (
-                    binding.schema_version != SCHEMA_VERSION
-                    or binding.base_workspace != base
-                    or binding_path(binding.thread_id, base) != path
-                ):
-                    continue
-                _BINDING_CACHE[(base, binding.thread_id)] = binding
-                loaded += 1
-            except (OSError, ValueError, TypeError, json.JSONDecodeError):
-                continue
-    return loaded
+        _BINDING_CACHE.update(
+            ((str(base), thread), binding) for thread, binding in authoritative.items()
+        )
+    return len(authoritative)
 
 
 def read_binding(thread_id: str, base_workspace: str | Path) -> WorkspaceBinding | None:
-    base = str(Path(base_workspace).expanduser().resolve())
+    base = Path(base_workspace).expanduser().resolve()
+    if not base.is_dir():
+        return None
     cached = get_cached_binding(thread_id, base)
     if cached is not None:
         return cached
     path = binding_path(thread_id, base)
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict):
-            return None
-        binding = WorkspaceBinding.from_dict(raw)
-        if binding.thread_id != thread_id or binding.base_workspace != base:
-            return None
+    binding = _read_registry(path, base, relative=True)
+    if binding is None and not os.path.lexists(path):
+        binding = _read_registry(
+            _legacy_binding_path(thread_id, base), base, relative=False
+        )
+        if binding is None:
+            matches = [
+                task
+                for file in (base / "projects").glob(
+                    f"*/runs/{_run_id(thread_id)}/task.json"
+                )
+                if (task := _binding_from_task(file, base)) is not None
+                and task.thread_id == thread_id
+            ]
+            if len(matches) > 1:
+                raise ValueError("Multiple task workspaces claim this thread")
+            binding = matches[0] if matches else None
+    if binding is not None:
         with _LOCK:
-            _BINDING_CACHE[(base, thread_id)] = binding
-        return binding
-    except (OSError, ValueError, TypeError, json.JSONDecodeError):
-        return None
+            _BINDING_CACHE[(str(base), thread_id)] = binding
+    return binding
 
 
 def _write_initial_file(path: Path, payload: Mapping[str, Any]) -> None:
@@ -887,36 +1049,18 @@ def ensure_thread_workspace(
         raise ValueError(f"base workspace is not a directory: {base}")
     with _LOCK:
         existing = read_binding(thread_id, base)
-        if existing is not None:
-            if not existing.legacy:
-                _ensure_project_layout(
-                    Path(existing.project_root),
-                    existing.project_id,
-                    base,
-                )
-                _ensure_run_layout(existing, first_request)
-            _BINDING_CACHE[(str(base), thread_id)] = existing
-            return existing
-
-        project = _slug(project_id, fallback=DEFAULT_PROJECT_ID)
-        project_root = base / "projects" / project
-        project_shared = _ensure_project_layout(project_root, project, base)
-        run_id = _run_id(thread_id)
-        created_at = utc_now()
-        binding = WorkspaceBinding(
-            schema_version=SCHEMA_VERSION,
-            thread_id=thread_id,
-            project_id=project,
-            run_id=run_id,
-            base_workspace=str(base),
-            project_root=str(project_root),
-            project_shared=str(project_shared),
-            workspace=str(project_root / "runs" / run_id),
-            legacy=False,
-            created_at=created_at,
+        binding = _publish_binding(
+            existing
+            or _binding_for(
+                base,
+                thread_id,
+                _slug(project_id, fallback=DEFAULT_PROJECT_ID),
+                utc_now(),
+            )
         )
-        _ensure_run_layout(binding, first_request)
-        _atomic_write_json(binding_path(thread_id, base), asdict(binding))
+        if not binding.legacy:
+            _ensure_project_layout(Path(binding.project_root), binding.project_id, base)
+            _ensure_run_layout(binding, first_request)
         _BINDING_CACHE[(str(base), thread_id)] = binding
         return binding
 
@@ -924,28 +1068,14 @@ def ensure_thread_workspace(
 def create_legacy_binding(
     thread_id: str, base_workspace: str | Path
 ) -> WorkspaceBinding:
-    """Bind a pre-migration thread to its original global workspace."""
+    """Bind a pre-migration thread to the root of its original workspace."""
 
     base = Path(base_workspace).expanduser().resolve()
     with _LOCK:
         existing = read_binding(thread_id, base)
-        if existing is not None:
-            _BINDING_CACHE[(str(base), thread_id)] = existing
-            return existing
-        created_at = utc_now()
-        binding = WorkspaceBinding(
-            schema_version=SCHEMA_VERSION,
-            thread_id=thread_id,
-            project_id="legacy",
-            run_id="legacy",
-            base_workspace=str(base),
-            project_root=str(base),
-            project_shared=str(base),
-            workspace=str(base),
-            legacy=True,
-            created_at=created_at,
+        binding = _publish_binding(
+            existing or _binding_for(base, thread_id, "legacy", utc_now(), legacy=True)
         )
-        _atomic_write_json(binding_path(thread_id, base), asdict(binding))
         _BINDING_CACHE[(str(base), thread_id)] = binding
         return binding
 
@@ -962,9 +1092,7 @@ def bootstrap_legacy_bindings(
     """
 
     base = Path(base_workspace).expanduser().resolve()
-    root = _config_dir()
-    marker_id = hashlib.sha256(str(base).encode("utf-8")).hexdigest()[:16]
-    marker = root / f".legacy_bootstrap_v2_{marker_id}.json"
+    marker = _binding_dir(base) / ".legacy-bootstrap.json"
     with _LOCK:
         if marker.exists():
             return {"status": "already_bootstrapped", "created": 0}
@@ -1009,15 +1137,15 @@ def bootstrap_legacy_bindings(
                 return {"status": "database_error", "created": 0}
         created = 0
         for thread_id in thread_ids:
-            if read_binding(thread_id, base) is None:
+            existing = read_binding(thread_id, base)
+            if existing is None or existing.legacy:
                 create_legacy_binding(thread_id, base)
-                created += 1
+                if existing is None:
+                    created += 1
         _atomic_write_json(
             marker,
             {
-                "schema_version": SCHEMA_VERSION,
-                "base_workspace": str(base),
-                "sessions_db": str(db),
+                "schema_version": BINDING_SCHEMA_VERSION,
                 "thread_count": len(thread_ids),
                 "created_bindings": created,
                 "completed_at": utc_now(),
@@ -1074,18 +1202,25 @@ def binding_from_config(
     because those synchronous callbacks may execute on the async event loop.
     """
 
-    if base_workspace is None:
-        base_workspace = _configured_base_workspace(config)
-    if base_workspace is None:
-        from . import paths as paths_mod
-
-        base_workspace = paths_mod.WORKSPACE_ROOT
     thread_id = scope_thread_id(config)
     if not thread_id:
         return None
-    return get_cached_binding(thread_id, base_workspace) or read_binding(
-        thread_id, base_workspace
-    )
+    if base_workspace is not None:
+        return read_binding(thread_id, base_workspace)
+
+    from . import paths as paths_mod
+
+    current = Path(paths_mod.WORKSPACE_ROOT).expanduser().resolve()
+    binding = read_binding(thread_id, current)
+    if binding is not None:
+        return binding
+
+    # Older CLI/runtime contexts can still supply an explicit root. A task
+    # recovered in the current workspace always wins over persisted v2 paths.
+    configured = _configured_base_workspace(config)
+    if configured and Path(configured).expanduser().resolve() != current:
+        return read_binding(thread_id, configured)
+    return None
 
 
 def workspace_root_from_config(
@@ -1100,12 +1235,6 @@ def workspace_root_from_config(
     workspace behavior.
     """
 
-    if base_workspace is None:
-        base_workspace = _configured_base_workspace(config)
-    if base_workspace is None:
-        from . import paths as paths_mod
-
-        base_workspace = paths_mod.WORKSPACE_ROOT
     thread_id = scope_thread_id(config)
     if not thread_id:
         from .paths import default_workspace_dir

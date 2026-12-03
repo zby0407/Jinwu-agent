@@ -43,6 +43,10 @@ from jw.langgraph_dev.maintenance import (
     DesktopMaintenanceMiddleware,
     desktop_maintenance,
 )
+from jw.langgraph_dev.resource_monitor import (
+    RESOURCE_MONITOR_PATH,
+    get_resource_monitor,
+)
 from jw.langgraph_dev.runtime import runtime_status
 from jw.langgraph_dev.scientific_data_interfaces_api import (
     SCIENTIFIC_DATA_INTERFACE_ROUTES,
@@ -340,6 +344,7 @@ app = Starlette(
     middleware=[Middleware(DesktopMaintenanceMiddleware)],
     routes=[
         Route("/api/runtime-status", get_runtime_status, methods=["GET"]),
+        Route(RESOURCE_MONITOR_PATH, get_resource_monitor, methods=["GET"]),
         Route("/api/runtime/retry", post_runtime_retry, methods=["POST"]),
         Route("/api/runtime/schema", get_runtime_schema, methods=["GET"]),
         Route("/api/runtime/turns", post_runtime_turn, methods=["POST"]),

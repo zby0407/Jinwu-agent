@@ -1,6 +1,7 @@
 """Synthetic frontend workflow tests: never acquire, train or issue real science."""
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -11,7 +12,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from pydantic import Field
 
-from jw.flare_forecast import native_data
+from jw.flare_forecast import assets, native_data
 from jw.flare_forecast.chat import bounded_tool_model, is_live_request
 from jw.flare_forecast.engine import load
 from jw.flare_forecast.native_data import review_live, write
@@ -270,6 +271,31 @@ def install_pipeline(
     monkeypatch.setattr(service, "issue", issue)
     monkeypatch.setattr(service, "build_report", report)
     return calls
+
+
+def test_preview_assets_follow_the_renamed_project_and_relative_config(
+    tmp_path, monkeypatch
+):
+    old_suite = tmp_path / "old-name" / "JW-Agent-System"
+    new_suite = tmp_path / "new-name" / "JW-Agent-System"
+    preview = new_suite / "Jinwu-agent-huairou"
+    source = Path("Jinwu-agent/workspace/flare_forecast/assets")
+    actual = new_suite / source
+    actual.mkdir(parents=True)
+    monkeypatch.setattr(assets, "PACKAGE", preview / "jw" / "flare_forecast")
+    monkeypatch.setattr(assets, "default_workspace_dir", lambda: preview / "workspace")
+    monkeypatch.delenv("JW_FLARE_ASSETS_DIR", raising=False)
+    assert service.assets_root() == actual.resolve()
+
+    monkeypatch.setenv("JW_FLARE_ASSETS_DIR", str(old_suite / source))
+    assert service.assets_root() == actual.resolve()
+
+    monkeypatch.setenv("JW_FLARE_ASSETS_DIR", "../../" + source.as_posix())
+    assert service.assets_root() == actual.resolve()
+
+    unrelated = tmp_path / "other-installation" / "assets"
+    monkeypatch.setenv("JW_FLARE_ASSETS_DIR", str(unrelated))
+    assert service.assets_root() == unrelated.resolve()
 
 
 def test_one_turn_deduplicates_and_new_equal_turn_is_separate(tmp_path, monkeypatch):
