@@ -1,0 +1,26 @@
+{
+  "bytes": 126730,
+  "data_path": "solar_cycle/silso/monthly_smoothed_v2/updates/d69662db6a3669a2/SN_ms_tot_V2.0.csv",
+  "data_sha256": "d69662db6a3669a22ffd69b61b689d3d9976cfb9b0260a0390e65288ccbb6b04",
+  "dataset_id": "silso-monthly-smoothed-v2",
+  "provenance": {
+    "authority_url": "https://www.sidc.be/SILSO/DATA/SN_ms_tot_V2.0.csv",
+    "dataset_doi": "https://doi.org/10.24414/qnza-ac80",
+    "license": "CC BY-NC 4.0",
+    "product": "official 13-month smoothed monthly total",
+    "refresh_policy": "daily_authoritative_source_check",
+    "retrieval_source_kind": "authority",
+    "retrieval_url": "https://www.sidc.be/SILSO/DATA/SN_ms_tot_V2.0.csv",
+    "retrieved_at": "2026-12-03T04:25:44.400735+00:00",
+    "update_run_id": "024db39f5f20471492976930afe01926",
+    "update_trigger": "automatic",
+    "validation": {
+      "coverage_end": "2026-05",
+      "coverage_start": "1749-07",
+      "format": "SILSO official 13-month smoothed monthly total V2.0",
+      "row_count": 3323
+    }
+  },
+  "registered_at": "2026-12-03T04:25:49.610096+00:00",
+  "schema_version": "project-data-provenance-v1"
+}
