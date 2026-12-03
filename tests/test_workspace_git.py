@@ -75,7 +75,12 @@ def test_nested_task_workspace_does_not_checkpoint_parent_repository(tmp_path):
 
     assert result["enabled"] is True
     assert (workspace / ".git").is_dir()
-    assert _git(workspace, "rev-parse", "--show-toplevel") == str(workspace.resolve())
+    # git prints forward-slash paths even on Windows; compare as resolved
+    # paths rather than raw strings.
+    assert (
+        Path(_git(workspace, "rev-parse", "--show-toplevel")).resolve()
+        == workspace.resolve()
+    )
 
 
 def test_checkpoint_skips_oversized_files_without_blocking_small_work(
