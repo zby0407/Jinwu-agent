@@ -133,6 +133,33 @@ def test_full_table_paging_keeps_all_rows_in_source_order(
     assert records[-1] == ["405.0", "4050.0"]
 
 
+def test_paged_table_search_and_sort_apply_before_pagination(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path / "searchable.csv",
+        "ordinal,value,note\n"
+        + "".join(
+            f"{i},{i},{'Needle signal' if i in (12, 405) else 'background'}\n"
+            for i in range(1, 406)
+        ),
+    )
+
+    matches = build_dataset_page("custom", path, 1, query="needle")
+    assert matches["row_count"] == 2
+    assert [row[0] for row in matches["rows"]] == [12, 405]
+
+    first_sorted_page = build_dataset_page(
+        "custom", path, 1, sort_by="value", sort_direction="desc"
+    )
+    second_sorted_page = build_dataset_page(
+        "custom", path, 2, sort_by="value", sort_direction="desc"
+    )
+    assert first_sorted_page["rows"][:2] == [
+        [405.0, 405.0, "Needle signal"],
+        [404.0, 404.0, "background"],
+    ]
+    assert second_sorted_page["rows"][0] == [205.0, 205.0, "background"]
+
+
 @pytest.mark.skipif(
     not (_REPO_DATASETS / "shared" / "data" / "solar_cycle").is_dir(),
     reason="curated checkout datasets not present",

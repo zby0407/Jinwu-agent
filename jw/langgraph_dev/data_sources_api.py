@@ -176,7 +176,14 @@ def _dataset_file_path(dataset_id: str) -> tuple[Path, bool] | None:
     return None
 
 
-def _preview_data_source(dataset_id: str, page: int | None = None) -> dict[str, Any]:
+def _preview_data_source(
+    dataset_id: str,
+    page: int | None = None,
+    *,
+    query: str = "",
+    sort_by: str | None = None,
+    sort_direction: str = "asc",
+) -> dict[str, Any]:
     known = {str(dataset["id"]) for dataset in describe_solar_datasets()}
     if dataset_id not in known:
         return {"error": f"unknown dataset id: {dataset_id}", "status_code": 404}
@@ -190,7 +197,17 @@ def _preview_data_source(dataset_id: str, page: int | None = None) -> dict[str, 
     path, registered = resolved
     try:
         if page is not None:
-            return {"status": "ok", "page": build_dataset_page(dataset_id, path, page)}
+            return {
+                "status": "ok",
+                "page": build_dataset_page(
+                    dataset_id,
+                    path,
+                    page,
+                    query=query,
+                    sort_by=sort_by,
+                    sort_direction=sort_direction,
+                ),
+            }
         preview = build_dataset_preview(dataset_id, path)
     except (OSError, ValueError, KeyError) as exc:
         return {
@@ -210,7 +227,19 @@ async def preview_data_source(request: Request) -> JSONResponse:
                 raise ValueError
         except ValueError:
             return _json({"error": "page must be a positive integer"}, status_code=400)
-    result = await asyncio.to_thread(_preview_data_source, dataset_id, page)
+    sort_direction = request.query_params.get("sort_direction", "asc")
+    if sort_direction not in {"asc", "desc"}:
+        return _json(
+            {"error": "sort_direction must be 'asc' or 'desc'"}, status_code=400
+        )
+    result = await asyncio.to_thread(
+        _preview_data_source,
+        dataset_id,
+        page,
+        query=request.query_params.get("q", ""),
+        sort_by=request.query_params.get("sort_by") or None,
+        sort_direction=sort_direction,
+    )
     status_code = int(result.pop("status_code", 200))
     return _json(result, status_code=status_code)
 

@@ -185,7 +185,7 @@ export function ResearchWorkbench({ onView, onNewResearch, onOpenThread, onOpenS
   const enabledSourceCount = dataSources?.sources.filter(source => source.enabled).length;
 
   return (
-    <main className="research-page h-full overflow-y-auto" aria-labelledby="workbench-title">
+    <main className="research-page h-full overflow-hidden" aria-labelledby="workbench-title">
       <div className="workbench-sheet">
         <header className="workbench-topbar">
           <h2 id="workbench-title" className="sr-only">科研工作台</h2>
@@ -223,6 +223,9 @@ export function ResearchWorkbench({ onView, onNewResearch, onOpenThread, onOpenS
                           {thread.pinned && <Pin className="size-3.5 shrink-0 text-[var(--brand)]" aria-label="已置顶" />}
                           <span className="truncate" title={thread.title}>{thread.title}</span>
                         </span>
+                        {thread.description && (
+                          <span className="workbench-thread-description" title={thread.description}>{thread.description}</span>
+                        )}
                         <span className="workbench-thread-meta">
                           <span className="workbench-thread-category">{threadCategory(thread.title)}</span>
                           {state && <span className="research-status" data-state={state.tone}>{state.text}</span>}
@@ -237,40 +240,46 @@ export function ResearchWorkbench({ onView, onNewResearch, onOpenThread, onOpenS
               <div className="workbench-list-status">
                 {showStarters && <span className="workbench-empty-icon"><FolderOpen className="size-6" aria-hidden="true" /></span>}
                 <p role="status">{recentStatus}</p>
-                {showStarters && <>
-                  <p className="workbench-empty-help">从一个科研问题开始。选择下方示例，将提示填入对话框。</p>
-                  <div className="workbench-starters">
-                    {researchStarters.map(({ icon: Icon, label, prompt }) => (
-                      <button key={label} type="button" className="workbench-starter" onClick={() => onOpenDraft(prompt)}>
-                        <Icon className="size-4" aria-hidden="true" /> {label}
-                        <ArrowUpRight className="size-3.5" aria-hidden="true" />
-                      </button>
-                    ))}
-                  </div>
-                </>}
+                {showStarters && (
+                  <p className="workbench-empty-help">从下方快速开始入口选择示例，或直接新建研究。</p>
+                )}
                 {backendReady && error && (
                   <button type="button" className="workbench-action" disabled={isValidating} onClick={() => void mutate()}>重试</button>
                 )}
               </div>
             )}
+
+            <footer className="workbench-quickstart" aria-label="快速开始与平台概览">
+              <div className="workbench-quickstart-copy">
+                <span className="workbench-quickstart-kicker">快速开始</span>
+              </div>
+              <div className="workbench-quickstart-actions">
+                {researchStarters.map(({ icon: Icon, label, prompt }) => (
+                  <button key={label} type="button" className="workbench-starter" onClick={() => onOpenDraft(prompt)}>
+                    <Icon className="size-4" aria-hidden="true" /> {label}
+                    <ArrowUpRight className="size-3.5" aria-hidden="true" />
+                  </button>
+                ))}
+              </div>
+              {(kbOverview || enabledSourceCount != null) && (
+                <div className="workbench-quickstart-overview" aria-label="平台概览">
+                  {kbOverview && (
+                    <button type="button" className="workbench-overview-link" onClick={() => onView("wiki")}>
+                      知识库 {kbOverview.entries} 条目
+                    </button>
+                  )}
+                  {enabledSourceCount != null && (
+                    <button type="button" className="workbench-overview-link" onClick={() => onView("data")}>
+                      {enabledSourceCount} 个数据源在线
+                    </button>
+                  )}
+                </div>
+              )}
+            </footer>
           </section>
 
           <WorkbenchSolarBrief backendReady={backendReady} onOpenSolar={onOpenSolar} />
         </div>
-
-        <footer className="workbench-sheet-footer" aria-label="平台概览">
-          <span>平台概览</span>
-          {kbOverview && (
-            <button type="button" className="workbench-overview-link" onClick={() => onView("wiki")}>
-              知识库 {kbOverview.entries} 条目
-            </button>
-          )}
-          {enabledSourceCount != null && (
-            <button type="button" className="workbench-overview-link" onClick={() => onView("data")}>
-              {enabledSourceCount} 个数据源在线
-            </button>
-          )}
-        </footer>
       </div>
     </main>
   );

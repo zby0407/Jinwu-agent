@@ -373,23 +373,77 @@ def build_dataset_preview(dataset_id: str, path: Path) -> dict[str, Any]:
     return _table_preview(dataset_id, header, body, file_name=path.name)
 
 
-def build_dataset_page(dataset_id: str, path: Path, page: int) -> dict[str, Any]:
-    """Return all columns and a single 200-row page in source order."""
+def build_dataset_page(
+    dataset_id: str,
+    path: Path,
+    page: int,
+    *,
+    query: str = "",
+    sort_by: str | None = None,
+    sort_direction: str = "asc",
+) -> dict[str, Any]:
+    """Return a filtered, optionally sorted 200-row page."""
     if page < 1:
         raise ValueError("page must be a positive integer")
+    if sort_direction not in {"asc", "desc"}:
+        raise ValueError("sort_direction must be 'asc' or 'desc'")
+
     start = (page - 1) * _PAGE_SIZE
     current_rows: list[list[Any]] = []
+    matching_rows: list[list[Any]] = []
+    total_row_count = 0
     row_count = 0
+    normalized_query = query.strip().casefold()
     with _dataset_rows(dataset_id, path) as (header, rows):
         width = len(header or [])
-        for row_count, row in enumerate(rows, start=1):
+        for row in rows:
+            total_row_count += 1
             width = max(width, len(row))
-            if start < row_count <= start + _PAGE_SIZE:
+            if normalized_query and not any(
+                normalized_query in str(cell).casefold()
+                for cell in row
+                if cell is not None
+            ):
+                continue
+            row_count += 1
+            if sort_by:
+                matching_rows.append(row)
+            elif start < row_count <= start + _PAGE_SIZE:
                 current_rows.append(row)
+
+    columns = _column_labels(dataset_id, header, width)
+    if sort_by:
+        try:
+            sort_index = columns.index(sort_by)
+        except ValueError as exc:
+            raise ValueError(f"unknown sort column: {sort_by}") from exc
+
+        present_rows = [
+            row
+            for row in matching_rows
+            if sort_index < len(row) and row[sort_index] is not None
+        ]
+        missing_rows = [
+            row
+            for row in matching_rows
+            if sort_index >= len(row) or row[sort_index] is None
+        ]
+
+        def sort_value(row: list[Any]) -> tuple[int, Any]:
+            value = row[sort_index]
+            if isinstance(value, (int, float)):
+                return (0, float(value))
+            return (1, str(value).casefold())
+
+        present_rows.sort(key=sort_value, reverse=sort_direction == "desc")
+        matching_rows = present_rows + missing_rows
+        current_rows = matching_rows[start : start + _PAGE_SIZE]
+
     return {
-        "columns": _column_labels(dataset_id, header, width),
+        "columns": columns,
         "rows": current_rows,
         "row_count": row_count,
+        "total_row_count": total_row_count,
         "page": page,
         "page_size": _PAGE_SIZE,
     }
