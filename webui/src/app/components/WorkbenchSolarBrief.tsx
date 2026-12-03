@@ -176,7 +176,7 @@ export function WorkbenchSolarBrief({ backendReady, onOpenSolar }: {
           今日太阳
         </h3>
       </header>
-      <div className="workbench-obs-stage">
+      <div className="workbench-obs-stage" data-has-image={channel && imageMeta ? "true" : "false"}>
         {availableChannels.length > 1 && (
           <div className="workbench-obs-controls">
             <div className="workbench-obs-channels" role="group" aria-label="切换全日面波段">
@@ -250,7 +250,7 @@ export function WorkbenchSolarBrief({ backendReady, onOpenSolar }: {
 
         {visible.length > 0 && (
           <div className="workbench-obs-regions" aria-label="日面可见活动区">
-            {visible.slice(0, 4).map(region => {
+            {visible.slice(0, 3).map(region => {
               const mag = magneticLabel(region.mag_class);
               return (
                 <ObservationLink key={region.number} className="workbench-region-chip" target={{ section: "sunspots", region: region.number }} onOpen={onOpenSolar}>
@@ -260,9 +260,9 @@ export function WorkbenchSolarBrief({ backendReady, onOpenSolar }: {
                 </ObservationLink>
               );
             })}
-            {visible.length > 4 && (
+            {visible.length > 3 && (
               <ObservationLink className="workbench-region-chip workbench-region-more font-mono" target={{ section: "sunspots" }} onOpen={onOpenSolar}>
-                +{visible.length - 4}<span className="sr-only"> 个活动区</span>
+                +{visible.length - 3}<span className="sr-only"> 个活动区</span>
               </ObservationLink>
             )}
           </div>

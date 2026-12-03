@@ -832,6 +832,17 @@ test("workbench brief and live solar observations render NOAA and SDO data", asy
   await expect(brief.getByText("11/28 04:59 UTC", { exact: true })).toBeVisible();
   await expect(brief.getByText("GOES X 射线通量（24h）")).toBeVisible();
   await expect(brief.locator("dd")).toHaveText(["B7.5", "C3.9", "1个", "150pfu"]);
+  const workbenchFit = await page.evaluate(() => {
+    const main = document.querySelector("main.research-page");
+    const foot = document.querySelector(".workbench-obs-foot")?.getBoundingClientRect();
+    return {
+      overflow: main ? main.scrollHeight - main.clientHeight : null,
+      footBottom: foot?.bottom ?? null,
+      viewportHeight: window.innerHeight,
+    };
+  });
+  expect(workbenchFit.overflow).toBe(0);
+  expect(workbenchFit.footBottom).toBeLessThanOrEqual(workbenchFit.viewportHeight);
   await expect(brief.getByText("AR 4583", { exact: true })).toBeVisible();
   await expect(brief.getByRole("link", { name: "活动区报告" })).toHaveAttribute("href", overview.regions.source_url);
   await brief.getByRole("link", { name: "查看完整监测" }).click();
