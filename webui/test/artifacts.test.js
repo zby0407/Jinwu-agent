@@ -10,6 +10,7 @@ import {
 } from "../src/lib/artifacts.js";
 
 test("recognizes trusted deliverable locations", () => {
+  assert.equal(artifactSource("deliverables/report.md"), "deliverables");
   assert.equal(artifactSource("outputs/report.md"), "outputs");
   assert.equal(artifactSource("artifacts/chart.png"), "legacy");
   assert.equal(artifactSource("reports/final.pdf"), "legacy");

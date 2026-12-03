@@ -5,6 +5,7 @@
   "dataset_id": "mwo-wso-polar-field-v2",
   "provenance": {
     "authority_url": "https://doi.org/10.7910/DVN/KF96B2",
+    "data_file_id": 7466942,
     "dataverse_version": "5.0",
     "license": {
       "iconUri": "https://licensebuttons.net/p/zero/1.0/88x31.png",
@@ -18,9 +19,12 @@
     "metadata_url": "https://dataverse.harvard.edu/api/datasets/:persistentId/?persistentId=doi%3A10.7910%2FDVN%2FKF96B2",
     "method_paper_doi": "https://doi.org/10.1088/0004-637X/753/2/146",
     "persistent_id": "doi:10.7910/DVN/KF96B2",
+    "refresh_policy": "daily_authoritative_source_check",
     "release_time": "2023-10-17T11:58:06Z",
-    "retrieval_url": "https://doi.org/10.7910/DVN/KF96B2",
-    "retrieved_at": "2026-08-18T13:27:46.822776+00:00",
+    "retrieval_url": "https://dataverse.harvard.edu/api/access/datafile/7466942",
+    "retrieved_at": "2026-12-03T04:25:44.400735+00:00",
+    "update_run_id": "024db39f5f20471492976930afe01926",
+    "update_trigger": "automatic",
     "upstream_checksum": {
       "type": "MD5",
       "value": "6259519884d590fb79956266131ee2e0"
@@ -39,6 +43,6 @@
       "units": "gauss for calibrated field and standard-error columns"
     }
   },
-  "registered_at": "2026-08-18T13:28:00.700195+00:00",
+  "registered_at": "2026-12-03T04:25:57.262082+00:00",
   "schema_version": "project-data-provenance-v1"
 }

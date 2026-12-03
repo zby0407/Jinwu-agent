@@ -13,10 +13,12 @@ import {
   Database,
   Code2,
   File as FileIcon,
+  GitBranch,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { WorkspaceFileDialog } from "@/app/components/WorkspaceFileDialog";
 import type { WorkspaceEntry } from "@/app/api/workspace/route";
+import type { WorkspaceGitStatus } from "@/lib/server/workspaceGit";
 import { useQueryState } from "nuqs";
 
 async function listDir(
@@ -143,6 +145,20 @@ for (const cat of CATEGORIES) {
 
 type ViewMode = "tree" | "type";
 
+const SYSTEM_METADATA_FILES = new Set([
+  "task.json",
+  "input_manifest.json",
+  "context_snapshot.json",
+]);
+
+function visibleEntry(entry: WorkspaceEntry): boolean {
+  return !(
+    !entry.path.includes("/") &&
+    entry.type === "file" &&
+    SYSTEM_METADATA_FILES.has(entry.name)
+  );
+}
+
 export function WorkspacePanel() {
   const [threadId] = useQueryState("threadId");
   const [workspacePath, setWorkspacePath] = useQueryState("workspacePath");
@@ -162,6 +178,7 @@ export function WorkspacePanel() {
   const [truncated, setTruncated] = useState(false);
 
   const [error, setError] = useState<string | null>(null);
+  const [gitStatus, setGitStatus] = useState<WorkspaceGitStatus | null>(null);
   const [selected, setSelected] = useState<{
     path: string;
     size: number;
@@ -211,6 +228,23 @@ export function WorkspacePanel() {
     }
   }, [threadId]);
 
+  const loadGitStatus = useCallback(async () => {
+    if (!threadId) {
+      setGitStatus(null);
+      return;
+    }
+    try {
+      const res = await fetch(
+        `/api/workspace/git?${new URLSearchParams({ threadId })}`,
+        { cache: "no-store" }
+      );
+      if (!res.ok) throw new Error("git status unavailable");
+      setGitStatus((await res.json()) as WorkspaceGitStatus);
+    } catch {
+      setGitStatus(null);
+    }
+  }, [threadId]);
+
   // Initial tree load. loadDir surfaces root failures via `error`; catch the
   // rejection here so it doesn't become an unhandled promise rejection.
   useEffect(() => {
@@ -224,10 +258,19 @@ export function WorkspacePanel() {
       return;
     }
     setRootLoading(true);
+    void loadGitStatus();
     void loadDir("")
       .catch(() => {})
       .finally(() => setRootLoading(false));
-  }, [threadId, loadDir]);
+  }, [threadId, loadDir, loadGitStatus]);
+
+  // Checkpoint status is small and read-only; poll gently so the completion
+  // checkpoint becomes visible without requiring a manual tree refresh.
+  useEffect(() => {
+    if (!threadId) return;
+    const timer = window.setInterval(() => void loadGitStatus(), 10000);
+    return () => window.clearInterval(timer);
+  }, [threadId, loadGitStatus]);
 
   // Load the flat listing the first time the by-type view is opened.
   useEffect(() => {
@@ -279,6 +322,7 @@ export function WorkspacePanel() {
 
   const refresh = useCallback(async () => {
     setError(null);
+    void loadGitStatus();
     if (view === "type") {
       await loadAll();
       return;
@@ -288,7 +332,7 @@ export function WorkspacePanel() {
     // open and in sync with what the agent has written since.
     await Promise.allSettled(["", ...expanded].map((p) => loadDir(p)));
     setRootLoading(false);
-  }, [view, expanded, loadDir, loadAll]);
+  }, [view, expanded, loadDir, loadAll, loadGitStatus]);
 
   const toggleDir = useCallback(
     (path: string) => {
@@ -310,6 +354,7 @@ export function WorkspacePanel() {
   const grouped = useMemo(() => {
     const map: Record<string, WorkspaceEntry[]> = {};
     for (const f of allFiles ?? []) {
+      if (!visibleEntry(f)) continue;
       const key = EXT_TO_CATEGORY[f.ext] ?? OTHER.key;
       (map[key] ??= []).push(f);
     }
@@ -331,7 +376,7 @@ export function WorkspacePanel() {
         </p>
       );
     }
-    return entries.map((entry) => {
+    return entries.filter(visibleEntry).map((entry) => {
       const isOpen = expanded.has(entry.path);
       const isLoadingDir = loading.has(entry.path);
       return (
@@ -488,6 +533,32 @@ export function WorkspacePanel() {
           </button>
         </div>
       </div>
+
+      {gitStatus?.enabled && (
+        <div
+          className="mb-1.5 flex min-w-0 items-center gap-1.5 rounded-md border border-border/70 bg-muted/30 px-2 py-1 text-[11px] text-muted-foreground"
+          title={
+            gitStatus.lastCommit
+              ? `最近检查点 ${gitStatus.lastCommit.hash} · ${gitStatus.lastCommit.subject}`
+              : "原生 git 工作区已启用"
+          }
+        >
+          <GitBranch className="size-3.5 shrink-0 text-[var(--brand)]" />
+          <span className="shrink-0 font-medium text-foreground">
+            {gitStatus.branch || "main"}
+          </span>
+          <span className="shrink-0">
+            {gitStatus.clean
+              ? "已 checkpoint"
+              : `${gitStatus.changedFiles ?? 0} 个未提交变更`}
+          </span>
+          {gitStatus.lastCommit && (
+            <span className="min-w-0 truncate">
+              · {gitStatus.lastCommit.hash} {gitStatus.lastCommit.subject}
+            </span>
+          )}
+        </div>
+      )}
 
       {error ? (
         <p className="px-2 py-6 text-center text-xs text-muted-foreground">

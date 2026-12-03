@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { ArrowRight } from "lucide-react";
+import { ArrowUpRight } from "lucide-react";
 import useSWR from "swr";
 import { SolarSourceLink } from "@/app/components/SolarSourceLink";
 import {
@@ -37,7 +37,7 @@ function XraySparkline({
     const valid = points.filter((p): p is [number, number] => p[1] != null && p[1] > 0);
     if (valid.length < 2) return null;
     const width = 260;
-    const height = 40;
+    const height = 48;
     const minLog = -8; // A1
     const maxLog = -3.5; // ~X3
     const t0 = valid[0][0];
@@ -67,41 +67,47 @@ function XraySparkline({
 
   if (!geometry) return null;
 
+  const labelTop = (y: number) => `${((y / geometry.height) * 100).toFixed(1)}%`;
+
   return (
-    <svg
-      viewBox={`0 0 ${geometry.width} ${geometry.height}`}
-      preserveAspectRatio="none"
-      aria-hidden="true"
-      className="workbench-sparkline-svg"
-    >
-      <defs>
-        <linearGradient id="wb-xray-fill" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor={accent} stopOpacity="0.22" />
-          <stop offset="100%" stopColor={accent} stopOpacity="0.01" />
-        </linearGradient>
-      </defs>
-      <line
-        x1="0"
-        x2={geometry.width}
-        y1={geometry.mY}
-        y2={geometry.mY}
-        stroke="rgba(220,38,38,0.2)"
-        strokeDasharray="2 3"
-        strokeWidth="1"
-      />
-      <line
-        x1="0"
-        x2={geometry.width}
-        y1={geometry.cY}
-        y2={geometry.cY}
-        stroke="rgba(234,88,12,0.22)"
-        strokeDasharray="2 3"
-        strokeWidth="1"
-      />
-      <path d={geometry.area} fill="url(#wb-xray-fill)" />
-      <path d={geometry.line} fill="none" stroke={accent} strokeWidth="1.5" strokeLinejoin="round" />
-      <circle cx={geometry.last[0]} cy={geometry.last[1]} r="2.4" fill={accent} />
-    </svg>
+    <div className="workbench-sparkline-frame">
+      <svg
+        viewBox={`0 0 ${geometry.width} ${geometry.height}`}
+        preserveAspectRatio="none"
+        aria-hidden="true"
+        className="workbench-sparkline-svg"
+      >
+        <defs>
+          <linearGradient id="wb-xray-fill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={accent} stopOpacity="0.22" />
+            <stop offset="100%" stopColor={accent} stopOpacity="0.01" />
+          </linearGradient>
+        </defs>
+        <line
+          x1="0"
+          x2={geometry.width}
+          y1={geometry.mY}
+          y2={geometry.mY}
+          stroke="rgba(220,38,38,0.2)"
+          strokeDasharray="2 3"
+          strokeWidth="1"
+        />
+        <line
+          x1="0"
+          x2={geometry.width}
+          y1={geometry.cY}
+          y2={geometry.cY}
+          stroke="rgba(234,88,12,0.22)"
+          strokeDasharray="2 3"
+          strokeWidth="1"
+        />
+        <path d={geometry.area} fill="url(#wb-xray-fill)" />
+        <path d={geometry.line} fill="none" stroke={accent} strokeWidth="1.5" strokeLinejoin="round" />
+        <circle cx={geometry.last[0]} cy={geometry.last[1]} r="2.4" fill={accent} />
+      </svg>
+      <span aria-hidden="true" className="workbench-sparkline-ref is-m font-mono" style={{ top: labelTop(geometry.mY) }}>M1</span>
+      <span aria-hidden="true" className="workbench-sparkline-ref is-c font-mono" style={{ top: labelTop(geometry.cY) }}>C1</span>
+    </div>
   );
 }
 
@@ -113,7 +119,6 @@ export function WorkbenchSolarBrief({ backendReady, onView }: {
   const [selectedChannel, setSelectedChannel] = useState<LiveImageKey | null>(null);
   const regions = data?.regions.status === "ok" ? data.regions : null;
   const visible = regions?.rows.filter(region => region.disk.visible) ?? [];
-  const examples = visible.slice(0, 3).map(region => `AR ${region.number}`).join("、");
   const xray = data?.xray.status === "ok" ? data.xray : null;
   const protons = data?.protons.status === "ok" ? data.protons : null;
   const availableChannels = diskChannels.filter(item => data?.images[item.key]?.status === "ok");
@@ -128,124 +133,128 @@ export function WorkbenchSolarBrief({ backendReady, onView }: {
   const protonFlux = protons?.latest_gte10;
   const xrayClass = xray?.current.class;
   const accentColor = (xrayClass && flareColor[xrayClass[0]]) || "var(--brand)";
-  const metrics = [
-    { label: "可见活动区", value: regions ? String(visible.length) : "—" },
-    { label: "当前 X 射线级别", value: xrayClass ?? "—", tone: flareTone(xrayClass) },
-    { label: "≥10 MeV 质子通量", value: protonFlux == null ? "—" : Number(protonFlux.toPrecision(3)).toString(), unit: protonFlux == null ? undefined : "pfu" },
-  ];
   const peak = xray?.max_24h.class;
+  const latestXrayTime = useMemo(() => {
+    const valid = xray?.points.filter((p): p is [number, number] => p[1] != null && p[1] > 0);
+    if (!valid || valid.length === 0) return null;
+    const date = new Date(valid[valid.length - 1][0]);
+    if (Number.isNaN(date.getTime())) return null;
+    return `${new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "UTC" }).format(date)} UTC`;
+  }, [xray]);
+
+  const metrics = [
+    { label: "当前 X 射线", value: xrayClass ?? "—", tone: flareTone(xrayClass) },
+    { label: "24h 峰值", value: peak ?? "—", tone: flareTone(peak) },
+    { label: "可见活动区", value: regions ? String(visible.length) : "—", unit: regions ? "个" : undefined },
+    { label: "≥10 MeV 质子", value: protonFlux == null ? "—" : Number(protonFlux.toPrecision(3)).toString(), unit: protonFlux == null ? undefined : "pfu" },
+  ];
 
   return (
-    <section className="workbench-zone workbench-zone-solar" aria-labelledby="workbench-solar-title">
-      <div className="workbench-panel-header">
-        <div className="workbench-panel-title-group">
-          <h3 id="workbench-solar-title">今日太阳</h3>
-          <span className="workbench-live-tag">
-            <span className="workbench-live-dot" aria-hidden="true" />
-            {xray ? "NOAA · SDO 实时" : backendReady ? "监测同步中" : "离线"}
-          </span>
-        </div>
-        <Link href="/?view=solar" className="workbench-action" onNavigate={event => {
-          event.preventDefault();
-          onView("solar");
-        }}>
-          查看完整监测 <ArrowRight className="size-3.5" aria-hidden="true" />
-        </Link>
-      </div>
-
-      <div className="workbench-solar-layout">
-        <figure className="workbench-solar-figure min-w-0">
-          <div className="workbench-solar-plate">
-            {channel && imageMeta ? (
-              <>
-                <Image src={liveImageUrl(channel, imageMeta)} alt={`${imageMeta.label}太阳全日面观测`} fill unoptimized className="object-contain px-1.5 pb-6 pt-7" />
-                {availableChannels.length > 1 && (
-                  <div className="workbench-solar-channels" role="group" aria-label="切换全日面波段">
-                    {availableChannels.map(item => (
-                      <button
-                        key={item.key}
-                        type="button"
-                        data-active={channel === item.key}
-                        onClick={() => setSelectedChannel(item.key)}
-                      >
-                        {item.short}
-                      </button>
-                    ))}
-                  </div>
-                )}
-                <span aria-hidden="true" className="workbench-solar-stamp">
-                  <span>{imageMeta.label}</span>
-                  <span>{imageTime}</span>
-                </span>
-              </>
-            ) : <span role="status" className="px-3 text-center text-xs text-slate-400">{isLoading ? "正在加载全日面图像…" : "暂无全日面图像"}</span>}
-          </div>
-          {imageMeta && (
-            <figcaption className="workbench-source">
-              图像 <SolarSourceLink href={imageMeta.source_url}>{imageMeta.credit}</SolarSourceLink>
-              <span className="sr-only"> · {imageMeta.label} · {imageTime}</span>
-            </figcaption>
-          )}
-        </figure>
-
-        <div className="workbench-solar-telemetry min-w-0">
-          <dl className="workbench-solar-metrics">
-            {metrics.map(({ label, value, unit, tone }) => (
-              <div key={label}>
-                <dt>{label}</dt>
-                <dd className={cn("font-mono", tone ?? "text-foreground")}>{value}{unit && <span>{unit}</span>}</dd>
-              </div>
-            ))}
-          </dl>
-
-          {xray && xray.points.length > 1 && (
-            <div className="workbench-sparkline">
-              <div className="workbench-sparkline-head">
-                <span>GOES X 射线通量（24h）</span>
-                {peak && <strong className={cn("font-mono", flareTone(peak))}>峰值 {peak}</strong>}
-              </div>
-              <XraySparkline points={xray.points} accent={accentColor} />
-            </div>
-          )}
-
-          {visible.length > 0 && (
-            <div className="workbench-region-strip" aria-label="日面可见活动区">
-              {visible.slice(0, 4).map(region => {
-                const mag = magneticLabel(region.mag_class);
-                return (
-                  <span key={region.number} className="workbench-region-chip">
-                    <strong className="font-mono">AR {region.number}</strong>
-                    {region.location && <span>{region.location}</span>}
-                    {mag && <em className="font-mono not-italic">{mag}</em>}
-                  </span>
-                );
-              })}
-              {visible.length > 4 && (
-                <span className="workbench-region-chip workbench-region-more">+{visible.length - 4}</span>
-              )}
+    <section className="workbench-observatory" aria-labelledby="workbench-solar-title">
+      <div className="workbench-obs-stage">
+        <div className="workbench-obs-head">
+          <h3 id="workbench-solar-title" className="workbench-obs-title">
+            <span className="workbench-live-dot" aria-hidden="true" data-live={xray ? "on" : backendReady ? "sync" : "off"} />
+            今日太阳
+          </h3>
+          {availableChannels.length > 1 && (
+            <div className="workbench-obs-channels" role="group" aria-label="切换全日面波段">
+              {availableChannels.map(item => (
+                <button
+                  key={item.key}
+                  type="button"
+                  data-active={channel === item.key}
+                  onClick={() => setSelectedChannel(item.key)}
+                >
+                  {item.short}
+                </button>
+              ))}
             </div>
           )}
         </div>
+
+        <div className="workbench-obs-plate">
+          {channel && imageMeta ? (
+            <Image src={liveImageUrl(channel, imageMeta)} alt={`${imageMeta.label}太阳全日面观测`} fill unoptimized className="object-contain" />
+          ) : (
+            <span role="status" className="workbench-obs-plate-status">
+              {isLoading ? "正在加载全日面图像…" : "暂无全日面图像"}
+            </span>
+          )}
+        </div>
+
+        <div className="workbench-obs-stagefoot font-mono">
+          <span>{imageMeta ? imageMeta.label : "SDO · 全日面"}</span>
+          <span>{imageMeta ? imageTime : ""}</span>
+        </div>
       </div>
 
-      <div className="workbench-solar-footer">
-        <ul className="workbench-solar-notes">
-          <li>{peak ? `GOES 过去 24 小时 X 射线峰值为 ${peak} 级。` : "过去 24 小时 X 射线峰值暂无数据。"}</li>
-          <li>{regions
-            ? `NOAA ${regions.report_date} UTC 报告中，${visible.length} 个活动区位于可见日面${examples ? `（如 ${examples}）` : ""}。`
-            : "NOAA 活动区报告暂无数据。"}</li>
-          <li><strong>观测建议</strong>用 HMI 连续谱核对黑子位置，再对照 AIA 193 Å 查看周围日冕结构。</li>
-        </ul>
-        {(xray || regions || protons) && (
-          <div className="workbench-source workbench-source-bar">
-            <span>数据来源</span>
-            {xray && <SolarSourceLink href={xray.source_url}>NOAA SWPC · GOES X 射线</SolarSourceLink>}
-            {regions && <SolarSourceLink href={regions.source_url}>NOAA SWPC · 活动区报告</SolarSourceLink>}
-            {protons && <SolarSourceLink href={protons.source_url}>NOAA SWPC · GOES 质子</SolarSourceLink>}
+      <div className="workbench-obs-info">
+        <div className="workbench-obs-info-head">
+          <span className="font-mono">{xray ? "GOES · SDO 遥测简报" : backendReady ? "遥测同步中" : "遥测离线"}</span>
+          <Link href="/?view=solar" className="workbench-action" onNavigate={event => {
+            event.preventDefault();
+            onView("solar");
+          }}>
+            查看完整监测 <ArrowUpRight className="size-3.5" aria-hidden="true" />
+          </Link>
+        </div>
+
+        <dl className="workbench-obs-metrics">
+          {metrics.map(({ label, value, unit, tone }) => (
+            <div key={label} className="workbench-obs-metric">
+              <dt>{label}</dt>
+              <dd className={cn("font-mono", tone ?? "text-foreground")}>
+                {value}
+                {unit && <span className="workbench-obs-unit">{unit}</span>}
+              </dd>
+            </div>
+          ))}
+        </dl>
+
+        {xray && xray.points.length > 1 && (
+          <div className="workbench-obs-chart">
+            <div className="workbench-obs-chart-head">
+              <span>GOES X 射线通量（24h）</span>
+              {latestXrayTime && <span className="font-mono">{latestXrayTime}</span>}
+            </div>
+            <XraySparkline points={xray.points} accent={accentColor} />
           </div>
         )}
+
+        {visible.length > 0 && (
+          <div className="workbench-obs-regions" aria-label="日面可见活动区">
+            {visible.slice(0, 4).map(region => {
+              const mag = magneticLabel(region.mag_class);
+              return (
+                <span key={region.number} className="workbench-region-chip">
+                  <strong className="font-mono">AR {region.number}</strong>
+                  {region.location && <span className="font-mono">{region.location}</span>}
+                  {mag && <em className="font-mono not-italic">{mag}</em>}
+                </span>
+              );
+            })}
+            {visible.length > 4 && (
+              <span className="workbench-region-chip workbench-region-more font-mono">+{visible.length - 4}</span>
+            )}
+          </div>
+        )}
+
+        <div className="workbench-obs-foot">
+          {(xray || regions || protons) ? (
+            <>
+              <span>数据来源 NASA/SDO · NOAA SWPC</span>
+              <span className="workbench-obs-foot-links">
+                {xray && <SolarSourceLink href={xray.source_url}>GOES X 射线</SolarSourceLink>}
+                {regions && <SolarSourceLink href={regions.source_url}>活动区报告</SolarSourceLink>}
+                {protons && <SolarSourceLink href={protons.source_url}>GOES 质子</SolarSourceLink>}
+              </span>
+            </>
+          ) : (
+            <span>数据来源 NASA/SDO · NOAA SWPC</span>
+          )}
+        </div>
       </div>
     </section>
   );
 }
-

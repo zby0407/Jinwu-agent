@@ -1923,7 +1923,7 @@ class ResearchRouterMiddleware(AgentMiddleware[ResearchRoutingState, Any, Any]):
                 "tools; literature_sources_list and literature_source_read inspect "
                 "hash-bound local task/project inputs without running analysis. "
                 "For a requested Markdown artifact, call literature_report_save "
-                "with outputs/<filename>.md and return its real artifact reference. "
+                "with deliverables/<filename>.md and return its real artifact reference. "
                 "A saved file is not an independent Evidence review or scientific "
                 "acceptance; retain review_status=not_reviewed and report missing "
                 "sources or unavailable tools precisely."

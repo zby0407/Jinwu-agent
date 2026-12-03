@@ -213,7 +213,7 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
             img({ src, alt }: { src?: string | Blob; alt?: string }) {
               // Workspace image artifacts: the model embeds produced figures
               // with markdown image syntax and a workspace-relative path
-              // (e.g. outputs/roc.png) or an absolute run path. Serve the
+              // (e.g. deliverables/roc.png) or an absolute run path. Serve the
               // bytes through the workspace file API so they render inline.
               return (
                 <MarkdownImage

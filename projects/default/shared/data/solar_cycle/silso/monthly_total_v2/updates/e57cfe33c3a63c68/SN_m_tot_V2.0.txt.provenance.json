@@ -1,0 +1,25 @@
+{
+  "bytes": 126730,
+  "data_path": "solar_cycle/silso/monthly_total_v2/updates/e57cfe33c3a63c68/SN_m_tot_V2.0.txt",
+  "data_sha256": "e57cfe33c3a63c6855744d459b8e931763f32372703d9aa5631da2fd45625db0",
+  "dataset_id": "silso-monthly-total-v2",
+  "provenance": {
+    "authority_url": "https://www.sidc.be/SILSO/DATA/SN_m_tot_V2.0.txt",
+    "dataset_doi": "https://doi.org/10.24414/qnza-ac80",
+    "license": "CC BY-NC 4.0",
+    "refresh_policy": "daily_authoritative_source_check",
+    "retrieval_source_kind": "authority",
+    "retrieval_url": "https://www.sidc.be/SILSO/DATA/SN_m_tot_V2.0.txt",
+    "retrieved_at": "2026-12-03T04:25:44.400735+00:00",
+    "update_run_id": "024db39f5f20471492976930afe01926",
+    "update_trigger": "automatic",
+    "validation": {
+      "coverage_end": "2026-11",
+      "coverage_start": "1749-01",
+      "format": "SILSO monthly total sunspot number V2.0 whitespace ASCII",
+      "row_count": 3335
+    }
+  },
+  "registered_at": "2026-12-03T04:25:47.221959+00:00",
+  "schema_version": "project-data-provenance-v1"
+}

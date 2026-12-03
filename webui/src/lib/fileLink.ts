@@ -100,7 +100,7 @@ export function resolveWorkspaceLink(href: string, documentPath: string): FileLi
     return null;
   }
   if (decoded.includes("\\") || decoded.includes("\0")) return null;
-  const rooted = decoded.startsWith("/") || /^(?:outputs|inputs|work|scientific_data|project)\//.test(decoded);
+  const rooted = decoded.startsWith("/") || /^(?:deliverables|outputs|inputs|work|scientific_data|project)\//.test(decoded);
   const base = rooted ? [] : documentPath.replace(/^\/+/, "").split("/").slice(0, -1);
   for (const part of decoded.split("/")) {
     if (!part || part === ".") continue;
@@ -136,7 +136,7 @@ const EXT_GROUP = Array.from(KNOWN_EXTS).join("|");
 //   (a) leading `/`, then zero or more dir segments, then filename.ext
 //       — covers `/final_report.md` and `/memories/.../notes.md`.
 //   (b) no leading slash but at least one dir segment, then filename.ext
-//       — covers `outputs/figure.png`.
+//       — covers `deliverables/figure.png`.
 // `\b` after the extension keeps trailing punctuation (".") out of the match.
 const PATH_REGEX = new RegExp(
   `(?:\\/(?:[\\w\\-.]+\\/)*|(?:[\\w\\-.]+\\/)+)[\\w\\-.]+\\.(?:${EXT_GROUP})\\b`,

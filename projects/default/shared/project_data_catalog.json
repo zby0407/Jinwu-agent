@@ -11,6 +11,16 @@
       "virtual_path": "/project/data/solar_cycle/f107/noaa_swpc_monthly_v1/f10-7cm-flux.json"
     },
     {
+      "bytes": 11002,
+      "dataset_id": "noaa-swpc-monthly-f107-v1",
+      "path": "solar_cycle/f107/noaa_swpc_monthly_v1/updates/ca3b39f99f15f480/f10-7cm-flux.json",
+      "provenance_ref": "/project/data/solar_cycle/f107/noaa_swpc_monthly_v1/updates/ca3b39f99f15f480/f10-7cm-flux.json.provenance.json",
+      "registered_at": "2026-12-03T04:25:58.836244+00:00",
+      "role": "primary_data",
+      "sha256": "ca3b39f99f15f480734f0280cba5b216c202f632d9f840812772dc05317cae08",
+      "virtual_path": "/project/data/solar_cycle/f107/noaa_swpc_monthly_v1/updates/ca3b39f99f15f480/f10-7cm-flux.json"
+    },
+    {
       "bytes": 11446,
       "dataset_id": "mwo-wso-polar-field-v2",
       "path": "solar_cycle/polar_field/mwo_wso_v2/e_PField_MWO_WSO.csv",
@@ -51,6 +61,16 @@
       "virtual_path": "/project/data/solar_cycle/silso/monthly_smoothed_v2/SN_ms_tot_V2.0.csv"
     },
     {
+      "bytes": 126730,
+      "dataset_id": "silso-monthly-smoothed-v2",
+      "path": "solar_cycle/silso/monthly_smoothed_v2/updates/d69662db6a3669a2/SN_ms_tot_V2.0.csv",
+      "provenance_ref": "/project/data/solar_cycle/silso/monthly_smoothed_v2/updates/d69662db6a3669a2/SN_ms_tot_V2.0.csv.provenance.json",
+      "registered_at": "2026-12-03T04:25:49.610096+00:00",
+      "role": "primary_data",
+      "sha256": "d69662db6a3669a22ffd69b61b689d3d9976cfb9b0260a0390e65288ccbb6b04",
+      "virtual_path": "/project/data/solar_cycle/silso/monthly_smoothed_v2/updates/d69662db6a3669a2/SN_ms_tot_V2.0.csv"
+    },
+    {
       "bytes": 126578,
       "dataset_id": "silso-monthly-total-v2",
       "path": "solar_cycle/silso/monthly_total_v2/SN_m_tot_V2.0.txt",
@@ -59,8 +79,18 @@
       "role": "primary_data",
       "sha256": "e83932c7a47a12c4826e3ed5ca48da0a49ef6da98aebb9580e2b83ff272d87a7",
       "virtual_path": "/project/data/solar_cycle/silso/monthly_total_v2/SN_m_tot_V2.0.txt"
+    },
+    {
+      "bytes": 126730,
+      "dataset_id": "silso-monthly-total-v2",
+      "path": "solar_cycle/silso/monthly_total_v2/updates/e57cfe33c3a63c68/SN_m_tot_V2.0.txt",
+      "provenance_ref": "/project/data/solar_cycle/silso/monthly_total_v2/updates/e57cfe33c3a63c68/SN_m_tot_V2.0.txt.provenance.json",
+      "registered_at": "2026-12-03T04:25:47.221959+00:00",
+      "role": "primary_data",
+      "sha256": "e57cfe33c3a63c6855744d459b8e931763f32372703d9aa5631da2fd45625db0",
+      "virtual_path": "/project/data/solar_cycle/silso/monthly_total_v2/updates/e57cfe33c3a63c68/SN_m_tot_V2.0.txt"
     }
   ],
   "schema_version": "project-data-catalog-v1",
-  "updated_at": "2026-09-01T05:51:46.627155+00:00"
+  "updated_at": "2026-12-03T04:26:01.739850+00:00"
 }

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from jw.cli.file_mentions import resolve_file_mentions
+from jw.workspace_git import checkpoint_workspace_git, ensure_workspace_git
 
 from .client import CodexAppServerClient, CodexRpcError
 from .hook import _update_research_question
@@ -144,6 +145,7 @@ class CodexRuntimeService:
         self._collab_hydration_tasks: set[asyncio.Task[None]] = set()
         self._collab_hydration_keys: set[tuple[str, str]] = set()
         self._collab_hydrated_terminal: set[tuple[str, str]] = set()
+        self._workspace_git_checkpoint_tasks: set[asyncio.Task[None]] = set()
         self._last_save = 0.0
         self._seq = 0
         self._load_state()
@@ -305,6 +307,14 @@ class CodexRuntimeService:
     ) -> dict[str, Any]:
         client = await self._ensure_client()
         mapped = map_jw_model(provider, model)
+        try:
+            # Native git is part of the task workspace contract.  It must never
+            # block chat on machines without git or with a damaged repository.
+            await asyncio.to_thread(
+                ensure_workspace_git, Path(cwd).expanduser().resolve()
+            )
+        except Exception:
+            pass
         record = self._threads.get(thread_id)
         if record:
             codex_thread_id = str(record["codexThreadId"])
@@ -1365,6 +1375,34 @@ class CodexRuntimeService:
             self._collab_hydration_tasks.add(task)
             task.add_done_callback(self._collab_hydration_tasks.discard)
 
+    def _schedule_workspace_git_checkpoint(
+        self, jw_thread_id: str, turn_id: str, status: str
+    ) -> None:
+        record = self._threads.get(jw_thread_id)
+        cwd = str(record.get("cwd") or "") if isinstance(record, dict) else ""
+        if not cwd:
+            return
+        workspace = Path(cwd).expanduser().resolve()
+        # Tests and non-JW direct Codex threads do not necessarily carry the
+        # task binding metadata.  Only real task workspaces are checkpointed.
+        if not (workspace / "task.json").is_file():
+            return
+
+        async def run_checkpoint() -> None:
+            # Let final file writes and child-agent cleanup settle first.  The
+            # checkpoint is deliberately best-effort and never affects the turn.
+            await asyncio.sleep(0.2)
+            short_turn = turn_id[:10] if turn_id else "unknown"
+            await asyncio.to_thread(
+                checkpoint_workspace_git,
+                workspace,
+                f"Checkpoint after turn {short_turn} ({status or 'completed'})",
+            )
+
+        task = asyncio.create_task(run_checkpoint())
+        self._workspace_git_checkpoint_tasks.add(task)
+        task.add_done_callback(self._workspace_git_checkpoint_tasks.discard)
+
     async def _handle_notification(self, method: str, params: dict[str, Any]) -> None:
         codex_thread_id = params.get("threadId")
         if not isinstance(codex_thread_id, str):
@@ -1610,6 +1648,11 @@ class CodexRuntimeService:
                     "status": turn.get("status"),
                     "error": turn.get("error"),
                 },
+            )
+            self._schedule_workspace_git_checkpoint(
+                jw_thread_id,
+                completed_turn,
+                str(turn.get("status") or "completed"),
             )
             return
         if method in {"error", "warning"}:

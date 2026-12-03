@@ -67,6 +67,7 @@ const CATEGORY_EXTENSIONS = {
 };
 
 const ROOT_ARTIFACT_DIRS = new Set([
+  "deliverables",
   "outputs",
   "artifacts",
   "reports",
@@ -147,6 +148,7 @@ export function artifactSource(path) {
   }
 
   if (ROOT_ARTIFACT_DIRS.has(lower[0])) {
+    if (lower[0] === "deliverables") return "deliverables";
     return lower[0] === "outputs" ? "outputs" : "legacy";
   }
   if (lower.length >= 4 && lower[0] === "experiment" && lower[1] === "runs") {

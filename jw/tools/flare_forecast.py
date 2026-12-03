@@ -77,7 +77,7 @@ def execute_forecast(root: Path, messages, call_id: str, model_factory, assets: 
     if receipt_path.exists():
         return verified_delivery(root, read(receipt_path))
     work = child(root, f"work/flare_forecast/{key}")
-    outputs = child(root, f"outputs/flare_forecast/{key}")
+    outputs = child(root, f"deliverables/flare_forecast/{key}")
     work.parent.mkdir(parents=True, exist_ok=True)
     try:
         work.mkdir(exist_ok=False)

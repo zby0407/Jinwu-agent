@@ -117,27 +117,27 @@ def test_literature_save_verifies_real_bytes_and_requires_explicit_revision(
     markdown = "# 文献报告\n\nEvidence remains uncertain.\n"
     saved = _call(
         literature_report_save,
-        {"path": "/outputs/report.md", "markdown": markdown},
+        {"path": "/deliverables/report.md", "markdown": markdown},
         config,
     )
-    target = root / "outputs" / "report.md"
+    target = root / "deliverables" / "report.md"
     assert saved["status"] == "saved"
     assert target.read_bytes() == markdown.encode("utf-8")
     assert saved["bytes"] == target.stat().st_size
     assert saved["sha256"] == hashlib.sha256(target.read_bytes()).hexdigest()
-    assert saved["artifact_ref"] == "outputs/report.md"
+    assert saved["artifact_ref"] == "deliverables/report.md"
     assert saved["review_status"] == "not_reviewed"
     assert not (root / "research_review").exists()
     rejected = _call(
         literature_report_save,
-        {"path": "outputs/report.md", "markdown": "changed"},
+        {"path": "deliverables/report.md", "markdown": "changed"},
         config,
     )
     assert rejected["status"] == "error"
     assert target.read_bytes() == markdown.encode("utf-8")
     revised = _call(
         literature_report_save,
-        {"path": "outputs/report.md", "markdown": "revised", "overwrite": True},
+        {"path": "deliverables/report.md", "markdown": "revised", "overwrite": True},
         config,
     )
     assert revised["status"] == "saved"
@@ -152,15 +152,15 @@ def test_literature_save_verifies_real_bytes_and_requires_explicit_revision(
         "/project/report.md",
         "inputs/report.md",
         "receipts/review.md",
-        "outputs/report.py",
-        "outputs/nested/report.md",
-        "outputs/report.md:stream",
-        "outputs\\report.md",
-        "outputs/.hidden.md",
-        "//outputs/report.md",
+        "deliverables/report.py",
+        "deliverables/nested/report.md",
+        "deliverables/report.md:stream",
+        "deliverables\\report.md",
+        "deliverables/.hidden.md",
+        "//deliverables/report.md",
     ],
 )
-def test_literature_report_rejects_non_output_paths(literature_task, path):
+def test_literature_report_rejects_non_deliverable_paths(literature_task, path):
     root, config, _ = literature_task
     assert (
         _call(literature_report_save, {"path": path, "markdown": "report"}, config)[
@@ -168,14 +168,15 @@ def test_literature_report_rejects_non_output_paths(literature_task, path):
         ]
         == "error"
     )
-    assert list((root / "outputs").iterdir()) == []
+    deliverables_dir = root / "deliverables"
+    assert not deliverables_dir.exists() or list(deliverables_dir.iterdir()) == []
 
 
 def test_literature_save_refuses_redirected_output(literature_task, tmp_path):
     root, config, _ = literature_task
     target = tmp_path / "external.md"
     target.write_text("preserve", encoding="utf-8")
-    link = root / "outputs" / "report.md"
+    link = root / "deliverables" / "report.md"
     try:
         link.symlink_to(target)
     except OSError:
@@ -183,7 +184,7 @@ def test_literature_save_refuses_redirected_output(literature_task, tmp_path):
     assert (
         _call(
             literature_report_save,
-            {"path": "outputs/report.md", "markdown": "report", "overwrite": True},
+            {"path": "deliverables/report.md", "markdown": "report", "overwrite": True},
             config,
         )["status"]
         == "error"
@@ -196,7 +197,7 @@ def test_literature_file_tools_require_initialized_thread():
     assert (
         _call(
             literature_report_save,
-            {"path": "outputs/report.md", "markdown": "report"},
+            {"path": "deliverables/report.md", "markdown": "report"},
             {},
         )["status"]
         == "error"
@@ -210,7 +211,7 @@ def test_literature_file_tools_reject_legacy_shared_workspace(literature_task):
     assert _call(literature_sources_list, {}, config)["status"] == "error"
     result = _call(
         literature_report_save,
-        {"path": "outputs/report.md", "markdown": "must not be shared"},
+        {"path": "deliverables/report.md", "markdown": "must not be shared"},
         config,
     )
     assert result["status"] == "error"

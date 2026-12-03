@@ -59,9 +59,12 @@ test.beforeEach(async ({ page }) => {
 test("workbench navigation preserves research entry points", async ({ page }) => {
   await page.goto("/?view=home");
   await expect(page.getByRole("heading", { name: "科研工作台" })).toBeVisible();
-  const observatories = page.getByRole("link", { name: /观测与运行状态/ });
-  await expect(observatories).toHaveAttribute("href", "/?view=observatories");
-  await observatories.click();
+  await expect(page.getByRole("link", { name: /观测与运行状态/ })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "科研能力" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "研究资源" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "今日太阳" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "最近研究" })).toBeVisible();
+  await page.getByRole("navigation", { name: "平台导航" }).getByRole("button", { name: "观测设施" }).click();
   await expect(page.getByRole("heading", { name: "观测设施" })).toBeVisible();
   await page.getByRole("navigation", { name: "平台导航" }).getByRole("button", { name: "工作台" }).click();
   await page.getByRole("navigation", { name: "平台导航" }).getByRole("button", { name: "太阳活动" }).click();
@@ -740,9 +743,10 @@ test("workbench brief and live solar observations render NOAA and SDO data", asy
   const brief = page.getByRole("region", { name: "今日太阳" });
   await expect(brief.getByRole("img", { name: /全日面观测/ })).toBeVisible();
   await expect(brief.getByText("11/28 04:59 UTC", { exact: true })).toBeVisible();
-  await expect(brief.getByText("GOES 过去 24 小时 X 射线峰值为 C3.9 级。")).toBeVisible();
-  await expect(brief.locator("dd")).toHaveText(["1", "B7.5", "150pfu"]);
-  await expect(brief.getByRole("link", { name: "NOAA SWPC · 活动区报告" })).toHaveAttribute("href", overview.regions.source_url);
+  await expect(brief.getByText("GOES X 射线通量（24h）")).toBeVisible();
+  await expect(brief.locator("dd")).toHaveText(["B7.5", "C3.9", "1个", "150pfu"]);
+  await expect(brief.getByText("AR 4583", { exact: true })).toBeVisible();
+  await expect(brief.getByRole("link", { name: "活动区报告" })).toHaveAttribute("href", overview.regions.source_url);
   await brief.getByRole("link", { name: "查看完整监测" }).click();
   await expect(page).toHaveURL(/view=solar/);
   const rail = page.getByRole("tablist", { name: "实时观测" });

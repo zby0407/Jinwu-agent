@@ -1015,6 +1015,38 @@ def test_runtime_context_includes_project_and_direct_inputs(tmp_path):
     assert "/task/extra.csv" in text
 
 
+def test_runtime_context_maps_project_inputs_to_codex_host_paths(tmp_path):
+    import json
+    from jw.codex_runtime.hook import _runtime_context
+
+    shared = tmp_path / "projects" / "default" / "shared"
+    workspace = tmp_path / "projects" / "default" / "runs" / "run-1"
+    (shared / "data").mkdir(parents=True)
+    workspace.mkdir(parents=True)
+    (workspace / "input_manifest.json").write_text(
+        json.dumps(
+            {
+                "project_inputs": [
+                    {"path": "/project/data/input.csv", "role": "primary_data"}
+                ],
+                "inputs": [{"path": "/inputs/extra.csv", "role": "supplement"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    text = _runtime_context(workspace)
+
+    assert f"Project shared data root (read-only host path): {shared.resolve()}" in text
+    assert (
+        f"/project/data/input.csv [primary_data] → {shared.resolve() / 'data' / 'input.csv'}"
+        in text
+    )
+    assert (
+        f"/inputs/extra.csv [supplement] → {workspace / 'inputs' / 'extra.csv'}" in text
+    )
+
+
 def test_stop_launches_detached_knowledge_growth_once(tmp_path, monkeypatch):
     import jw.codex_runtime.hook as hook
 
