@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { ArrowUpRight } from "lucide-react";
@@ -16,14 +16,15 @@ import {
   solarLiveOptions,
   type LiveImageKey,
   type LivePoint,
+  type LiveSolarTarget,
 } from "@/lib/solarLive";
 import { observationTime } from "@/lib/todaySun";
 import { cn } from "@/lib/utils";
 
 const diskChannels = [
-  { key: "hmi", short: "HMI" },
-  { key: "aia193", short: "193 Å" },
-  { key: "aia131", short: "131 Å" },
+  { key: "hmi", short: "HMI", section: "sunspots" },
+  { key: "aia193", short: "193 Å", section: "coronal-holes" },
+  { key: "aia131", short: "131 Å", section: "flares" },
 ] as const;
 
 function XraySparkline({
@@ -111,9 +112,25 @@ function XraySparkline({
   );
 }
 
-export function WorkbenchSolarBrief({ backendReady, onView }: {
+function ObservationLink({ target = {}, onOpen, className, children }: {
+  target?: LiveSolarTarget;
+  onOpen: (target: LiveSolarTarget) => void;
+  className: string;
+  children: ReactNode;
+}) {
+  const query = new URLSearchParams({ view: "solar" });
+  if (target.section) query.set("solarSection", target.section);
+  if (target.region != null) query.set("solarRegion", String(target.region));
+  if (target.range) query.set("solarRange", target.range);
+  return <Link href={`/?${query}`} className={className} onNavigate={event => {
+    event.preventDefault();
+    onOpen(target);
+  }}>{children}</Link>;
+}
+
+export function WorkbenchSolarBrief({ backendReady, onOpenSolar }: {
   backendReady: boolean;
-  onView: (view: string) => void;
+  onOpenSolar: (target: LiveSolarTarget) => void;
 }) {
   const { data, isLoading } = useSWR(backendReady ? solarLiveKey : null, fetchSolarLive, solarLiveOptions);
   const [selectedChannel, setSelectedChannel] = useState<LiveImageKey | null>(null);
@@ -128,6 +145,7 @@ export function WorkbenchSolarBrief({ backendReady, onView }: {
       ? selectedChannel
       : defaultChannel;
   const image = channel ? data?.images[channel] : undefined;
+  const imageTarget = { section: diskChannels.find(item => item.key === channel)?.section };
   const imageMeta = image?.status === "ok" ? image : null;
   const imageTime = imageMeta?.observed_at ? `${observationTime(imageMeta.observed_at, "UTC")} UTC` : "观测时间待公布";
   const protonFlux = protons?.latest_gte10;
@@ -142,40 +160,46 @@ export function WorkbenchSolarBrief({ backendReady, onView }: {
     return `${new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "UTC" }).format(date)} UTC`;
   }, [xray]);
 
+  const dailyXray = { section: "flares", range: "24h" } as const;
   const metrics = [
-    { label: "当前 X 射线", value: xrayClass ?? "—", tone: flareTone(xrayClass) },
-    { label: "24h 峰值", value: peak ?? "—", tone: flareTone(peak) },
-    { label: "可见活动区", value: regions ? String(visible.length) : "—", unit: regions ? "个" : undefined },
-    { label: "≥10 MeV 质子", value: protonFlux == null ? "—" : Number(protonFlux.toPrecision(3)).toString(), unit: protonFlux == null ? undefined : "pfu" },
-  ];
+    { label: "当前 X 射线", value: xrayClass ?? "—", tone: flareTone(xrayClass), target: { section: "flares" } },
+    { label: "24h 峰值", value: peak ?? "—", tone: flareTone(peak), target: dailyXray },
+    { label: "可见活动区", value: regions ? String(visible.length) : "—", unit: regions ? "个" : undefined, target: { section: "sunspots" } },
+    { label: "≥10 MeV 质子", value: protonFlux == null ? "—" : Number(protonFlux.toPrecision(3)).toString(), unit: protonFlux == null ? undefined : "pfu", target: { section: "protons" } },
+  ] as const;
 
   return (
     <section className="workbench-observatory" aria-labelledby="workbench-solar-title">
+      <header className="workbench-obs-head">
+        <h3 id="workbench-solar-title" className="workbench-obs-title">
+          <span className="workbench-live-dot" aria-hidden="true" data-live={xray ? "on" : backendReady ? "sync" : "off"} />
+          今日太阳
+        </h3>
+      </header>
       <div className="workbench-obs-stage">
-        <div className="workbench-obs-head">
-          <h3 id="workbench-solar-title" className="workbench-obs-title">
-            <span className="workbench-live-dot" aria-hidden="true" data-live={xray ? "on" : backendReady ? "sync" : "off"} />
-            今日太阳
-          </h3>
-          {availableChannels.length > 1 && (
+        {availableChannels.length > 1 && (
+          <div className="workbench-obs-controls">
             <div className="workbench-obs-channels" role="group" aria-label="切换全日面波段">
               {availableChannels.map(item => (
                 <button
                   key={item.key}
                   type="button"
-                  data-active={channel === item.key}
+                  aria-pressed={channel === item.key}
                   onClick={() => setSelectedChannel(item.key)}
                 >
                   {item.short}
                 </button>
               ))}
             </div>
-          )}
-        </div>
+          </div>
+        )}
 
         <div className="workbench-obs-plate">
           {channel && imageMeta ? (
-            <Image src={liveImageUrl(channel, imageMeta)} alt={`${imageMeta.label}太阳全日面观测`} fill unoptimized className="object-contain" />
+            <ObservationLink className="workbench-image-link" target={imageTarget} onOpen={onOpenSolar}>
+              <Image src={liveImageUrl(channel, imageMeta)} alt={`${imageMeta.label}太阳全日面观测`} fill unoptimized className="object-contain" />
+              <ArrowUpRight className="workbench-image-arrow size-4" aria-hidden="true" />
+            </ObservationLink>
           ) : (
             <span role="status" className="workbench-obs-plate-status">
               {isLoading ? "正在加载全日面图像…" : "暂无全日面图像"}
@@ -183,43 +207,45 @@ export function WorkbenchSolarBrief({ backendReady, onView }: {
           )}
         </div>
 
-        <div className="workbench-obs-stagefoot font-mono">
-          <span>{imageMeta ? imageMeta.label : "SDO · 全日面"}</span>
-          <span>{imageMeta ? imageTime : ""}</span>
-        </div>
+        {imageMeta ? (
+          <ObservationLink className="workbench-obs-stagefoot font-mono" target={imageTarget} onOpen={onOpenSolar}>
+            <span>{imageMeta.label}</span><span>{imageTime}</span>
+          </ObservationLink>
+        ) : (
+          <span className="workbench-obs-stagefoot font-mono">SDO · 全日面</span>
+        )}
       </div>
 
       <div className="workbench-obs-info">
         <div className="workbench-obs-info-head">
           <span className="font-mono">{xray ? "GOES · SDO 遥测简报" : backendReady ? "遥测同步中" : "遥测离线"}</span>
-          <Link href="/?view=solar" className="workbench-action" onNavigate={event => {
-            event.preventDefault();
-            onView("solar");
-          }}>
+          <ObservationLink className="workbench-action" onOpen={onOpenSolar}>
             查看完整监测 <ArrowUpRight className="size-3.5" aria-hidden="true" />
-          </Link>
+          </ObservationLink>
         </div>
 
         <dl className="workbench-obs-metrics">
-          {metrics.map(({ label, value, unit, tone }) => (
-            <div key={label} className="workbench-obs-metric">
-              <dt>{label}</dt>
-              <dd className={cn("font-mono", tone ?? "text-foreground")}>
-                {value}
-                {unit && <span className="workbench-obs-unit">{unit}</span>}
+          {metrics.map(metric => (
+            <div key={metric.label} className="workbench-obs-metric">
+              <dt><ObservationLink className="workbench-metric-link" target={metric.target} onOpen={onOpenSolar}>
+                {metric.label}<ArrowUpRight className="size-3" aria-hidden="true" />
+              </ObservationLink></dt>
+              <dd className={cn("font-mono", "tone" in metric ? metric.tone : "text-foreground")}>
+                {metric.value}
+                {"unit" in metric && metric.unit && <span className="workbench-obs-unit">{metric.unit}</span>}
               </dd>
             </div>
           ))}
         </dl>
 
         {xray && xray.points.length > 1 && (
-          <div className="workbench-obs-chart">
+          <ObservationLink className="workbench-obs-chart" target={dailyXray} onOpen={onOpenSolar}>
             <div className="workbench-obs-chart-head">
               <span>GOES X 射线通量（24h）</span>
               {latestXrayTime && <span className="font-mono">{latestXrayTime}</span>}
             </div>
             <XraySparkline points={xray.points} accent={accentColor} />
-          </div>
+          </ObservationLink>
         )}
 
         {visible.length > 0 && (
@@ -227,15 +253,17 @@ export function WorkbenchSolarBrief({ backendReady, onView }: {
             {visible.slice(0, 4).map(region => {
               const mag = magneticLabel(region.mag_class);
               return (
-                <span key={region.number} className="workbench-region-chip">
+                <ObservationLink key={region.number} className="workbench-region-chip" target={{ section: "sunspots", region: region.number }} onOpen={onOpenSolar}>
                   <strong className="font-mono">AR {region.number}</strong>
                   {region.location && <span className="font-mono">{region.location}</span>}
                   {mag && <em className="font-mono not-italic">{mag}</em>}
-                </span>
+                </ObservationLink>
               );
             })}
             {visible.length > 4 && (
-              <span className="workbench-region-chip workbench-region-more font-mono">+{visible.length - 4}</span>
+              <ObservationLink className="workbench-region-chip workbench-region-more font-mono" target={{ section: "sunspots" }} onOpen={onOpenSolar}>
+                +{visible.length - 4}<span className="sr-only"> 个活动区</span>
+              </ObservationLink>
             )}
           </div>
         )}

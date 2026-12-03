@@ -145,6 +145,7 @@ type DashboardNavTarget =
 
 interface ChatInterfaceProps {
   assistant: Assistant | null;
+  initialDraft?: string;
   // Open the Agents board from the composer's running indicator.
   onShowAgents?: () => void;
   // Navigate to a memory tab / the schedule view from the empty-state dashboard.
@@ -327,6 +328,7 @@ const getStatusIcon = (status: TodoItem["status"], className?: string) => {
 export const ChatInterface = React.memo<ChatInterfaceProps>(
   ({
     assistant,
+    initialDraft,
     onShowAgents,
     onNotifyReady,
     onNavigate,
@@ -1686,6 +1688,10 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       setComposerText(prompt);
       requestAnimationFrame(() => textareaRef.current?.focus());
     }, [setComposerText]);
+
+    useEffect(() => {
+      if (initialDraft) handleSuggestedPrompt(initialDraft);
+    }, [handleSuggestedPrompt, initialDraft]);
 
     // Auto-approve: when enabled, approve any pending tool-execution interrupt
     // for the rest of this conversation (each interrupt is handled once).

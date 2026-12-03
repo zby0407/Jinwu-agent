@@ -3,12 +3,18 @@
 import { useState } from "react";
 import { SolarCycle } from "@/app/components/SolarCycle";
 import { SolarLive } from "@/app/components/SolarLive";
+import type { LiveSolarTarget } from "@/lib/solarLive";
 
 export type SolarTab = "live" | "cycle";
 const solarTabs: SolarTab[] = ["live", "cycle"];
 const tabs = [{ id: "live", text: "实时观测" }, { id: "cycle", text: "太阳活动周" }] as const;
 
-export function SolarActivity({ tab, onTab }: { tab: SolarTab; onTab: (tab: SolarTab) => void }) {
+export function SolarActivity({ tab, onTab, liveTarget, onSelectLive }: {
+  tab: SolarTab;
+  onTab: (tab: SolarTab) => void;
+  liveTarget: LiveSolarTarget;
+  onSelectLive: (target: LiveSolarTarget) => void;
+}) {
   const [zone, setZone] = useState("Asia/Shanghai");
   return <main className="research-page h-full overflow-y-auto">
     <div className="solar-shell">
@@ -42,7 +48,7 @@ export function SolarActivity({ tab, onTab }: { tab: SolarTab; onTab: (tab: Sola
         </label>}
       </header>
       <div id="solar-panel-live" role="tabpanel" aria-labelledby="solar-tab-live" hidden={tab !== "live"}>
-        {tab === "live" && <SolarLive zone={zone} />}
+        {tab === "live" && <SolarLive zone={zone} target={liveTarget} onSelect={onSelectLive} />}
       </div>
       <div id="solar-panel-cycle" role="tabpanel" aria-labelledby="solar-tab-cycle" hidden={tab !== "cycle"}>
         {tab === "cycle" && <SolarCycle />}

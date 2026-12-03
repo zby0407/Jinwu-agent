@@ -7,6 +7,14 @@ import { getConfig } from "@/lib/config";
  * data-center GOES / solar-region query adapters.
  */
 
+export const liveSolarSections = ["sunspots", "coronal-holes", "cme", "flares", "protons"] as const;
+
+export type LiveSolarTarget = {
+  section?: (typeof liveSolarSections)[number];
+  region?: number;
+  range?: "24h";
+};
+
 export type LivePoint = [number, number | null];
 type Section<T> = ({ status: "ok" } & T) | { status: "error"; error: string };
 export type FlareLevel = { flux: number | null; class: string | null };
