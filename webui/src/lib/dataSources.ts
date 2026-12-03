@@ -50,7 +50,10 @@ export interface DataSourceQueryResult {
   source_url: string;
 }
 
-async function dataSourceRequest(path: string, signal?: AbortSignal): Promise<Response> {
+async function dataSourceRequest(
+  path: string,
+  signal?: AbortSignal
+): Promise<Response> {
   const cfg = getConfig();
   if (!cfg) throw new Error("尚未配置 Deployment URL。");
   const base = cfg.deploymentUrl.replace(/\/$/, "");
@@ -105,6 +108,7 @@ export interface DataSourcePage {
   columns: string[];
   rows: Array<Array<string | number | null>>;
   row_count: number;
+  total_row_count?: number;
   page: number;
   page_size: number;
 }
@@ -125,10 +129,21 @@ export async function fetchDataSourcePreview(
 export async function fetchDataSourcePage(
   datasetId: string,
   page: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options: {
+    query?: string;
+    sortBy?: string;
+    sortDirection?: "asc" | "desc";
+  } = {}
 ): Promise<DataSourcePage> {
+  const search = new URLSearchParams({ page: String(page) });
+  if (options.query) search.set("q", options.query);
+  if (options.sortBy) {
+    search.set("sort_by", options.sortBy);
+    search.set("sort_direction", options.sortDirection ?? "asc");
+  }
   const result = await getJson<{ page: DataSourcePage }>(
-    `/api/data-sources/${encodeURIComponent(datasetId)}/preview?page=${page}`,
+    `/api/data-sources/${encodeURIComponent(datasetId)}/preview?${search}`,
     signal
   );
   return result.page;
@@ -139,7 +154,8 @@ export async function downloadDataSourceCsv(datasetId: string): Promise<Blob> {
     `/api/data-sources/${encodeURIComponent(datasetId)}/download`
   );
   if (response.status === 404) throw new Error("找不到可下载的本地数据文件。");
-  if (!response.ok) throw new Error(`数据下载失败（HTTP ${response.status}）。`);
+  if (!response.ok)
+    throw new Error(`数据下载失败（HTTP ${response.status}）。`);
   return response.blob();
 }
 

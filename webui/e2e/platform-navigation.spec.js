@@ -371,14 +371,22 @@ test("data center lists built-in sources and opens preview and query panels", as
     source_url: onlineSource.authority_url,
   } }));
   await page.route(`${config.deploymentUrl}/api/data-sources/silso-monthly-total-v2/preview?page=*`, route => {
-    const page = Number(new URL(route.request().url()).searchParams.get("page"));
+    const params = new URL(route.request().url()).searchParams;
+    const page = Number(params.get("page"));
+    const query = (params.get("q") ?? "").toLocaleLowerCase();
+    const sortBy = params.get("sort_by");
+    const direction = params.get("sort_direction");
+    let rows = Array.from({ length: 405 }, (_, index) => [1749, 1, index + 1]);
+    if (query) rows = rows.filter(row => row.some(cell => String(cell).toLocaleLowerCase().includes(query)));
+    if (sortBy === "sunspot_number") rows.sort((left, right) => (left[2] - right[2]) * (direction === "desc" ? -1 : 1));
     const offset = (page - 1) * 200;
     return route.fulfill({ json: {
       status: "ok",
       page: {
         columns: ["year", "month", "sunspot_number"],
-        rows: Array.from({ length: Math.min(200, 405 - offset) }, (_, index) => [1749, 1, offset + index + 1]),
-        row_count: 405,
+        rows: rows.slice(offset, offset + 200),
+        row_count: rows.length,
+        total_row_count: 405,
         page,
         page_size: 200,
       },
@@ -407,9 +415,11 @@ test("data center lists built-in sources and opens preview and query panels", as
 
   await page.goto("/?view=data");
   await expect(page.getByLabel("数据源统计")).toBeVisible();
+  await expect(page.getByRole("table", { name: "数据源目录" })).toBeVisible();
   await expect(page.getByRole("button", { name: "配置", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /PDF 表格识别/ })).toHaveCount(0);
   await expect(page.getByText("2 个数据源")).toBeVisible();
+  await page.getByText("更新状态", { exact: true }).click();
   await expect(page.getByLabel("内置数据更新状态")).toContainText("每天 03:00 UTC 自动检查");
   await page.getByRole("button", { name: "立即更新数据" }).click();
   expect(dataRefreshRequest).toEqual({ dataset_ids: [] });
@@ -420,6 +430,13 @@ test("data center lists built-in sources and opens preview and query panels", as
   expect(literatureFeedRequests).toBe(0);
 
   const toolbar = page.locator(".dc-command");
+  const directory = page.getByRole("table", { name: "数据源目录" });
+  await directory.getByRole("button", { name: "按记录数排序" }).click();
+  await expect(directory.getByRole("columnheader", { name: "按记录数排序" })).toHaveAttribute("aria-sort", "ascending");
+  await page.getByLabel("搜索数据源").fill("NOAA");
+  await expect(page.getByRole("button", { name: /SILSO 月度总黑子数/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /NOAA GOES XRS/ })).toBeVisible();
+  await page.getByLabel("搜索数据源").fill("");
   await expect(page.getByRole("main", { name: "数据中心" })).toHaveCSS("scrollbar-gutter", "stable");
   const allBounds = await toolbar.boundingBox();
   await page.getByRole("button", { name: /^太阳观测数据集/ }).click();
@@ -432,9 +449,6 @@ test("data center lists built-in sources and opens preview and query panels", as
   expect(dataSourceUpdate).toEqual({ enabled: false });
   await expect(enableSwitch).toHaveAttribute("aria-checked", "false");
   await expect(page.getByText("覆盖范围")).toBeVisible();
-  const sample = page.getByRole("table", { name: "本地数据样例" });
-  await expect(sample.getByRole("columnheader", { name: "sunspot_number" })).toBeVisible();
-  await expect(sample.getByRole("cell", { name: "96.7" })).toBeVisible();
   const downloadButton = page.getByRole("button", { name: "下载 CSV", exact: true });
   const authority = page.getByRole("link", { name: "权威来源" });
   expect((await downloadButton.boundingBox()).x).toBeLessThan((await authority.boundingBox()).x);
@@ -445,22 +459,41 @@ test("data center lists built-in sources and opens preview and query panels", as
   const records = (await readFile(await download.path(), "utf8")).split("\n");
   expect(records).toHaveLength(406);
   expect(records.at(-1)).toBe("1749,1,405");
-  await page.getByRole("button", { name: "查看完整数据" }).click();
-  const dialog = page.getByRole("dialog", { name: "完整数据预览" });
-  const fullTable = dialog.getByRole("table", { name: "本地完整数据" });
+  const fullTable = page.getByRole("table", { name: "本地完整数据" });
   await expect(fullTable.locator("tbody tr")).toHaveCount(200);
-  await expect(dialog.getByRole("button", { name: "上一页" })).toBeDisabled();
-  await dialog.getByRole("button", { name: "下一页" }).click();
+  const recordSummaryHeight = await page.locator(".dc-record-heading").evaluate(element => {
+    const metadata = element.nextElementSibling;
+    return element.getBoundingClientRect().height + metadata.getBoundingClientRect().height;
+  });
+  expect(recordSummaryHeight).toBeLessThanOrEqual(122);
+  const rowNumberWidth = await page.locator(".dc-row-number-heading").evaluate(element => element.getBoundingClientRect().width);
+  expect(rowNumberWidth).toBeLessThanOrEqual(72);
+  const desktopViewport = page.viewportSize() ?? { width: 1280, height: 720 };
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.setViewportSize(desktopViewport);
+  await expect(page.getByRole("button", { name: "上一页" })).toBeDisabled();
+  await page.getByRole("button", { name: "下一页" }).click();
   await expect(fullTable.getByRole("rowheader", { name: "201", exact: true })).toBeAttached();
   await expect(fullTable.locator("tbody tr")).toHaveCount(200);
-  await dialog.getByRole("button", { name: "末页" }).click();
+  await page.getByRole("button", { name: "末页" }).click();
   await expect(fullTable.locator("tbody tr")).toHaveCount(5);
   await expect(fullTable.getByRole("rowheader", { name: "405", exact: true })).toBeAttached();
-  await expect(dialog.getByRole("button", { name: "下一页" })).toBeDisabled();
-  await dialog.getByRole("button", { name: "首页" }).click();
+  await expect(page.getByRole("button", { name: "下一页" })).toBeDisabled();
+  await page.getByRole("button", { name: "首页" }).click();
   await expect(fullTable.getByRole("rowheader", { name: "1", exact: true })).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(dialog).toBeHidden();
+
+  await page.getByRole("button", { name: "按 sunspot_number 排序" }).click();
+  await expect(fullTable.locator("tbody tr").first().getByRole("cell").nth(2)).toHaveText("1");
+  await page.getByRole("button", { name: "按 sunspot_number 排序" }).click();
+  await expect(fullTable.getByRole("cell", { name: "405", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "下一页" }).click();
+  await expect(fullTable.getByRole("cell", { name: "205", exact: true })).toBeVisible();
+  await page.getByLabel("搜索观测记录").fill("405");
+  await expect(fullTable.locator("tbody tr")).toHaveCount(1);
+  await expect(fullTable.getByRole("cell", { name: "405", exact: true })).toBeVisible();
+  await expect(page.getByText("1 条匹配", { exact: false })).toBeVisible();
+  await page.getByLabel("搜索观测记录").fill("");
   await page.getByRole("button", { name: "返回数据源目录" }).click();
   await page.getByRole("button", { name: /^全部/ }).click();
 
