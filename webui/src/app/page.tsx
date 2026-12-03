@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useRef, Suspense } from "react";
 import Image from "next/image";
-import { parseAsStringLiteral, useQueryState } from "nuqs";
+import { parseAsInteger, parseAsStringLiteral, useQueryState, useQueryStates } from "nuqs";
 import { getConfig, saveConfig, DeploymentConfig, DEFAULT_ASSISTANT_ID } from "@/lib/config";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -40,6 +40,7 @@ import { Connections } from "@/app/components/Connections";
 import { ModelManagement } from "@/app/components/ModelManagement";
 import { DataCenter } from "@/app/components/DataCenter";
 import { SolarActivity, type SolarTab } from "@/app/components/SolarActivity";
+import { liveSolarSections, type LiveSolarTarget } from "@/lib/solarLive";
 
 const historySidebarId = "research-history-sidebar";
 const compactNavigationWidth = 60;
@@ -64,6 +65,18 @@ function HomePageInner({
   const [threadId, setThreadId] = useQueryState("threadId");
   const [view, setView] = useQueryState("view");
   const [solarTab, setSolarTab] = useQueryState("solarTab", parseAsStringLiteral<SolarTab>(["live", "cycle"]).withDefault("live"));
+  const [solarTarget, setSolarTarget] = useQueryStates({
+    solarSection: parseAsStringLiteral(liveSolarSections),
+    solarRegion: parseAsInteger,
+    solarRange: parseAsStringLiteral(["24h"]),
+  });
+  const selectSolarTarget = useCallback((target: LiveSolarTarget) => {
+    void setSolarTarget({
+      solarSection: target.section ?? null,
+      solarRegion: target.region ?? null,
+      solarRange: target.range ?? null,
+    });
+  }, [setSolarTarget]);
   const [inspector, setInspector] = useQueryState("inspector");
   const [inspectorTab, setInspectorTab] = useQueryState("inspectorTab");
   const legacyInspectorTab = view === "workspace" || view === "artifacts" ? view : null;
@@ -86,9 +99,17 @@ function HomePageInner({
   const closeMobileSidebar = useCallback(() => setMobileSidebar(null), []);
   const navigate = useCallback((target: string) => {
     setView(target === "chat" ? null : target);
-    if (target === "solar") setSolarTab(null);
+    if (target === "solar") {
+      void setSolarTab(null);
+      selectSolarTarget({});
+    }
     closeMobileSidebar();
-  }, [closeMobileSidebar, setSolarTab, setView]);
+  }, [closeMobileSidebar, selectSolarTarget, setSolarTab, setView]);
+  const openSolarTarget = useCallback((target: LiveSolarTarget) => {
+    void setView("solar");
+    void setSolarTab(null);
+    selectSolarTarget(target);
+  }, [selectSolarTarget, setSolarTab, setView]);
 
   const refreshThreads = useRef<(() => void) | null>(null);
   const registerHistoryRefresh = useCallback((refresh: (() => void) | null) => {
@@ -120,6 +141,7 @@ function HomePageInner({
     : 352;
   const workspaceWidth = fitWidth(preferredWorkspaceWidth ?? workspaceDefault, workspaceMin, workspaceMaxWidth);
   const [chatSessionRevision, setChatSessionRevision] = useState(0);
+  const [chatDraft, setChatDraft] = useState("");
   // "Submit a message on the main thread" — registered by ChatInterface while
   // it is mounted and used by the automatic running-agent panel to loop an
   // async result back to the main agent.
@@ -241,8 +263,13 @@ function HomePageInner({
     setThreadAutoApprove(null, false);
     setThreadId(null);
     setView(null);
+    setChatDraft("");
     setChatSessionRevision((revision) => revision + 1);
   }, [setThreadId, setView]);
+  const openResearchDraft = useCallback((prompt: string) => {
+    startNewChat();
+    setChatDraft(prompt);
+  }, [startNewChat]);
   const handleDashboardNav = useCallback(
     (
       target:
@@ -271,6 +298,7 @@ function HomePageInner({
   const selectThread = useCallback(
     async (id: string) => {
       setThreadAutoApprove(null, false);
+      setChatDraft("");
       setView(null);
       const sameThread = threadId === id;
       await setThreadId(id);
@@ -286,6 +314,8 @@ function HomePageInner({
     [setThreadId, setView, threadId]
   );
 
+  const connectionIndicator = <HealthIndicator deploymentUrl={config.deploymentUrl} onReconnect={(url) => handleSaveConfig({ ...config, deploymentUrl: url })} />;
+
   return (
     <>
       <div className="flex h-screen flex-col">
@@ -298,6 +328,7 @@ function HomePageInner({
               <DialogContent className="platform-mobile-drawer" aria-describedby={undefined}>
                 <DialogTitle className="shrink-0 px-4 pb-2 pt-5">平台导航</DialogTitle>
                 <PlatformNavigation view={navigationView} onView={navigate} onClose={closeMobileSidebar} />
+                <div className="platform-sidebar-footer">{connectionIndicator}</div>
               </DialogContent>
             </Dialog>
             <button
@@ -325,7 +356,6 @@ function HomePageInner({
                 </DialogContent>
               </Dialog>
             )}
-            <HealthIndicator deploymentUrl={config.deploymentUrl} onReconnect={(url) => handleSaveConfig({ ...config, deploymentUrl: url })} />
           </div>
         </header>
 
@@ -346,14 +376,12 @@ function HomePageInner({
                         <Image src="/jw-logo.jpg" alt="" width={26} height={26} className="size-7 shrink-0 rounded-full object-cover" priority />
                         <span className="platform-sidebar-brand-text">金乌智能科研平台</span>
                       </button>
-                      <HealthIndicator minimal deploymentUrl={config.deploymentUrl} onReconnect={(url) => handleSaveConfig({ ...config, deploymentUrl: url })} />
                     </div>
                     <PlatformNavigation view={navigationView} compact={compactNavigation} onView={navigate} />
-                    {gatewayMe && (
-                      <div className="platform-sidebar-footer">
-                        <GatewayUserChip me={gatewayMe} />
-                      </div>
-                    )}
+                    <div className="platform-sidebar-footer">
+                      {connectionIndicator}
+                      {gatewayMe && <GatewayUserChip me={gatewayMe} />}
+                    </div>
                   </aside>
                   <aside
                     id={historySidebarId}
@@ -394,6 +422,7 @@ function HomePageInner({
                     >
                       <ChatInterface
                         assistant={assistant}
+                        initialDraft={chatDraft}
                         onNotifyReady={(fn) => setNotifyMainChat(() => fn)}
                         onNavigate={handleDashboardNav}
                         onOpenThread={selectThread}
@@ -403,9 +432,14 @@ function HomePageInner({
                       <RealtimeActivityBridge />
                     </ChatProvider>
                 </ChatSurface>
-                {view === "home" && <ResearchWorkbench onView={navigate} onNewResearch={startNewChat} onOpenThread={selectThread} />}
+                {view === "home" && <ResearchWorkbench onView={navigate} onNewResearch={startNewChat} onOpenThread={selectThread}
+                  onOpenSolar={openSolarTarget} onOpenDraft={openResearchDraft} />}
                 {view === "observatories" && <PlatformPlaceholder title="观测设施" description="仪器实时遥测与设施控制尚未接入。可在数据中心查看已配置的科学数据接口。" image="/platform/huairou-telescope.jpg" onChat={showResearch} />}
-                {view === "solar" && <SolarActivity tab={solarTab} onTab={setSolarTab} />}
+                {view === "solar" && <SolarActivity tab={solarTab} onTab={setSolarTab} onSelectLive={selectSolarTarget} liveTarget={{
+                  section: solarTarget.solarSection ?? undefined,
+                  region: solarTarget.solarRegion ?? undefined,
+                  range: solarTarget.solarRange ?? undefined,
+                }} />}
                 {view === "data" && <main className="research-page h-full overflow-y-auto [scrollbar-gutter:stable]" aria-label="数据中心"><div className="research-page-inner"><DataCenter /></div></main>}
                 {view === "models" && <main className="h-full overflow-y-auto" aria-label="模型管理"><ModelManagement /></main>}
                 {view === "tools" && <Connections />}
@@ -461,7 +495,7 @@ function HomePageContent() {
   const [assistantId, setAssistantId] = useQueryState("assistantId");
 
   // The desktop shell owns the local endpoint, including alternate ports.
-  // Browser deployments retain their saved remote endpoint and setup flow.
+  // Browser deployments keep a saved endpoint and use detection on first visit.
   useEffect(() => {
     let cancelled = false;
     const controller = new AbortController();
@@ -482,7 +516,7 @@ function HomePageContent() {
           };
           saveConfig(resolved);
           installGatewayAuthRedirect();
-        } else if (detected?.desktopManaged && detected.deploymentUrl) {
+        } else if (detected?.deploymentUrl && (detected.desktopManaged || !resolved)) {
           resolved = { ...resolved, deploymentUrl: detected.deploymentUrl, assistantId: DEFAULT_ASSISTANT_ID };
           if (!cancelled) saveConfig(resolved);
         }

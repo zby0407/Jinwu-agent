@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import useSWR from "swr";
 import { CalendarDays, CircleDot, Orbit, Radiation, RefreshCw, Sun, X, Zap } from "lucide-react";
 import { HistoryControls, nearestFrame, useHistoryTimes, type HistorySelection } from "@/app/components/SolarHistory";
@@ -18,6 +18,7 @@ import {
   type LiveImageKey,
   type LivePoint,
   type LiveRegion,
+  type LiveSolarTarget,
   type SolarLiveOverview,
 } from "@/lib/solarLive";
 import { formatHistoryTime, historyImageUrl, type HistoryChannelKey } from "@/lib/solarLive";
@@ -159,7 +160,16 @@ function Toggle({ pressed, onClick, children }: { pressed: boolean; onClick: () 
   );
 }
 
-function SunspotSection({ data, zone, hist }: { data: SolarLiveOverview; zone: string; hist?: { src: string; caption: string } | null }) {
+function SunspotSection({ data, zone, hist, region }: {
+  data: SolarLiveOverview;
+  zone: string;
+  hist?: { src: string; caption: string } | null;
+  region?: number;
+}) {
+  const selectedRow = useRef<HTMLTableRowElement>(null);
+  useEffect(() => {
+    selectedRow.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [region]);
   const [labels, setLabels] = useState(true);
   const [grid, setGrid] = useState(false);
   const regions = data.regions;
@@ -218,7 +228,8 @@ function SunspotSection({ data, zone, hist }: { data: SolarLiveOverview; zone: s
                     </thead>
                     <tbody className="divide-y divide-slate-100 tabular-nums">
                       {visible.map((row) => (
-                        <tr key={row.number} className="hover:bg-accent/40">
+                        <tr key={row.number} ref={row.number === region ? selectedRow : undefined}
+                          aria-current={row.number === region ? true : undefined} className="hover:bg-accent/40 aria-current:bg-accent">
                           <th scope="row" className="px-3 py-2.5">
                             <span className={cn("rounded px-1.5 py-0.5 font-mono text-xs font-semibold text-white", regionTone(row.mag_class))}>{row.number}</span>
                           </th>
@@ -348,12 +359,18 @@ function alignedTicks(start: number, end: number, step: number, zone: string) {
 
 const flareLetter = (power: number) => "ABCMX"[power + 8] ?? "";
 
-function FlareSection({ data, zone, hist }: { data: SolarLiveOverview; zone: string; hist?: { src: string; caption: string } | null }) {
+function FlareSection({ data, zone, hist, daily, onRange }: {
+  data: SolarLiveOverview;
+  zone: string;
+  hist?: { src: string; caption: string } | null;
+  daily: boolean;
+  onRange: (daily: boolean) => void;
+}) {
   const { xray, flares } = data;
   const chart = useMemo(() => {
     if (xray.status !== "ok") return null;
     const end = Date.parse(xray.latest_at);
-    const start = end - 2 * HOUR;
+    const start = end - (daily ? 24 : 2) * HOUR;
     const values = xray.points.flatMap(([time, value]) => value !== null && time >= start ? [Math.log10(value)] : []);
     return {
       start,
@@ -361,7 +378,7 @@ function FlareSection({ data, zone, hist }: { data: SolarLiveOverview; zone: str
       floor: Math.min(-7, Math.floor(Math.min(...values, -7))),
       ceiling: Math.min(-3, Math.max(-5, Math.ceil(Math.max(...values, -5)))),
     };
-  }, [xray]);
+  }, [daily, xray]);
   return (
     <Section id="live-flares" icon={<Zap className="size-4 text-red-500" aria-hidden="true" />} title="太阳耀斑"
       aside={xray.status === "ok" && `GOES 更新 ${observationTime(xray.latest_at, zone)}`}
@@ -384,10 +401,14 @@ function FlareSection({ data, zone, hist }: { data: SolarLiveOverview; zone: str
                 ))}
               </dl>
               <div className="solar-chart-well">
-                <LogTimeChart title="过去两小时的太阳活动" zone={zone} maxGap={3 * 60_000}
+                <div role="group" aria-label="X 射线通量时间窗" className="mb-2 flex gap-2">
+                  <Toggle pressed={!daily} onClick={() => onRange(false)}>2 小时</Toggle>
+                  <Toggle pressed={daily} onClick={() => onRange(true)}>24 小时</Toggle>
+                </div>
+                <LogTimeChart title={daily ? "过去24小时的太阳活动" : "过去两小时的太阳活动"} zone={zone} maxGap={3 * 60_000}
                   series={[{ label: "0.1–0.8 nm", color: flareColor.B, points: xray.points, colorAt: (value) => flareColor[flareLetter(Math.floor(Math.log10(value)))] ?? flareColor.B }]}
                   start={chart.start} end={chart.end} floor={chart.floor} ceiling={chart.ceiling} yLabel={flareLetter}
-                  ticks={alignedTicks(chart.start, chart.end, HOUR / 2, zone)} tickLabel={(time) => observationTime(time, zone, false)}
+                  ticks={alignedTicks(chart.start, chart.end, daily ? 4 * HOUR : HOUR / 2, zone)} tickLabel={(time) => observationTime(time, zone, false)}
                   formatValue={(value) => `${value.toExponential(2)} W/m²`} />
               </div>
               {flares.status === "ok" && flares.events.length > 0 && (
@@ -584,9 +605,14 @@ const liveSections = [
 ] as const;
 type LiveSectionId = (typeof liveSections)[number]["id"];
 
-export function SolarLive({ zone }: { zone: string }) {
+export function SolarLive({ zone, target, onSelect }: {
+  zone: string;
+  target: LiveSolarTarget;
+  onSelect: (target: LiveSolarTarget) => void;
+}) {
   const { data, error, isLoading, isValidating, mutate } = useSWR(solarLiveKey, fetchSolarLive, solarLiveOptions);
-  const [active, setActive] = useState<LiveSectionId>("sunspots");
+  const active = target.section ?? "sunspots";
+  const setActive = (section: LiveSectionId) => onSelect({ section });
   const [history, setHistory] = useState<HistorySelection | null>(null);
   const [editing, setEditing] = useState(false);
   const listing = useHistoryTimes(history?.date ?? null);
@@ -598,10 +624,11 @@ export function SolarLive({ zone }: { zone: string }) {
   };
   const sectionIndex = (id: LiveSectionId) => liveSections.findIndex((section) => section.id === id);
   const panels: Record<LiveSectionId, (data: SolarLiveOverview) => ReactNode> = {
-    sunspots: (overview) => <SunspotSection data={overview} zone={zone} hist={history ? frameFor("hmi") : null} />,
+    sunspots: (overview) => <SunspotSection data={overview} zone={zone} hist={history ? frameFor("hmi") : null} region={target.region} />,
     "coronal-holes": (overview) => <CoronalHoleSection data={overview} zone={zone} hist={history ? frameFor("aia193") : null} />,
     cme: (overview) => <CmeSection data={overview} zone={zone} hist={Boolean(history)} />,
-    flares: (overview) => <FlareSection data={overview} zone={zone} hist={history ? frameFor("aia131") : null} />,
+    flares: (overview) => <FlareSection data={overview} zone={zone} hist={history ? frameFor("aia131") : null}
+      daily={target.range === "24h"} onRange={daily => onSelect({ section: "flares", range: daily ? "24h" : undefined })} />,
     protons: (overview) => <ProtonSection data={overview} zone={zone} hist={Boolean(history)} />,
   };
   const visibleCount = data?.regions.status === "ok" ? data.regions.rows.filter((row) => row.disk.visible).length : null;

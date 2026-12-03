@@ -107,6 +107,60 @@ test("workbench navigation preserves research entry points", async ({ page }) =>
   await expect(page).not.toHaveURL(/view=home/);
 });
 
+test("workbench filters real session rows and opens the chosen conversation", async ({ page }) => {
+  const firstId = "00000000-0000-4000-8000-000000000081";
+  const secondId = "00000000-0000-4000-8000-000000000082";
+  const updated = "2026-12-02T13:00:00Z";
+  await page.route(`${config.deploymentUrl}/api/runtime-status`, route =>
+    route.fulfill({ json: { backendReady: true, canSend: true, agentRuntime: "deepagents" } }));
+  await page.route(`${config.deploymentUrl}/info`, route => route.fulfill({ json: { version: "test" } }));
+  await page.route(`${config.deploymentUrl}/threads/search`, route => route.fulfill({ json: [
+    { thread_id: firstId, updated_at: updated, status: "busy", metadata: { title: "耀斑预测实验", graph_id: "JW" } },
+    { thread_id: secondId, updated_at: updated, status: "idle", metadata: { title: "调研太阳风论文", graph_id: "JW" } },
+  ] }));
+
+  await page.goto("/?view=home");
+  const workbench = page.getByRole("main", { name: "科研工作台" });
+  const recent = workbench.getByRole("region", { name: "最近研究" });
+  await expect(workbench.getByRole("button", { name: "登录", exact: true })).toHaveCount(0);
+  await expect(workbench.getByRole("button", { name: "新建研究任务" })).toBeVisible();
+  const status = page.getByRole("button", { name: "已连接", exact: true });
+  await expect(status).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "平台导航" })).not.toContainText("已连接");
+
+  const experiment = recent.getByRole("button", { name: /耀斑预测实验/ });
+  const survey = recent.getByRole("button", { name: /调研太阳风论文/ });
+  await expect(experiment).toContainText("运行中");
+  await expect(experiment.locator("time")).toHaveAttribute("datetime", new Date(updated).toISOString());
+  await expect(survey).toBeVisible();
+  await recent.getByRole("combobox", { name: "筛选会话状态" }).selectOption("运行中");
+  await expect(survey).toHaveCount(0);
+  await recent.getByRole("textbox", { name: "搜索最近研究" }).fill("太阳风");
+  await expect(recent.getByRole("status")).toHaveText("没有匹配的研究");
+  await recent.getByRole("combobox", { name: "筛选会话状态" }).selectOption("");
+  await survey.click();
+  await expect(page).toHaveURL(new RegExp(`threadId=${secondId}`));
+  await expect(status.locator(".platform-health-label")).toHaveCSS("max-width", "0px");
+  await page.getByRole("navigation", { name: "平台导航" }).getByRole("button", { name: "工作台" }).click();
+  await expect(status.locator(".platform-health-label")).not.toHaveCSS("max-width", "0px");
+});
+
+test("workbench empty state opens a draft without submitting a research task", async ({ page }) => {
+  let submitted = false;
+  await page.route(`${config.deploymentUrl}/api/runtime-status`, route =>
+    route.fulfill({ json: { backendReady: true, canSend: true, agentRuntime: "deepagents" } }));
+  await page.route(`${config.deploymentUrl}/threads/search`, route => route.fulfill({ json: [] }));
+  await page.route(`${config.deploymentUrl}/threads`, route => {
+    if (route.request().method() === "POST") submitted = true;
+    return route.abort();
+  });
+  await page.goto("/?view=home");
+  await expect(page.getByRole("region", { name: "最近研究" }).getByRole("status")).toHaveText("暂无研究会话");
+  await page.getByRole("button", { name: "预测 24h 内耀斑" }).click();
+  await expect(page.getByRole("textbox", { name: "消息" })).toHaveValue("请给出未来 24 小时的太阳耀斑预报报告。");
+  expect(submitted).toBe(false);
+});
+
 test("views with section navigation reuse compact desktop navigation", async ({ page }) => {
   await page.goto("/?view=home");
   const navigation = page.getByRole("navigation", { name: "平台导航" });
@@ -781,6 +835,26 @@ test("workbench brief and live solar observations render NOAA and SDO data", asy
   await expect.poll(() => imageRequests).toContain("/api/solar-live/image/ccor2");
 
   await rail.getByRole("tab", { name: "太阳黑子区域" }).press("ArrowDown");
+  await expect(rail.getByRole("tab", { name: "日冕洞" })).toHaveAttribute("aria-selected", "true");
+
+  const openWorkbench = () => page.getByRole("navigation", { name: "平台导航" }).getByRole("button", { name: "工作台" }).click();
+  await openWorkbench();
+  await brief.getByRole("link", { name: "当前 X 射线" }).click();
+  await expect(flares.getByRole("img", { name: "过去两小时的太阳活动" })).toBeVisible();
+  await openWorkbench();
+  await brief.getByRole("link", { name: /GOES X 射线通量/ }).click();
+  await expect(flares.getByRole("img", { name: "过去24小时的太阳活动" })).toBeVisible();
+  await expect(page).toHaveURL(/solarRange=24h/);
+  await openWorkbench();
+  await brief.getByRole("link", { name: "≥10 MeV 质子" }).click();
+  await expect(rail.getByRole("tab", { name: "高能太阳质子" })).toHaveAttribute("aria-selected", "true");
+  await openWorkbench();
+  await brief.getByRole("link", { name: /AR 4583/ }).click();
+  await expect(sunspots.getByRole("row", { name: /4583/ })).toHaveAttribute("aria-current", "true");
+  await openWorkbench();
+  await brief.getByRole("button", { name: "193 Å" }).click();
+  await expect(brief.getByRole("button", { name: "193 Å" })).toHaveAttribute("aria-pressed", "true");
+  await brief.getByRole("link", { name: /193 Å太阳全日面观测/ }).click();
   await expect(rail.getByRole("tab", { name: "日冕洞" })).toHaveAttribute("aria-selected", "true");
 });
 
