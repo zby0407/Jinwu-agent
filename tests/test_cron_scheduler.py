@@ -333,3 +333,90 @@ async def test_api_run_history_shape(api_client):
         assert records[0]["task_key"] == job["task_key"]
         all_runs = await client.get("/api/cron/runs")
         assert len(all_runs.json()["records"]) == 1
+
+
+def test_reconcile_orphaned_runs_marks_running_as_error(isolated_store):
+    from jw.codex_runtime import cron_scheduler
+
+    job = cron_scheduler.create_job(
+        name="孤儿任务",
+        prompt="测试",
+        schedule="0 9 * * *",
+    )
+    cron_scheduler._append_run(
+        {
+            "runId": "orphan-run",
+            "jobId": job["jobId"],
+            "status": "running",
+            "trigger": "scheduled",
+            "startedAt": cron_scheduler._iso(cron_scheduler._utcnow()),
+        }
+    )
+    cron_scheduler.reconcile_orphaned_runs()
+    runs = cron_scheduler.list_runs(job["jobId"])["records"]
+    assert runs[0]["status"] == "error"
+    assert "重启" in runs[0]["feedback"]
+    assert runs[0]["completedAt"]
+
+
+def test_reconcile_orphaned_runs_leaves_settled_records(isolated_store):
+    from jw.codex_runtime import cron_scheduler
+
+    job = cron_scheduler.create_job(
+        name="正常任务",
+        prompt="测试",
+        schedule="0 9 * * *",
+    )
+    cron_scheduler._append_run(
+        {
+            "runId": "done-run",
+            "jobId": job["jobId"],
+            "status": "success",
+            "trigger": "manual",
+            "startedAt": cron_scheduler._iso(cron_scheduler._utcnow()),
+            "completedAt": cron_scheduler._iso(cron_scheduler._utcnow()),
+        }
+    )
+    cron_scheduler.reconcile_orphaned_runs()
+    runs = cron_scheduler.list_runs(job["jobId"])["records"]
+    assert runs[0]["status"] == "success"
+
+
+def test_connection_close_interrupts_active_turns():
+    from jw.codex_runtime.service import CodexRuntimeService
+
+    service = CodexRuntimeService.__new__(CodexRuntimeService)
+    service._active_turns = {"thread-a": "turn-1", "thread-b": "turn-2"}
+    service._events = {}
+    service._seq = 0
+    service._threads = {}
+    service._subscribers = {}
+    service._last_save = 0.0
+    service._save_state = lambda: None
+
+    service._handle_connection_closed()
+
+    assert service._active_turns == {}
+    for thread_id, turn_id in (("thread-a", "turn-1"), ("thread-b", "turn-2")):
+        events = service._events[thread_id]
+        completion = [e for e in events if e["type"] == "turn.completed"]
+        assert len(completion) == 1
+        assert completion[0]["turnId"] == turn_id
+        assert completion[0]["status"] == "interrupted"
+        assert "中断" in completion[0]["error"]["message"]
+
+
+def test_connection_close_without_active_turns_is_noop():
+    from jw.codex_runtime.service import CodexRuntimeService
+
+    service = CodexRuntimeService.__new__(CodexRuntimeService)
+    service._active_turns = {}
+    service._events = {}
+    service._seq = 0
+    service._threads = {}
+    service._subscribers = {}
+    service._last_save = 0.0
+    service._save_state = lambda: None
+
+    service._handle_connection_closed()
+    assert service._events == {}

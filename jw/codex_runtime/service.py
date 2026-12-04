@@ -250,6 +250,7 @@ class CodexRuntimeService:
             client = CodexAppServerClient(url, token)
             client.on_notification(self._handle_notification)
             client.on_server_request(self._handle_server_request)
+            client.on_close(self._handle_connection_closed)
             await client.connect()
             initialize_home = ""
             if isinstance(client.initialize_result, dict):
@@ -440,6 +441,17 @@ class CodexRuntimeService:
         if not isinstance(turn_id, str) or not turn_id:
             raise CodexRuntimeError("Codex turn/start did not return a turn id.")
         self._active_turns[thread_id] = turn_id
+        # turn/completed may already have been processed while the turn/start
+        # RPC was still in flight (fast-failing turns). The completion handler
+        # could not clear the entry because registration had not happened yet;
+        # without this check the zombie registration would block every future
+        # turn on this thread and wedge anyone waiting on activeTurnId.
+        for event in reversed(self._events.get(thread_id, [])[-50:]):
+            if event.get("type") != "turn.completed":
+                continue
+            if event.get("turnId") == turn_id:
+                self._active_turns.pop(thread_id, None)
+            break
         turn_inputs = record.setdefault("turnInputs", {})
         if isinstance(turn_inputs, dict):
             turn_inputs[turn_id] = display_text
@@ -1420,6 +1432,34 @@ class CodexRuntimeService:
         task = asyncio.create_task(run_checkpoint())
         self._workspace_git_checkpoint_tasks.add(task)
         task.add_done_callback(self._workspace_git_checkpoint_tasks.discard)
+
+    def _handle_connection_closed(self) -> None:
+        """Fail every in-flight turn when the app-server connection drops.
+
+        Completion notifications are fire-and-forget over the websocket, so a
+        dropped connection permanently loses the outcome of any running turn.
+        Without reconciliation those turns would occupy `_active_turns` (and
+        any watcher polling them) forever.
+        """
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "Codex connection close handler: %d active turns",
+            len(self._active_turns),
+        )
+        for jw_thread_id, active_turn in list(self._active_turns.items()):
+            self._active_turns.pop(jw_thread_id, None)
+            self._append_event(
+                jw_thread_id,
+                {
+                    "type": "turn.completed",
+                    "turnId": active_turn,
+                    "status": "interrupted",
+                    "error": {
+                        "message": "Codex app-server 连接中断，本轮运行结果丢失。"
+                    },
+                },
+            )
 
     async def _handle_notification(self, method: str, params: dict[str, Any]) -> None:
         codex_thread_id = params.get("threadId")

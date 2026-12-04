@@ -292,19 +292,34 @@ def _final_feedback(snapshot: dict[str, Any]) -> str:
     return ""
 
 
-def _turn_terminal_status(events: list[dict[str, Any]]) -> str | None:
+def _turn_terminal_status(
+    events: list[dict[str, Any]], turn_id: str | None = None
+) -> tuple[str, str] | None:
     for event in reversed(events):
         if not isinstance(event, dict) or event.get("type") != "turn.completed":
             continue
-        if event.get("error"):
-            return "error"
+        # Events are retained across runs of the same thread, so a completion
+        # is only terminal for this run when it belongs to this run's turn;
+        # otherwise a previous run's completion would settle us instantly.
+        if turn_id and event.get("turnId") not in {turn_id, None}:
+            continue
+        error = event.get("error")
+        detail = ""
+        if isinstance(error, dict):
+            detail = str(error.get("message") or "")
+        elif isinstance(error, str):
+            detail = error
+        if error:
+            return "error", detail
         if event.get("status") == "interrupted":
-            return "interrupted"
-        return "completed"
+            return "interrupted", detail
+        return "completed", detail
     return None
 
 
-async def _watch_run(run_id: str, thread_id: str, started_monotonic: float) -> None:
+async def _watch_run(
+    run_id: str, thread_id: str, started_monotonic: float, turn_id: str | None = None
+) -> None:
     """Track a fired turn to completion and settle the run record."""
     from jw.codex_runtime.service import codex_runtime_service
 
@@ -315,20 +330,23 @@ async def _watch_run(run_id: str, thread_id: str, started_monotonic: float) -> N
             snapshot = service.snapshot(thread_id)
         except Exception:
             continue
-        status = _turn_terminal_status(snapshot.get("events") or [])
-        finished = status is not None and not snapshot.get("activeTurnId")
+        terminal = _turn_terminal_status(snapshot.get("events") or [], turn_id)
+        finished = terminal is not None and (
+            turn_id is not None or not snapshot.get("activeTurnId")
+        )
         if finished:
+            status, detail = terminal
             feedback = _final_feedback(snapshot)
             if status == "completed":
                 final = "success" if feedback else "error"
                 if not feedback:
-                    feedback = "运行完成，但没有产出文字回复。"
+                    feedback = detail or "运行完成，但没有产出文字回复。"
             elif status == "interrupted":
                 final = "error"
-                feedback = feedback or "运行被中断。"
+                feedback = detail or "运行被中断。"
             else:
                 final = "error"
-                feedback = feedback or "运行失败。"
+                feedback = detail or feedback or "运行失败。"
             _update_run(
                 run_id,
                 {
@@ -375,7 +393,13 @@ async def execute_run(job: dict[str, Any], *, trigger: str) -> dict[str, Any]:
     }
     _append_run(run)
 
+    turn_id: str | None = None
+
     async def fire() -> None:
+        import logging
+
+        _log = logging.getLogger(__name__)
+        nonlocal turn_id
         try:
             base = Path(WORKSPACE_ROOT).expanduser().resolve()
             binding = await asyncio.to_thread(
@@ -393,7 +417,7 @@ async def execute_run(job: dict[str, Any], *, trigger: str) -> dict[str, Any]:
             from jw.config import get_effective_config
 
             cfg = await asyncio.to_thread(get_effective_config)
-            await service.start_turn(
+            started = await service.start_turn(
                 thread_id,
                 str(job["prompt"]),
                 cwd,
@@ -401,6 +425,8 @@ async def execute_run(job: dict[str, Any], *, trigger: str) -> dict[str, Any]:
                 getattr(cfg, "provider", None),
                 approval_mode="auto",
             )
+            turn_id = str(started.get("turnId") or "") or None
+            _log.warning("cron run %s: start_turn returned", run_id[:8])
             try:
                 service.update_thread_metadata(
                     thread_id,
@@ -409,6 +435,7 @@ async def execute_run(job: dict[str, Any], *, trigger: str) -> dict[str, Any]:
             except Exception:
                 pass
         except Exception as exc:
+            _log.warning("cron run %s: fire failed: %r", run_id[:8], exc)
             _update_run(
                 run_id,
                 {
@@ -418,7 +445,7 @@ async def execute_run(job: dict[str, Any], *, trigger: str) -> dict[str, Any]:
                 },
             )
             return
-        await _watch_run(run_id, thread_id, time.monotonic())
+        await _watch_run(run_id, thread_id, time.monotonic(), turn_id)
 
     task = asyncio.create_task(fire())
     _inflight.add(task)
@@ -471,8 +498,31 @@ async def _tick() -> None:
             pass
 
 
+def reconcile_orphaned_runs() -> None:
+    """Settle run records left in 'running' by a previous backend process.
+
+    Watchers are in-memory asyncio tasks, so a backend restart orphans every
+    in-flight record: nothing will ever update it again. Mark them
+    interrupted instead of letting them hang in the panel forever.
+    """
+    store = _load_store()
+    orphans = [
+        run
+        for run in store.get("runs", [])
+        if isinstance(run, dict) and run.get("status") == "running"
+    ]
+    if not orphans:
+        return
+    for run in orphans:
+        run["status"] = "error"
+        run["feedback"] = "后端服务重启，这次运行的跟踪中断。"
+        run["completedAt"] = _iso(_utcnow())
+    _save_store(store)
+
+
 async def run_cron_scheduler(*, tick_seconds: float = _TICK_SECONDS) -> None:
     """Lifespan background loop: fire due jobs until cancelled."""
+    reconcile_orphaned_runs()
     while True:
         try:
             async with _STORE_LOCK:

@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 
 NotificationHandler = Callable[[str, dict[str, Any]], Awaitable[None]]
 ServerRequestHandler = Callable[[Any, str, dict[str, Any]], Awaitable[dict[str, Any]]]
+CloseHandler = Callable[[], None]
 
 
 class CodexRpcError(RuntimeError):
@@ -34,6 +35,7 @@ class CodexAppServerClient:
         self._pending: dict[int, asyncio.Future[Any]] = {}
         self._notification_handler: NotificationHandler | None = None
         self._server_request_handler: ServerRequestHandler | None = None
+        self._close_handler: CloseHandler | None = None
         self.initialize_result: dict[str, Any] | None = None
 
     def on_notification(self, handler: NotificationHandler) -> None:
@@ -41,6 +43,9 @@ class CodexAppServerClient:
 
     def on_server_request(self, handler: ServerRequestHandler) -> None:
         self._server_request_handler = handler
+
+    def on_close(self, handler: CloseHandler) -> None:
+        self._close_handler = handler
 
     async def connect(self) -> None:
         async with self._connect_lock:
@@ -139,13 +144,19 @@ class CodexAppServerClient:
         except Exception as exc:
             logger.warning("Codex app-server connection closed: %s", exc)
         finally:
-            if self._ws is ws:
+            unexpected_close = self._ws is ws
+            if unexpected_close:
                 self._ws = None
             for future in list(self._pending.values()):
                 if not future.done():
                     future.set_exception(
                         CodexRpcError({"message": "Codex app-server connection closed"})
                     )
+            if unexpected_close and self._close_handler is not None:
+                try:
+                    self._close_handler()
+                except Exception:
+                    logger.exception("Codex close handler failed")
 
     async def _handle_server_request(self, message: dict[str, Any]) -> None:
         request_id = message.get("id")
