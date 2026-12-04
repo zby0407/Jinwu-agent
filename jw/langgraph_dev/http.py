@@ -22,11 +22,17 @@ memory.
 
 from __future__ import annotations
 
+import os
+import re
+from pathlib import Path
+
 import asyncio
 import json
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
+from starlette.middleware.cors import CORSMiddleware
+from starlette.responses import PlainTextResponse, Response
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.requests import Request
@@ -498,4 +504,76 @@ app = Starlette(
         # Live NOAA/NASA observations for the solar dashboard (solar_live.py).
         *SOLAR_LIVE_ROUTES,
     ],
+)
+
+
+# ---------------------------------------------------------------------------
+# Application composition: CORS + host endpoints.
+#
+# This wrapper is part of the application itself — not of any single launcher
+# — so that EVERY way of serving ``jw.langgraph_dev.http:app`` (uvicorn CLI,
+# ``jw.codex_runtime.server``, tests) yields the same complete behavior.
+# Previously the CORS layer lived only in the packaged server entry point,
+# and directly served instances silently lacked it: browser preflight
+# returned 405 and the frontend showed "backend not connected" while
+# server-side proxied traffic kept working.
+# ---------------------------------------------------------------------------
+
+LOCAL_ORIGIN_PATTERN = (
+    r"^https?://((([a-z0-9-]+\.)*localhost)|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$"
+)
+LOCAL_ORIGIN = re.compile(LOCAL_ORIGIN_PATTERN)
+
+
+def _allow_local_browser(response: Response, scope: dict) -> None:
+    origin = next(
+        (
+            value.decode("latin-1")
+            for name, value in scope.get("headers", [])
+            if name == b"origin"
+        ),
+        "",
+    )
+    if LOCAL_ORIGIN.fullmatch(origin):
+        response.headers["access-control-allow-origin"] = origin
+        response.headers["vary"] = "Origin"
+
+
+async def get_info(_request: Request) -> JSONResponse:
+    payload = {
+        "version": "codex-runtime/1",
+        "runtime": "codex",
+        "flags": {"experimentalAppServer": True},
+    }
+    workspace_dir = os.environ.get("JW_WORKSPACE_DIR")
+    if workspace_dir:
+        payload["workspaceDir"] = str(Path(workspace_dir).expanduser().resolve())
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+
+_inner_api_app = app
+
+
+async def app(scope, receive, send):  # type: ignore[no-redef]
+    """Complete ASGI app: owns /ok and /info, delegates the rest with CORS."""
+    if scope.get("type") == "http" and scope.get("path") == "/ok":
+        response = PlainTextResponse("ok")
+        _allow_local_browser(response, scope)
+        await response(scope, receive, send)
+        return
+    if scope.get("type") == "http" and scope.get("path") == "/info":
+        request = Request(scope, receive)
+        response = await get_info(request)
+        _allow_local_browser(response, scope)
+        await response(scope, receive, send)
+        return
+    await _cors_api_app(scope, receive, send)
+
+
+_cors_api_app = CORSMiddleware(
+    _inner_api_app,
+    allow_origin_regex=LOCAL_ORIGIN_PATTERN,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Api-Key"],
 )

@@ -66,7 +66,7 @@ async def codex_root_app(scope: dict[str, Any], receive: Any, send: Any) -> None
         _allow_local_browser(response, scope)
         await response(scope, receive, send)
         return
-    await cors_api_app(scope, receive, send)
+    await jw_api_app(scope, receive, send)
 
 
 cors_api_app = CORSMiddleware(
