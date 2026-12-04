@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
-import re
 import time
 from pathlib import Path
 
@@ -24,6 +25,7 @@ from jw.codex_runtime.jw_integrations import (
     sync_jw_hook_trust,
     sync_jw_hooks,
     sync_jw_skills,
+    sync_user_mcp_servers,
 )
 
 
@@ -354,7 +356,7 @@ class CodexAppServerProcess:
             return False
         for pid in pids:
             try:
-                os.kill(pid, 15)
+                os.kill(pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
         deadline = time.monotonic() + 4
@@ -442,6 +444,7 @@ class CodexAppServerProcess:
             await asyncio.to_thread(sync_jw_agent_instructions, self.codex_home)
             await asyncio.to_thread(sync_jw_agents, self.codex_home)
             await asyncio.to_thread(sync_jw_hooks, self.codex_home)
+            await asyncio.to_thread(sync_user_mcp_servers, self.codex_home)
             log = self.log_path.open("ab")
             command = [
                 self.binary,
@@ -528,3 +531,38 @@ class CodexAppServerProcess:
     def shutdown_owned_process(self) -> None:
         if self._process is not None and self._process.poll() is None:
             self._process.terminate()
+            try:
+                self._process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self._process.kill()
+                self._process.wait(timeout=5)
+        elif self._process is None:
+            metadata = self._read_process_metadata()
+            pid = metadata.get("pid")
+            if isinstance(pid, int) and pid > 0:
+                try:
+                    command = subprocess.run(
+                        ["ps", "-p", str(pid), "-o", "command="],
+                        check=False,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                        text=True,
+                        timeout=2,
+                    ).stdout
+                except Exception:
+                    command = ""
+                if self.binary in command and "app-server" in command:
+                    try:
+                        os.kill(pid, signal.SIGTERM)
+                        deadline = time.monotonic() + 5
+                        while time.monotonic() < deadline:
+                            try:
+                                os.kill(pid, 0)
+                            except ProcessLookupError:
+                                break
+                            time.sleep(0.1)
+                        else:
+                            os.kill(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+        self._process = None

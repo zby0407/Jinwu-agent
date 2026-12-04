@@ -459,10 +459,9 @@ def test_pretool_loop_guard_resets_after_success_but_bounds_same_tool_failures(
 def test_memory_record_preserves_native_agent_and_thread_provenance(
     tmp_path, monkeypatch
 ):
+    import jw.codex_runtime.mcp_bridge as bridge
     from jw.codex_runtime.mcp_bridge import jw_memory_record
     from jw.workspaces import ensure_thread_workspace
-
-    import jw.codex_runtime.mcp_bridge as bridge
 
     memory_dir = tmp_path / "memories"
     monkeypatch.setattr(bridge, "MEMORIES_DIR", memory_dir)
@@ -810,9 +809,11 @@ async def test_native_producer_checkpoint_advances_review_store_with_real_planne
     tmp_path, monkeypatch
 ):
     import jw.codex_runtime.hook as hook
-    from jw.codex_runtime.mcp_bridge import jw_specialist_tool_call
+    from jw.codex_runtime.mcp_bridge import (
+        _task_execution_context,
+        jw_specialist_tool_call,
+    )
     from jw.orchestration.review_store import store_from_config
-    from jw.codex_runtime.mcp_bridge import _task_execution_context
     from jw.workspaces import ensure_thread_workspace
 
     monkeypatch.setattr(hook, "_HOOK_LOG", tmp_path / "hook-events.jsonl")
@@ -971,6 +972,7 @@ def test_spawn_action_reservation_enforces_budget(tmp_path, monkeypatch):
 
 def test_posttool_timed_out_delegation_does_not_request_duplicate_spawn(tmp_path):
     import json
+
     from jw.codex_runtime.hook import _posttool_result
     from jw.workspaces import ensure_thread_workspace
 
@@ -995,6 +997,7 @@ def test_posttool_timed_out_delegation_does_not_request_duplicate_spawn(tmp_path
 
 def test_runtime_context_includes_project_and_direct_inputs(tmp_path):
     import json
+
     from jw.codex_runtime.hook import _runtime_context
 
     workspace = tmp_path / "run"
@@ -1017,6 +1020,7 @@ def test_runtime_context_includes_project_and_direct_inputs(tmp_path):
 
 def test_runtime_context_maps_project_inputs_to_codex_host_paths(tmp_path):
     import json
+
     from jw.codex_runtime.hook import _runtime_context
 
     shared = tmp_path / "projects" / "default" / "shared"
@@ -1098,6 +1102,7 @@ def test_live_flare_request_injects_bounded_native_forecast_directive(tmp_path):
 
 def test_flare_posttool_returns_verified_delivery_boundary(tmp_path):
     import json
+
     from jw.codex_runtime.hook import _posttool_result
 
     result = _posttool_result(
@@ -1112,3 +1117,88 @@ def test_flare_posttool_returns_verified_delivery_boundary(tmp_path):
     text = result["hookSpecificOutput"]["additionalContext"]
     assert "<flare_forecast_delivery>" in text
     assert "delivery_markdown" in text
+
+
+def test_sync_user_mcp_servers_writes_stdio_config_and_removes_disabled(tmp_path, monkeypatch):
+    from jw.codex_runtime.jw_integrations import sync_user_mcp_servers
+
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    config_path = home / "config.toml"
+    config_path.write_text(
+        '# Managed by JW.\n\n[mcp_servers.manual]\ncommand = "keep-me"\n',
+        encoding="utf-8",
+    )
+    configured = {
+        "nasa-ads": {
+            "transport": "stdio",
+            "command": "npx",
+            "args": ["-y", "scix-mcp"],
+            "env": {"SCIX_API_TOKEN": "secret-token"},
+            "tools": ["search", "citation_metrics"],
+        },
+        "wildcard": {
+            "transport": "stdio",
+            "command": "uvx",
+            "args": ["example"],
+            "tools": ["search_*"],
+        },
+        "remote-sse": {"transport": "sse", "url": "https://example.test/mcp"},
+    }
+    monkeypatch.setattr("jw.mcp.client.load_mcp_config", lambda: configured)
+
+    result = sync_user_mcp_servers(home)
+
+    assert result["synced"] == ["nasa-ads"]
+    assert result["skipped"] == [
+        {"name": "remote-sse", "reason": "unsupported-transport"},
+        {"name": "wildcard", "reason": "unsupported-tool-filter"},
+    ]
+    parsed = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    assert parsed["mcp_servers"]["manual"]["command"] == "keep-me"
+    assert parsed["mcp_servers"]["nasa-ads"]["command"] == "npx"
+    assert parsed["mcp_servers"]["nasa-ads"]["args"] == ["-y", "scix-mcp"]
+    assert parsed["mcp_servers"]["nasa-ads"]["env"]["SCIX_API_TOKEN"] == "secret-token"
+    assert parsed["mcp_servers"]["nasa-ads"]["default_tools_approval_mode"] == "writes"
+    assert parsed["mcp_servers"]["nasa-ads"]["enabled_tools"] == [
+        "search",
+        "citation_metrics",
+    ]
+    assert "wildcard" not in parsed["mcp_servers"]
+    assert "secret-token" not in str(result)
+    assert oct(config_path.stat().st_mode & 0o777) == "0o600"
+
+    configured["nasa-ads"]["enabled"] = False
+    result = sync_user_mcp_servers(home)
+
+    assert result["synced"] == []
+    parsed = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    assert "nasa-ads" not in parsed["mcp_servers"]
+    assert parsed["mcp_servers"]["manual"]["command"] == "keep-me"
+
+
+def test_sync_user_mcp_servers_writes_streamable_http_config(tmp_path, monkeypatch):
+    from jw.codex_runtime.jw_integrations import sync_user_mcp_servers
+
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    configured = {
+        "github": {
+            "transport": "streamable_http",
+            "url": "https://api.githubcopilot.com/mcp/",
+            "headers": {"Authorization": "Bearer secret-token"},
+        },
+    }
+    monkeypatch.setattr("jw.mcp.client.load_mcp_config", lambda: configured)
+
+    result = sync_user_mcp_servers(home)
+
+    assert result["synced"] == ["github"]
+    parsed = tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))
+    server = parsed["mcp_servers"]["github"]
+    assert server["url"] == "https://api.githubcopilot.com/mcp/"
+    assert "command" not in server
+    assert server["http_headers"]["Authorization"] == "Bearer secret-token"
+    assert server["default_tools_approval_mode"] == "writes"
+    assert "secret-token" not in str(result)
+    assert oct((home / "config.toml").stat().st_mode & 0o777) == "0o600"
