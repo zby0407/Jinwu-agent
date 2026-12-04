@@ -89,9 +89,7 @@ def _sanitize_server(
         "enabled": entry.get("enabled") is not False,
         "tools": entry.get("tools") or [],
         "exposeTo": entry.get("expose_to") or ["main"],
-        "env": [
-            _field_state(key, value, fields) for key, value in sorted(env.items())
-        ],
+        "env": [_field_state(key, value, fields) for key, value in sorted(env.items())],
         "headers": [
             {
                 "name": key,
@@ -291,9 +289,13 @@ async def install_mcp_connection(request: Request) -> JSONResponse:
     tools = _string_list(body.get("tools"), None)
     expose_to = _string_list(body.get("exposeTo", body.get("expose_to")), None)
     if body.get("tools") is not None and tools is None:
-        return _json({"status": "error", "error": "tools 必须是字符串数组。"}, status_code=400)
+        return _json(
+            {"status": "error", "error": "tools 必须是字符串数组。"}, status_code=400
+        )
     if body.get("exposeTo") is not None and expose_to is None:
-        return _json({"status": "error", "error": "exposeTo 必须是字符串数组。"}, status_code=400)
+        return _json(
+            {"status": "error", "error": "exposeTo 必须是字符串数组。"}, status_code=400
+        )
 
     await asyncio.to_thread(
         add_mcp_server,
@@ -332,7 +334,9 @@ async def update_mcp_connection(request: Request) -> JSONResponse:
     except (json.JSONDecodeError, ValueError):
         return _json({"status": "error", "error": "请求体必须是 JSON"}, status_code=400)
     if not isinstance(body, dict):
-        return _json({"status": "error", "error": "请求体必须是 JSON 对象"}, status_code=400)
+        return _json(
+            {"status": "error", "error": "请求体必须是 JSON 对象"}, status_code=400
+        )
     raw = await asyncio.to_thread(_load_user_config)
     existing = raw.get(name)
     if not isinstance(existing, dict):
@@ -341,7 +345,9 @@ async def update_mcp_connection(request: Request) -> JSONResponse:
     fields: dict[str, Any] = {}
     if "enabled" in body:
         if not isinstance(body["enabled"], bool):
-            return _json({"status": "error", "error": "enabled 必须是布尔值。"}, status_code=400)
+            return _json(
+                {"status": "error", "error": "enabled 必须是布尔值。"}, status_code=400
+            )
         fields["enabled"] = body["enabled"]
     if catalog is not None and "env" in body:
         env, error = _validate_env_updates(
@@ -363,7 +369,10 @@ async def update_mcp_connection(request: Request) -> JSONResponse:
     if "tools" in body:
         tools = _string_list(body.get("tools"), [])
         if tools is None:
-            return _json({"status": "error", "error": "tools 必须是字符串数组。"}, status_code=400)
+            return _json(
+                {"status": "error", "error": "tools 必须是字符串数组。"},
+                status_code=400,
+            )
         fields["tools"] = tools or None
     if "exposeTo" in body or "expose_to" in body:
         expose_to = _string_list(body.get("exposeTo", body.get("expose_to")), [])
@@ -398,7 +407,12 @@ async def delete_mcp_connection(request: Request) -> JSONResponse:
         return _json({"status": "error", "error": "连接不存在。"}, status_code=404)
     restarted, restart_required = await _restart_codex_if_idle()
     return _json(
-        {"status": "ok", "removed": name, "restarted": restarted, "restartRequired": restart_required}
+        {
+            "status": "ok",
+            "removed": name,
+            "restarted": restarted,
+            "restartRequired": restart_required,
+        }
     )
 
 

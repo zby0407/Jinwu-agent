@@ -1,4 +1,5 @@
 import json
+import sys
 import tomllib
 from pathlib import Path
 
@@ -1119,7 +1120,9 @@ def test_flare_posttool_returns_verified_delivery_boundary(tmp_path):
     assert "delivery_markdown" in text
 
 
-def test_sync_user_mcp_servers_writes_stdio_config_and_removes_disabled(tmp_path, monkeypatch):
+def test_sync_user_mcp_servers_writes_stdio_config_and_removes_disabled(
+    tmp_path, monkeypatch
+):
     from jw.codex_runtime.jw_integrations import sync_user_mcp_servers
 
     home = tmp_path / "codex-home"
@@ -1166,7 +1169,8 @@ def test_sync_user_mcp_servers_writes_stdio_config_and_removes_disabled(tmp_path
     ]
     assert "wildcard" not in parsed["mcp_servers"]
     assert "secret-token" not in str(result)
-    assert oct(config_path.stat().st_mode & 0o777) == "0o600"
+    if sys.platform != "win32":
+        assert oct(config_path.stat().st_mode & 0o777) == "0o600"
 
     configured["nasa-ads"]["enabled"] = False
     result = sync_user_mcp_servers(home)
@@ -1201,4 +1205,5 @@ def test_sync_user_mcp_servers_writes_streamable_http_config(tmp_path, monkeypat
     assert server["http_headers"]["Authorization"] == "Bearer secret-token"
     assert server["default_tools_approval_mode"] == "writes"
     assert "secret-token" not in str(result)
-    assert oct((home / "config.toml").stat().st_mode & 0o777) == "0o600"
+    if sys.platform != "win32":
+        assert oct((home / "config.toml").stat().st_mode & 0o777) == "0o600"

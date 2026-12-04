@@ -496,9 +496,7 @@ def _codex_mcp_server_lines(
         )
     lines.append('default_tools_approval_mode = "writes"')
     if enabled_tools is not None:
-        lines.append(
-            f"enabled_tools = {json.dumps(enabled_tools, ensure_ascii=False)}"
-        )
+        lines.append(f"enabled_tools = {json.dumps(enabled_tools, ensure_ascii=False)}")
     env = server.get("env") or {}
     if not is_url and isinstance(env, dict) and env:
         lines.extend(["", f"[mcp_servers.{name}.env]"])
@@ -581,9 +579,7 @@ def sync_user_mcp_servers(codex_home: Path) -> dict[str, object]:
         lines.extend(
             [
                 "",
-                *_codex_mcp_server_lines(
-                    name, server, enabled_tools_by_name.get(name)
-                ),
+                *_codex_mcp_server_lines(name, server, enabled_tools_by_name.get(name)),
             ]
         )
     new_text = "\n".join(lines).rstrip() + "\n"

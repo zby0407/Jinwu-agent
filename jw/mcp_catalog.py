@@ -137,7 +137,13 @@ MCP_CONNECTION_CATALOG: tuple[dict[str, Any], ...] = (
             }
         ],
         "permissions": ["read", "write"],
-        "capabilities": ["天文文献检索", "引用网络", "作者指标", "BibTeX", "文献库管理"],
+        "capabilities": [
+            "天文文献检索",
+            "引用网络",
+            "作者指标",
+            "BibTeX",
+            "文献库管理",
+        ],
         "homepage": "https://github.com/adsabs/scix-mcp",
         "installNote": "令牌只写入当前后端用户的 MCP 配置，不会返回浏览器。",
     },
