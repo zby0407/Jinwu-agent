@@ -41,6 +41,7 @@ import { ModelManagement } from "@/app/components/ModelManagement";
 import { DataCenter } from "@/app/components/DataCenter";
 import { SolarActivity, type SolarTab } from "@/app/components/SolarActivity";
 import { liveSolarSections, type LiveSolarTarget } from "@/lib/solarLive";
+import { normalizeBackendUrl, shouldAutoReconnectToDetected } from "@/lib/backendConnection";
 
 const historySidebarId = "research-history-sidebar";
 const compactNavigationWidth = 60;
@@ -518,9 +519,32 @@ function HomePageContent() {
           };
           saveConfig(resolved);
           installGatewayAuthRedirect();
-        } else if (detected?.deploymentUrl && (detected.desktopManaged || !resolved)) {
-          resolved = { ...resolved, deploymentUrl: detected.deploymentUrl, assistantId: DEFAULT_ASSISTANT_ID };
-          if (!cancelled) saveConfig(resolved);
+        } else if (detected?.deploymentUrl) {
+          const detectedUrl = normalizeBackendUrl(detected.deploymentUrl);
+          if (detected.desktopManaged || !resolved) {
+            resolved = { ...resolved, deploymentUrl: detectedUrl, assistantId: DEFAULT_ASSISTANT_ID };
+            if (!cancelled) saveConfig(resolved);
+          } else if (shouldAutoReconnectToDetected(resolved.deploymentUrl, detectedUrl)) {
+            const probe = async (url: string) => {
+              try {
+                const probeResponse = await fetch(`${normalizeBackendUrl(url)}/info`, {
+                  signal: controller.signal,
+                  cache: "no-store",
+                });
+                return probeResponse.ok;
+              } catch {
+                return false;
+              }
+            };
+            const [currentReachable, detectedReachable] = await Promise.all([
+              probe(resolved.deploymentUrl),
+              probe(detectedUrl),
+            ]);
+            if (!currentReachable && detectedReachable) {
+              resolved = { ...resolved, deploymentUrl: detectedUrl };
+              if (!cancelled) saveConfig(resolved);
+            }
+          }
         }
       } catch { /* Saved browser configuration remains usable offline. */ }
       finally { clearTimeout(timeout); }

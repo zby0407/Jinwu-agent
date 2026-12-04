@@ -1,3 +1,5 @@
+import json
+import os
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -6,6 +8,7 @@ import httpx
 import pytest
 
 from jw.codex_runtime import process as process_module
+from jw.codex_runtime import server as server_module
 from jw.codex_runtime.host import _write_workspace_sidecar, runtime_host_paths
 from jw.codex_runtime.process import (
     CodexAppServerError,
@@ -13,10 +16,10 @@ from jw.codex_runtime.process import (
     bootstrap_managed_codex_binary,
     check_codex_cli_version,
     codex_binary_path,
+    codex_process_environment,
     ensure_isolated_codex_home,
     isolated_codex_home,
     migrate_legacy_sessions,
-    codex_process_environment,
 )
 from jw.codex_runtime.server import codex_root_app
 
@@ -190,6 +193,31 @@ def test_workspace_sidecar_uses_webui_compatible_location(tmp_path, monkeypatch)
     assert '"pid": 1234' in sidecar.read_text(encoding="utf-8")
 
 
+def test_standalone_server_writes_workspace_sidecar_on_startup(tmp_path, monkeypatch):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("JW_WORKSPACE_DIR", str(workspace))
+    monkeypatch.delenv("JW_UPDATE_SCHEDULER", raising=False)
+    monkeypatch.setattr(sys, "argv", ["jw-codex-runtime", "--port", "6175"])
+    run_calls = []
+
+    def fake_run(*args, **kwargs):
+        run_calls.append((args, kwargs))
+
+    monkeypatch.setattr(server_module.uvicorn, "run", fake_run)
+
+    server_module.main()
+
+    sidecar = json.loads(
+        (tmp_path / "xdg" / "jw" / "langgraph_dev.workspace.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert sidecar == {"workspace": str(workspace.resolve()), "pid": os.getpid()}
+    assert run_calls
+
+
 @pytest.mark.asyncio
 async def test_standalone_http_host_exposes_health_info_and_cors():
     transport = httpx.ASGITransport(app=codex_root_app)
@@ -220,6 +248,19 @@ async def test_standalone_http_host_exposes_health_info_and_cors():
     assert lody_info.headers["access-control-allow-origin"] == lody_origin
     assert lody_preflight.headers["access-control-allow-origin"] == lody_origin
     assert "access-control-allow-origin" not in remote_info.headers
+
+
+@pytest.mark.asyncio
+async def test_info_exposes_configured_workspace_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("JW_WORKSPACE_DIR", str(tmp_path))
+    transport = httpx.ASGITransport(app=codex_root_app)
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://testserver"
+    ) as client:
+        response = await client.get("/info")
+
+    assert response.status_code == 200
+    assert response.json()["workspaceDir"] == str(tmp_path.resolve())
 
 
 @pytest.mark.asyncio

@@ -1,13 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { normalizeBackendUrl, shouldAutoReconnectToDetected } from "@/lib/backendConnection";
 
 const POLL_INTERVAL_MS = 10_000;
 const REQUEST_TIMEOUT_MS = 4_000;
-
-function normalizeUrl(url: string) {
-  return url.trim().replace(/\/+$/, "");
-}
 
 async function probeInfo(base: string, signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS)) {
   try {
@@ -25,12 +22,17 @@ export function HealthIndicator({ deploymentUrl, onReconnect }: {
   const [connected, setConnected] = useState(false);
   const [suggestedUrl, setSuggestedUrl] = useState<string | null>(null);
   const requestRef = useRef<AbortController | null>(null);
+  const onReconnectRef = useRef(onReconnect);
+
+  useEffect(() => {
+    onReconnectRef.current = onReconnect;
+  }, [onReconnect]);
 
   const check = useCallback(async () => {
     requestRef.current?.abort();
     const controller = new AbortController();
     requestRef.current = controller;
-    const base = normalizeUrl(deploymentUrl);
+    const base = normalizeBackendUrl(deploymentUrl);
     const online = Boolean(base) && await probeInfo(base, AbortSignal.any([
       controller.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     ]));
@@ -43,10 +45,17 @@ export function HealthIndicator({ deploymentUrl, onReconnect }: {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
       const response = await fetch("/api/jw-config", { signal, cache: "no-store" });
       if (!response.ok) return;
-      const detected = normalizeUrl((await response.json()).deploymentUrl ?? "");
+      const detected = normalizeBackendUrl((await response.json()).deploymentUrl ?? "");
       if (!detected || detected === base) return;
       const reachable = await probeInfo(detected, signal);
-      if (!controller.signal.aborted && reachable) setSuggestedUrl(detected);
+      if (!controller.signal.aborted && reachable) {
+        if (shouldAutoReconnectToDetected(base, detected)) {
+          setSuggestedUrl(null);
+          onReconnectRef.current(detected);
+        } else {
+          setSuggestedUrl(detected);
+        }
+      }
     } catch {
       // An unavailable config endpoint leaves the indicator on the current URL.
     }
