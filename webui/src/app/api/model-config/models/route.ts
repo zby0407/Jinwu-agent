@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { backendLoopbackUrl } from "@/lib/server/backendLoopback";
 
 export const dynamic = "force-dynamic";
 
@@ -10,12 +11,13 @@ const BRIDGE_TICKET = process.env.JW_DESKTOP_BRIDGE_TICKET;
 const TIMEOUT_MS = 45_000;
 
 export async function POST(request: Request) {
-  if (!BRIDGE_URL || !BRIDGE_TICKET) {
+  const useBridge = Boolean(BRIDGE_URL && BRIDGE_TICKET);
+  if (!useBridge && !backendLoopbackUrl("/api/model-config/models")) {
     return NextResponse.json(
       {
         ok: false,
         available: false,
-        error: "仅桌面版支持自动获取模型列表。",
+        error: "后端模型配置服务不可用。",
       },
       { status: 409 }
     );
@@ -31,24 +33,28 @@ export async function POST(request: Request) {
     );
   }
 
-  let modelsUrl: URL;
-  try {
-    modelsUrl = new URL(BRIDGE_URL);
-    modelsUrl.pathname = "/provider-models";
-  } catch {
-    return NextResponse.json(
-      { ok: false, error: "桌面设置服务地址无效。" },
-      { status: 502 }
-    );
+  let modelsUrl: string;
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  if (useBridge) {
+    try {
+      const parsed = new URL(BRIDGE_URL as string);
+      parsed.pathname = "/provider-models";
+      modelsUrl = parsed.toString();
+      headers["x-jw-bridge-ticket"] = BRIDGE_TICKET as string;
+    } catch {
+      return NextResponse.json(
+        { ok: false, error: "桌面设置服务地址无效。" },
+        { status: 502 }
+      );
+    }
+  } else {
+    modelsUrl = backendLoopbackUrl("/api/model-config/models") as string;
   }
 
   try {
     const response = await fetch(modelsUrl, {
       method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-jw-bridge-ticket": BRIDGE_TICKET,
-      },
+      headers,
       body: JSON.stringify(body),
       cache: "no-store",
       signal: AbortSignal.timeout(TIMEOUT_MS),

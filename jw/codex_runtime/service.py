@@ -193,6 +193,22 @@ class CodexRuntimeService:
         except Exception:
             return False
 
+    def has_active_turns(self) -> bool:
+        return bool(self._active_turns)
+
+    async def restart_for_configuration(self) -> None:
+        """Restart the owned app-server so newly saved provider credentials apply."""
+        if self._active_turns:
+            raise CodexRuntimeError(
+                "有正在运行的会话轮次，请完成或停止后再保存模型配置。"
+            )
+        async with self._lock:
+            if self.client is not None:
+                await self.client.close()
+                self.client = None
+            self._loaded_codex_threads.clear()
+            await asyncio.to_thread(self.process.shutdown_owned_process)
+
     async def status(self) -> dict[str, Any]:
         healthy = await self.process.healthy()
         initialize = self.client.initialize_result if self.client is not None else None
@@ -745,7 +761,7 @@ class CodexRuntimeService:
         if not unique:
             return "当前工作区没有可用技能。"
         lines = [f"共 {len(unique)} 个技能："]
-        for name, (skill_name, scope, enabled) in list(sorted(unique.items()))[:100]:
+        for _name, (skill_name, scope, enabled) in sorted(unique.items())[:100]:
             lines.append(
                 f"  {skill_name} — {scope}{'；已启用' if enabled else '；未启用'}"
             )

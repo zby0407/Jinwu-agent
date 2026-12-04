@@ -43,6 +43,7 @@ from jw.langgraph_dev.maintenance import (
     DesktopMaintenanceMiddleware,
     desktop_maintenance,
 )
+from jw.langgraph_dev.mcp_connections_api import MCP_CONNECTION_ROUTES
 from jw.langgraph_dev.resource_monitor import (
     RESOURCE_MONITOR_PATH,
     get_resource_monitor,
@@ -124,12 +125,104 @@ async def get_coding_plan_usage(request: Request) -> JSONResponse:
     provider = request.query_params.get("provider")
     if provider is not None and len(provider) > 100:
         provider = provider[:100]
+    model = request.query_params.get("model")
+    if model is not None and len(model) > 200:
+        model = model[:200]
     payload = await collect_coding_plan_usage(
         include_codex=_codex_runtime_active(),
         active_provider=provider,
+        active_model=model,
         refresh=refresh,
     )
     return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+
+async def get_model_config(_request: Request) -> JSONResponse:
+    """Return the backend's secret-free model configuration for non-desktop WebUI."""
+    from jw.desktop_setup import configuration_status
+
+    try:
+        payload = await asyncio.to_thread(configuration_status)
+    except Exception:
+        return JSONResponse(
+            {"ok": False, "available": False, "error": "读取模型配置失败。"},
+            status_code=500,
+            headers={"Cache-Control": "no-store"},
+        )
+    return JSONResponse(
+        {"ok": True, "available": True, **payload},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def post_model_config(request: Request) -> JSONResponse:
+    """Save model configuration in non-desktop deployments, then recycle Codex."""
+    from jw.desktop_setup import SetupError, configure_from_payload
+
+    if _codex_runtime_active():
+        from jw.codex_runtime.service import codex_runtime_service
+
+        service = codex_runtime_service()
+        if service.has_active_turns():
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "error": "有正在运行的会话轮次，请完成或停止后再保存模型配置。",
+                },
+                status_code=409,
+                headers={"Cache-Control": "no-store"},
+            )
+    else:
+        service = None
+
+    try:
+        payload = await request.json()
+    except ValueError:
+        return JSONResponse(
+            {"ok": False, "error": "请求内容不是有效 JSON。"},
+            status_code=400,
+            headers={"Cache-Control": "no-store"},
+        )
+    try:
+        result = await asyncio.to_thread(configure_from_payload, payload)
+    except SetupError as exc:
+        return JSONResponse(
+            {"ok": False, "error": str(exc)},
+            status_code=400,
+            headers={"Cache-Control": "no-store"},
+        )
+    if service is not None:
+        await service.restart_for_configuration()
+    return JSONResponse(
+        {"ok": True, "available": True, **result},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def post_model_config_models(request: Request) -> JSONResponse:
+    """List provider models through the backend without exposing saved credentials."""
+    from jw.desktop_setup import SetupError, list_provider_models
+
+    try:
+        payload = await request.json()
+    except ValueError:
+        return JSONResponse(
+            {"ok": False, "error": "请求内容不是有效 JSON。"},
+            status_code=400,
+            headers={"Cache-Control": "no-store"},
+        )
+    try:
+        result = await asyncio.to_thread(list_provider_models, payload)
+    except SetupError as exc:
+        return JSONResponse(
+            {"ok": False, "error": str(exc)},
+            status_code=400,
+            headers={"Cache-Control": "no-store"},
+        )
+    return JSONResponse(
+        {"ok": True, **result},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 async def get_runtime_status(_request: Request) -> JSONResponse:
@@ -350,6 +443,21 @@ app = Starlette(
         Route("/api/runtime/turns", post_runtime_turn, methods=["POST"]),
         Route("/api/desktop-maintenance", desktop_maintenance, methods=["POST"]),
         Route("/api/models", get_models, methods=["GET"]),
+        Route(
+            "/api/model-config",
+            get_model_config,
+            methods=["GET"],
+        ),
+        Route(
+            "/api/model-config",
+            post_model_config,
+            methods=["POST"],
+        ),
+        Route(
+            "/api/model-config/models",
+            post_model_config_models,
+            methods=["POST"],
+        ),
         Route("/api/coding-plan-usage", get_coding_plan_usage, methods=["GET"]),
         Route("/api/update-center/status", get_update_center_status, methods=["GET"]),
         Route(
@@ -364,6 +472,8 @@ app = Starlette(
         *DATA_SOURCE_ROUTES,
         # Literature-source credential status and local saves.
         *LITERATURE_CREDENTIAL_ROUTES,
+        # Curated MCP connection catalog and user server management.
+        *MCP_CONNECTION_ROUTES,
         # PDF/chart/discovery interface settings (see
         # scientific_data_interfaces_api.py).
         *SCIENTIFIC_DATA_INTERFACE_ROUTES,

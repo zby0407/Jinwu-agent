@@ -86,7 +86,11 @@ function PlanRows({ plan }: { plan: CodingPlanUsagePlan }) {
                 style={{ width: `${Math.min(100, Math.max(0, percent ?? 0))}%` }}
               />
             </div>
-            {amounts && <div className="text-[11px] tabular-nums text-muted-foreground">已用 {amounts}</div>}
+            {(window.display || amounts) && (
+              <div className="text-[11px] tabular-nums text-muted-foreground">
+                {window.display || `已用 ${amounts}`}
+              </div>
+            )}
           </div>
         );
       })}
@@ -101,7 +105,7 @@ function PlanRows({ plan }: { plan: CodingPlanUsagePlan }) {
   );
 }
 
-export function CodingPlanUsageIndicator({ activeProvider }: { activeProvider?: string | null }) {
+export function CodingPlanUsageIndicator({ activeProvider, activeModel }: { activeProvider?: string | null; activeModel?: string | null }) {
   const [open, setOpen] = useState(false);
   const [payload, setPayload] = useState<CodingPlanUsageResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -127,6 +131,7 @@ export function CodingPlanUsageIndicator({ activeProvider }: { activeProvider?: 
       try {
         const params = new URLSearchParams();
         if (activeProvider) params.set("provider", activeProvider);
+        if (activeModel) params.set("model", activeModel);
         if (force) params.set("refresh", "1");
         const query = params.toString();
         const response = await fetch(`${apiBase()}/api/coding-plan-usage${query ? `?${query}` : ""}`, {
@@ -153,7 +158,7 @@ export function CodingPlanUsageIndicator({ activeProvider }: { activeProvider?: 
         if (queued) void loadRef.current(queued);
       }
     },
-    [activeProvider]
+    [activeProvider, activeModel]
   );
 
   useEffect(() => {

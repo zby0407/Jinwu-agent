@@ -7,6 +7,7 @@ export interface CodingPlanUsageWindow {
   percent?: number | null;
   resetAt?: string | null;
   unit?: string;
+  display?: string;
 }
 
 export interface CodingPlanUsagePlan {

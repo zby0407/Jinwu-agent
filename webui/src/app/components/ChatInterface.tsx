@@ -3206,7 +3206,10 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                       />
                     </div>
                   )}
-                  <CodingPlanUsageIndicator activeProvider={modelOverride?.model_provider} />
+                  <CodingPlanUsageIndicator
+                    activeProvider={modelOverride?.model_provider}
+                    activeModel={modelOverride?.model ?? modelRegistry.defaultEntry?.name ?? null}
+                  />
                   <div ref={autoApproveMenuRef} className="relative">
                     <button
                       type="button"
