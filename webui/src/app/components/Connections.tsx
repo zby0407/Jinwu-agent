@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
+  ArrowRight,
   BookOpen,
+  Check,
   CheckCircle2,
   Database,
   ExternalLink,
@@ -15,9 +17,9 @@ import {
   Plug,
   RefreshCw,
   Satellite,
+  Search,
   Settings,
   Trash2,
-  Wrench,
   XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -33,6 +35,13 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { ToggleSwitch } from "@/components/ui/switch";
 import {
   deleteMcpConnection,
@@ -58,6 +67,8 @@ const categoryOrder = [
   "office-collaboration",
 ];
 
+const COLLAPSED_COUNT = 6;
+
 function categoryIcon(category: string) {
   if (category === "solar-space-physics") return Satellite;
   if (category === "library-notes") return Library;
@@ -74,27 +85,9 @@ function splitCsv(value: string): string[] {
     .filter(Boolean);
 }
 
-function SmallBadge({
-  children,
-  tone = "neutral",
-}: {
-  children: React.ReactNode;
-  tone?: "neutral" | "success" | "warning" | "danger" | "brand";
-}) {
-  const classes = {
-    neutral: "border-border bg-muted/40 text-muted-foreground",
-    success: "border-emerald-200 bg-emerald-50 text-emerald-700",
-    warning: "border-amber-200 bg-amber-50 text-amber-700",
-    danger: "border-red-200 bg-red-50 text-red-700",
-    brand: "border-sky-200 bg-sky-50 text-sky-700",
-  }[tone];
-  return (
-    <span
-      className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[11px] font-medium ${classes}`}
-    >
-      {children}
-    </span>
-  );
+function categoryRank(category: string): number {
+  const index = categoryOrder.indexOf(category);
+  return index === -1 ? 99 : index;
 }
 
 function ConnectionDialog({
@@ -302,6 +295,22 @@ function ConnectionDialog({
   );
 }
 
+function IconBadge({ tone }: { tone: "enabled" | "warning" }) {
+  return (
+    <span
+      className={`absolute -bottom-1 -right-1 flex size-4 items-center justify-center rounded-full text-white ring-2 ring-card ${
+        tone === "enabled" ? "bg-emerald-500" : "bg-amber-500"
+      }`}
+    >
+      {tone === "enabled" ? (
+        <Check className="size-2.5" strokeWidth={3.5} aria-hidden="true" />
+      ) : (
+        <AlertTriangle className="size-2.5" strokeWidth={2.5} aria-hidden="true" />
+      )}
+    </span>
+  );
+}
+
 function CatalogCard({
   entry,
   busy,
@@ -324,120 +333,134 @@ function CatalogCard({
   const enabled = entry.server?.enabled ?? false;
   const missing = entry.missingCommands.length > 0;
   return (
-    <article className="flex min-h-0 flex-col rounded-xl border border-border bg-card p-3 shadow-sm transition-colors hover:border-sky-200">
-      <div className="flex items-start gap-3">
-        <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-accent text-[var(--brand)]">
-          <Icon className="size-4" aria-hidden="true" />
+    <article className="min-w-0 rounded-xl border border-border bg-card shadow-sm transition-colors hover:border-sky-300">
+      <div className="flex items-center gap-3 px-3 py-2.5">
+        <span className="relative flex size-10 shrink-0 items-center justify-center rounded-xl bg-accent text-[var(--brand)]">
+          <Icon className="size-5" aria-hidden="true" />
+          {enabled && <IconBadge tone="enabled" />}
+          {!enabled && missing && <IconBadge tone="warning" />}
         </span>
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <h4 className="text-base font-semibold tracking-tight">{entry.label}</h4>
-            <SmallBadge tone={entry.maturity === "experimental" ? "warning" : "brand"}>
+          <div className="flex items-center gap-1.5">
+            <h4 className="truncate text-sm font-semibold tracking-tight">{entry.label}</h4>
+            <span className="shrink-0 text-[11px] text-muted-foreground">
               {entry.sourceLabel}
-            </SmallBadge>
-            {installed ? (
-              enabled ? (
-                <SmallBadge tone="success">已启用</SmallBadge>
-              ) : (
-                <SmallBadge tone="warning">已停用</SmallBadge>
-              )
-            ) : (
-              <SmallBadge>未连接</SmallBadge>
+              {entry.maturity === "experimental" ? " · 实验" : ""}
+            </span>
+            {installed && !enabled && (
+              <span className="shrink-0 text-[11px] font-medium text-amber-700">已停用</span>
             )}
           </div>
-          <p className="mt-0.5 line-clamp-2 text-[13px] leading-5 text-muted-foreground">
+          <p className="mt-0.5 truncate text-xs leading-5 text-muted-foreground" title={entry.description}>
             {entry.description}
           </p>
         </div>
-        <a
-          href={entry.homepage}
-          target="_blank"
-          rel="noreferrer"
-          className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-          aria-label={`打开 ${entry.label} 项目主页`}
-        >
-          <ExternalLink className="size-4" aria-hidden="true" />
-        </a>
-      </div>
-
-      {missing && (
-        <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800">
-          <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-          本机缺少启动器：{entry.missingCommands.join("、")}。安装后才能添加此连接。
-        </div>
-      )}
-
-      {installed && testState.status !== "idle" && (
-        <div
-          className={`mt-3 rounded-lg border px-3 py-2 text-xs leading-5 ${
-            testState.status === "success"
-              ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-              : testState.status === "error"
-                ? "border-red-200 bg-red-50 text-red-800"
-                : "border-border bg-muted/30 text-muted-foreground"
-          }`}
-        >
-          {testState.status === "running" && (
-            <span className="inline-flex items-center gap-2">
-              <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-              正在连接并读取工具列表…
-            </span>
-          )}
-          {testState.status === "success" && (
-            <div>
-              <div className="flex items-center gap-1.5 font-medium">
-                <CheckCircle2 className="size-4" aria-hidden="true" />
-                连接成功，发现 {testState.toolCount} 个工具
-              </div>
-              {testState.tools.length > 0 && (
-                <div className="mt-1 line-clamp-2 break-all">
-                  {testState.tools.slice(0, 8).join("、")}
-                  {testState.tools.length > 8 ? "…" : ""}
-                </div>
-              )}
-            </div>
-          )}
-          {testState.status === "error" && (
-            <div className="flex items-start gap-1.5">
-              <XCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-              <span>{testState.message}</span>
-            </div>
-          )}
-        </div>
-      )}
-
-      <div className="mt-auto flex flex-wrap items-center gap-2 pt-2.5">
-        {!installed ? (
-          <Button size="sm" onClick={onConfigure} disabled={busy || missing}>
-            <Plug aria-hidden="true" />
-            添加连接
-          </Button>
-        ) : (
-          <>
-            <div className="flex items-center gap-2 rounded-lg border border-border px-2 py-1 text-xs text-muted-foreground">
-              <span>{enabled ? "启用" : "停用"}</span>
+        <div className="flex shrink-0 items-center gap-1">
+          <a
+            href={entry.homepage}
+            target="_blank"
+            rel="noreferrer"
+            className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            aria-label={`打开 ${entry.label} 项目主页`}
+          >
+            <ExternalLink className="size-3.5" aria-hidden="true" />
+          </a>
+          {!installed ? (
+            <Button size="sm" className="h-7 px-2.5 text-xs" onClick={onConfigure} disabled={busy || missing}>
+              <Plug aria-hidden="true" />
+              连接
+            </Button>
+          ) : (
+            <>
               <ToggleSwitch
                 checked={enabled}
                 disabled={busy}
                 onChange={onToggle}
                 label={`启用 ${entry.label}`}
               />
-            </div>
-            <Button size="sm" variant="outline" onClick={onTest} disabled={busy || !enabled}>
-              <RefreshCw aria-hidden="true" />
-              测试
-            </Button>
-            <Button size="sm" variant="outline" onClick={onConfigure} disabled={busy}>
-              <Settings aria-hidden="true" />
-              配置
-            </Button>
-            <Button size="sm" variant="ghost" onClick={onRemove} disabled={busy}>
-              <Trash2 aria-hidden="true" />
-              移除
-            </Button>
-          </>
-        )}
+              <Button
+                size="sm"
+                variant="ghost"
+                className="size-7 px-0"
+                onClick={onTest}
+                disabled={busy || !enabled}
+                aria-label={`测试 ${entry.label}`}
+                title="测试连接"
+              >
+                <RefreshCw aria-hidden="true" className={testState.status === "running" ? "animate-spin" : ""} />
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="size-7 px-0"
+                onClick={onConfigure}
+                disabled={busy}
+                aria-label={`配置 ${entry.label}`}
+                title="配置"
+              >
+                <Settings aria-hidden="true" />
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="size-7 px-0 text-muted-foreground hover:text-red-600"
+                onClick={onRemove}
+                disabled={busy}
+                aria-label={`移除 ${entry.label}`}
+                title="移除"
+              >
+                <Trash2 aria-hidden="true" />
+              </Button>
+            </>
+          )}
+        </div>
       </div>
+
+      {missing && (
+        <div className="flex items-center gap-1.5 border-t border-border px-3 py-1.5 text-[11px] leading-4 text-amber-700">
+          <AlertTriangle className="size-3 shrink-0" aria-hidden="true" />
+          缺少启动器：{entry.missingCommands.join("、")}，安装后才能连接。
+        </div>
+      )}
+
+      {installed && testState.status !== "idle" && (
+        <div
+          className={`border-t px-3 py-1.5 text-[11px] leading-4 ${
+            testState.status === "success"
+              ? "border-emerald-200 bg-emerald-50/60 text-emerald-800"
+              : testState.status === "error"
+                ? "border-red-200 bg-red-50/60 text-red-800"
+                : "border-border text-muted-foreground"
+          }`}
+        >
+          {testState.status === "running" && (
+            <span className="inline-flex items-center gap-1.5">
+              <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+              正在连接并读取工具列表…
+            </span>
+          )}
+          {testState.status === "success" && (
+            <div className="flex items-start gap-1.5">
+              <CheckCircle2 className="mt-0.5 size-3 shrink-0" aria-hidden="true" />
+              <span className="min-w-0">
+                连接成功，发现 {testState.toolCount} 个工具
+                {testState.tools.length > 0 && (
+                  <span className="break-all">
+                    ：{testState.tools.slice(0, 6).join("、")}
+                    {testState.tools.length > 6 ? "…" : ""}
+                  </span>
+                )}
+              </span>
+            </div>
+          )}
+          {testState.status === "error" && (
+            <div className="flex items-start gap-1.5">
+              <XCircle className="mt-0.5 size-3 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 break-all">{testState.message}</span>
+            </div>
+          )}
+        </div>
+      )}
     </article>
   );
 }
@@ -454,28 +477,45 @@ function CustomServerRow({
   onRemove: () => void;
 }) {
   return (
-    <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card px-3 py-2.5">
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="font-medium">{server.name}</span>
-          <SmallBadge>{server.transport}</SmallBadge>
-          {!server.enabled && <SmallBadge tone="warning">已停用</SmallBadge>}
+    <article className="min-w-0 rounded-xl border border-border bg-card shadow-sm transition-colors hover:border-sky-300">
+      <div className="flex items-center gap-3 px-3 py-2.5">
+        <span className="relative flex size-10 shrink-0 items-center justify-center rounded-xl bg-accent text-[var(--brand)]">
+          <FlaskConical className="size-5" aria-hidden="true" />
+          {server.enabled && <IconBadge tone="enabled" />}
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5">
+            <h4 className="truncate text-sm font-semibold tracking-tight">{server.name}</h4>
+            <span className="shrink-0 text-[11px] text-muted-foreground">{server.transport}</span>
+            {!server.enabled && (
+              <span className="shrink-0 text-[11px] font-medium text-amber-700">已停用</span>
+            )}
+          </div>
+          <p className="mt-0.5 truncate text-xs leading-5 text-muted-foreground">
+            {server.command ? `${server.command} ${server.args.join(" ")}` : server.url}
+          </p>
         </div>
-        <p className="mt-0.5 truncate text-xs text-muted-foreground">
-          {server.command ? `${server.command} ${server.args.join(" ")}` : server.url}
-        </p>
+        <div className="flex shrink-0 items-center gap-1">
+          <ToggleSwitch
+            checked={server.enabled}
+            disabled={busy}
+            onChange={onToggle}
+            label={`启用 ${server.name}`}
+          />
+          <Button
+            size="sm"
+            variant="ghost"
+            className="size-7 px-0 text-muted-foreground hover:text-red-600"
+            onClick={onRemove}
+            disabled={busy}
+            aria-label={`移除 ${server.name}`}
+            title="移除"
+          >
+            <Trash2 aria-hidden="true" />
+          </Button>
+        </div>
       </div>
-      <ToggleSwitch
-        checked={server.enabled}
-        disabled={busy}
-        onChange={onToggle}
-        label={`启用 ${server.name}`}
-      />
-      <Button size="sm" variant="ghost" onClick={onRemove} disabled={busy}>
-        <Trash2 aria-hidden="true" />
-        移除
-      </Button>
-    </div>
+    </article>
   );
 }
 
@@ -488,6 +528,9 @@ export function Connections() {
   const [dialogEntry, setDialogEntry] = useState<McpCatalogItem | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [testStates, setTestStates] = useState<Record<string, TestState>>({});
+  const [query, setQuery] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState("all");
+  const [expanded, setExpanded] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -507,22 +550,53 @@ export function Connections() {
     void load();
   }, [load]);
 
-  const grouped = useMemo(() => {
-    const groups = new Map<string, { label: string; items: McpCatalogItem[] }>();
+  const categories = useMemo(() => {
+    const seen = new Map<string, string>();
     for (const entry of catalog) {
-      const group = groups.get(entry.category) ?? {
-        label: entry.categoryLabel,
-        items: [],
-      };
-      group.items.push(entry);
-      groups.set(entry.category, group);
+      if (!seen.has(entry.category)) seen.set(entry.category, entry.categoryLabel);
     }
-    return [...groups.entries()].sort(([a], [b]) => {
-      const ai = categoryOrder.indexOf(a);
-      const bi = categoryOrder.indexOf(b);
-      return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
-    });
+    return [...seen.entries()]
+      .sort(([a], [b]) => categoryRank(a) - categoryRank(b))
+      .map(([id, label]) => ({ id, label }));
   }, [catalog]);
+
+  const filtered = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return catalog.filter((entry) => {
+      if (categoryFilter !== "all" && entry.category !== categoryFilter) return false;
+      if (!needle) return true;
+      return (
+        entry.label.toLowerCase().includes(needle) ||
+        entry.description.toLowerCase().includes(needle)
+      );
+    });
+  }, [catalog, query, categoryFilter]);
+
+  const connectedEntries = useMemo(
+    () =>
+      filtered
+        .filter((entry) => entry.installed)
+        .sort((a, b) => categoryRank(a.category) - categoryRank(b.category)),
+    [filtered]
+  );
+
+  const directoryEntries = useMemo(
+    () =>
+      filtered
+        .filter((entry) => !entry.installed)
+        .sort((a, b) => {
+          const rankDiff = categoryRank(a.category) - categoryRank(b.category);
+          if (rankDiff !== 0) return rankDiff;
+          const maturityDiff = (a.maturity === "experimental" ? 1 : 0) - (b.maturity === "experimental" ? 1 : 0);
+          if (maturityDiff !== 0) return maturityDiff;
+          return a.label.localeCompare(b.label);
+        }),
+    [filtered]
+  );
+
+  const filtering = query.trim().length > 0 || categoryFilter !== "all";
+  const visibleDirectory =
+    filtering || expanded ? directoryEntries : directoryEntries.slice(0, COLLAPSED_COUNT);
 
   const installedCount = catalog.filter((entry) => entry.installed).length + customServers.length;
   const enabledCount =
@@ -623,93 +697,141 @@ export function Connections() {
 
   return (
     <main className="h-full min-h-0 overflow-y-auto bg-background text-foreground" aria-label="连接">
-      <div className="mx-auto max-w-7xl px-4 py-5 sm:px-7 sm:py-7">
-        <section className="rounded-2xl border border-border bg-card p-3 shadow-sm sm:p-4" aria-label="MCP 工具">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
-            <div className="flex items-start gap-3">
-              <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-accent text-[var(--brand)]">
-                <Wrench className="size-5" aria-hidden="true" />
-              </span>
-              <div>
-                <h3 className="text-lg font-semibold tracking-tight">MCP 工具</h3>
-              </div>
+      <div className="mx-auto max-w-6xl px-4 py-5 sm:px-7 sm:py-6">
+        <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h3 className="text-xl font-semibold tracking-tight">MCP 工具</h3>
+            <p className="mt-1 text-xs text-muted-foreground">
+              连接外部工具与数据源，扩展金乌的科研能力
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+              <Input
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="搜索连接"
+                aria-label="搜索连接"
+                className="h-8 w-44 pl-8 text-xs"
+              />
             </div>
-            <div className="flex items-center gap-2">
-              <Badge variant="secondary">{enabledCount}/{installedCount} 已启用</Badge>
-              <Button size="sm" variant="outline" onClick={() => void load()} disabled={loading}>
-                <RefreshCw aria-hidden="true" className={loading ? "animate-spin" : ""} />
-                刷新
-              </Button>
+            <Select value={categoryFilter} onValueChange={setCategoryFilter}>
+              <SelectTrigger className="h-8 w-36 text-xs" aria-label="按分类筛选">
+                <SelectValue placeholder="全部分类" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">全部分类</SelectItem>
+                {categories.map((category) => (
+                  <SelectItem key={category.id} value={category.id}>
+                    {category.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Badge variant="secondary">{enabledCount}/{installedCount} 已启用</Badge>
+            <Button size="sm" variant="outline" className="h-8" onClick={() => void load()} disabled={loading}>
+              <RefreshCw aria-hidden="true" className={loading ? "animate-spin" : ""} />
+              刷新
+            </Button>
+          </div>
+        </div>
+
+        {loading ? (
+          <div className="flex items-center gap-2 py-10 text-sm text-muted-foreground">
+            <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+            正在读取 MCP 连接目录…
+          </div>
+        ) : loadError ? (
+          <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+            <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <div>
+              <div className="font-medium">无法读取 MCP 连接目录</div>
+              <div className="mt-1">{loadError}</div>
             </div>
           </div>
+        ) : (
+          <div className="space-y-6">
+            {(connectedEntries.length > 0 || customServers.length > 0) && (
+              <section aria-label="已连接">
+                <div className="mb-2.5 flex items-center gap-2">
+                  <h4 className="text-sm font-semibold text-foreground">已连接</h4>
+                  <span className="text-xs text-muted-foreground">
+                    {connectedEntries.length + customServers.length} 个
+                  </span>
+                </div>
+                <div className="grid gap-3 xl:grid-cols-2">
+                  {connectedEntries.map((entry) => (
+                    <CatalogCard
+                      key={entry.id}
+                      entry={entry}
+                      busy={busyName === entry.id}
+                      testState={testStates[entry.id] ?? { status: "idle" }}
+                      onConfigure={() => openDialog(entry)}
+                      onToggle={(enabled) => void toggle(entry.id, enabled)}
+                      onTest={() => void test(entry.id)}
+                      onRemove={() => void remove(entry.id, entry.label)}
+                    />
+                  ))}
+                  {customServers.map((server) => (
+                    <CustomServerRow
+                      key={server.name}
+                      server={server}
+                      busy={busyName === server.name}
+                      onToggle={(enabled) => void toggle(server.name, enabled)}
+                      onRemove={() => void remove(server.name, server.name)}
+                    />
+                  ))}
+                </div>
+              </section>
+            )}
 
-          {loading ? (
-            <div className="flex items-center gap-2 py-10 text-sm text-muted-foreground">
-              <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-              正在读取 MCP 连接目录…
-            </div>
-          ) : loadError ? (
-            <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
-              <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-              <div>
-                <div className="font-medium">无法读取 MCP 连接目录</div>
-                <div className="mt-1">{loadError}</div>
+            <section aria-label="连接目录">
+              <div className="mb-2.5 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <h4 className="text-sm font-semibold text-foreground">
+                    {filtering ? "匹配结果" : "连接目录"}
+                  </h4>
+                  <span className="text-xs text-muted-foreground">{directoryEntries.length} 个</span>
+                </div>
+                {!filtering && directoryEntries.length > COLLAPSED_COUNT && (
+                  <button
+                    type="button"
+                    onClick={() => setExpanded((current) => !current)}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-[var(--brand)] transition-colors hover:opacity-80"
+                  >
+                    {expanded ? "收起" : "查看全部"}
+                    <ArrowRight className={`size-3 transition-transform ${expanded ? "-rotate-90" : ""}`} aria-hidden="true" />
+                  </button>
+                )}
               </div>
-            </div>
-          ) : (
-            <div className="space-y-5">
-              {grouped.map(([category, group]) => (
-                <section key={category} aria-label={group.label}>
-                  <div className="mb-3 flex items-center gap-2">
-                    <h4 className="text-sm font-semibold text-foreground">{group.label}</h4>
-                    <span className="text-xs text-muted-foreground">{group.items.length} 个连接</span>
-                  </div>
-                  <div className="grid gap-4 xl:grid-cols-2">
-                    {group.items.map((entry) => (
-                      <CatalogCard
-                        key={entry.id}
-                        entry={entry}
-                        busy={busyName === entry.id}
-                        testState={testStates[entry.id] ?? { status: "idle" }}
-                        onConfigure={() => openDialog(entry)}
-                        onToggle={(enabled) => void toggle(entry.id, enabled)}
-                        onTest={() => void test(entry.id)}
-                        onRemove={() => void remove(entry.id, entry.label)}
-                      />
-                    ))}
-                  </div>
-                </section>
-              ))}
-
-              {customServers.length > 0 && (
-                <section aria-label="自定义 MCP 连接">
-                  <div className="mb-3 flex items-center gap-2">
-                    <FlaskConical className="size-4 text-muted-foreground" aria-hidden="true" />
-                    <h4 className="text-sm font-semibold text-foreground">自定义连接</h4>
-                    <span className="text-xs text-muted-foreground">
-                      通过 CLI 或手工 mcp.yaml 添加
-                    </span>
-                  </div>
-                  <div className="space-y-2">
-                    {customServers.map((server) => (
-                      <CustomServerRow
-                        key={server.name}
-                        server={server}
-                        busy={busyName === server.name}
-                        onToggle={(enabled) => void toggle(server.name, enabled)}
-                        onRemove={() => void remove(server.name, server.name)}
-                      />
-                    ))}
-                  </div>
-                </section>
+              {visibleDirectory.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-border px-4 py-8 text-center text-xs text-muted-foreground">
+                  {filtering ? "没有匹配的连接，换个关键词或分类试试。" : "目录中的连接都已添加。"}
+                </div>
+              ) : (
+                <div className="grid gap-3 xl:grid-cols-2">
+                  {visibleDirectory.map((entry) => (
+                    <CatalogCard
+                      key={entry.id}
+                      entry={entry}
+                      busy={busyName === entry.id}
+                      testState={testStates[entry.id] ?? { status: "idle" }}
+                      onConfigure={() => openDialog(entry)}
+                      onToggle={(enabled) => void toggle(entry.id, enabled)}
+                      onTest={() => void test(entry.id)}
+                      onRemove={() => void remove(entry.id, entry.label)}
+                    />
+                  ))}
+                </div>
               )}
+            </section>
+          </div>
+        )}
 
-              <div className="rounded-xl border border-border bg-muted/25 p-3 text-xs leading-5 text-muted-foreground">
-                密钥只保存在当前后端用户配置中，界面不回显；写操作会逐次请求批准。OpenAlex、CNKI、万方等需要 OAuth 或机构浏览器会话的连接会在后续阶段加入。
-              </div>
-            </div>
-          )}
-        </section>
+        <div className="mt-6 text-[11px] leading-5 text-muted-foreground">
+          密钥只保存在当前后端用户配置中，界面不回显；写操作会逐次请求批准。观测数据请前往数据中心，文献订阅已归入知识库。OpenAlex、CNKI、万方等需要 OAuth 或机构浏览器会话的连接会在后续阶段加入。
+        </div>
       </div>
       <ConnectionDialog
         entry={dialogEntry}
