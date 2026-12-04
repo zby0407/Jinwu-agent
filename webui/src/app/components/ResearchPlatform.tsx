@@ -6,6 +6,7 @@ import Image from "next/image";
 import useSWR from "swr";
 import { ArrowUpRight, BookOpen, Bot, BrainCircuit, CalendarClock, Database, FolderOpen, Home, Orbit, Pin, Plus, Search, Sun, Telescope, Wrench, Blocks, Zap } from "lucide-react";
 import { WorkbenchSolarBrief } from "@/app/components/WorkbenchSolarBrief";
+import { WorkbenchMessages } from "@/app/components/WorkbenchMessages";
 import { useThreads } from "@/app/hooks/useThreads";
 import { fetchDataSources } from "@/lib/dataSources";
 import { fetchKbOverview } from "@/lib/knowledgeBase";
@@ -196,13 +197,15 @@ export function ResearchWorkbench({ onView, onNewResearch, onOpenThread, onOpenS
         </header>
 
         <div className="workbench-columns">
-          <section className="workbench-workpanel" aria-labelledby="recent-research-title">
-            <div className="workbench-thread-head">
-              <h3 id="recent-research-title">最近研究</h3>
+          <div className="workbench-workpanel">
+            <WorkbenchMessages enabled={backendReady} />
+            <section className="workbench-threads-region" aria-labelledby="recent-research-title">
+            <div className="workbench-thread-head workbench-threads-head">
+              <h3 id="recent-research-title">会话记录</h3>
               <div className="workbench-thread-controls">
                 <label className="workbench-search">
                   <Search className="size-4 shrink-0" aria-hidden="true" />
-                  <input aria-label="搜索最近研究" placeholder="搜索研究标题…" value={query} onChange={event => setQuery(event.target.value)} />
+                  <input aria-label="搜索会话记录" placeholder="搜索研究标题…" value={query} onChange={event => setQuery(event.target.value)} />
                 </label>
                 <select aria-label="筛选会话状态" className="workbench-thread-filter" value={filter} onChange={event => setFilter(event.target.value)}>
                   <option value="">全部状态</option>
@@ -249,6 +252,8 @@ export function ResearchWorkbench({ onView, onNewResearch, onOpenThread, onOpenS
               </div>
             )}
 
+            </section>
+
             <footer className="workbench-quickstart" aria-label="快速开始与平台概览">
               <div className="workbench-quickstart-copy">
                 <span className="workbench-quickstart-kicker">快速开始</span>
@@ -276,7 +281,7 @@ export function ResearchWorkbench({ onView, onNewResearch, onOpenThread, onOpenS
                 </div>
               )}
             </footer>
-          </section>
+          </div>
 
           <WorkbenchSolarBrief backendReady={backendReady} onOpenSolar={onOpenSolar} />
         </div>

@@ -63,7 +63,7 @@ test("workbench navigation preserves research entry points", async ({ page }) =>
   await expect(page.getByRole("heading", { name: "科研能力" })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "研究资源" })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "今日太阳" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "最近研究" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "会话记录" })).toBeVisible();
   await page.getByRole("navigation", { name: "平台导航" }).getByRole("button", { name: "观测设施" }).click();
   await expect(page.getByRole("heading", { name: "观测设施" })).toBeVisible();
   await page.getByRole("navigation", { name: "平台导航" }).getByRole("button", { name: "工作台" }).click();
@@ -121,7 +121,7 @@ test("workbench filters real session rows and opens the chosen conversation", as
 
   await page.goto("/?view=home");
   const workbench = page.getByRole("main", { name: "科研工作台" });
-  const recent = workbench.getByRole("region", { name: "最近研究" });
+  const recent = workbench.getByRole("region", { name: "会话记录" });
   await expect(workbench.getByRole("button", { name: "登录", exact: true })).toHaveCount(0);
   await expect(workbench.getByRole("button", { name: "新建研究任务" })).toBeVisible();
   const status = page.getByRole("button", { name: "已连接", exact: true });
@@ -135,7 +135,7 @@ test("workbench filters real session rows and opens the chosen conversation", as
   await expect(survey).toBeVisible();
   await recent.getByRole("combobox", { name: "筛选会话状态" }).selectOption("运行中");
   await expect(survey).toHaveCount(0);
-  await recent.getByRole("textbox", { name: "搜索最近研究" }).fill("太阳风");
+  await recent.getByRole("textbox", { name: "搜索会话记录" }).fill("太阳风");
   await expect(recent.getByRole("status")).toHaveText("没有匹配的研究");
   await recent.getByRole("combobox", { name: "筛选会话状态" }).selectOption("");
   await survey.click();
@@ -155,7 +155,7 @@ test("workbench empty state opens a draft without submitting a research task", a
     return route.abort();
   });
   await page.goto("/?view=home");
-  await expect(page.getByRole("region", { name: "最近研究" }).getByRole("status")).toHaveText("暂无研究会话");
+  await expect(page.getByRole("region", { name: "会话记录" }).getByRole("status")).toHaveText("暂无研究会话");
   await page.getByRole("button", { name: "预测 24h 内耀斑" }).click();
   await expect(page.getByRole("textbox", { name: "消息" })).toHaveValue("请给出未来 24 小时的太阳耀斑预报报告。");
   expect(submitted).toBe(false);

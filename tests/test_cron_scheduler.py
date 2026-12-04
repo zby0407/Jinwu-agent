@@ -4,6 +4,9 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import httpx
+import uuid
+from pathlib import Path
+
 import pytest
 
 from jw.cron_expression import CronExpression, CronExpressionError, validate_cron
@@ -420,3 +423,136 @@ def test_connection_close_without_active_turns_is_noop():
 
     service._handle_connection_closed()
     assert service._events == {}
+
+
+# ---------------------------------------------------------------------------
+# Message inbox API
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def message_workspace(tmp_path, monkeypatch):
+    """A workspace root with one cron thread binding and deliverable files."""
+    base = tmp_path / "wsroot"
+    base.mkdir(parents=True)
+    thread_id = "cronjob-abc123def0"
+    monkeypatch.setenv("JW_WORKSPACE_DIR", str(base))
+    monkeypatch.setattr("jw.paths.WORKSPACE_ROOT", str(base))
+    from jw.workspaces import ensure_thread_workspace
+
+    binding = ensure_thread_workspace(
+        thread_id, base, project_id="default", first_request="daily papers"
+    )
+    run_dir = Path(binding.workspace)
+    (run_dir / "deliverables").mkdir(parents=True, exist_ok=True)
+    (run_dir / "deliverables" / "daily-papers.md").write_text(
+        "# papers\n", encoding="utf-8"
+    )
+    return base, thread_id, run_dir
+
+
+def _seed_run(
+    job_name="daily-papers", status="success", thread_id="cronjob-abc123def0"
+):
+    job = cron_scheduler.create_job(name=job_name, prompt="p", schedule="0 7 * * *")
+    run = {
+        "runId": uuid.uuid4().hex,
+        "jobId": job["jobId"],
+        "taskKey": job["taskKey"],
+        "trigger": "manual",
+        "threadId": thread_id,
+        "startedAt": "2024-06-01T01:00:00Z",
+        "completedAt": "2024-06-01T01:00:30Z" if status != "running" else None,
+        "status": status,
+        "feedback": "交付完成。" if status == "success" else "",
+    }
+    cron_scheduler._append_run(run)
+    return job, cron_scheduler.list_runs(job["jobId"], limit=1)["records"][0]
+
+
+def _seed_running(job):
+    run = {
+        "runId": uuid.uuid4().hex,
+        "jobId": job["jobId"],
+        "taskKey": job["taskKey"],
+        "trigger": "scheduled",
+        "threadId": "cronjob-abc123def0",
+        "startedAt": "2024-06-01T02:00:00Z",
+        "completedAt": None,
+        "status": "running",
+        "feedback": "",
+    }
+    cron_scheduler._append_run(run)
+    return run
+
+
+@pytest.mark.anyio
+async def test_messages_endpoint_lists_deliverables(api_client, message_workspace):
+    base, thread_id, run_dir = message_workspace
+    _seed_run(thread_id=thread_id)
+    async with api_client as client:
+        resp = await client.get("/api/cron/messages")
+    assert resp.status_code == 200
+    messages = resp.json()["messages"]
+    assert len(messages) == 1
+    message = messages[0]
+    assert message["jobName"] == "daily-papers"
+    assert message["status"] == "completed"
+    assert message["feedback"] == "交付完成。"
+    names = [entry["name"] for entry in message["deliverables"]]
+    assert names == ["deliverables/daily-papers.md"]
+
+
+@pytest.mark.anyio
+async def test_messages_skips_running_and_surfaces_root_fallback(
+    api_client, message_workspace
+):
+    base, thread_id, run_dir = message_workspace
+    # Agent dropped the file at the run root instead of deliverables/.
+    for child in (run_dir / "deliverables").iterdir():
+        child.unlink()
+    (run_dir / "notes.md").write_text("loose file\n", encoding="utf-8")
+    job, run = _seed_run(thread_id=thread_id)
+    # A still-running record must not appear in the inbox.
+    _seed_running(job)
+    async with api_client as client:
+        resp = await client.get("/api/cron/messages")
+    messages = resp.json()["messages"]
+    assert len(messages) == 1
+    assert [entry["name"] for entry in messages[0]["deliverables"]] == ["notes.md"]
+
+
+@pytest.mark.anyio
+async def test_run_file_endpoint_serves_and_rejects_traversal(
+    api_client, message_workspace
+):
+    base, thread_id, run_dir = message_workspace
+    _, run = _seed_run(thread_id=thread_id)
+    async with api_client as client:
+        ok = await client.get(
+            f"/api/cron/runs/{run['runId']}/file",
+            params={"path": "deliverables/daily-papers.md"},
+        )
+        evil = await client.get(
+            f"/api/cron/runs/{run['runId']}/file",
+            params={"path": "../../../../../etc/passwd"},
+        )
+        missing = await client.get(
+            f"/api/cron/runs/{run['runId']}/file",
+            params={"path": "nope.md"},
+        )
+    assert ok.status_code == 200
+    assert ok.text == "# papers\n"
+    assert ok.headers["content-type"].startswith("text/markdown")
+    assert evil.status_code == 404
+    assert missing.status_code == 404
+
+
+def test_archive_run_deliverables_snapshots_files(isolated_store, message_workspace):
+    base, thread_id, run_dir = message_workspace
+    cron_scheduler.archive_run_deliverables(thread_id, "run-test-1")
+    archive = cron_scheduler.deliverables_archive_dir("run-test-1")
+    assert (archive / "deliverables" / "daily-papers.md").read_text() == "# papers\n"
+    # Workspace is wiped for the next run; the archive survives.
+    (run_dir / "deliverables" / "daily-papers.md").unlink()
+    assert (archive / "deliverables" / "daily-papers.md").is_file()

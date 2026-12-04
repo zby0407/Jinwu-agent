@@ -11,6 +11,7 @@ registry keeps per-fire status and feedback for the WebUI panel.
 from __future__ import annotations
 
 import asyncio
+import logging
 import json
 import os
 import time
@@ -26,6 +27,8 @@ _STORE_LOCK = asyncio.Lock()
 _MAX_RUNS = 500
 _RUN_TIMEOUT_SECONDS = 60 * 60  # a wedged turn must not pin a run forever
 _TICK_SECONDS = 20.0
+
+_log = logging.getLogger(__name__)
 _WATCH_POLL_SECONDS = 5.0
 
 
@@ -317,6 +320,90 @@ def _turn_terminal_status(
     return None
 
 
+# ---------------------------------------------------------------------------
+# Deliverable archiving
+#
+# Run workspaces are reused and reset between executions, so files must be
+# snapshotted when a run finishes or the next run wipes them. The archive is
+# the durable record backing the workbench message inbox.
+# ---------------------------------------------------------------------------
+
+_ARCHIVE_FILE_CAP_BYTES = 10 * 1024 * 1024
+_ARCHIVE_TOTAL_CAP_BYTES = 50 * 1024 * 1024
+_ARCHIVE_FILE_COUNT_CAP = 50
+_METADATA_FILES = {"task.json", "input_manifest.json", "context_snapshot.json"}
+
+
+def deliverables_archive_dir(run_id: str) -> Path:
+    return store_path().parent / "deliverables" / run_id
+
+
+def _scan_workspace_deliverables(workspace: Path) -> list[Path]:
+    """User-facing files a run produced, mirroring the inbox scan rules."""
+    deliverables = workspace / "deliverables"
+    if deliverables.is_dir():
+        files = [
+            path
+            for path in sorted(deliverables.rglob("*"))
+            if path.is_file() and not path.name.startswith(".")
+        ]
+        if files:
+            return files
+    if workspace.is_dir():
+        return [
+            path
+            for path in sorted(workspace.iterdir())
+            if path.is_file()
+            and not path.name.startswith(".")
+            and path.name not in _METADATA_FILES
+        ]
+    return []
+
+
+def archive_run_deliverables(thread_id: str, run_id: str) -> None:
+    """Snapshot the run's deliverable files into the durable archive."""
+    import shutil
+
+    from jw.paths import WORKSPACE_ROOT
+    from jw.workspaces import read_binding
+
+    try:
+        base = Path(WORKSPACE_ROOT).expanduser().resolve()
+        binding = read_binding(thread_id, base)
+        if binding is None:
+            return
+        workspace = Path(binding.workspace).expanduser().resolve()
+        if workspace != base and base not in workspace.parents:
+            return
+        if not workspace.is_dir():
+            return
+        files = _scan_workspace_deliverables(workspace)
+        if not files:
+            return
+        target = deliverables_archive_dir(run_id)
+        total = 0
+        copied = 0
+        for source in files[:_ARCHIVE_FILE_COUNT_CAP]:
+            try:
+                size = source.stat().st_size
+                if size > _ARCHIVE_FILE_CAP_BYTES:
+                    continue
+                if total + size > _ARCHIVE_TOTAL_CAP_BYTES:
+                    break
+                relative = source.relative_to(workspace).as_posix()
+                destination = target / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, destination)
+                total += size
+                copied += 1
+            except OSError:
+                continue
+        if copied == 0 and target.exists():
+            shutil.rmtree(target, ignore_errors=True)
+    except Exception:
+        _log.warning("failed to archive deliverables for run %s", run_id)
+
+
 async def _watch_run(
     run_id: str, thread_id: str, started_monotonic: float, turn_id: str | None = None
 ) -> None:
@@ -347,6 +434,7 @@ async def _watch_run(
             else:
                 final = "error"
                 feedback = detail or feedback or "运行失败。"
+            archive_run_deliverables(thread_id, run_id)
             _update_run(
                 run_id,
                 {
