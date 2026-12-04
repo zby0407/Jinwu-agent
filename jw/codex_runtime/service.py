@@ -497,6 +497,8 @@ class CodexRuntimeService:
     ) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
         for thread_id, record in self._threads.items():
+            if record.get("kind") == "cron":
+                continue
             messages = self._messages.get(thread_id, [])
             first_human = next((m for m in messages if m.get("type") == "human"), None)
             first_ai = next(
@@ -537,7 +539,7 @@ class CodexRuntimeService:
         record = self._threads.get(thread_id)
         if record is None:
             raise CodexRuntimeError("Unknown Codex thread.")
-        for key in ("title", "pinned", "modelOverride"):
+        for key in ("title", "pinned", "modelOverride", "kind"):
             if key in patch:
                 record[key] = patch[key]
         record["updatedAt"] = time.time()

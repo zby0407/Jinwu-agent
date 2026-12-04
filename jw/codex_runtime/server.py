@@ -86,6 +86,7 @@ def main() -> None:
     # This module is the packaged runtime entry point. Daily refresh is
     # opt-out here, while direct ASGI app imports in tests stay inert.
     os.environ.setdefault("JW_UPDATE_SCHEDULER", "1")
+    os.environ.setdefault("JW_CRON_SCHEDULER", "1")
     parser = argparse.ArgumentParser(description="JW Codex runtime HTTP server")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, required=True)

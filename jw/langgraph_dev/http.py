@@ -43,6 +43,7 @@ from jw.langgraph_dev.maintenance import (
     DesktopMaintenanceMiddleware,
     desktop_maintenance,
 )
+from jw.langgraph_dev.cron_api import CRON_ROUTES
 from jw.langgraph_dev.mcp_connections_api import MCP_CONNECTION_ROUTES
 from jw.langgraph_dev.resource_monitor import (
     RESOURCE_MONITOR_PATH,
@@ -73,6 +74,12 @@ def _codex_runtime_active() -> bool:
     import os
 
     return os.environ.get("JW_AGENT_RUNTIME", "codex") == "codex"
+
+
+def cron_scheduler_enabled() -> bool:
+    import os
+
+    return os.environ.get("JW_CRON_SCHEDULER", "") == "1" and _codex_runtime_active()
 
 
 async def get_update_center_status(_request: Request) -> JSONResponse:
@@ -295,6 +302,11 @@ async def lifespan(_app):
     update_task = None
     if update_scheduler_enabled():
         update_task = asyncio.create_task(run_update_scheduler())
+    cron_task = None
+    if cron_scheduler_enabled():
+        from jw.codex_runtime.cron_scheduler import run_cron_scheduler
+
+        cron_task = asyncio.create_task(run_cron_scheduler())
     try:
         yield
     finally:
@@ -302,6 +314,9 @@ async def lifespan(_app):
         if update_task is not None:
             update_task.cancel()
             tasks.append(update_task)
+        if cron_task is not None:
+            cron_task.cancel()
+            tasks.append(cron_task)
         await asyncio.gather(
             *(item for item in tasks if item is not None), return_exceptions=True
         )
@@ -474,6 +489,7 @@ app = Starlette(
         *LITERATURE_CREDENTIAL_ROUTES,
         # Curated MCP connection catalog and user server management.
         *MCP_CONNECTION_ROUTES,
+        *CRON_ROUTES,
         # PDF/chart/discovery interface settings (see
         # scientific_data_interfaces_api.py).
         *SCIENTIFIC_DATA_INTERFACE_ROUTES,

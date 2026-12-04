@@ -999,15 +999,30 @@ test("a stopped scheduled task can be deleted while its results remain available
   const date = "2026-11-28T00:00:00.000Z";
   const taskName = "每日测试任务";
   const result = "保留的定时任务执行结果";
+  const runRecord = {
+    run_id: "run-1",
+    thread_id: threadId,
+    job_id: taskId,
+    task_key: taskId,
+    trigger: "scheduled",
+    started_at: date,
+    completed_at: date,
+    status: "completed",
+    feedback: result,
+  };
   let task = {
     cron_id: taskId,
+    task_key: taskId,
+    name: taskName,
+    prompt: "测试任务",
     schedule: "0 9 * * *",
     timezone: "Asia/Shanghai",
     enabled: true,
     on_run_completed: "keep",
+    archived: false,
+    next_run_date: date,
     created_at: date,
     updated_at: date,
-    metadata: { run_kind: "scheduled_task", scheduled_task_key: taskId, name: taskName, prompt: "测试任务" },
   };
   let deleteAttempts = 0;
   await page.route(`${config.deploymentUrl}/**`, route => {
@@ -1020,31 +1035,28 @@ test("a stopped scheduled task can be deleted while its results remain available
     };
     const json = (body, status = 200) => route.fulfill({ headers, status, json: body });
     if (request.method() === "OPTIONS") return route.fulfill({ headers, status: 204 });
-    if (path === "/api/runtime-status") return json({ backendReady: true, canSend: true, agentRuntime: "deepagents", elapsedMs: 0 });
+    if (path === "/api/runtime-status") return json({ backendReady: true, canSend: true, agentRuntime: "codex", elapsedMs: 0 });
     if (path === "/ok") return json({ ok: true });
-    if (path === "/runs/crons/search") return json(task ? [task] : []);
-    if (path === `/runs/crons/${taskId}` && request.method() === "PATCH") {
-      task = { ...task, ...request.postDataJSON() };
-      return json(task);
+    if (path === "/api/cron/jobs" && request.method() === "GET") {
+      return json({ jobs: task ? [task] : [] });
     }
-    if (path === `/runs/crons/${taskId}` && request.method() === "DELETE") {
+    if (path === `/api/cron/jobs/${taskId}` && request.method() === "PATCH") {
+      task = { ...task, ...request.postDataJSON() };
+      return json({ job: task });
+    }
+    if (path === `/api/cron/jobs/${taskId}` && request.method() === "DELETE") {
       expect(task.enabled).toBe(false);
       deleteAttempts++;
       if (deleteAttempts === 1) return json({ detail: "暂时无法删除测试任务" }, 503);
       task = null;
-      return route.fulfill({ headers, status: 204 });
+      return json({ ok: true });
     }
-    if (path === "/threads/search") {
-      return json([{
-        thread_id: threadId,
-        created_at: date,
-        updated_at: date,
-        status: "idle",
-        metadata: { graph_id: "scheduler", scheduled_task_key: taskId, scheduled_trigger: "scheduled" },
-        values: { messages: [{ role: "assistant", content: result }] },
-      }]);
+    if (path === `/api/cron/jobs/${taskId}/runs`) {
+      return json({ records: [runRecord], hasMore: false });
     }
-    if (path === `/threads/${threadId}/runs`) return json([]);
+    if (path === "/api/cron/runs") {
+      return json({ records: [runRecord], hasMore: false });
+    }
     return json([]);
   });
 
@@ -1069,7 +1081,7 @@ test("a stopped scheduled task can be deleted while its results remain available
   await confirm.click();
   await expect(page.getByText("暂时无法删除测试任务")).toBeVisible();
   await expect(dialog).toBeVisible();
-  expect(task.metadata.archived).toBe(true);
+  expect(task.archived).toBe(true);
   await confirm.click();
   await expect(dialog).toBeHidden();
   await expect(row).toHaveCount(0);
