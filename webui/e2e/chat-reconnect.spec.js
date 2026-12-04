@@ -156,7 +156,7 @@ async function installBackend(
     dropFirstJoin = false,
   } = {}
 ) {
-  const backendPrefix = "/__e2e_langgraph";
+  const backendPrefix = "/be";
   const origin = new URL(baseURL).origin;
   const observed = {
     joins: [],
@@ -170,7 +170,12 @@ async function installBackend(
   let streamCompleted = false;
   page.on("pageerror", (error) => observed.errors.push(error.message));
   page.on("console", (message) => {
-    if (message.type() === "error") observed.errors.push(message.text());
+    if (message.type() !== "error") return;
+    // /auth/me 404s in single-user mode by design; the app tolerates it and
+    // the browser logs a resource error that carries no signal.
+    const location = message.location()?.url || "";
+    if (location.includes("/auth/me")) return;
+    observed.errors.push(message.text());
   });
 
   const root = snapshot("000", []);
@@ -347,6 +352,8 @@ async function installBackend(
       if (method === "POST" && apiPath === "/runs/crons/search")
         return json([]);
       if (apiPath === "/info") return json({ version: "e2e" });
+      if (method === "GET" && apiPath === "/api/coding-plan-usage")
+        return json({ available: false });
       if (method !== "GET") observed.mutations.push(`${method} ${apiPath}`);
       observed.unexpected.push(`${method} ${apiPath}`);
       return route.fulfill({

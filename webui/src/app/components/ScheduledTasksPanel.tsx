@@ -115,6 +115,11 @@ const TEMPLATES: Template[] = [
   },
 ];
 
+function normalizeTimezone(timezone?: string): string | undefined {
+  const trimmed = (timezone || "").trim();
+  return trimmed || undefined;
+}
+
 function formatAbsoluteDate(
   iso: string | null,
   timezone?: string
@@ -127,7 +132,7 @@ function formatAbsoluteDate(
     day: "numeric",
     hour: "numeric",
     minute: "2-digit",
-    timeZone: timezone,
+    timeZone: normalizeTimezone(timezone),
   }).format(date);
 }
 
@@ -138,7 +143,7 @@ function formatLongDate(iso: string | null, timezone?: string): string {
   return new Intl.DateTimeFormat("zh-CN", {
     dateStyle: "medium",
     timeStyle: "short",
-    timeZone: timezone,
+    timeZone: normalizeTimezone(timezone),
   }).format(date);
 }
 
@@ -585,9 +590,10 @@ function TaskForm({
   const cron = specToCron(spec);
   const cronError =
     spec.frequency === "custom" ? validateCronExpression(cron) : null;
-  const timezoneError = isValidTimezone(timezone.trim())
-    ? null
-    : "请输入有效的 IANA 时区，例如 Asia/Shanghai。";
+  const timezoneError =
+    !timezone.trim() || isValidTimezone(timezone.trim())
+      ? null
+      : "请输入有效的 IANA 时区，例如 Asia/Shanghai。";
   const canSave = Boolean(
     name.trim() && prompt.trim() && !cronError && !timezoneError
   );

@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 
-const config = { deploymentUrl: "http://127.0.0.1:1", assistantId: "JW" };
+const config = { deploymentUrl: "**/be", assistantId: "JW" };
 
 function updateService(kind) {
   return {
@@ -821,7 +821,7 @@ test("workbench brief and live solar observations render NOAA and SDO data", asy
   const imageRequests = [];
   await page.route(`${config.deploymentUrl}/api/solar-live/overview`, route => route.fulfill({ json: overview }));
   await page.route(`${config.deploymentUrl}/api/solar-live/image/**`, route => {
-    imageRequests.push(new URL(route.request().url()).pathname);
+    imageRequests.push(new URL(route.request().url()).pathname.replace(/^\/be/, ""));
     return route.fulfill({ body: jpeg, contentType: "image/jpeg" });
   });
 
@@ -936,7 +936,7 @@ test("solar history mode rewrites every observation panel to a past moment", asy
   await page.route(`${config.deploymentUrl}/api/solar-live/overview`, route => route.fulfill({ json: overview }));
   await page.route(/\/api\/solar-live\/history\/\d{4}-\d{2}-\d{2}$/, route => route.fulfill({ json: { ...listing, date: new URL(route.request().url()).pathname.split("/").pop() } }));
   await page.route(/\/api\/solar-live\/history\/image\//, route => {
-    imageRequests.push(new URL(route.request().url()).pathname);
+    imageRequests.push(new URL(route.request().url()).pathname.replace(/^\/be/, ""));
     return route.fulfill({ body: jpeg, contentType: "image/jpeg" });
   });
   await page.route(/\/api\/solar-live\/image\//, route => route.fulfill({ body: jpeg, contentType: "image/jpeg" }));
@@ -1027,7 +1027,7 @@ test("a stopped scheduled task can be deleted while its results remain available
   let deleteAttempts = 0;
   await page.route(`${config.deploymentUrl}/**`, route => {
     const request = route.request();
-    const path = new URL(request.url()).pathname;
+    const path = new URL(request.url()).pathname.replace(/^\/be/, "");
     const headers = {
       "access-control-allow-origin": "*",
       "access-control-allow-methods": "GET, POST, PATCH, DELETE, OPTIONS",

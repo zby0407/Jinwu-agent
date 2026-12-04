@@ -40,6 +40,7 @@ export function HealthIndicator({ deploymentUrl, onReconnect }: {
     setConnected(online);
     setSuggestedUrl(null);
     if (online) return;
+    if (base.startsWith(window.location.origin)) return;
 
     try {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
