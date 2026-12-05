@@ -45,6 +45,8 @@ const KNOWN_MODEL_CONTEXT_WINDOWS: Record<string, number> = {
   "grok-build-0.1": 256_000,
   "grok-4.5": 500_000,
   "claude-haiku-4-5": 200_000,
+  "claude-sonnet-4-6": 1_000_000,
+  "claude-opus-4-6": 1_000_000,
   "minimax-m3": 1_000_000,
   "glm-5.2": 1_000_000,
   "hy3": 262_000,
@@ -58,7 +60,10 @@ const KNOWN_MODEL_CONTEXT_WINDOWS: Record<string, number> = {
 };
 
 const KNOWN_MODEL_FAMILIES: ReadonlyArray<readonly [string, number]> = [
-  ["claude-", 1_000_000],
+  ["claude-sonnet-4-6", 1_000_000],
+  ["claude-opus-4-6", 1_000_000],
+  ["claude-4.6", 1_000_000],
+  ["claude-", 200_000],
   ["gpt-5.6", 1_050_000],
   ["gpt-5.5", 1_050_000],
   ["gpt-5", 400_000],
@@ -185,10 +190,17 @@ function extractLangGraphUsage(
   outputTokens?: number;
   cachedInputTokens?: number;
   reasoningOutputTokens?: number;
+  contextWindow?: number;
 } | null {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const msg = messages[i] as Record<string, unknown>;
     if (msg.type !== "ai") continue;
+    const rm = msg.response_metadata as Record<string, unknown> | undefined;
+    const authoritativeWindow =
+      positiveInt(rm?.model_context_window) ??
+      positiveInt(rm?.context_window) ??
+      positiveInt(rm?.max_input_tokens) ??
+      undefined;
     const um = msg.usage_metadata as Record<string, unknown> | undefined;
     if (um && typeof um === "object") {
       const input = nonNegativeInt(um.input_tokens);
@@ -206,10 +218,10 @@ function extractLangGraphUsage(
           outputTokens: output,
           cachedInputTokens: cached,
           reasoningOutputTokens: reasoning,
+          contextWindow: authoritativeWindow,
         };
       }
     }
-    const rm = msg.response_metadata as Record<string, unknown> | undefined;
     const tokenUsage = (rm?.token_usage ?? rm?.usage) as Record<string, unknown> | undefined;
     if (tokenUsage && typeof tokenUsage === "object") {
       const input = nonNegativeInt(tokenUsage.prompt_tokens ?? tokenUsage.input_tokens);
@@ -221,6 +233,7 @@ function extractLangGraphUsage(
           usedTokens: used,
           inputTokens: input,
           outputTokens: output,
+          contextWindow: authoritativeWindow,
         };
       }
     }
@@ -274,13 +287,17 @@ export function computeContextUsage(params: {
 
   const lgUsage = extractLangGraphUsage(messages);
   if (lgUsage) {
+    const lgContextWindow = resolveModelContextWindow(
+      modelName,
+      lgUsage.contextWindow ?? codexTokenUsage?.modelContextWindow
+    );
     const percent = Math.max(
       0,
-      Math.min(100, (lgUsage.usedTokens / contextWindow) * 100)
+      Math.min(100, (lgUsage.usedTokens / lgContextWindow) * 100)
     );
     return {
       usedTokens: lgUsage.usedTokens,
-      contextWindow,
+      contextWindow: lgContextWindow,
       percent,
       estimated: false,
       source: "langgraph",

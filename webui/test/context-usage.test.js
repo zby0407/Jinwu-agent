@@ -78,6 +78,60 @@ test("uses LangGraph usage_metadata when Codex usage is absent", async () => {
   assert.equal(usage.cachedInputTokens, 12_000);
 });
 
+test("keeps legacy Claude 3.x/4 defaults at 200k and honors authoritative response metadata", async () => {
+  const { computeContextUsage, contextUsageTone, resolveModelContextWindow } =
+    await loadModule();
+
+  assert.equal(resolveModelContextWindow("claude-3-5-sonnet-20241022"), 200_000);
+  assert.equal(resolveModelContextWindow("claude-3-7-sonnet-20250219"), 200_000);
+  assert.equal(resolveModelContextWindow("claude-sonnet-4-20250514"), 200_000);
+  assert.equal(resolveModelContextWindow("claude-haiku-4-5"), 200_000);
+  assert.equal(resolveModelContextWindow("claude-sonnet-4-6"), 1_000_000);
+  assert.equal(resolveModelContextWindow("anthropic/claude-opus-4-6-20260205"), 1_000_000);
+
+  const legacyUsage = computeContextUsage({
+    messages: [
+      { id: "h1", type: "human", content: "hi" },
+      {
+        id: "a1",
+        type: "ai",
+        content: "hello",
+        usage_metadata: {
+          input_tokens: 162_000,
+          output_tokens: 4_000,
+          total_tokens: 166_000,
+        },
+      },
+    ],
+    modelName: "claude-3-5-sonnet-20241022",
+  });
+  assert.equal(legacyUsage.contextWindow, 200_000);
+  assert.equal(Math.round(legacyUsage.percent), 83);
+  assert.equal(contextUsageTone(legacyUsage.percent), "warning");
+
+  const authoritativeUsage = computeContextUsage({
+    messages: [
+      { id: "h1", type: "human", content: "hi" },
+      {
+        id: "a1",
+        type: "ai",
+        content: "hello",
+        usage_metadata: {
+          input_tokens: 160_000,
+          output_tokens: 10_000,
+          total_tokens: 170_000,
+        },
+        response_metadata: {
+          model_context_window: 1_000_000,
+        },
+      },
+    ],
+    modelName: "claude-sonnet-4-20250514",
+  });
+  assert.equal(authoritativeUsage.contextWindow, 1_000_000);
+  assert.equal(Math.round(authoritativeUsage.percent), 17);
+});
+
 test("falls back gracefully to deterministic local estimation without NaN", async () => {
   const { computeContextUsage, contextUsageTone, formatContextPercent } =
     await loadModule();
