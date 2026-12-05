@@ -149,6 +149,7 @@ async function installBackend(
     projectPreview = false,
     activityTurn = false,
     codex = false,
+    codexTokenUsage = null,
     empty = false,
     extraThreads = 0,
     threadTitle = "隔离回放测试",
@@ -250,6 +251,7 @@ async function installBackend(
           messages: [],
           items: CODEX_ITEMS,
           activeTurnId: null,
+          tokenUsage: codexTokenUsage,
           pendingApprovals: [],
           goal: null,
           events: [],
@@ -1136,3 +1138,39 @@ test("conversation model picker uses only model-management models", async ({
   expect(backend.observed.unexpected).toEqual([]);
   expect(backend.observed.errors).toEqual([]);
 });
+
+test("context usage indicator shows real Codex token usage and warning at >=80%", async ({
+  page,
+  baseURL,
+}) => {
+  await installBackend(page, baseURL, {
+    codex: true,
+    codexTokenUsage: {
+      last: {
+        totalTokens: 168000,
+        inputTokens: 152000,
+        cachedInputTokens: 96000,
+        cacheWriteInputTokens: 0,
+        outputTokens: 16000,
+        reasoningOutputTokens: 3200,
+      },
+      total: {
+        totalTokens: 284000,
+      },
+      modelContextWindow: 200000,
+    },
+  });
+  await page.goto(`/?threadId=${THREAD_ID}`);
+
+  const indicator = page.getByRole("button", { name: /上下文占用 84%/ });
+  await expect(indicator).toBeVisible();
+  await indicator.click();
+
+  const dialog = page.getByRole("dialog", { name: "上下文占用详情" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText("实时")).toBeVisible();
+  await expect(dialog.getByText("168k")).toBeVisible();
+  await expect(dialog.getByText(/上限 200k tokens/)).toBeVisible();
+  await expect(dialog.getByText(/上下文占用已达高水位/)).toBeVisible();
+});
+

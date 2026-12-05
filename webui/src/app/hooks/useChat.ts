@@ -2184,5 +2184,6 @@ export function useChat({
     codexGoal: undefined,
     codexItems: undefined,
     codexActiveTurnId: undefined,
+    codexTokenUsage: undefined,
   };
 }
