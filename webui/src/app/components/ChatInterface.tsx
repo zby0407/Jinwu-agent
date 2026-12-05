@@ -134,6 +134,21 @@ import { computeContextUsage } from "@/lib/contextUsage";
 import { ModelPickerDialog, type ManagedModelOption } from "@/app/components/ModelPickerDialog";
 import { useClient } from "@/providers/ClientProvider";
 import { getConfig } from "@/lib/config";
+import {
+  ChatFeedbackProvider,
+  useChatFeedback,
+  type ImageFeedbackDraft,
+  type QuoteItem,
+  type TextAnnotationItem,
+} from "@/app/components/ChatFeedbackContext";
+import { SelectionActionMenu } from "@/app/components/SelectionActionMenu";
+import { PendingAnnotationsBar } from "@/app/components/PendingAnnotationsBar";
+import { ImageLightbox } from "@/app/components/ImageLightbox";
+import {
+  buildFeedbackMessage,
+  hasPendingFeedback,
+  type FeedbackSubmitResult,
+} from "@/lib/chatFeedback";
 
 type DashboardNavTarget =
   | {
@@ -183,6 +198,85 @@ function AssistantComposerTextBridge({
   }, [aui, registerSetText]);
 
   return null;
+}
+
+function ChatFeedbackBridge({
+  threadId,
+  feedbackRef,
+}: {
+  threadId: string | null;
+  feedbackRef: React.MutableRefObject<{
+    quotes: QuoteItem[];
+    textAnnotations: TextAnnotationItem[];
+    imageFeedbacks: ImageFeedbackDraft[];
+    clearAll: () => void;
+  }>;
+}) {
+  const feedback = useChatFeedback();
+  const prevThreadRef = useRef<string | null>(threadId);
+
+  useEffect(() => {
+    if (!feedback) return;
+    feedbackRef.current = {
+      quotes: feedback.quotes,
+      textAnnotations: feedback.textAnnotations,
+      imageFeedbacks: feedback.imageFeedbacks,
+      clearAll: feedback.clearAllFeedback,
+    };
+  }, [feedback, feedbackRef]);
+
+  useEffect(() => {
+    if (prevThreadRef.current !== threadId) {
+      prevThreadRef.current = threadId;
+      feedback?.clearAllFeedback();
+    }
+  }, [feedback, threadId]);
+
+  return null;
+}
+
+function ComposerSendButton({
+  canSend,
+  submitDisabled,
+  isUploadingFiles,
+  onSubmit,
+}: {
+  canSend: boolean;
+  submitDisabled: boolean;
+  isUploadingFiles: boolean;
+  onSubmit: () => void;
+}) {
+  const feedback = useChatFeedback();
+  // With quotes/annotations waiting, the plain submit button must go through the
+  // feedback-aware path (buildFeedbackMessage) or the pending items would be
+  // silently left behind for a later turn.
+  const hasFeedback = hasPendingFeedback(feedback);
+  const disabled = !canSend || submitDisabled || isUploadingFiles;
+
+  if (hasFeedback) {
+    return (
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={onSubmit}
+        data-jw-composer-send="true"
+        aria-label="发送消息"
+        className="inline-flex size-9 items-center justify-center rounded-full bg-blue-600 p-0 text-white shadow-sm transition-colors hover:bg-blue-500 dark:bg-blue-500 dark:hover:bg-blue-400 disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        <ArrowUp size={18} />
+      </button>
+    );
+  }
+
+  return (
+    <ComposerPrimitive.Send
+      disabled={disabled}
+      aria-label="发送消息"
+      className="inline-flex size-9 items-center justify-center rounded-full bg-blue-600 p-0 text-white shadow-sm transition-colors hover:bg-blue-500 dark:bg-blue-500 dark:hover:bg-blue-400 disabled:cursor-not-allowed disabled:opacity-50"
+    >
+      <ArrowUp size={18} />
+    </ComposerPrimitive.Send>
+  );
 }
 
 const SUGGESTED_PROMPTS = [
@@ -372,6 +466,17 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       []
     );
     const [isUploadingFiles, setIsUploadingFiles] = useState(false);
+    const feedbackRef = useRef<{
+      quotes: QuoteItem[];
+      textAnnotations: TextAnnotationItem[];
+      imageFeedbacks: ImageFeedbackDraft[];
+      clearAll: () => void;
+    }>({
+      quotes: [],
+      textAnnotations: [],
+      imageFeedbacks: [],
+      clearAll: () => {},
+    });
     const [workspaceDir, setWorkspaceDir] = useState<string | null>(null);
     const [workspaceMentionFiles, setWorkspaceMentionFiles] = useState<WorkspaceMentionFile[]>([]);
     const [workspaceMentionLoading, setWorkspaceMentionLoading] = useState(false);
@@ -930,12 +1035,9 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       previousThreadIdRef.current = threadId;
     }, [threadId]);
 
-    const handleFilesSelected = useCallback(
-      async (event: React.ChangeEvent<HTMLInputElement>) => {
-        const selectedFiles = Array.from(event.target.files ?? []);
-        event.target.value = "";
-        if (selectedFiles.length === 0) return;
-
+    const uploadWorkspaceFiles = useCallback(
+      async (selectedFiles: File[], options?: { silent?: boolean }): Promise<UploadedWorkspaceFile[]> => {
+        if (selectedFiles.length === 0) return [];
         setIsUploadingFiles(true);
         try {
           let taskThreadId = threadId;
@@ -988,16 +1090,37 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
             throw new Error(data.error || "文件上传失败。");
           }
           setPendingFiles((currentFiles) => [...currentFiles, ...data.files!]);
-          toast.success(`已将 ${data.files.length} 个文件上传到工作区。`);
+          if (!options?.silent) {
+            toast.success(`已将 ${data.files.length} 个文件上传到工作区。`);
+          }
+          return data.files;
         } catch (error) {
           toast.error(
             error instanceof Error ? error.message : "文件上传失败。"
           );
+          return [];
         } finally {
           setIsUploadingFiles(false);
         }
       },
       [assistant?.graph_id, client, runtime.agentRuntime, setThreadId, threadId]
+    );
+
+    const handleFilesSelected = useCallback(
+      async (event: React.ChangeEvent<HTMLInputElement>) => {
+        const selectedFiles = Array.from(event.target.files ?? []);
+        event.target.value = "";
+        await uploadWorkspaceFiles(selectedFiles);
+      },
+      [uploadWorkspaceFiles]
+    );
+
+    const uploadAnnotatedImageFile = useCallback(
+      async (file: File): Promise<UploadedWorkspaceFile | null> => {
+        const uploaded = await uploadWorkspaceFiles([file], { silent: true });
+        return uploaded[0] ?? null;
+      },
+      [uploadWorkspaceFiles]
     );
 
     const removePendingFile = useCallback((filePath: string) => {
@@ -1224,32 +1347,62 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     }, [executeGoalAction]);
 
     const submitMessageText = useCallback(
-      (rawText: string) => {
-        const messageText = rawText.trim();
-        if (!messageText) return;
-        const infoCommand = messageText.match(/^\/(usage|mcp|skills|memories|copy)$/);
-        if (infoCommand) {
-          const kind = infoCommand[1] === "memories" ? "memory" : infoCommand[1];
-          void executeCodexInfoCommand(kind as "usage" | "mcp" | "skills" | "memory" | "copy").then((ok) => {
-            if (ok) setInput("");
-          });
-          return;
+      (
+        rawText: string,
+        feedbackOverride?: {
+          quotes: QuoteItem[];
+          textAnnotations: TextAnnotationItem[];
+          imageFeedbacks: ImageFeedbackDraft[];
         }
-        if (/^\/goal(?:\s|$)/.test(messageText)) {
-          void executeGoalSlashCommand(messageText).then((ok) => {
-            if (ok) setInput("");
-          });
-          return;
+      ) => {
+        const fb = feedbackOverride ?? feedbackRef.current;
+        const hasPendingFeedback =
+          fb.quotes.length > 0 ||
+          fb.textAnnotations.length > 0 ||
+          fb.imageFeedbacks.length > 0;
+        const rawTrimmed = rawText.trim();
+        if (!rawTrimmed && !hasPendingFeedback) {
+          return { accepted: false, reason: "empty" } as const;
         }
-        // Intercept `/model` before the agent sees it — purely client-side
-        // state on the thread metadata. The composer clears regardless of
-        // outcome so the command echo doesn't linger.
-        const modelCmd = parseModelCommand(messageText);
-        if (modelCmd) {
-          void applyModelCommand(modelCmd);
-          setInput("");
-          return;
+
+        if (!hasPendingFeedback) {
+          const infoCommand = rawTrimmed.match(/^\/(usage|mcp|skills|memories|copy)$/);
+          if (infoCommand) {
+            const kind = infoCommand[1] === "memories" ? "memory" : infoCommand[1];
+            void executeCodexInfoCommand(kind as "usage" | "mcp" | "skills" | "memory" | "copy").then((ok) => {
+              if (ok) setInput("");
+            });
+            return { accepted: true } as const;
+          }
+          if (/^\/goal(?:\s|$)/.test(rawTrimmed)) {
+            void executeGoalSlashCommand(rawTrimmed).then((ok) => {
+              if (ok) setInput("");
+            });
+            return { accepted: true } as const;
+          }
+          // Intercept `/model` before the agent sees it — purely client-side
+          // state on the thread metadata. The composer clears regardless of
+          // outcome so the command echo doesn't linger.
+          const modelCmd = parseModelCommand(rawTrimmed);
+          if (modelCmd) {
+            void applyModelCommand(modelCmd);
+            setInput("");
+            return { accepted: true } as const;
+          }
         }
+
+        const messageText = hasPendingFeedback
+          ? buildFeedbackMessage({
+              userText: rawTrimmed,
+              quotes: fb.quotes,
+              textAnnotations: fb.textAnnotations,
+              imageFeedbacks: fb.imageFeedbacks,
+            })
+          : rawTrimmed;
+        if (!messageText) {
+          return { accepted: false, reason: "empty" } as const;
+        }
+
         // Can't compose with no assistant, a pending interrupt, or files still
         // uploading. (Unlike before, isLoading is NOT a blocker — see below.)
         if (
@@ -1258,7 +1411,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
           isUploadingFiles ||
           isThreadLoading
         )
-          return;
+          return { accepted: false, reason: "blocked" } as const;
         // Agent busy → queue it. The queue drains and sends
         // automatically once this turn finishes (or is stopped); the message is
         // appended as the next turn — it never replaces what's already running.
@@ -1272,15 +1425,18 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
               threadId,
             },
           ]);
-          setInput("");
+          setComposerText("");
           setPendingFiles([]);
-          return;
+          feedbackRef.current.clearAll();
+          return { accepted: true, queued: true } as const;
         }
         migrateAutoApproveForCreatedThreadRef.current =
           threadId === null && autoApprove;
         sendMessage(formatMessageWithFiles(messageText, pendingFiles));
-        setInput("");
+        setComposerText("");
         setPendingFiles([]);
+        feedbackRef.current.clearAll();
+        return { accepted: true } as const;
       },
       [
         applyModelCommand,
@@ -1295,9 +1451,29 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
         isUploadingFiles,
         pendingFiles,
         sendMessage,
+        setComposerText,
         threadId,
       ]
     );
+
+    const handleSendImmediateFeedback = useCallback(
+      (payload: {
+        quotes: QuoteItem[];
+        textAnnotations: TextAnnotationItem[];
+        imageFeedbacks: ImageFeedbackDraft[];
+        extraNote?: string;
+      }): FeedbackSubmitResult =>
+        submitMessageText(payload.extraNote ?? "", {
+          quotes: payload.quotes,
+          textAnnotations: payload.textAnnotations,
+          imageFeedbacks: payload.imageFeedbacks,
+        }),
+      [submitMessageText]
+    );
+
+    const focusComposerTextarea = useCallback(() => {
+      requestAnimationFrame(() => textareaRef.current?.focus());
+    }, []);
 
     // Pull a queued message back into the composer to edit it (also restores its
     // attached files), removing it from the queue. Only ever touches the unsent
@@ -1669,8 +1845,29 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
           editQueuedMessage(queue[queue.length - 1].id);
           return;
         }
+        // Pending quotes/annotations must ride along with Enter: compose the
+        // structured message here instead of letting the composer submit the
+        // bare text and strand the feedback for a later turn.
+        if (
+          e.key === "Enter" &&
+          !e.shiftKey &&
+          hasPendingFeedback(feedbackRef.current)
+        ) {
+          e.preventDefault();
+          submitMessageText(input);
+          return;
+        }
       },
-      [activeComposerTrigger, commandItems, commandMenuIndex, editQueuedMessage, hasPendingInterrupt, input, selectComposerCommand]
+      [
+        activeComposerTrigger,
+        commandItems,
+        commandMenuIndex,
+        editQueuedMessage,
+        hasPendingInterrupt,
+        input,
+        selectComposerCommand,
+        submitMessageText,
+      ]
     );
 
     const handleComposerResizeStart = useCallback(
@@ -2266,7 +2463,9 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       isLoading,
       isThreadLoading,
       activeRunId: codexActiveTurnId,
-      onSend: (text) => submitMessageText(text),
+      onSend: (text) => {
+        submitMessageText(text);
+      },
       onCancel: stopStream,
       queue: composerQueue,
     });
@@ -2306,6 +2505,12 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
 
     return (
       <GenuiProvider onAction={(message) => handleGenuiAction(message)}>
+        <ChatFeedbackProvider
+          focusComposer={focusComposerTextarea}
+          uploadAnnotatedImage={uploadAnnotatedImageFile}
+          onSendImmediateFeedback={handleSendImmediateFeedback}
+        >
+        <ChatFeedbackBridge threadId={threadId} feedbackRef={feedbackRef} />
         <AssistantRuntimeProvider runtime={assistantRuntime}>
           <AssistantComposerTextBridge
             onTextChange={setInput}
@@ -2387,9 +2592,12 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
           path={memoryFilePath}
           onClose={() => setMemoryFilePath(null)}
         />
+        <SelectionActionMenu containerRef={scrollRef} />
+        <ImageLightbox />
         <RunProgressOverlay />
         <div
           className="flex-1 overflow-y-auto overflow-x-hidden overscroll-contain"
+          data-jw-chat-scroll-root="true"
           ref={scrollRef}
         >
           <div
@@ -3069,6 +3277,10 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                   onSelect={selectComposerCommand}
                 />
               )}
+              <PendingAnnotationsBar
+                sendDisabled={!canSend || submitDisabled || isUploadingFiles}
+                composerText={input}
+              />
               {pendingFiles.length > 0 && (
                 <div
                   aria-label="已附加文件"
@@ -3368,15 +3580,12 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                       <Square size={14} />
                     </ComposerPrimitive.Cancel>
                   ) : (
-                    <ComposerPrimitive.Send
-                      disabled={
-                        !canSend || submitDisabled || isUploadingFiles || !input.trim()
-                      }
-                      aria-label="发送消息"
-                      className="inline-flex size-9 items-center justify-center rounded-full bg-blue-600 p-0 text-white shadow-sm transition-colors hover:bg-blue-500 dark:bg-blue-500 dark:hover:bg-blue-400 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      <ArrowUp size={18} />
-                    </ComposerPrimitive.Send>
+                    <ComposerSendButton
+                      canSend={canSend}
+                      submitDisabled={submitDisabled}
+                      isUploadingFiles={isUploadingFiles}
+                      onSubmit={() => submitMessageText(input)}
+                    />
                   )}
                 </div>
               </div>
@@ -3385,6 +3594,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
         </div>
       </div>
         </AssistantRuntimeProvider>
+        </ChatFeedbackProvider>
       </GenuiProvider>
     );
   }

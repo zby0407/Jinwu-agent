@@ -19,6 +19,10 @@ import {
   rehypePathLinks,
 } from "@/lib/fileLink";
 import { resolveWorkspaceImage } from "@/lib/workspaceImage";
+import {
+  collectAssistantImagesInContainer,
+  useChatFeedback,
+} from "@/app/components/ChatFeedbackContext";
 
 interface MarkdownContentProps {
   content: string;
@@ -41,7 +45,7 @@ const sanitizeSchema = {
   ...defaultSchema,
   protocols: {
     ...defaultSchema.protocols,
-    src: [...(defaultSchema.protocols?.src || []), "file", "sandbox"],
+    src: [...(defaultSchema.protocols?.src || []), "file", "sandbox", "data", "blob"],
   },
   attributes: {
     ...defaultSchema.attributes,
@@ -61,6 +65,8 @@ function MarkdownImage({
   alt?: string;
   threadId?: string;
 }) {
+  const feedback = useChatFeedback();
+  const imgRef = React.useRef<HTMLImageElement | null>(null);
   const [failed, setFailed] = React.useState(false);
   React.useEffect(() => {
     setFailed(false);
@@ -70,36 +76,65 @@ function MarkdownImage({
     return <span className="opacity-70">[图片无法加载]</span>;
   }
   const workspacePath = resolved.workspacePath;
-  const openWorkspaceImage = workspacePath
-    ? () =>
-        dispatchFileLink({
-          kind: "workspace",
-          display: workspacePath,
-          path: workspacePath,
-        })
-    : undefined;
+  const openImage = () => {
+    if (feedback) {
+      const container =
+        imgRef.current?.closest<HTMLElement>("[data-jw-chat-scroll-root]") ??
+        imgRef.current?.ownerDocument?.body ??
+        null;
+      const gallery = collectAssistantImagesInContainer(container);
+      feedback.openLightbox(
+        {
+          src: resolved.src,
+          alt: alt || undefined,
+          workspacePath,
+          external: resolved.external,
+          messageId: imgRef.current?.closest<HTMLElement>("[data-message-id]")
+            ?.dataset.messageId,
+        },
+        gallery
+      );
+      return;
+    }
+    if (workspacePath) {
+      dispatchFileLink({
+        kind: "workspace",
+        display: workspacePath,
+        path: workspacePath,
+      });
+    }
+  };
+  const interactive = Boolean(feedback || workspacePath);
   return (
     <img
+      ref={imgRef}
       src={resolved.src}
       alt={alt ?? ""}
       loading="lazy"
+      data-jw-lightbox-src={resolved.src}
+      data-jw-lightbox-workspace-path={workspacePath ?? ""}
+      data-jw-lightbox-external={resolved.external ? "1" : "0"}
       onError={() => setFailed(true)}
-      onClick={openWorkspaceImage}
+      onClick={interactive ? openImage : undefined}
       onKeyDown={(event) => {
-        if (!openWorkspaceImage) return;
+        if (!interactive) return;
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
-          openWorkspaceImage();
+          openImage();
         }
       }}
-      tabIndex={openWorkspaceImage ? 0 : undefined}
-      role={openWorkspaceImage ? "button" : undefined}
+      tabIndex={interactive ? 0 : undefined}
+      role={interactive ? "button" : undefined}
       title={
-        openWorkspaceImage ? `打开 ${workspacePath}` : (alt ?? workspacePath)
+        feedback
+          ? `点击放大查看或批注${workspacePath ? ` (${workspacePath})` : ""}`
+          : workspacePath
+            ? `打开 ${workspacePath}`
+            : (alt ?? workspacePath)
       }
       className={cn(
         "my-2 h-auto max-w-full rounded-md border border-border",
-        openWorkspaceImage &&
+        interactive &&
           "cursor-zoom-in transition-shadow hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       )}
     />
