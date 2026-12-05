@@ -12,6 +12,7 @@ import asyncio
 import os
 import re
 import subprocess
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -29,9 +30,32 @@ _MAX_LIMIT = 200
 _MAX_DIFF_BYTES = 128 * 1024
 _MAX_DIFF_FILES = 100
 _SAFE_SHA = re.compile(r"^[0-9a-fA-F]{4,64}$")
-_SAFE_BRANCH = re.compile(r"^[A-Za-z0-9._/@+\-]+$")
+_FORBIDDEN_BRANCH_CHARS = re.compile(r"[\x00-\x20\x7f~^:?*\[\\]")
 _RECORD_SEP = "\x1e"
 _FIELD_SEP = "\x1f"
+
+
+def _is_valid_branch_name(name: str) -> bool:
+    """Validate a Git branch filter name per git-check-ref-format rules.
+
+    Permits underscores and other valid Git ref characters while rejecting
+    option-injection prefixes (``-``), control/whitespace characters, and
+    disallowed ref sequences (``..``, ``@{``, ``//``, etc.).
+    """
+    if not name or len(name) > 256:
+        return False
+    if name.startswith("-") or name == "@":
+        return False
+    if _FORBIDDEN_BRANCH_CHARS.search(name):
+        return False
+    if ".." in name or "@{" in name or "//" in name:
+        return False
+    if name.startswith("/") or name.endswith("/") or name.endswith("."):
+        return False
+    for part in name.split("/"):
+        if not part or part.startswith(".") or part.endswith(".lock"):
+            return False
+    return True
 
 
 def _json(payload: Any, *, status_code: int = 200) -> JSONResponse:
@@ -87,6 +111,90 @@ def _run_git(
         timeout=timeout,
         check=False,
     )
+
+
+def _run_git_capped(
+    workspace: Path,
+    args: list[str],
+    *,
+    max_bytes: int = _MAX_DIFF_BYTES,
+    timeout: float = _GIT_TIMEOUT_S,
+) -> tuple[int, str, bool]:
+    """Stream git stdout up to ``max_bytes`` without buffering unbounded output."""
+
+    cmd = ["git", "-C", str(workspace), "--no-pager", *args]
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    timed_out = threading.Event()
+
+    def _kill_on_timeout() -> None:
+        timed_out.set()
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+    timer = threading.Timer(timeout, _kill_on_timeout)
+    timer.start()
+    chunks: list[bytes] = []
+    total = 0
+    truncated = False
+    cap = max_bytes + 1
+    try:
+        assert proc.stdout is not None
+        while total < cap:
+            chunk = proc.stdout.read(min(16384, cap - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        if total > max_bytes:
+            truncated = True
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        try:
+            proc.stdout.close()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=max(0.2, min(1.0, timeout)))
+        except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            proc.wait()
+    finally:
+        timer.cancel()
+        if proc.stdout is not None and not proc.stdout.closed:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            proc.wait()
+
+    if timed_out.is_set():
+        raise subprocess.TimeoutExpired(cmd, timeout)
+
+    raw = b"".join(chunks)
+    if truncated:
+        raw = raw[:max_bytes]
+        text = raw.decode("utf-8", errors="ignore")
+        return 0, text, True
+    text = raw.decode("utf-8", errors="replace")
+    rc = proc.returncode if proc.returncode is not None else 1
+    return rc, text, False
 
 
 def _parse_refs(raw: str) -> list[dict[str, Any]]:
@@ -171,73 +279,76 @@ def _read_git_graph(
 ) -> dict[str, Any]:
     try:
         inside = _run_git(workspace, ["rev-parse", "--is-inside-work-tree"])
+        if inside.returncode != 0 or inside.stdout.strip() != "true":
+            return {"enabled": False, "reason": "not-a-git-worktree"}
+
+        status_proc = _run_git(workspace, ["status", "--porcelain=v1", "--branch"])
+        status_info = (
+            _parse_status_porcelain(status_proc.stdout)
+            if status_proc.returncode == 0
+            else {"branch": "", "changedFiles": 0, "clean": True}
+        )
+        head_proc = _run_git(workspace, ["rev-parse", "--verify", "HEAD"])
+        head_sha = head_proc.stdout.strip() if head_proc.returncode == 0 else ""
+
+        branches = _list_branches(workspace)
+
+        # Fetch limit + 1 to know whether older commits exist.
+        fmt = (
+            f"{_RECORD_SEP}%H{_FIELD_SEP}%h{_FIELD_SEP}%P{_FIELD_SEP}"
+            f"%an{_FIELD_SEP}%ae{_FIELD_SEP}%aI{_FIELD_SEP}%cr{_FIELD_SEP}"
+            f"%D{_FIELD_SEP}%s"
+        )
+        log_args = [
+            "log",
+            "--topo-order",
+            f"--max-count={limit + 1}",
+            f"--pretty=format:{fmt}",
+        ]
+        if branch:
+            log_args.extend([branch, "--"])
+        else:
+            log_args.append("--all")
+
+        commits: list[dict[str, Any]] = []
+        truncated = False
+        if head_sha:
+            log_proc = _run_git(workspace, log_args)
+            if log_proc.returncode == 0 and log_proc.stdout:
+                records = [
+                    rec for rec in log_proc.stdout.split(_RECORD_SEP) if rec.strip()
+                ]
+                if len(records) > limit:
+                    truncated = True
+                    records = records[:limit]
+                for rec in records:
+                    fields = rec.split(_FIELD_SEP)
+                    if len(fields) < 9:
+                        continue
+                    sha = fields[0].strip()
+                    if not sha:
+                        continue
+                    parents = [p for p in fields[2].strip().split() if p]
+                    commits.append(
+                        {
+                            "sha": sha,
+                            "shortSha": fields[1].strip(),
+                            "parents": parents,
+                            "authorName": fields[3].strip(),
+                            "authorEmail": fields[4].strip(),
+                            "authoredAt": fields[5].strip(),
+                            "relativeTime": fields[6].strip(),
+                            "refs": _parse_refs(fields[7]),
+                            "subject": fields[8].strip(),
+                            "isHead": sha == head_sha,
+                        }
+                    )
     except FileNotFoundError:
         return {"enabled": False, "reason": "git-not-found"}
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
+        return {"enabled": False, "reason": "git-timeout"}
+    except OSError:
         return {"enabled": False, "reason": "git-unavailable"}
-
-    if inside.returncode != 0 or inside.stdout.strip() != "true":
-        return {"enabled": False, "reason": "not-a-git-worktree"}
-
-    status_proc = _run_git(workspace, ["status", "--porcelain=v1", "--branch"])
-    status_info = (
-        _parse_status_porcelain(status_proc.stdout)
-        if status_proc.returncode == 0
-        else {"branch": "", "changedFiles": 0, "clean": True}
-    )
-    head_proc = _run_git(workspace, ["rev-parse", "--verify", "HEAD"])
-    head_sha = head_proc.stdout.strip() if head_proc.returncode == 0 else ""
-
-    branches = _list_branches(workspace)
-
-    # Fetch limit + 1 to know whether older commits exist.
-    fmt = (
-        f"{_RECORD_SEP}%H{_FIELD_SEP}%h{_FIELD_SEP}%P{_FIELD_SEP}"
-        f"%an{_FIELD_SEP}%ae{_FIELD_SEP}%aI{_FIELD_SEP}%cr{_FIELD_SEP}"
-        f"%D{_FIELD_SEP}%s"
-    )
-    log_args = [
-        "log",
-        "--topo-order",
-        f"--max-count={limit + 1}",
-        f"--pretty=format:{fmt}",
-    ]
-    if branch:
-        log_args.append(branch)
-    else:
-        log_args.append("--all")
-
-    commits: list[dict[str, Any]] = []
-    truncated = False
-    if head_sha:
-        log_proc = _run_git(workspace, log_args)
-        if log_proc.returncode == 0 and log_proc.stdout:
-            records = [rec for rec in log_proc.stdout.split(_RECORD_SEP) if rec.strip()]
-            if len(records) > limit:
-                truncated = True
-                records = records[:limit]
-            for rec in records:
-                fields = rec.split(_FIELD_SEP)
-                if len(fields) < 9:
-                    continue
-                sha = fields[0].strip()
-                if not sha:
-                    continue
-                parents = [p for p in fields[2].strip().split() if p]
-                commits.append(
-                    {
-                        "sha": sha,
-                        "shortSha": fields[1].strip(),
-                        "parents": parents,
-                        "authorName": fields[3].strip(),
-                        "authorEmail": fields[4].strip(),
-                        "authoredAt": fields[5].strip(),
-                        "relativeTime": fields[6].strip(),
-                        "refs": _parse_refs(fields[7]),
-                        "subject": fields[8].strip(),
-                        "isHead": sha == head_sha,
-                    }
-                )
 
     return {
         "enabled": True,
@@ -314,107 +425,115 @@ def _parse_numstat_and_status(
     return files
 
 
-def _read_commit_detail(workspace: Path, sha: str) -> dict[str, Any] | None:
+def _read_commit_detail(
+    workspace: Path, sha: str
+) -> tuple[dict[str, Any] | None, str | None]:
     if not _SAFE_SHA.fullmatch(sha):
-        return None
+        return None, "invalid-sha"
     try:
         inside = _run_git(workspace, ["rev-parse", "--is-inside-work-tree"])
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if inside.returncode != 0 or inside.stdout.strip() != "true":
-        return None
+        if inside.returncode != 0 or inside.stdout.strip() != "true":
+            return None, "not-a-git-worktree"
 
-    meta_fmt = (
-        f"%H{_FIELD_SEP}%h{_FIELD_SEP}%P{_FIELD_SEP}"
-        f"%an{_FIELD_SEP}%ae{_FIELD_SEP}%aI{_FIELD_SEP}%cr{_FIELD_SEP}"
-        f"%D{_FIELD_SEP}%s{_FIELD_SEP}%b"
-    )
-    meta_proc = _run_git(
-        workspace, ["show", "--no-patch", f"--pretty=format:{meta_fmt}", sha]
-    )
-    if meta_proc.returncode != 0 or not meta_proc.stdout.strip():
-        return None
-    fields = meta_proc.stdout.split(_FIELD_SEP)
-    if len(fields) < 10:
-        return None
+        meta_fmt = (
+            f"%H{_FIELD_SEP}%h{_FIELD_SEP}%P{_FIELD_SEP}"
+            f"%an{_FIELD_SEP}%ae{_FIELD_SEP}%aI{_FIELD_SEP}%cr{_FIELD_SEP}"
+            f"%D{_FIELD_SEP}%s{_FIELD_SEP}%b"
+        )
+        meta_proc = _run_git(
+            workspace, ["show", "--no-patch", f"--pretty=format:{meta_fmt}", sha]
+        )
+        if meta_proc.returncode != 0 or not meta_proc.stdout.strip():
+            return None, "not-found"
+        fields = meta_proc.stdout.split(_FIELD_SEP)
+        if len(fields) < 10:
+            return None, "not-found"
 
-    full_sha = fields[0].strip()
-    parents = [p for p in fields[2].strip().split() if p]
+        full_sha = fields[0].strip()
+        parents = [p for p in fields[2].strip().split() if p]
 
-    # Use diff-tree for both root commits (--root) and merges (-m --first-parent).
-    numstat_proc = _run_git(
-        workspace,
-        [
-            "diff-tree",
-            "--root",
-            "--no-commit-id",
-            "-r",
-            "--numstat",
-            "-m",
-            "--first-parent",
-            full_sha,
-        ],
-    )
-    name_status_proc = _run_git(
-        workspace,
-        [
-            "diff-tree",
-            "--root",
-            "--no-commit-id",
-            "-r",
-            "--name-status",
-            "-m",
-            "--first-parent",
-            full_sha,
-        ],
-    )
-    files = _parse_numstat_and_status(
-        numstat_proc.stdout if numstat_proc.returncode == 0 else "",
-        name_status_proc.stdout if name_status_proc.returncode == 0 else "",
-    )
+        # Use diff-tree for both root commits (--root) and merges (-m --first-parent).
+        numstat_proc = _run_git(
+            workspace,
+            [
+                "diff-tree",
+                "--root",
+                "--no-commit-id",
+                "-r",
+                "--numstat",
+                "-m",
+                "--first-parent",
+                full_sha,
+            ],
+        )
+        name_status_proc = _run_git(
+            workspace,
+            [
+                "diff-tree",
+                "--root",
+                "--no-commit-id",
+                "-r",
+                "--name-status",
+                "-m",
+                "--first-parent",
+                full_sha,
+            ],
+        )
+        files = _parse_numstat_and_status(
+            numstat_proc.stdout if numstat_proc.returncode == 0 else "",
+            name_status_proc.stdout if name_status_proc.returncode == 0 else "",
+        )
 
-    patch_proc = _run_git(
-        workspace,
-        [
-            "diff-tree",
-            "--root",
-            "--no-commit-id",
-            "-p",
-            "-m",
-            "--first-parent",
-            "--unified=3",
-            full_sha,
-        ],
-    )
-    raw_patch = patch_proc.stdout if patch_proc.returncode == 0 else ""
-    encoded = raw_patch.encode("utf-8", errors="replace")
-    diff_truncated = len(encoded) > _MAX_DIFF_BYTES
-    if diff_truncated:
-        raw_patch = encoded[:_MAX_DIFF_BYTES].decode("utf-8", errors="ignore")
+        patch_rc, raw_patch, diff_truncated = _run_git_capped(
+            workspace,
+            [
+                "diff-tree",
+                "--root",
+                "--no-commit-id",
+                "-p",
+                "-m",
+                "--first-parent",
+                "--unified=3",
+                full_sha,
+            ],
+            max_bytes=_MAX_DIFF_BYTES,
+        )
+        if patch_rc != 0:
+            raw_patch = ""
+            diff_truncated = False
+    except FileNotFoundError:
+        return None, "git-not-found"
+    except subprocess.TimeoutExpired:
+        return None, "git-timeout"
+    except OSError:
+        return None, "git-unavailable"
 
     total_additions = sum(f["additions"] for f in files)
     total_deletions = sum(f["deletions"] for f in files)
 
-    return {
-        "sha": full_sha,
-        "shortSha": fields[1].strip(),
-        "parents": parents,
-        "authorName": fields[3].strip(),
-        "authorEmail": fields[4].strip(),
-        "authoredAt": fields[5].strip(),
-        "relativeTime": fields[6].strip(),
-        "refs": _parse_refs(fields[7]),
-        "subject": fields[8].strip(),
-        "body": fields[9].strip(),
-        "stats": {
-            "filesChanged": len(files),
-            "additions": total_additions,
-            "deletions": total_deletions,
+    return (
+        {
+            "sha": full_sha,
+            "shortSha": fields[1].strip(),
+            "parents": parents,
+            "authorName": fields[3].strip(),
+            "authorEmail": fields[4].strip(),
+            "authoredAt": fields[5].strip(),
+            "relativeTime": fields[6].strip(),
+            "refs": _parse_refs(fields[7]),
+            "subject": fields[8].strip(),
+            "body": fields[9].strip(),
+            "stats": {
+                "filesChanged": len(files),
+                "additions": total_additions,
+                "deletions": total_deletions,
+            },
+            "files": files,
+            "diff": raw_patch,
+            "diffTruncated": diff_truncated,
         },
-        "files": files,
-        "diff": raw_patch,
-        "diffTruncated": diff_truncated,
-    }
+        None,
+    )
 
 
 async def get_workspace_git_graph(request: Request) -> JSONResponse:
@@ -436,7 +555,7 @@ async def get_workspace_git_graph(request: Request) -> JSONResponse:
     branch_raw = request.query_params.get("branch", "").strip()
     branch: str | None = None
     if branch_raw:
-        if not _SAFE_BRANCH.fullmatch(branch_raw) or branch_raw.startswith("-"):
+        if not _is_valid_branch_name(branch_raw):
             return _json({"error": "branch 参数无效。"}, status_code=400)
         branch = branch_raw
 
@@ -460,8 +579,18 @@ async def get_workspace_git_commit(request: Request) -> JSONResponse:
             status_code=status,
         )
 
-    detail = await asyncio.to_thread(_read_commit_detail, workspace, sha)
+    detail, detail_err = await asyncio.to_thread(_read_commit_detail, workspace, sha)
     if detail is None:
+        if detail_err == "git-timeout":
+            return _json(
+                {"error": "读取提交详情超时。", "reason": "git-timeout"},
+                status_code=504,
+            )
+        if detail_err in {"git-not-found", "git-unavailable"}:
+            return _json(
+                {"error": "当前无法执行 Git 命令。", "reason": detail_err},
+                status_code=503,
+            )
         return _json({"error": "未找到对应的提交记录。"}, status_code=404)
     return _json(detail)
 

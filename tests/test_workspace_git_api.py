@@ -7,6 +7,7 @@ from pathlib import Path
 
 from starlette.testclient import TestClient
 
+from jw.langgraph_dev import workspace_git_api
 from jw.langgraph_dev.http import app
 from jw.workspace_git import checkpoint_workspace_git, ensure_workspace_git
 from jw.workspaces import ensure_thread_workspace
@@ -181,3 +182,121 @@ def test_git_graph_validation_and_unbound_threads(tmp_path, monkeypatch):
         params={"threadId": "non-git-thread", "branch": "--exec=evil"},
     )
     assert bad_branch.status_code == 400
+
+    for invalid in ("main..HEAD", "feat@{0}", "bad branch", "foo/.hidden", "a.lock"):
+        res = client.get(
+            "/api/workspace/git/graph",
+            params={"threadId": "non-git-thread", "branch": invalid},
+        )
+        assert res.status_code == 400, f"expected 400 for {invalid!r}"
+
+
+def test_git_graph_accepts_underscore_and_valid_branch_names(tmp_path, monkeypatch):
+    base, ws = _create_branched_workspace(tmp_path, "thread-branch-chars")
+    monkeypatch.setenv("JW_WORKSPACE_DIR", str(base))
+
+    _git(ws, "checkout", "-b", "feature/foo_bar")
+    (ws / "work" / "underscore.py").write_text("x = 1\n", encoding="utf-8")
+    checkpoint_workspace_git(ws, "Commit on underscore branch")
+
+    resp = client.get(
+        "/api/workspace/git/graph",
+        params={"threadId": "thread-branch-chars", "branch": "feature/foo_bar"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["enabled"] is True
+    subjects = [c["subject"] for c in body["commits"]]
+    assert "Commit on underscore branch" in subjects
+
+
+def test_git_commit_detail_streams_and_caps_large_diff(tmp_path, monkeypatch):
+    base, ws = _create_branched_workspace(tmp_path, "thread-large-diff")
+    monkeypatch.setenv("JW_WORKSPACE_DIR", str(base))
+    monkeypatch.setattr(workspace_git_api, "_MAX_DIFF_BYTES", 2048)
+
+    big_text = "\n".join(f"line-{i:05d} " + "x" * 80 for i in range(400)) + "\n"
+    (ws / "work" / "huge.txt").write_text(big_text, encoding="utf-8")
+    checkpoint_workspace_git(ws, "Add large text file")
+    head_sha = _git(ws, "rev-parse", "HEAD")
+
+    resp = client.get(
+        f"/api/workspace/git/commits/{head_sha}",
+        params={"threadId": "thread-large-diff"},
+    )
+    assert resp.status_code == 200
+    detail = resp.json()
+    assert detail["diffTruncated"] is True
+    assert len(detail["diff"].encode("utf-8")) <= 2048
+    assert "work/huge.txt" in detail["diff"]
+
+
+def test_git_graph_and_commit_catch_subsequent_git_timeouts(tmp_path, monkeypatch):
+    base, ws = _create_branched_workspace(tmp_path, "thread-timeout")
+    monkeypatch.setenv("JW_WORKSPACE_DIR", str(base))
+    head_sha = _git(ws, "rev-parse", "HEAD")
+    real_run_git = workspace_git_api._run_git
+    real_run_git_capped = workspace_git_api._run_git_capped
+
+    # 1. Timeout during `status` in _read_git_graph -> graceful degraded JSON
+    def timeout_on_status(workspace, args, *, timeout=workspace_git_api._GIT_TIMEOUT_S):
+        if args and args[0] == "status":
+            raise subprocess.TimeoutExpired(["git", *args], timeout)
+        return real_run_git(workspace, args, timeout=timeout)
+
+    monkeypatch.setattr(workspace_git_api, "_run_git", timeout_on_status)
+    resp_status = client.get(
+        "/api/workspace/git/graph", params={"threadId": "thread-timeout"}
+    )
+    assert resp_status.status_code == 200
+    assert resp_status.json() == {"enabled": False, "reason": "git-timeout"}
+
+    # 2. Timeout during `log` in _read_git_graph -> graceful degraded JSON
+    def timeout_on_log(workspace, args, *, timeout=workspace_git_api._GIT_TIMEOUT_S):
+        if args and args[0] == "log":
+            raise subprocess.TimeoutExpired(["git", *args], timeout)
+        return real_run_git(workspace, args, timeout=timeout)
+
+    monkeypatch.setattr(workspace_git_api, "_run_git", timeout_on_log)
+    resp_log = client.get(
+        "/api/workspace/git/graph", params={"threadId": "thread-timeout"}
+    )
+    assert resp_log.status_code == 200
+    assert resp_log.json() == {"enabled": False, "reason": "git-timeout"}
+
+    # 3. Timeout during `show` in _read_commit_detail -> controlled 504 JSON
+    def timeout_on_show(workspace, args, *, timeout=workspace_git_api._GIT_TIMEOUT_S):
+        if args and args[0] == "show":
+            raise subprocess.TimeoutExpired(["git", *args], timeout)
+        return real_run_git(workspace, args, timeout=timeout)
+
+    monkeypatch.setattr(workspace_git_api, "_run_git", timeout_on_show)
+    resp_show = client.get(
+        f"/api/workspace/git/commits/{head_sha}",
+        params={"threadId": "thread-timeout"},
+    )
+    assert resp_show.status_code == 504
+    assert resp_show.json()["reason"] == "git-timeout"
+
+    # 4. Timeout during streaming `diff-tree -p` in _read_commit_detail -> controlled 504 JSON
+    monkeypatch.setattr(workspace_git_api, "_run_git", real_run_git)
+
+    def timeout_on_diff_capped(
+        workspace,
+        args,
+        *,
+        max_bytes=workspace_git_api._MAX_DIFF_BYTES,
+        timeout=workspace_git_api._GIT_TIMEOUT_S,
+    ):
+        raise subprocess.TimeoutExpired(["git", *args], timeout)
+
+    monkeypatch.setattr(workspace_git_api, "_run_git_capped", timeout_on_diff_capped)
+    resp_diff = client.get(
+        f"/api/workspace/git/commits/{head_sha}",
+        params={"threadId": "thread-timeout"},
+    )
+    assert resp_diff.status_code == 504
+    assert resp_diff.json()["reason"] == "git-timeout"
+
+    # Restore
+    monkeypatch.setattr(workspace_git_api, "_run_git_capped", real_run_git_capped)
