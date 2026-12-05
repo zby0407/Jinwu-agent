@@ -8,6 +8,7 @@ import React, {
   useState,
 } from "react";
 import type {
+  FeedbackSubmitResult,
   ImageAnnotationBox,
   ImageFeedbackDraft,
   LightboxImageItem,
@@ -38,17 +39,21 @@ export interface ChatFeedbackContextValue {
   closeLightbox: () => void;
   setLightboxIndex: (index: number) => void;
   /** Optional hook to send all pending feedback right away (or focus composer). */
-  submitFeedbackNow?: (extraNote?: string) => void;
+  submitFeedbackNow?: (extraNote?: string) => FeedbackSubmitResult;
   focusComposer?: () => void;
   /** Upload an annotated PNG file to the workspace and attach it to pending files. */
   uploadAnnotatedImage?: (
     file: File
   ) => Promise<{ name: string; path: string; size: number } | null>;
-  /** Submit image feedback directly after optional upload. */
+  /**
+   * Hand image annotations back to the agent. With `sendImmediately` it returns
+   * whether the message actually went out; when the thread cannot accept a turn
+   * the draft is kept in the pending queue and `queued` reports that.
+   */
   handBackImageFeedback?: (
     draft: Omit<ImageFeedbackDraft, "id" | "createdAt">,
     options?: { sendImmediately?: boolean }
-  ) => void;
+  ) => FeedbackSubmitResult;
 }
 
 const ChatFeedbackContext = createContext<ChatFeedbackContextValue | null>(null);
@@ -70,7 +75,7 @@ export interface ChatFeedbackProviderProps {
     textAnnotations: TextAnnotationItem[];
     imageFeedbacks: ImageFeedbackDraft[];
     extraNote?: string;
-  }) => void;
+  }) => FeedbackSubmitResult;
 }
 
 export function ChatFeedbackProvider({
@@ -195,9 +200,11 @@ export function ChatFeedbackProvider({
   }, []);
 
   const submitFeedbackNow = useCallback(
-    (extraNote?: string) => {
-      if (!onSendImmediateFeedback) return;
-      onSendImmediateFeedback({
+    (extraNote?: string): FeedbackSubmitResult => {
+      if (!onSendImmediateFeedback) {
+        return { accepted: false, reason: "blocked" };
+      }
+      return onSendImmediateFeedback({
         quotes,
         textAnnotations,
         imageFeedbacks,
@@ -211,22 +218,28 @@ export function ChatFeedbackProvider({
     (
       draft: Omit<ImageFeedbackDraft, "id" | "createdAt">,
       options?: { sendImmediately?: boolean }
-    ) => {
+    ): FeedbackSubmitResult => {
       const nextDraft: ImageFeedbackDraft = {
         ...draft,
         id: nextId("imgfb"),
         createdAt: Date.now(),
       };
       if (options?.sendImmediately && onSendImmediateFeedback) {
-        onSendImmediateFeedback({
+        const result = onSendImmediateFeedback({
           quotes,
           textAnnotations,
           imageFeedbacks: [...imageFeedbacks, nextDraft],
         });
-        return;
+        if (result.accepted) return result;
+        // The thread could not take the turn (pending interrupt, uploading, …).
+        // Keep the annotations the user just drew instead of dropping them.
+        setImageFeedbacks((prev) => [...prev, nextDraft]);
+        focusComposer?.();
+        return { accepted: false, queued: true, reason: result.reason ?? "blocked" };
       }
       setImageFeedbacks((prev) => [...prev, nextDraft]);
       focusComposer?.();
+      return { accepted: false, queued: true };
     },
     [focusComposer, imageFeedbacks, onSendImmediateFeedback, quotes, textAnnotations]
   );

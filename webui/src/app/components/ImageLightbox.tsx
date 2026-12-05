@@ -348,7 +348,7 @@ export function ImageLightbox() {
             uploadedName = uploaded.name;
           }
         }
-        feedback.handBackImageFeedback?.(
+        const result = feedback.handBackImageFeedback?.(
           {
             sourceLabel,
             workspacePath: currentImage.workspacePath,
@@ -358,13 +358,25 @@ export function ImageLightbox() {
             annotations: reindexed,
           },
           { sendImmediately }
-        );
+        ) ?? { accepted: false, queued: false, reason: "blocked" as const };
+
+        if (!result.accepted && !result.queued) {
+          // Nothing was sent and nothing was kept — surface it and leave the
+          // lightbox (and the user's annotations) untouched.
+          toast.error("当前会话无法发送批注，请稍后重试；标注仍保留在灯箱中。");
+          return;
+        }
         if (composited.usedFallbackCanvas) {
           toast.info("外链图片受跨域限制，已生成标注坐标图并附上归一化坐标。");
-        } else if (sendImmediately) {
-          toast.success("已将图片批注与标注图发送给 Agent 修改。");
+        } else if (result.accepted) {
+          toast.success(
+            result.queued
+              ? "当前轮次运行中，图片批注已加入队列，结束后自动发送。"
+              : "已将图片批注与标注图发送给 Agent 修改。"
+          );
         } else {
-          toast.success("已生成带标注预览图并加入输入框待发批注。");
+          // Blocked turn: the draft stays in the pending bar so nothing is lost.
+          toast.info("当前会话暂时无法发送，标注已保留在输入框待发批注中。");
         }
         feedback.closeLightbox();
       } catch (error) {

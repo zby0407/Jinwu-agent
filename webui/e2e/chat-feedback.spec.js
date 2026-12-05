@@ -50,7 +50,7 @@ const AI_MSG = {
   ].join("\n"),
 };
 
-async function installMockBackend(page, baseURL) {
+async function installMockBackend(page, baseURL, { canSend = true } = {}) {
   const origin = new URL(baseURL).origin;
   const captured = {
     sentMessages: [],
@@ -157,7 +157,7 @@ async function installMockBackend(page, baseURL) {
       if (apiPath === "/api/runtime-status") {
         return json({
           backendReady: true,
-          canSend: true,
+          canSend,
           elapsedMs: 0,
           agentRuntime: "deepagents",
         });
@@ -396,5 +396,102 @@ test("text selection popover (copy / quote / multi-annotation send) & image ligh
   expect(secondSent).toContain("坐标轴字体太小，请放大到 14pt 并加粗");
   expect(secondSent).toContain("图例偏右上且略遮挡曲线，请移到左上角空白区");
   expect(secondSent).toContain("Workspace files uploaded for this request:");
+  expect(captured.errors).toEqual([]);
+});
+
+async function openMessages(page, baseURL) {
+  await page.goto(`/?threadId=${THREAD_ID}`);
+  await expect(
+    page.getByRole("heading", { name: "AR 13842 24 小时耀斑预测评估摘要" })
+  ).toBeVisible();
+  await expect(page.locator("img[alt='可靠性曲线']").first()).toBeVisible();
+  await page.waitForTimeout(300);
+}
+
+async function addAnnotation(page, quoteText, comment) {
+  const popover = page.locator("[data-jw-selection-popover='true']");
+  await selectTextInParagraph(page, quoteText);
+  await expect(popover).toBeVisible();
+  await popover.locator("[data-jw-selection-action='annotate']").click();
+  await popover.getByLabel("批注内容").fill(comment);
+  await popover.locator("[data-jw-annotation-submit='true']").click();
+}
+
+// Codex review 4811305110: sends from the composer (button or Enter) must run
+// through buildFeedbackMessage instead of posting the bare text.
+test("composer send button and Enter carry pending quotes and annotations", async ({
+  page,
+  baseURL,
+}) => {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  const captured = await installMockBackend(page, baseURL);
+  await openMessages(page, baseURL);
+
+  const composer = page.getByRole("textbox", { name: "消息" });
+  const popover = page.locator("[data-jw-selection-popover='true']");
+  const pendingBar = page.locator("[data-jw-pending-feedback-bar='true']");
+
+  // Text + quote → click the send button.
+  await composer.fill("请补充说明。");
+  await selectTextInParagraph(page, "Brier Score 为 0.082");
+  await expect(popover).toBeVisible();
+  await popover.locator("[data-jw-selection-action='quote']").click();
+  await expect(page.locator("[data-jw-pending-quote='true']")).toHaveCount(1);
+
+  await page.locator("[data-jw-composer-send='true']").click();
+  await expect.poll(() => captured.sentMessages.length).toBe(1);
+  expect(captured.sentMessages[0]).toContain("引用内容：");
+  expect(captured.sentMessages[0]).toContain("> Brier Score 为 0.082");
+  expect(captured.sentMessages[0]).toContain("请补充说明。");
+  await expect(pendingBar).toBeHidden();
+
+  // Text + annotation → press Enter.
+  await composer.fill("再补一条说明。");
+  await addAnnotation(page, "高活动度边缘区域样本仍偏少", "请注明具体样本数量与覆盖年份");
+  await expect(page.locator("[data-jw-pending-annotation='true']")).toHaveCount(1);
+
+  await composer.press("Enter");
+  await expect.poll(() => captured.sentMessages.length).toBe(2);
+  const second = captured.sentMessages[1];
+  expect(second).toContain("请根据以下文本批注修改上述回复：");
+  expect(second).toContain("> 高活动度边缘区域样本仍偏少");
+  expect(second).toContain("请注明具体样本数量与覆盖年份");
+  expect(second).toContain("补充说明：\n再补一条说明。");
+  await expect(pendingBar).toBeHidden();
+  expect(captured.errors).toEqual([]);
+});
+
+// Codex review 4811305114: an immediate handback that cannot be sent must keep
+// the annotations instead of reporting success and dropping them.
+test("blocked immediate image handback keeps the drawn annotations", async ({
+  page,
+  baseURL,
+}) => {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  const captured = await installMockBackend(page, baseURL, { canSend: false });
+  await openMessages(page, baseURL);
+
+  await page.locator("img[alt='可靠性曲线']").first().click();
+  const lightbox = page.locator("[data-jw-image-lightbox='true']");
+  await expect(lightbox).toBeVisible();
+
+  await lightbox.locator("[data-jw-lightbox-tool='box']").click();
+  const overlay = lightbox.locator("[data-jw-lightbox-overlay='true']");
+  const bounds = await overlay.boundingBox();
+  expect(bounds).not.toBeNull();
+  await page.mouse.move(bounds.x + bounds.width * 0.3, bounds.y + bounds.height * 0.8);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + bounds.width * 0.7, bounds.y + bounds.height * 0.95, { steps: 6 });
+  await page.mouse.up();
+  await lightbox.locator("[data-jw-lightbox-comment='1']").fill("坐标轴字体太小");
+
+  await lightbox.locator("[data-jw-lightbox-send-now='true']").click();
+
+  // Nothing was sent, yet the annotation survives in the pending bar.
+  await expect(lightbox).toBeHidden();
+  expect(captured.sentMessages.length).toBe(0);
+  const pendingImage = page.locator("[data-jw-pending-image-feedback='true']");
+  await expect(pendingImage).toBeVisible();
+  await expect(pendingImage).toContainText("坐标轴字体太小");
   expect(captured.errors).toEqual([]);
 });

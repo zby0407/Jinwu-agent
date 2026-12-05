@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { useChatFeedback } from "@/app/components/ChatFeedbackContext";
 import { truncateExcerpt } from "@/lib/chatFeedback";
+import { toast } from "sonner";
 
 interface PendingAnnotationsBarProps {
   /** Whether the send button should be disabled (e.g. pending interrupt or uploading). */
@@ -114,7 +115,15 @@ export function PendingAnnotationsBar({
                 <button
                   type="button"
                   disabled={sendDisabled}
-                  onClick={() => submitFeedbackNow(composerText)}
+                  onClick={() => {
+                    const result = submitFeedbackNow(composerText);
+                    if (result.accepted) return;
+                    toast.error(
+                      result.reason === "blocked"
+                        ? "当前会话暂时无法发送，请先处理上方确认请求后重试；批注已保留。"
+                        : "没有可发送的批注。"
+                    );
+                  }}
                   data-jw-send-annotations="true"
                   className="inline-flex items-center gap-1 rounded-md bg-[var(--brand)] px-2.5 py-1 text-[11px] font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
                 >

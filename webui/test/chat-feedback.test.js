@@ -111,3 +111,13 @@ test("resolveWorkspaceImage preserves /be/ proxy paths and data URLs", async () 
   const dataImg = resolveWorkspaceImage("data:image/png;base64,iVBORw0KGgo=", "t1");
   assert.deepEqual(dataImg, { src: "data:image/png;base64,iVBORw0KGgo=", external: false });
 });
+
+test("hasPendingFeedback detects quotes, text annotations, and image drafts", async () => {
+  const { hasPendingFeedback } = await loadModule("../src/lib/chatFeedback.ts");
+  assert.equal(hasPendingFeedback(null), false);
+  assert.equal(hasPendingFeedback({}), false);
+  assert.equal(hasPendingFeedback({ quotes: [], textAnnotations: [], imageFeedbacks: [] }), false);
+  assert.equal(hasPendingFeedback({ quotes: [{ id: "q" }] }), true);
+  assert.equal(hasPendingFeedback({ textAnnotations: [{ id: "a" }] }), true);
+  assert.equal(hasPendingFeedback({ imageFeedbacks: [{ id: "i" }] }), true);
+});

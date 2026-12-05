@@ -46,6 +46,33 @@ export interface LightboxImageItem {
   messageId?: string;
 }
 
+export type FeedbackSubmitReason = "blocked" | "empty";
+
+export interface FeedbackSubmitResult {
+  /** The feedback was taken over: sent now, or queued for the next idle window. */
+  accepted: boolean;
+  /** It will go out with a later turn rather than right now. */
+  queued?: boolean;
+  /** Why nothing was accepted. */
+  reason?: FeedbackSubmitReason;
+}
+
+export interface PendingFeedbackGroups {
+  quotes?: unknown[];
+  textAnnotations?: unknown[];
+  imageFeedbacks?: unknown[];
+}
+
+/** True when any quote, text annotation, or image annotation is waiting to be sent. */
+export function hasPendingFeedback(feedback: PendingFeedbackGroups | null | undefined): boolean {
+  if (!feedback) return false;
+  return (
+    (feedback.quotes?.length ?? 0) > 0 ||
+    (feedback.textAnnotations?.length ?? 0) > 0 ||
+    (feedback.imageFeedbacks?.length ?? 0) > 0
+  );
+}
+
 export function normalizeSelectionText(raw: string): string {
   return raw.replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 }
