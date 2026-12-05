@@ -11,7 +11,9 @@ import {
   FileArchive,
   FileText,
   FolderSearch,
+  GitBranch,
   Loader2,
+  PackageOpen,
   RefreshCw,
 } from "lucide-react";
 import { useQueryState } from "nuqs";
@@ -19,6 +21,7 @@ import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import type { ArtifactCandidate, ArtifactCategory } from "@/lib/artifacts";
 import { useResearchRunActive } from "@/lib/researchRunStatus";
+import { GitGraphPanel } from "@/app/components/GitGraphPanel";
 import {
   WorkspaceFileDialog,
   workspaceFileUrl,
@@ -45,10 +48,23 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
 }
 
-export function ArtifactsPanel() {
+interface ArtifactsPanelProps {
+  deploymentUrl?: string;
+  apiKey?: string;
+}
+
+type ArtifactsSubView = "files" | "git-graph";
+
+export function ArtifactsPanel({
+  deploymentUrl = "/be",
+  apiKey,
+}: ArtifactsPanelProps = {}) {
   const [threadId] = useQueryState("threadId");
   const [, setInspectorTab] = useQueryState("inspectorTab");
   const [, setWorkspacePath] = useQueryState("workspacePath");
+  const [artifactsViewParam, setArtifactsViewParam] = useQueryState("artifactsView");
+  const subView: ArtifactsSubView =
+    artifactsViewParam === "git-graph" ? "git-graph" : "files";
   const isRunning = useResearchRunActive();
   const wasRunning = useRef(isRunning);
   const requestId = useRef(0);
@@ -143,29 +159,83 @@ export function ArtifactsPanel() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex shrink-0 items-center justify-between border-b border-border px-3 py-2">
-        <div>
-          <h2 className="text-sm font-semibold text-foreground">
-            交付产物
-          </h2>
-          <p className="text-[11px] text-muted-foreground">
-            {isRunning
-              ? "实验运行中，每 5 秒自动更新"
-              : `${artifacts.length} 项交付文件`}
-          </p>
+      <div className="flex shrink-0 flex-col gap-2 border-b border-border px-3 py-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold text-foreground">
+              {subView === "git-graph" ? "Git Graph" : "交付产物"}
+            </h2>
+            <p className="text-[11px] text-muted-foreground">
+              {subView === "git-graph"
+                ? isRunning
+                  ? "实验运行中，自动跟踪检查点提交"
+                  : "分支演进与提交变更记录"
+                : isRunning
+                  ? "实验运行中，每 5 秒自动更新"
+                  : `${artifacts.length} 项交付文件`}
+            </p>
+          </div>
+          {subView === "files" && (
+            <button
+              type="button"
+              onClick={() => void load(true)}
+              disabled={loading || !threadId}
+              className="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
+              aria-label="刷新产物"
+              title="刷新产物"
+            >
+              <RefreshCw className={cn("size-4", loading && "animate-spin")} />
+            </button>
+          )}
         </div>
-        <button
-          type="button"
-          onClick={() => void load(true)}
-          disabled={loading || !threadId}
-          className="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
-          aria-label="刷新产物"
-          title="刷新产物"
+
+        <div
+          role="tablist"
+          aria-label="产物视图切换"
+          className="grid grid-cols-2 gap-1 rounded-md bg-muted/60 p-0.5"
         >
-          <RefreshCw className={cn("size-4", loading && "animate-spin")} />
-        </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subView === "files"}
+            onClick={() => void setArtifactsViewParam(null)}
+            className={cn(
+              "inline-flex items-center justify-center gap-1 rounded px-2 py-1 text-xs font-medium transition-colors",
+              subView === "files"
+                ? "bg-background text-foreground shadow-sm"
+                : "text-muted-foreground hover:text-foreground"
+            )}
+          >
+            <PackageOpen className="size-3.5 text-[var(--brand)]" aria-hidden="true" />
+            交付文件
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subView === "git-graph"}
+            onClick={() => void setArtifactsViewParam("git-graph")}
+            className={cn(
+              "inline-flex items-center justify-center gap-1 rounded px-2 py-1 text-xs font-medium transition-colors",
+              subView === "git-graph"
+                ? "bg-background text-foreground shadow-sm"
+                : "text-muted-foreground hover:text-foreground"
+            )}
+          >
+            <GitBranch className="size-3.5 text-[var(--brand)]" aria-hidden="true" />
+            Git Graph
+          </button>
+        </div>
       </div>
 
+      {subView === "git-graph" ? (
+        <div className="min-h-0 flex-1 overflow-hidden">
+          <GitGraphPanel
+            threadId={threadId}
+            deploymentUrl={deploymentUrl}
+            apiKey={apiKey}
+          />
+        </div>
+      ) : (
       <div className="min-h-0 flex-1 overflow-y-auto p-3">
         {loading && artifacts.length === 0 ? (
           <div className="flex items-center justify-center py-12">
@@ -289,6 +359,7 @@ export function ArtifactsPanel() {
           </div>
         )}
       </div>
+      )}
 
       <WorkspaceFileDialog
         path={selected?.path ?? null}
