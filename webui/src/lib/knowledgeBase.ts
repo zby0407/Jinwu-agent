@@ -52,6 +52,12 @@ export interface KbEntryDetail {
     title: string;
     status: string;
   }>;
+  backlinks?: Array<{
+    id: string;
+    type: string;
+    title: string;
+    status: string;
+  }>;
   source: KbSourceSummary | null;
 }
 
@@ -591,6 +597,32 @@ export async function runKbGrowth(): Promise<{
   error?: string;
 }> {
   return kbSend("/api/kb/growth/run", "POST", {});
+}
+
+export async function uploadKbDocuments(
+  files: FileList | File[]
+): Promise<{
+  status: string;
+  job_id: string;
+  files: string[];
+  message: string;
+}> {
+  const { url, headers } = kbRequest("/api/kb/upload");
+  const form = new FormData();
+  const list = Array.from(files);
+  for (const file of list) {
+    form.append("files", file, file.name);
+  }
+  const r = await fetch(url, {
+    method: "POST",
+    headers,
+    body: form,
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    throw new Error(data?.error || `上传失败 (${r.status})`);
+  }
+  return data;
 }
 
 export async function fetchKbConflicts(limit = 50): Promise<KbConflictList> {

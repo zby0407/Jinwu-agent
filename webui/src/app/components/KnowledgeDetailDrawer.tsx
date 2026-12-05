@@ -323,7 +323,7 @@ export function KnowledgeDetailDrawer({
               {entryDetail.related_entries.length > 0 && (
                 <div className="pt-1">
                   <div className="mb-1.5 font-medium text-muted-foreground">
-                    关联知识条目
+                    正向链接（引用词条）
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     {entryDetail.related_entries.map((rel) => (
@@ -334,6 +334,25 @@ export function KnowledgeDetailDrawer({
                         className="rounded-md border border-border bg-background px-2 py-1 text-left text-xs hover:bg-accent"
                       >
                         {titleById.get(rel.id) ?? rel.title ?? rel.id}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {(entryDetail.backlinks?.length ?? 0) > 0 && (
+                <div className="pt-1">
+                  <div className="mb-1.5 font-medium text-muted-foreground">
+                    反向链接（链入本页）
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(entryDetail.backlinks ?? []).map((back) => (
+                      <button
+                        key={back.id}
+                        type="button"
+                        onClick={() => onSelectEntryId(back.id)}
+                        className="rounded-md border border-emerald-500/30 bg-emerald-500/5 px-2 py-1 text-left text-xs hover:bg-accent"
+                      >
+                        {titleById.get(back.id) ?? back.title ?? back.id}
                       </button>
                     ))}
                   </div>

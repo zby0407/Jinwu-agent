@@ -9,6 +9,8 @@ the frontend migration stays inside the data-access hook.
 
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -281,8 +283,70 @@ def _safe_run_file(workspace: Path, name: str) -> Path | None:
     return candidate if candidate.is_file() else None
 
 
+def _notifications_path() -> Path:
+    override = os.getenv("JW_DATA_DIR")
+    base = Path(override).expanduser() if override else Path.home() / ".jw"
+    return base / "workbench_notifications.json"
+
+
+def push_workbench_notification(
+    *,
+    title: str,
+    feedback: str,
+    status: str = "completed",
+    job_id: str = "kb-upload",
+    trigger: str = "upload",
+) -> dict[str, Any]:
+    """Append a notification that surfaces in the workbench Messages feed."""
+    from datetime import datetime, timezone
+    import uuid
+
+    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    item: dict[str, Any] = {
+        "runId": f"notif-{uuid.uuid4().hex[:12]}",
+        "jobId": job_id,
+        "jobName": title,
+        "jobArchived": False,
+        "trigger": trigger,
+        "status": status,
+        "startedAt": now,
+        "completedAt": now,
+        "feedback": feedback,
+        "deliverables": [],
+    }
+    path = _notifications_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        existing: list[dict[str, Any]] = []
+        if path.is_file():
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, list):
+                existing = raw
+        existing.insert(0, item)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(
+            json.dumps(existing[:50], ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        tmp.replace(path)
+    except Exception:
+        pass
+    return item
+
+
+def _load_workbench_notifications() -> list[dict[str, Any]]:
+    path = _notifications_path()
+    if not path.is_file():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, list) else []
+    except Exception:
+        return []
+
+
 async def list_cron_messages(request: Request) -> JSONResponse:
-    """Aggregate recent finished runs into the workbench message feed."""
+    """Aggregate recent finished runs and system notifications into the workbench feed."""
     try:
         limit = min(int(request.query_params.get("limit", "20")), 50)
     except ValueError:
@@ -312,7 +376,14 @@ async def list_cron_messages(request: Request) -> JSONResponse:
                 "deliverables": files,
             }
         )
-    return JSONResponse({"messages": messages}, headers={"Cache-Control": "no-store"})
+    messages.extend(_load_workbench_notifications())
+    messages.sort(
+        key=lambda m: str(m.get("completedAt") or m.get("startedAt") or ""),
+        reverse=True,
+    )
+    return JSONResponse(
+        {"messages": messages[:limit]}, headers={"Cache-Control": "no-store"}
+    )
 
 
 _CONTENT_TYPES = {

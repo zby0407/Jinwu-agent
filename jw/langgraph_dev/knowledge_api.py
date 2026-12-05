@@ -406,6 +406,40 @@ def _fetch_entry(entry_id: str) -> dict[str, Any] | None:
                 for related_id in related_ids
             ]
         entry["related_entries"] = related_entries
+        # Compute backlinks: other entries referencing this entry via related_ids or [[...]]/mention
+        backlinks: list[dict[str, Any]] = []
+        entry_title = str(entry.get("title") or "").strip()
+        other_rows = conn.execute(
+            "SELECT id, type, title, status, related_ids, content FROM entries WHERE id != ?",
+            (entry_id,),
+        ).fetchall()
+        for other in other_rows:
+            other_related = _parse_json(other["related_ids"], [])
+            other_related_ids = {str(v) for v in other_related if str(v).strip()}
+            other_content_str = str(other["content"] or "")
+            is_linked = entry_id in other_related_ids
+            if not is_linked and entry_id in other_content_str:
+                is_linked = True
+            if (
+                not is_linked
+                and entry_title
+                and len(entry_title) >= 3
+                and (
+                    f"[[{entry_title}]]" in other_content_str
+                    or entry_title in other_content_str
+                )
+            ):
+                is_linked = True
+            if is_linked:
+                backlinks.append(
+                    {
+                        "id": str(other["id"]),
+                        "type": str(other["type"] or ""),
+                        "title": str(other["title"] or other["id"]),
+                        "status": str(other["status"] or ""),
+                    }
+                )
+        entry["backlinks"] = backlinks
         lit_source_id = str(entry["provenance"].get("lit_source_id") or "")
         source = None
         if lit_source_id:
@@ -1756,6 +1790,222 @@ async def create_entry(request: Request) -> JSONResponse:
     return _json(result)
 
 
+_UPLOAD_SUPPORTED_EXTS = {".md", ".markdown", ".txt", ".docx", ".pdf"}
+_UPLOAD_MAX_ARCHIVE_FILES = 60
+
+
+def _extract_text_from_bytes(filename: str, raw: bytes) -> str:
+    """Extract plain text from .md, .txt, .docx, or .pdf bytes."""
+    import io
+
+    ext = Path(filename).suffix.lower()
+    if ext in {".md", ".markdown", ".txt"}:
+        for enc in ("utf-8", "utf-8-sig", "gb18030", "latin-1"):
+            try:
+                return raw.decode(enc)
+            except UnicodeDecodeError:
+                continue
+        return raw.decode("utf-8", errors="ignore")
+
+    if ext == ".docx":
+        try:
+            import docx
+
+            doc = docx.Document(io.BytesIO(raw))
+            parts = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
+            for table in doc.tables:
+                for row in table.rows:
+                    cells = [c.text.strip() for c in row.cells if c.text.strip()]
+                    if cells:
+                        parts.append(" | ".join(cells))
+            return "\n\n".join(parts)
+        except Exception:
+            return ""
+
+    if ext == ".pdf":
+        try:
+            from pypdf import PdfReader
+
+            reader = PdfReader(io.BytesIO(raw))
+            pages = [(page.extract_text() or "").strip() for page in reader.pages]
+            return "\n\n".join(p for p in pages if p)
+        except Exception:
+            try:
+                import pymupdf
+
+                doc = pymupdf.open(stream=raw, filetype="pdf")
+                return "\n\n".join(page.get_text().strip() for page in doc)
+            except Exception:
+                return ""
+    return ""
+
+
+def _unpack_uploaded_files(
+    items: list[tuple[str, bytes]],
+) -> list[tuple[str, str]]:
+    """Expand uploaded files and .zip archives into (display_name, text) pairs."""
+    import io
+    import zipfile
+
+    docs: list[tuple[str, str]] = []
+    for filename, raw in items:
+        ext = Path(filename).suffix.lower()
+        if ext == ".zip":
+            try:
+                with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                    count = 0
+                    for info in zf.infolist():
+                        if info.is_dir():
+                            continue
+                        inner_name = info.filename
+                        if inner_name.startswith("__MACOSX/") or Path(
+                            inner_name
+                        ).name.startswith("."):
+                            continue
+                        if (
+                            Path(inner_name).suffix.lower()
+                            not in _UPLOAD_SUPPORTED_EXTS
+                        ):
+                            continue
+                        if count >= _UPLOAD_MAX_ARCHIVE_FILES:
+                            break
+                        try:
+                            text = _extract_text_from_bytes(
+                                inner_name, zf.read(info.filename)
+                            )
+                        except Exception:
+                            text = ""
+                        if text.strip():
+                            docs.append((f"{Path(filename).name}/{inner_name}", text))
+                            count += 1
+            except Exception:
+                continue
+        elif ext in _UPLOAD_SUPPORTED_EXTS:
+            text = _extract_text_from_bytes(filename, raw)
+            if text.strip():
+                docs.append((filename, text))
+    return docs
+
+
+def _process_upload_batch(
+    job_id: str,
+    items: list[tuple[str, bytes]],
+    file_names: list[str],
+) -> None:
+    """Background worker: extract text, ingest into KB, run growth, notify workbench."""
+    import hashlib
+    from jw.langgraph_dev.cron_api import push_workbench_notification
+
+    try:
+        docs = _unpack_uploaded_files(items)
+        ingested: list[str] = []
+        failed: list[str] = []
+        for doc_name, text in docs:
+            try:
+                digest = hashlib.sha256(
+                    f"{doc_name}:{text[:2048]}".encode("utf-8", errors="ignore")
+                ).hexdigest()[:12]
+                title = Path(doc_name).stem.replace("_", " ").strip() or doc_name
+                _ingest_source(
+                    {
+                        "source_id": f"upload:{digest}",
+                        "title": title,
+                        "abstract": text[:12000],
+                        "provider": "user_upload",
+                        "url": "",
+                        "authors": ["用户上传"],
+                    }
+                )
+                ingested.append(doc_name)
+            except Exception:
+                failed.append(doc_name)
+
+        growth_ok = False
+        if ingested:
+            try:
+                res = _run_growth_cycle()
+                growth_ok = res.get("status") == "ok"
+            except Exception:
+                growth_ok = False
+
+        if ingested:
+            preview = "、".join(Path(n).name for n in ingested[:5])
+            if len(ingested) > 5:
+                preview += f" 等 {len(ingested)} 份文档"
+            feedback = (
+                f"已成功将 {len(ingested)} 份上传文档加入 LLM Wiki"
+                f"（{preview}）"
+                + ("，并完成一轮知识库自动成长进化。" if growth_ok else "。")
+            )
+            if failed:
+                feedback += f" 另有 {len(failed)} 份解析失败。"
+            push_workbench_notification(
+                title="LLM Wiki 文档入库完成",
+                feedback=feedback,
+                status="completed",
+                job_id=job_id,
+                trigger="kb_upload",
+            )
+        else:
+            push_workbench_notification(
+                title="LLM Wiki 文档入库未找到有效内容",
+                feedback=(
+                    f"上传的文件（{', '.join(file_names[:5])}）中未提取到可入库的文本内容。"
+                    "请确认文件格式为 md / txt / docx / pdf 或包含上述文件的 zip 压缩包。"
+                ),
+                status="error",
+                job_id=job_id,
+                trigger="kb_upload",
+            )
+    except Exception as exc:
+        push_workbench_notification(
+            title="LLM Wiki 文档入库失败",
+            feedback=f"后台处理上传文档时发生错误：{exc}",
+            status="error",
+            job_id=job_id,
+            trigger="kb_upload",
+        )
+
+
+async def upload_kb_documents(request: Request) -> JSONResponse:
+    """Accept uploaded docs (.md/.txt/.docx/.pdf/.zip) and ingest asynchronously."""
+    import uuid
+
+    try:
+        form = await request.form()
+    except Exception as exc:
+        return _json({"error": f"无法解析上传表单: {exc}"}, status_code=400)
+
+    items: list[tuple[str, bytes]] = []
+    file_names: list[str] = []
+    for _, value in form.multi_items():
+        if hasattr(value, "read") and hasattr(value, "filename"):
+            fname = str(getattr(value, "filename", "") or "").strip()
+            if not fname:
+                continue
+            raw = await value.read()
+            if raw:
+                items.append((fname, raw))
+                file_names.append(fname)
+
+    if not items:
+        return _json({"error": "请至少选择一个文件上传"}, status_code=400)
+
+    job_id = f"kb-upload-{uuid.uuid4().hex[:10]}"
+    asyncio.create_task(
+        asyncio.to_thread(_process_upload_batch, job_id, items, file_names)
+    )
+    return _json(
+        {
+            "status": "accepted",
+            "job_id": job_id,
+            "files": file_names,
+            "message": f"已接收 {len(file_names)} 个文件，正在后台异步加入 LLM Wiki，完成后将在工作台消息页面通知。",
+        },
+        status_code=202,
+    )
+
+
 KB_ROUTES = [
     Route("/api/kb/builtin", get_builtin_wiki, methods=["GET"]),
     Route("/api/kb/overview", get_overview, methods=["GET"]),
@@ -1780,6 +2030,7 @@ KB_ROUTES = [
     Route("/api/kb/usage", list_usage, methods=["GET"]),
     Route("/api/kb/growth", get_growth, methods=["GET"]),
     Route("/api/kb/growth/run", run_growth, methods=["POST"]),
+    Route("/api/kb/upload", upload_kb_documents, methods=["POST"]),
     Route("/api/kb/conflicts", list_conflicts, methods=["GET"]),
     Route("/api/kb/conflicts", adjudicate_conflict, methods=["POST"]),
 ]

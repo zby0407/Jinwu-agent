@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ArrowDownLeft,
+  ArrowUpRight,
   BookOpen,
   ChevronDown,
   ChevronRight,
@@ -10,12 +12,14 @@ import {
   GitBranch,
   History,
   Library,
+  Link2,
   Loader2,
   Network,
   Play,
   RefreshCw,
   Search,
   Sparkles,
+  Upload,
 } from "lucide-react";
 import {
   KnowledgeDetailDrawer,
@@ -38,6 +42,7 @@ import {
   fetchKbSources,
   fetchKbWikiPatches,
   runKbGrowth,
+  uploadKbDocuments,
   type KbBuiltInCatalogEntry,
   type KbBuiltInWiki,
   type KbConflictRow,
@@ -160,7 +165,9 @@ export function KnowledgePanel({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [runningGrowth, setRunningGrowth] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -374,6 +381,24 @@ export function KnowledgePanel({
     }
   }
 
+  async function handleUploadFiles(files: FileList | null) {
+    if (!files || files.length === 0) return;
+    setUploading(true);
+    setNotice(null);
+    try {
+      const res = await uploadKbDocuments(files);
+      setNotice(
+        res.message ||
+          `已接收 ${res.files.length} 个文件，正在后台异步加入 LLM Wiki，完成后将在工作台消息页面通知。`
+      );
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "上传失败，请重试");
+    } finally {
+      setUploading(false);
+      if (uploadInputRef.current) uploadInputRef.current.value = "";
+    }
+  }
+
   async function handleRunGrowth() {
     setRunningGrowth(true);
     setNotice(null);
@@ -501,6 +526,29 @@ export function KnowledgePanel({
               </button>
             ))}
           </div>
+
+          <input
+            ref={uploadInputRef}
+            type="file"
+            multiple
+            accept=".md,.markdown,.txt,.docx,.pdf,.zip"
+            className="hidden"
+            onChange={(e) => handleUploadFiles(e.target.files)}
+          />
+          <button
+            type="button"
+            disabled={uploading}
+            onClick={() => uploadInputRef.current?.click()}
+            title="上传 md / txt / word / pdf 文档或 zip 压缩包，后台异步加入 LLM Wiki"
+            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1.5 text-xs font-medium hover:bg-accent disabled:opacity-50"
+          >
+            {uploading ? (
+              <Loader2 className="size-3.5 animate-spin" />
+            ) : (
+              <Upload className="size-3.5 text-[var(--brand)]" />
+            )}
+            上传资料
+          </button>
 
           <button
             type="button"
@@ -671,31 +719,70 @@ export function KnowledgePanel({
                   ))}
                 </div>
 
-                {/* See Also / Related Wiki Entries */}
-                {entryDetail.related_entries.length > 0 && (
-                  <section className="mt-12 border-t border-border pt-6">
-                    <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-                      参见 · 相关词条
-                    </h2>
-                    <div className="grid gap-2.5 sm:grid-cols-2">
-                      {entryDetail.related_entries.map((rel) => (
-                        <button
-                          key={rel.id}
-                          type="button"
-                          onClick={() => setSelectedEntryId(rel.id)}
-                          className="group flex items-center justify-between rounded-lg border border-border bg-muted/15 px-3.5 py-2.5 text-left transition-colors hover:border-[var(--brand)]/50 hover:bg-accent/50"
-                        >
-                          <div className="min-w-0">
-                            <div className="truncate text-sm font-medium group-hover:text-[var(--brand)]">
-                              {titleById.get(rel.id) ?? rel.title ?? rel.id}
-                            </div>
-                            <div className="text-[11px] text-muted-foreground">
-                              {TYPE_LABELS[rel.type] ?? rel.type}
-                            </div>
-                          </div>
-                          <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
-                        </button>
-                      ))}
+                {/* Bidirectional Links: Outgoing + Backlinks */}
+                {(entryDetail.related_entries.length > 0 ||
+                  (entryDetail.backlinks?.length ?? 0) > 0) && (
+                  <section className="mt-12 grid gap-6 border-t border-border pt-6 sm:grid-cols-2">
+                    <div>
+                      <h2 className="mb-3 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                        <ArrowUpRight className="size-3.5 text-[var(--brand)]" />
+                        正向链接 · 引用词条 ({entryDetail.related_entries.length})
+                      </h2>
+                      {entryDetail.related_entries.length === 0 ? (
+                        <p className="text-xs text-muted-foreground">暂无出链词条</p>
+                      ) : (
+                        <div className="space-y-2">
+                          {entryDetail.related_entries.map((rel) => (
+                            <button
+                              key={rel.id}
+                              type="button"
+                              onClick={() => setSelectedEntryId(rel.id)}
+                              className="group flex w-full items-center justify-between rounded-lg border border-border bg-muted/15 px-3 py-2 text-left transition-colors hover:border-[var(--brand)]/50 hover:bg-accent/50"
+                            >
+                              <div className="min-w-0">
+                                <div className="truncate text-sm font-medium group-hover:text-[var(--brand)]">
+                                  {titleById.get(rel.id) ?? rel.title ?? rel.id}
+                                </div>
+                                <div className="text-[11px] text-muted-foreground">
+                                  {TYPE_LABELS[rel.type] ?? rel.type}
+                                </div>
+                              </div>
+                              <ArrowUpRight className="size-3.5 shrink-0 text-muted-foreground" />
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div>
+                      <h2 className="mb-3 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                        <ArrowDownLeft className="size-3.5 text-emerald-500" />
+                        反向链接 · 链入本页 ({entryDetail.backlinks?.length ?? 0})
+                      </h2>
+                      {(entryDetail.backlinks?.length ?? 0) === 0 ? (
+                        <p className="text-xs text-muted-foreground">暂无其他词条链入本页</p>
+                      ) : (
+                        <div className="space-y-2">
+                          {(entryDetail.backlinks ?? []).map((back) => (
+                            <button
+                              key={back.id}
+                              type="button"
+                              onClick={() => setSelectedEntryId(back.id)}
+                              className="group flex w-full items-center justify-between rounded-lg border border-border bg-muted/15 px-3 py-2 text-left transition-colors hover:border-emerald-500/50 hover:bg-accent/50"
+                            >
+                              <div className="min-w-0">
+                                <div className="truncate text-sm font-medium group-hover:text-emerald-600 dark:group-hover:text-emerald-400">
+                                  {titleById.get(back.id) ?? back.title ?? back.id}
+                                </div>
+                                <div className="text-[11px] text-muted-foreground">
+                                  {TYPE_LABELS[back.type] ?? back.type}
+                                </div>
+                              </div>
+                              <ArrowDownLeft className="size-3.5 shrink-0 text-muted-foreground" />
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </section>
                 )}
@@ -730,6 +817,16 @@ export function KnowledgePanel({
                     <div className="flex justify-between gap-2">
                       <dt className="text-muted-foreground">修订版本</dt>
                       <dd className="font-medium">v{entryDetail.version}</dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="flex items-center gap-1 text-muted-foreground">
+                        <Link2 className="size-3" />
+                        双向链接
+                      </dt>
+                      <dd className="font-medium">
+                        {entryDetail.related_entries.length} 出 /{" "}
+                        {entryDetail.backlinks?.length ?? 0} 入
+                      </dd>
                     </div>
                     {entryDetail.valid_range && (
                       <div className="border-t border-border/60 pt-2">
