@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { backendLoopbackUrl } from "@/lib/server/backendLoopback";
 
 export const dynamic = "force-dynamic";
 
@@ -41,21 +42,47 @@ async function callBridge(
 }
 
 export async function GET() {
-  if (!bridgeAvailable()) {
-    return NextResponse.json({ ok: false, available: false });
+  if (bridgeAvailable()) {
+    try {
+      const { status, payload } = await callBridge("GET");
+      return NextResponse.json({ ...payload, available: status < 500 }, {
+        status,
+      });
+    } catch (error) {
+      return NextResponse.json(
+        {
+          ok: false,
+          available: false,
+          error:
+            error instanceof Error ? error.message : "无法连接桌面设置服务。",
+        },
+        { status: 502 }
+      );
+    }
   }
+
+  const backendUrl = backendLoopbackUrl("/api/model-config");
+  if (!backendUrl) return NextResponse.json({ ok: false, available: false });
   try {
-    const { status, payload } = await callBridge("GET");
-    return NextResponse.json({ ...payload, available: status < 500 }, {
-      status,
+    const response = await fetch(backendUrl, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(GET_TIMEOUT_MS),
     });
+    const payload = (await response.json().catch(() => ({}))) as Record<
+      string,
+      unknown
+    >;
+    return NextResponse.json(
+      { ...payload, available: response.status < 500 },
+      { status: response.status }
+    );
   } catch (error) {
     return NextResponse.json(
       {
         ok: false,
         available: false,
         error:
-          error instanceof Error ? error.message : "无法连接桌面设置服务。",
+          error instanceof Error ? error.message : "无法连接后端模型配置服务。",
       },
       { status: 502 }
     );
@@ -63,12 +90,6 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
-  if (!bridgeAvailable()) {
-    return NextResponse.json(
-      { ok: false, available: false, error: "仅桌面版支持在此修改模型与 API。" },
-      { status: 409 }
-    );
-  }
   let body: unknown;
   try {
     body = await request.json();
@@ -78,15 +99,49 @@ export async function POST(request: Request) {
       { status: 400 }
     );
   }
+
+  if (bridgeAvailable()) {
+    try {
+      const { status, payload } = await callBridge("POST", body);
+      return NextResponse.json(payload, { status });
+    } catch (error) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            error instanceof Error ? error.message : "无法连接桌面设置服务。",
+        },
+        { status: 502 }
+      );
+    }
+  }
+
+  const backendUrl = backendLoopbackUrl("/api/model-config");
+  if (!backendUrl) {
+    return NextResponse.json(
+      { ok: false, available: false, error: "后端模型配置服务不可用。" },
+      { status: 409 }
+    );
+  }
   try {
-    const { status, payload } = await callBridge("POST", body);
-    return NextResponse.json(payload, { status });
+    const response = await fetch(backendUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+      cache: "no-store",
+      signal: AbortSignal.timeout(POST_TIMEOUT_MS),
+    });
+    const payload = (await response.json().catch(() => ({}))) as Record<
+      string,
+      unknown
+    >;
+    return NextResponse.json(payload, { status: response.status });
   } catch (error) {
     return NextResponse.json(
       {
         ok: false,
         error:
-          error instanceof Error ? error.message : "无法连接桌面设置服务。",
+          error instanceof Error ? error.message : "无法连接后端模型配置服务。",
       },
       { status: 502 }
     );

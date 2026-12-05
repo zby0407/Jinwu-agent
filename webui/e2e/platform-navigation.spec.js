@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 
-const config = { deploymentUrl: "http://127.0.0.1:1", assistantId: "JW" };
+const config = { deploymentUrl: "**/be", assistantId: "JW" };
 
 function updateService(kind) {
   return {
@@ -63,7 +63,7 @@ test("workbench navigation preserves research entry points", async ({ page }) =>
   await expect(page.getByRole("heading", { name: "科研能力" })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "研究资源" })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "今日太阳" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "最近研究" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "会话记录" })).toBeVisible();
   await page.getByRole("navigation", { name: "平台导航" }).getByRole("button", { name: "观测设施" }).click();
   await expect(page.getByRole("heading", { name: "观测设施" })).toBeVisible();
   await page.getByRole("navigation", { name: "平台导航" }).getByRole("button", { name: "工作台" }).click();
@@ -121,7 +121,7 @@ test("workbench filters real session rows and opens the chosen conversation", as
 
   await page.goto("/?view=home");
   const workbench = page.getByRole("main", { name: "科研工作台" });
-  const recent = workbench.getByRole("region", { name: "最近研究" });
+  const recent = workbench.getByRole("region", { name: "会话记录" });
   await expect(workbench.getByRole("button", { name: "登录", exact: true })).toHaveCount(0);
   await expect(workbench.getByRole("button", { name: "新建研究任务" })).toBeVisible();
   const status = page.getByRole("button", { name: "已连接", exact: true });
@@ -135,7 +135,7 @@ test("workbench filters real session rows and opens the chosen conversation", as
   await expect(survey).toBeVisible();
   await recent.getByRole("combobox", { name: "筛选会话状态" }).selectOption("运行中");
   await expect(survey).toHaveCount(0);
-  await recent.getByRole("textbox", { name: "搜索最近研究" }).fill("太阳风");
+  await recent.getByRole("textbox", { name: "搜索会话记录" }).fill("太阳风");
   await expect(recent.getByRole("status")).toHaveText("没有匹配的研究");
   await recent.getByRole("combobox", { name: "筛选会话状态" }).selectOption("");
   await survey.click();
@@ -155,7 +155,7 @@ test("workbench empty state opens a draft without submitting a research task", a
     return route.abort();
   });
   await page.goto("/?view=home");
-  await expect(page.getByRole("region", { name: "最近研究" }).getByRole("status")).toHaveText("暂无研究会话");
+  await expect(page.getByRole("region", { name: "会话记录" }).getByRole("status")).toHaveText("暂无研究会话");
   await page.getByRole("button", { name: "预测 24h 内耀斑" }).click();
   await expect(page.getByRole("textbox", { name: "消息" })).toHaveValue("请给出未来 24 小时的太阳耀斑预报报告。");
   expect(submitted).toBe(false);
@@ -821,7 +821,7 @@ test("workbench brief and live solar observations render NOAA and SDO data", asy
   const imageRequests = [];
   await page.route(`${config.deploymentUrl}/api/solar-live/overview`, route => route.fulfill({ json: overview }));
   await page.route(`${config.deploymentUrl}/api/solar-live/image/**`, route => {
-    imageRequests.push(new URL(route.request().url()).pathname);
+    imageRequests.push(new URL(route.request().url()).pathname.replace(/^\/be/, ""));
     return route.fulfill({ body: jpeg, contentType: "image/jpeg" });
   });
 
@@ -936,7 +936,7 @@ test("solar history mode rewrites every observation panel to a past moment", asy
   await page.route(`${config.deploymentUrl}/api/solar-live/overview`, route => route.fulfill({ json: overview }));
   await page.route(/\/api\/solar-live\/history\/\d{4}-\d{2}-\d{2}$/, route => route.fulfill({ json: { ...listing, date: new URL(route.request().url()).pathname.split("/").pop() } }));
   await page.route(/\/api\/solar-live\/history\/image\//, route => {
-    imageRequests.push(new URL(route.request().url()).pathname);
+    imageRequests.push(new URL(route.request().url()).pathname.replace(/^\/be/, ""));
     return route.fulfill({ body: jpeg, contentType: "image/jpeg" });
   });
   await page.route(/\/api\/solar-live\/image\//, route => route.fulfill({ body: jpeg, contentType: "image/jpeg" }));
@@ -999,20 +999,35 @@ test("a stopped scheduled task can be deleted while its results remain available
   const date = "2026-11-28T00:00:00.000Z";
   const taskName = "每日测试任务";
   const result = "保留的定时任务执行结果";
+  const runRecord = {
+    run_id: "run-1",
+    thread_id: threadId,
+    job_id: taskId,
+    task_key: taskId,
+    trigger: "scheduled",
+    started_at: date,
+    completed_at: date,
+    status: "completed",
+    feedback: result,
+  };
   let task = {
     cron_id: taskId,
+    task_key: taskId,
+    name: taskName,
+    prompt: "测试任务",
     schedule: "0 9 * * *",
     timezone: "Asia/Shanghai",
     enabled: true,
     on_run_completed: "keep",
+    archived: false,
+    next_run_date: date,
     created_at: date,
     updated_at: date,
-    metadata: { run_kind: "scheduled_task", scheduled_task_key: taskId, name: taskName, prompt: "测试任务" },
   };
   let deleteAttempts = 0;
   await page.route(`${config.deploymentUrl}/**`, route => {
     const request = route.request();
-    const path = new URL(request.url()).pathname;
+    const path = new URL(request.url()).pathname.replace(/^\/be/, "");
     const headers = {
       "access-control-allow-origin": "*",
       "access-control-allow-methods": "GET, POST, PATCH, DELETE, OPTIONS",
@@ -1020,31 +1035,28 @@ test("a stopped scheduled task can be deleted while its results remain available
     };
     const json = (body, status = 200) => route.fulfill({ headers, status, json: body });
     if (request.method() === "OPTIONS") return route.fulfill({ headers, status: 204 });
-    if (path === "/api/runtime-status") return json({ backendReady: true, canSend: true, agentRuntime: "deepagents", elapsedMs: 0 });
+    if (path === "/api/runtime-status") return json({ backendReady: true, canSend: true, agentRuntime: "codex", elapsedMs: 0 });
     if (path === "/ok") return json({ ok: true });
-    if (path === "/runs/crons/search") return json(task ? [task] : []);
-    if (path === `/runs/crons/${taskId}` && request.method() === "PATCH") {
-      task = { ...task, ...request.postDataJSON() };
-      return json(task);
+    if (path === "/api/cron/jobs" && request.method() === "GET") {
+      return json({ jobs: task ? [task] : [] });
     }
-    if (path === `/runs/crons/${taskId}` && request.method() === "DELETE") {
+    if (path === `/api/cron/jobs/${taskId}` && request.method() === "PATCH") {
+      task = { ...task, ...request.postDataJSON() };
+      return json({ job: task });
+    }
+    if (path === `/api/cron/jobs/${taskId}` && request.method() === "DELETE") {
       expect(task.enabled).toBe(false);
       deleteAttempts++;
       if (deleteAttempts === 1) return json({ detail: "暂时无法删除测试任务" }, 503);
       task = null;
-      return route.fulfill({ headers, status: 204 });
+      return json({ ok: true });
     }
-    if (path === "/threads/search") {
-      return json([{
-        thread_id: threadId,
-        created_at: date,
-        updated_at: date,
-        status: "idle",
-        metadata: { graph_id: "scheduler", scheduled_task_key: taskId, scheduled_trigger: "scheduled" },
-        values: { messages: [{ role: "assistant", content: result }] },
-      }]);
+    if (path === `/api/cron/jobs/${taskId}/runs`) {
+      return json({ records: [runRecord], hasMore: false });
     }
-    if (path === `/threads/${threadId}/runs`) return json([]);
+    if (path === "/api/cron/runs") {
+      return json({ records: [runRecord], hasMore: false });
+    }
     return json([]);
   });
 
@@ -1069,7 +1081,7 @@ test("a stopped scheduled task can be deleted while its results remain available
   await confirm.click();
   await expect(page.getByText("暂时无法删除测试任务")).toBeVisible();
   await expect(dialog).toBeVisible();
-  expect(task.metadata.archived).toBe(true);
+  expect(task.archived).toBe(true);
   await confirm.click();
   await expect(dialog).toBeHidden();
   await expect(row).toHaveCount(0);

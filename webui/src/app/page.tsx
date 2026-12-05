@@ -518,8 +518,15 @@ function HomePageContent() {
           };
           saveConfig(resolved);
           installGatewayAuthRedirect();
-        } else if (detected?.deploymentUrl && (detected.desktopManaged || !resolved)) {
-          resolved = { ...resolved, deploymentUrl: detected.deploymentUrl, assistantId: DEFAULT_ASSISTANT_ID };
+        } else {
+          // Single-user mode: the Next server proxies /be to the local
+          // backend (same pattern as the gateway mount), so the browser only
+          // ever talks to its own origin. No CORS, no saved-address drift, no
+          // probing or auto-reconnect machinery.
+          resolved = {
+            deploymentUrl: `${window.location.origin}/be`,
+            assistantId: DEFAULT_ASSISTANT_ID,
+          };
           if (!cancelled) saveConfig(resolved);
         }
       } catch { /* Saved browser configuration remains usable offline. */ }
@@ -527,7 +534,7 @@ function HomePageContent() {
       if (cancelled) return;
       if (!resolved) {
         resolved = {
-          deploymentUrl: "http://127.0.0.1:6174",
+          deploymentUrl: `${window.location.origin}/be`,
           assistantId: DEFAULT_ASSISTANT_ID,
         };
       }

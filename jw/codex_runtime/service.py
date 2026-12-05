@@ -193,6 +193,22 @@ class CodexRuntimeService:
         except Exception:
             return False
 
+    def has_active_turns(self) -> bool:
+        return bool(self._active_turns)
+
+    async def restart_for_configuration(self) -> None:
+        """Restart the owned app-server so newly saved provider credentials apply."""
+        if self._active_turns:
+            raise CodexRuntimeError(
+                "有正在运行的会话轮次，请完成或停止后再保存模型配置。"
+            )
+        async with self._lock:
+            if self.client is not None:
+                await self.client.close()
+                self.client = None
+            self._loaded_codex_threads.clear()
+            await asyncio.to_thread(self.process.shutdown_owned_process)
+
     async def status(self) -> dict[str, Any]:
         healthy = await self.process.healthy()
         initialize = self.client.initialize_result if self.client is not None else None
@@ -234,6 +250,7 @@ class CodexRuntimeService:
             client = CodexAppServerClient(url, token)
             client.on_notification(self._handle_notification)
             client.on_server_request(self._handle_server_request)
+            client.on_close(self._handle_connection_closed)
             await client.connect()
             initialize_home = ""
             if isinstance(client.initialize_result, dict):
@@ -424,6 +441,17 @@ class CodexRuntimeService:
         if not isinstance(turn_id, str) or not turn_id:
             raise CodexRuntimeError("Codex turn/start did not return a turn id.")
         self._active_turns[thread_id] = turn_id
+        # turn/completed may already have been processed while the turn/start
+        # RPC was still in flight (fast-failing turns). The completion handler
+        # could not clear the entry because registration had not happened yet;
+        # without this check the zombie registration would block every future
+        # turn on this thread and wedge anyone waiting on activeTurnId.
+        for event in reversed(self._events.get(thread_id, [])[-50:]):
+            if event.get("type") != "turn.completed":
+                continue
+            if event.get("turnId") == turn_id:
+                self._active_turns.pop(thread_id, None)
+            break
         turn_inputs = record.setdefault("turnInputs", {})
         if isinstance(turn_inputs, dict):
             turn_inputs[turn_id] = display_text
@@ -481,6 +509,8 @@ class CodexRuntimeService:
     ) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
         for thread_id, record in self._threads.items():
+            if record.get("kind") == "cron":
+                continue
             messages = self._messages.get(thread_id, [])
             first_human = next((m for m in messages if m.get("type") == "human"), None)
             first_ai = next(
@@ -521,7 +551,7 @@ class CodexRuntimeService:
         record = self._threads.get(thread_id)
         if record is None:
             raise CodexRuntimeError("Unknown Codex thread.")
-        for key in ("title", "pinned", "modelOverride"):
+        for key in ("title", "pinned", "modelOverride", "kind"):
             if key in patch:
                 record[key] = patch[key]
         record["updatedAt"] = time.time()
@@ -745,7 +775,7 @@ class CodexRuntimeService:
         if not unique:
             return "当前工作区没有可用技能。"
         lines = [f"共 {len(unique)} 个技能："]
-        for name, (skill_name, scope, enabled) in list(sorted(unique.items()))[:100]:
+        for _name, (skill_name, scope, enabled) in sorted(unique.items())[:100]:
             lines.append(
                 f"  {skill_name} — {scope}{'；已启用' if enabled else '；未启用'}"
             )
@@ -1402,6 +1432,34 @@ class CodexRuntimeService:
         task = asyncio.create_task(run_checkpoint())
         self._workspace_git_checkpoint_tasks.add(task)
         task.add_done_callback(self._workspace_git_checkpoint_tasks.discard)
+
+    def _handle_connection_closed(self) -> None:
+        """Fail every in-flight turn when the app-server connection drops.
+
+        Completion notifications are fire-and-forget over the websocket, so a
+        dropped connection permanently loses the outcome of any running turn.
+        Without reconciliation those turns would occupy `_active_turns` (and
+        any watcher polling them) forever.
+        """
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "Codex connection close handler: %d active turns",
+            len(self._active_turns),
+        )
+        for jw_thread_id, active_turn in list(self._active_turns.items()):
+            self._active_turns.pop(jw_thread_id, None)
+            self._append_event(
+                jw_thread_id,
+                {
+                    "type": "turn.completed",
+                    "turnId": active_turn,
+                    "status": "interrupted",
+                    "error": {
+                        "message": "Codex app-server 连接中断，本轮运行结果丢失。"
+                    },
+                },
+            )
 
     async def _handle_notification(self, method: str, params: dict[str, Any]) -> None:
         codex_thread_id = params.get("threadId")

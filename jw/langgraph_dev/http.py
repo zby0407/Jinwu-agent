@@ -22,11 +22,17 @@ memory.
 
 from __future__ import annotations
 
+import os
+import re
+from pathlib import Path
+
 import asyncio
 import json
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
+from starlette.middleware.cors import CORSMiddleware
+from starlette.responses import PlainTextResponse, Response
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.requests import Request
@@ -43,6 +49,8 @@ from jw.langgraph_dev.maintenance import (
     DesktopMaintenanceMiddleware,
     desktop_maintenance,
 )
+from jw.langgraph_dev.cron_api import CRON_ROUTES
+from jw.langgraph_dev.mcp_connections_api import MCP_CONNECTION_ROUTES
 from jw.langgraph_dev.resource_monitor import (
     RESOURCE_MONITOR_PATH,
     get_resource_monitor,
@@ -72,6 +80,12 @@ def _codex_runtime_active() -> bool:
     import os
 
     return os.environ.get("JW_AGENT_RUNTIME", "codex") == "codex"
+
+
+def cron_scheduler_enabled() -> bool:
+    import os
+
+    return os.environ.get("JW_CRON_SCHEDULER", "") == "1" and _codex_runtime_active()
 
 
 async def get_update_center_status(_request: Request) -> JSONResponse:
@@ -124,12 +138,104 @@ async def get_coding_plan_usage(request: Request) -> JSONResponse:
     provider = request.query_params.get("provider")
     if provider is not None and len(provider) > 100:
         provider = provider[:100]
+    model = request.query_params.get("model")
+    if model is not None and len(model) > 200:
+        model = model[:200]
     payload = await collect_coding_plan_usage(
         include_codex=_codex_runtime_active(),
         active_provider=provider,
+        active_model=model,
         refresh=refresh,
     )
     return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+
+async def get_model_config(_request: Request) -> JSONResponse:
+    """Return the backend's secret-free model configuration for non-desktop WebUI."""
+    from jw.desktop_setup import configuration_status
+
+    try:
+        payload = await asyncio.to_thread(configuration_status)
+    except Exception:
+        return JSONResponse(
+            {"ok": False, "available": False, "error": "读取模型配置失败。"},
+            status_code=500,
+            headers={"Cache-Control": "no-store"},
+        )
+    return JSONResponse(
+        {"ok": True, "available": True, **payload},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def post_model_config(request: Request) -> JSONResponse:
+    """Save model configuration in non-desktop deployments, then recycle Codex."""
+    from jw.desktop_setup import SetupError, configure_from_payload
+
+    if _codex_runtime_active():
+        from jw.codex_runtime.service import codex_runtime_service
+
+        service = codex_runtime_service()
+        if service.has_active_turns():
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "error": "有正在运行的会话轮次，请完成或停止后再保存模型配置。",
+                },
+                status_code=409,
+                headers={"Cache-Control": "no-store"},
+            )
+    else:
+        service = None
+
+    try:
+        payload = await request.json()
+    except ValueError:
+        return JSONResponse(
+            {"ok": False, "error": "请求内容不是有效 JSON。"},
+            status_code=400,
+            headers={"Cache-Control": "no-store"},
+        )
+    try:
+        result = await asyncio.to_thread(configure_from_payload, payload)
+    except SetupError as exc:
+        return JSONResponse(
+            {"ok": False, "error": str(exc)},
+            status_code=400,
+            headers={"Cache-Control": "no-store"},
+        )
+    if service is not None:
+        await service.restart_for_configuration()
+    return JSONResponse(
+        {"ok": True, "available": True, **result},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def post_model_config_models(request: Request) -> JSONResponse:
+    """List provider models through the backend without exposing saved credentials."""
+    from jw.desktop_setup import SetupError, list_provider_models
+
+    try:
+        payload = await request.json()
+    except ValueError:
+        return JSONResponse(
+            {"ok": False, "error": "请求内容不是有效 JSON。"},
+            status_code=400,
+            headers={"Cache-Control": "no-store"},
+        )
+    try:
+        result = await asyncio.to_thread(list_provider_models, payload)
+    except SetupError as exc:
+        return JSONResponse(
+            {"ok": False, "error": str(exc)},
+            status_code=400,
+            headers={"Cache-Control": "no-store"},
+        )
+    return JSONResponse(
+        {"ok": True, **result},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 async def get_runtime_status(_request: Request) -> JSONResponse:
@@ -202,6 +308,11 @@ async def lifespan(_app):
     update_task = None
     if update_scheduler_enabled():
         update_task = asyncio.create_task(run_update_scheduler())
+    cron_task = None
+    if cron_scheduler_enabled():
+        from jw.codex_runtime.cron_scheduler import run_cron_scheduler
+
+        cron_task = asyncio.create_task(run_cron_scheduler())
     try:
         yield
     finally:
@@ -209,6 +320,9 @@ async def lifespan(_app):
         if update_task is not None:
             update_task.cancel()
             tasks.append(update_task)
+        if cron_task is not None:
+            cron_task.cancel()
+            tasks.append(cron_task)
         await asyncio.gather(
             *(item for item in tasks if item is not None), return_exceptions=True
         )
@@ -350,6 +464,21 @@ app = Starlette(
         Route("/api/runtime/turns", post_runtime_turn, methods=["POST"]),
         Route("/api/desktop-maintenance", desktop_maintenance, methods=["POST"]),
         Route("/api/models", get_models, methods=["GET"]),
+        Route(
+            "/api/model-config",
+            get_model_config,
+            methods=["GET"],
+        ),
+        Route(
+            "/api/model-config",
+            post_model_config,
+            methods=["POST"],
+        ),
+        Route(
+            "/api/model-config/models",
+            post_model_config_models,
+            methods=["POST"],
+        ),
         Route("/api/coding-plan-usage", get_coding_plan_usage, methods=["GET"]),
         Route("/api/update-center/status", get_update_center_status, methods=["GET"]),
         Route(
@@ -364,6 +493,9 @@ app = Starlette(
         *DATA_SOURCE_ROUTES,
         # Literature-source credential status and local saves.
         *LITERATURE_CREDENTIAL_ROUTES,
+        # Curated MCP connection catalog and user server management.
+        *MCP_CONNECTION_ROUTES,
+        *CRON_ROUTES,
         # PDF/chart/discovery interface settings (see
         # scientific_data_interfaces_api.py).
         *SCIENTIFIC_DATA_INTERFACE_ROUTES,
@@ -372,4 +504,76 @@ app = Starlette(
         # Live NOAA/NASA observations for the solar dashboard (solar_live.py).
         *SOLAR_LIVE_ROUTES,
     ],
+)
+
+
+# ---------------------------------------------------------------------------
+# Application composition: CORS + host endpoints.
+#
+# This wrapper is part of the application itself — not of any single launcher
+# — so that EVERY way of serving ``jw.langgraph_dev.http:app`` (uvicorn CLI,
+# ``jw.codex_runtime.server``, tests) yields the same complete behavior.
+# Previously the CORS layer lived only in the packaged server entry point,
+# and directly served instances silently lacked it: browser preflight
+# returned 405 and the frontend showed "backend not connected" while
+# server-side proxied traffic kept working.
+# ---------------------------------------------------------------------------
+
+LOCAL_ORIGIN_PATTERN = (
+    r"^https?://((([a-z0-9-]+\.)*localhost)|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$"
+)
+LOCAL_ORIGIN = re.compile(LOCAL_ORIGIN_PATTERN)
+
+
+def _allow_local_browser(response: Response, scope: dict) -> None:
+    origin = next(
+        (
+            value.decode("latin-1")
+            for name, value in scope.get("headers", [])
+            if name == b"origin"
+        ),
+        "",
+    )
+    if LOCAL_ORIGIN.fullmatch(origin):
+        response.headers["access-control-allow-origin"] = origin
+        response.headers["vary"] = "Origin"
+
+
+async def get_info(_request: Request) -> JSONResponse:
+    payload = {
+        "version": "codex-runtime/1",
+        "runtime": "codex",
+        "flags": {"experimentalAppServer": True},
+    }
+    workspace_dir = os.environ.get("JW_WORKSPACE_DIR")
+    if workspace_dir:
+        payload["workspaceDir"] = str(Path(workspace_dir).expanduser().resolve())
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+
+_inner_api_app = app
+
+
+async def app(scope, receive, send):  # type: ignore[no-redef]
+    """Complete ASGI app: owns /ok and /info, delegates the rest with CORS."""
+    if scope.get("type") == "http" and scope.get("path") == "/ok":
+        response = PlainTextResponse("ok")
+        _allow_local_browser(response, scope)
+        await response(scope, receive, send)
+        return
+    if scope.get("type") == "http" and scope.get("path") == "/info":
+        request = Request(scope, receive)
+        response = await get_info(request)
+        _allow_local_browser(response, scope)
+        await response(scope, receive, send)
+        return
+    await _cors_api_app(scope, receive, send)
+
+
+_cors_api_app = CORSMiddleware(
+    _inner_api_app,
+    allow_origin_regex=LOCAL_ORIGIN_PATTERN,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Api-Key"],
 )

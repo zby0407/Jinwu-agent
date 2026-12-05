@@ -439,7 +439,7 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
         text:
           data.pending === true
             ? "已保存。服务空闲时会自动应用新配置。"
-            : "已保存，正在重启后端以应用新配置；当前界面与草稿会保留。",
+            : "已保存，正在重启模型服务以应用新配置；当前界面与草稿会保留。",
       });
       window.dispatchEvent(new Event(MODEL_MANAGEMENT_CHANGED_EVENT));
       setStatus((prev) =>
@@ -494,8 +494,8 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
       <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-800">
         <AlertCircle className="mt-0.5 size-4 shrink-0" />
         <span>
-          当前 WebUI 未连接桌面设置服务，因此不能修改模型与 API。
-          在桌面版中打开本页后，可配置云端提供商、自定义接口和本地 Ollama 模型。
+          当前 WebUI 未连接可用的模型配置服务，因此不能修改模型与 API。
+          服务恢复后，可配置云端提供商、自定义接口和本地 Ollama 模型。
         </span>
       </div>
     );
@@ -772,7 +772,7 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
                         </button>
                       </div>
                       <p className="text-xs leading-5 text-muted-foreground">
-                        密钥只提交给本机桌面进程并写入受保护的配置文件，不会保存在浏览器中。
+                        密钥只提交给本机后端配置服务并写入受保护的配置文件，不会保存在浏览器中。
                       </p>
                     </div>
                   )}

@@ -55,7 +55,6 @@ import {
   type ScheduledTaskRun,
 } from "@/app/hooks/useScheduledTasks";
 import { browserTimezone } from "@/lib/scheduledTaskUtils.js";
-import { useRuntimeStatus } from "@/providers/ClientProvider";
 import {
   cronLabel,
   cronToSpec,
@@ -116,6 +115,11 @@ const TEMPLATES: Template[] = [
   },
 ];
 
+function normalizeTimezone(timezone?: string): string | undefined {
+  const trimmed = (timezone || "").trim();
+  return trimmed || undefined;
+}
+
 function formatAbsoluteDate(
   iso: string | null,
   timezone?: string
@@ -128,7 +132,7 @@ function formatAbsoluteDate(
     day: "numeric",
     hour: "numeric",
     minute: "2-digit",
-    timeZone: timezone,
+    timeZone: normalizeTimezone(timezone),
   }).format(date);
 }
 
@@ -139,7 +143,7 @@ function formatLongDate(iso: string | null, timezone?: string): string {
   return new Intl.DateTimeFormat("zh-CN", {
     dateStyle: "medium",
     timeStyle: "short",
-    timeZone: timezone,
+    timeZone: normalizeTimezone(timezone),
   }).format(date);
 }
 
@@ -586,9 +590,10 @@ function TaskForm({
   const cron = specToCron(spec);
   const cronError =
     spec.frequency === "custom" ? validateCronExpression(cron) : null;
-  const timezoneError = isValidTimezone(timezone.trim())
-    ? null
-    : "请输入有效的 IANA 时区，例如 Asia/Shanghai。";
+  const timezoneError =
+    !timezone.trim() || isValidTimezone(timezone.trim())
+      ? null
+      : "请输入有效的 IANA 时区，例如 Asia/Shanghai。";
   const canSave = Boolean(
     name.trim() && prompt.trim() && !cronError && !timezoneError
   );
@@ -1367,9 +1372,7 @@ type RightPane =
   | { kind: "detail"; task: ScheduledTask };
 
 export function ScheduledTasksPanel() {
-  const { agentRuntime } = useRuntimeStatus();
-  const codexRuntime = agentRuntime === "codex";
-  const { tasks, loading, error, refresh } = useScheduledTasks({ enabled: agentRuntime === "deepagents" });
+  const { tasks, loading, error, refresh } = useScheduledTasks();
   const [right, setRight] = useState<RightPane>({ kind: "empty" });
   const [query, setQuery] = useState("");
   const createIdRef = useRef(0);
@@ -1441,20 +1444,6 @@ export function ScheduledTasksPanel() {
       current.kind === "detail" && current.task.cron_id === id ? { kind: "empty" } : current
     );
   }, [refresh]);
-
-  if (codexRuntime) {
-    return (
-      <div className="flex h-full items-center justify-center bg-background p-6">
-        <div className="max-w-md rounded-lg border border-border bg-card p-5 text-center">
-          <CalendarClock className="mx-auto size-6 text-muted-foreground" aria-hidden="true" />
-          <h1 className="mt-3 text-sm font-semibold">定时任务暂未接入 Codex runtime</h1>
-          <p className="mt-2 text-sm text-muted-foreground">
-            当前版本已完成对话、工作区和文件执行的 Codex 迁移；周期性任务调度会在后续作为独立能力重新接入。
-          </p>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">

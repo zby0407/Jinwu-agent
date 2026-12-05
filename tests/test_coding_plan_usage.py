@@ -12,6 +12,7 @@ from jw.coding_plan_usage import (
     normalize_alibaba_usage,
     normalize_codex_usage,
     normalize_kimi_usage,
+    normalize_magpie_quota,
     normalize_zhipu_usage,
 )
 
@@ -322,13 +323,18 @@ async def test_http_route_returns_credential_free_payload_and_query_controls(
         transport=transport, base_url="http://testserver"
     ) as client:
         response = await client.get(
-            "/api/coding-plan-usage?refresh=1&provider=zhipu-code"
+            "/api/coding-plan-usage?refresh=1&provider=zhipu-code&model=autoclaw-cn/zaicoding_glm-5.3"
         )
 
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
     assert calls == [
-        {"include_codex": True, "active_provider": "zhipu-code", "refresh": True}
+        {
+            "include_codex": True,
+            "active_provider": "zhipu-code",
+            "active_model": "autoclaw-cn/zaicoding_glm-5.3",
+            "refresh": True,
+        }
     ]
     body = response.text
     assert "secret" not in body.lower()
@@ -734,3 +740,106 @@ def test_codex_prefers_explicit_codex_limit_bucket_over_legacy_projection():
     windows = {window["id"]: window for window in plan["windows"]}
     assert windows["fiveHour"]["percent"] == 12
     assert windows["weekly"]["percent"] == 34
+
+
+def test_magpie_quota_snapshot_is_normalized_without_account_identifiers():
+    plan = normalize_magpie_quota(
+        {
+            "data": [
+                {
+                    "provider": "autoclaw-cn",
+                    "name": "AutoClaw 国内 (Zhipu)",
+                    "kind": "subscription",
+                    "plan": "subscription",
+                    "user": "182****3102",
+                    "balance": "4,059 积分",
+                    "windows": [
+                        {
+                            "name": "本轮消耗",
+                            "used": 61.3,
+                            "remaining": 38.7,
+                            "amount": 6441,
+                            "limit": 10500,
+                            "display": "6,441 / 10,500 积分",
+                            "unit": "积分",
+                        },
+                        {"name": "积分余额", "balance": 4059, "unit": "积分"},
+                    ],
+                }
+            ]
+        },
+        "autoclaw-cn",
+        active=True,
+    )
+
+    assert plan is not None
+    assert plan["id"] == "magpie-autoclaw-cn"
+    assert plan["label"] == "AutoClaw 国内 (Zhipu)"
+    assert plan["active"] is True
+    assert plan["windows"][0]["used"] == 6441
+    assert plan["windows"][0]["limit"] == 10500
+    assert plan["windows"][0]["percent"] == 61.3
+    assert plan["windows"][0]["display"] == "6,441 / 10,500 积分"
+    assert len(plan["windows"]) == 1
+    assert plan["metadata"]["creditsBalance"] == "4,059 积分"
+    assert "182" not in json.dumps(plan, ensure_ascii=False)
+
+
+def test_magpie_balance_only_provider_is_not_treated_as_coding_plan():
+    assert (
+        normalize_magpie_quota(
+            {"data": [{"provider": "siliconflow", "kind": "balance", "windows": []}]},
+            "siliconflow",
+        )
+        is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_magpie_proxy_uses_selected_provider_scoped_model_owner(monkeypatch):
+    import jw.coding_plan_usage as module
+
+    module._cache.clear()
+    config = SimpleNamespace(
+        provider="custom-openai",
+        model="autoclaw-cn/zai_auto",
+        custom_openai_base_url="http://127.0.0.1:3425/v1",
+        custom_openai_api_key="secret-magpie-key",
+        custom_anthropic_base_url="",
+        custom_anthropic_api_key="",
+        zhipu_api_key="",
+        dashscope_api_key="",
+        kimi_api_key="",
+    )
+    monkeypatch.setattr("jw.config.get_effective_config", lambda: config)
+    seen = []
+
+    async def fake_magpie(_client, context, active):
+        seen.append((context, active))
+        return {
+            "id": "magpie-autoclaw-cn",
+            "label": "AutoClaw 国内 (Zhipu)",
+            "connected": True,
+            "active": active,
+            "status": "ok",
+            "windows": [{"id": "magpieWindow1", "label": "本轮消耗", "percent": 61.3}],
+            "metadata": {"source": "magpie"},
+            "error": None,
+            "errorKind": None,
+        }
+
+    monkeypatch.setattr(module, "_fetch_magpie_plan", fake_magpie)
+    payload = await module.collect_coding_plan_usage(
+        include_codex=False,
+        active_provider="custom-openai",
+        active_model="autoclaw-cn/zaicoding_glm-5.3",
+        refresh=True,
+    )
+
+    assert len(seen) == 1
+    assert seen[0][0]["owner"] == "autoclaw-cn"
+    assert seen[0][0]["model"] == "autoclaw-cn/zaicoding_glm-5.3"
+    assert seen[0][0]["quotaUrl"] == "http://127.0.0.1:3425/v1/magpie/quotas"
+    assert seen[0][1] is True
+    assert payload["plans"][0]["id"] == "magpie-autoclaw-cn"
+    assert "secret-magpie-key" not in json.dumps(payload, ensure_ascii=False)

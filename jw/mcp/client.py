@@ -201,6 +201,10 @@ def _save_user_config(config: dict[str, Any]) -> None:
         yaml.dump(config, default_flow_style=False, sort_keys=False),
         encoding="utf-8",
     )
+    try:
+        USER_MCP_CONFIG.chmod(0o600)
+    except OSError:
+        pass
 
 
 # =============================================================================
@@ -618,6 +622,8 @@ def _build_connections(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
     connections: dict[str, dict[str, Any]] = {}
 
     for name, server in config.items():
+        if server.get("enabled") is False:
+            continue
         transport = server.get("transport", "")
 
         if transport == "stdio":

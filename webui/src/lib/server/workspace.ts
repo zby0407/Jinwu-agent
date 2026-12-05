@@ -121,33 +121,61 @@ export function isProcessAlive(pid: number): boolean {
   }
 }
 
+async function workspaceFromBackendInfo(): Promise<string | undefined> {
+  const port =
+    process.env.JW_LANGGRAPH_DEV_PORT ||
+    process.env.agent_LANGGRAPH_DEV_PORT ||
+    "6174";
+  if (!/^\d{1,5}$/.test(port.trim())) return undefined;
+  try {
+    const response = await fetch(`http://127.0.0.1:${port.trim()}/info`, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(1500),
+    });
+    if (!response.ok) return undefined;
+    const payload = (await response.json()) as { workspaceDir?: unknown };
+    if (
+      typeof payload.workspaceDir === "string" &&
+      payload.workspaceDir.trim()
+    ) {
+      return payload.workspaceDir.trim();
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 /**
  * Resolve the workspace of the *currently running* JW deployment.
  *
- * The sidecar records `{ workspace, pid }` of the langgraph dev that owns this
+ * The live backend's `/info` payload is authoritative when available. Otherwise
+ * the sidecar records `{ workspace, pid }` of the langgraph dev that owns this
  * workspace. We only trust it when that pid is still alive — a stale sidecar
  * from a crashed/previous session must not silently redirect file access to a
  * directory the live deployment no longer uses. Falls back to the launcher env.
  */
 export async function getBaseWorkspaceDir(): Promise<string> {
-  let workspace: string | undefined;
-  try {
-    const sidecar = JSON.parse(
-      await fs.readFile(WORKSPACE_SIDECAR, "utf-8")
-    ) as WorkspaceSidecar;
-    const ws = sidecar.workspace;
-    const pid = sidecar.pid;
-    if (typeof ws === "string" && ws.trim()) {
-      const hasPid = typeof pid === "number" && pid > 0;
-      // With a recorded backend pid, only trust the sidecar while that process
-      // is alive; older sidecars without one fall back to trusting it as before.
-      if (!hasPid || isProcessAlive(pid as number)) workspace = ws;
+  let workspace: string | undefined = await workspaceFromBackendInfo();
+  if (!workspace) {
+    try {
+      const sidecar = JSON.parse(
+        await fs.readFile(WORKSPACE_SIDECAR, "utf-8")
+      ) as WorkspaceSidecar;
+      const ws = sidecar.workspace;
+      const pid = sidecar.pid;
+      if (typeof ws === "string" && ws.trim()) {
+        const hasPid = typeof pid === "number" && pid > 0;
+        // With a recorded backend pid, only trust the sidecar while that process
+        // is alive; older sidecars without one fall back to trusting it as before.
+        if (!hasPid || isProcessAlive(pid as number)) workspace = ws;
+      }
+    } catch {
+      // Older/manual setups may not have a sidecar. Fall back to the launcher env.
     }
-  } catch {
-    // Older/manual setups may not have a sidecar. Fall back to the launcher env.
-  }
 
-  workspace ||= process.env.JW_WORKSPACE_DIR || process.env.agent_WORKSPACE_DIR;
+    workspace ||= process.env.JW_WORKSPACE_DIR || process.env.agent_WORKSPACE_DIR;
+  }
   if (!workspace) {
     throw new Error(
       "未找到正在使用的金乌工作区。请先使用 `jw deploy` 启动后端。"

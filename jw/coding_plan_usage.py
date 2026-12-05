@@ -933,6 +933,127 @@ def active_coding_plan(config: Any) -> dict[str, str] | None:
     return None
 
 
+def _magpie_context(
+    config: Any, active_model: str | None = None
+) -> dict[str, str] | None:
+    """Return Magpie quota-routing context for provider-scoped custom models."""
+    provider = str(getattr(config, "provider", "") or "").strip()
+    if provider == "custom-openai":
+        base_url = str(getattr(config, "custom_openai_base_url", "") or "")
+    elif provider == "custom-anthropic":
+        base_url = str(getattr(config, "custom_anthropic_base_url", "") or "")
+    else:
+        return None
+    model = str(active_model or getattr(config, "model", "") or "").strip()
+    owner, separator, _rest = model.partition("/")
+    owner = owner.strip()
+    if not separator or not owner:
+        return None
+    parsed = urlparse(base_url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return None
+    return {
+        "owner": owner,
+        "model": model,
+        "baseUrl": base_url,
+        "quotaUrl": f"{parsed.scheme}://{parsed.netloc}/v1/magpie/quotas",
+    }
+
+
+def normalize_magpie_quota(
+    payload: dict[str, Any], owner: str, *, active: bool = True
+) -> dict[str, Any] | None:
+    """Normalize Magpie's aggregate quota snapshot for one routed model owner."""
+    rows = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        return None
+    row = next(
+        (
+            item
+            for item in rows
+            if isinstance(item, dict) and str(item.get("provider") or "") == owner
+        ),
+        None,
+    )
+    if not isinstance(row, dict):
+        return None
+    if str(row.get("kind") or "") != "subscription":
+        return None
+    windows: list[dict[str, Any]] = []
+    raw_windows = row.get("windows")
+    if isinstance(raw_windows, list):
+        for index, item in enumerate(raw_windows):
+            if not isinstance(item, dict):
+                continue
+            if item.get("text") is True:
+                continue
+            amount = _number(item.get("amount"))
+            limit = _number(item.get("limit"))
+            percent = _number(item.get("used"))
+            label = str(item.get("name") or f"窗口 {index + 1}")
+            reset_at = (
+                item.get("resetsAt") if isinstance(item.get("resetsAt"), str) else None
+            )
+            if (
+                amount is None
+                and limit is None
+                and (percent is None or item.get("balance") is not None)
+            ):
+                continue
+            entry = _window(
+                f"magpieWindow{index + 1}",
+                label,
+                used=amount,
+                limit=limit,
+                percent=percent,
+                reset_at=reset_at,
+                unit=item.get("unit") if isinstance(item.get("unit"), str) else "积分",
+            )
+            if entry is not None:
+                if isinstance(item.get("display"), str) and item["display"]:
+                    entry["display"] = item["display"]
+                windows.append(entry)
+    if not windows:
+        return None
+    plan_type = row.get("plan") if isinstance(row.get("plan"), str) else row.get("kind")
+    metadata = {
+        "provider": owner,
+        "kind": row.get("kind"),
+        "balance": row.get("balance"),
+        "creditsBalance": row.get("balance"),
+        "source": "magpie",
+    }
+    return {
+        "id": f"magpie-{owner}",
+        "label": str(row.get("name") or f"{owner} Coding Plan"),
+        "connected": True,
+        "active": active,
+        "status": "ok",
+        "planType": str(plan_type or "subscription"),
+        "windows": windows,
+        "metadata": metadata,
+        "error": None,
+        "errorKind": None,
+    }
+
+
+async def _fetch_magpie_plan(
+    client: httpx.AsyncClient, context: dict[str, str], active: bool
+) -> dict[str, Any] | None:
+    try:
+        response = await client.get(
+            context["quotaUrl"], headers={"Accept": "application/json"}
+        )
+        if response.status_code >= 400:
+            return None
+        payload = response.json()
+    except Exception:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    return normalize_magpie_quota(payload, context["owner"], active=active)
+
+
 async def _fetch_kimi(
     client: httpx.AsyncClient, key: str, base_url: str, active: bool
 ) -> dict[str, Any]:
@@ -1156,7 +1277,11 @@ async def _fetch_active_plan(
 
 
 def _cache_key(
-    candidate: dict[str, str] | None, include_codex: bool, active_provider: str
+    candidate: dict[str, str] | None,
+    include_codex: bool,
+    active_provider: str,
+    active_model: str,
+    magpie_context: dict[str, str] | None,
 ) -> str:
     material = {
         "candidate": None
@@ -1170,6 +1295,13 @@ def _cache_key(
         },
         "codex": include_codex,
         "activeProvider": active_provider,
+        "activeModel": active_model,
+        "magpie": None
+        if magpie_context is None
+        else {
+            "owner": magpie_context["owner"],
+            "quotaUrl": magpie_context["quotaUrl"],
+        },
     }
     return hashlib.sha256(json.dumps(material, sort_keys=True).encode()).hexdigest()
 
@@ -1178,6 +1310,7 @@ async def collect_coding_plan_usage(
     *,
     include_codex: bool,
     active_provider: str | None = None,
+    active_model: str | None = None,
     refresh: bool = False,
 ) -> dict[str, Any]:
     """Collect all locally relevant coding-plan snapshots.
@@ -1194,8 +1327,22 @@ async def collect_coding_plan_usage(
     effective_active_provider = (
         active_provider or configured_provider
     ).strip() or configured_provider
+    effective_active_model = str(
+        active_model or getattr(config, "model", "") or ""
+    ).strip()
     candidate = active_coding_plan(config)
-    key = _cache_key(candidate, include_codex, effective_active_provider)
+    magpie_context = (
+        None
+        if candidate is not None
+        else _magpie_context(config, effective_active_model)
+    )
+    key = _cache_key(
+        candidate,
+        include_codex,
+        effective_active_provider,
+        effective_active_model,
+        magpie_context,
+    )
     now = time.monotonic()
     if not refresh and key in _cache and now - _cache[key][0] < CACHE_TTL_S:
         return copy.deepcopy(_cache[key][1])
@@ -1203,6 +1350,8 @@ async def collect_coding_plan_usage(
     tasks: list[tuple[str, Any]] = []
     if candidate is not None:
         tasks.append((candidate["id"], ("active", candidate)))
+    elif magpie_context is not None:
+        tasks.append((f"magpie-{magpie_context['owner']}", ("magpie", magpie_context)))
     if include_codex:
         tasks.append(("codex", ("codex", None)))
     if not tasks:
@@ -1225,13 +1374,17 @@ async def collect_coding_plan_usage(
         timeout=REQUEST_TIMEOUT, follow_redirects=False
     ) as client:
 
-        async def run(kind: str, spec: Any) -> dict[str, Any]:
+        async def run(kind: str, spec: Any) -> dict[str, Any] | None:
             if kind == "codex":
                 active = normalized_active_provider in {"openai", "codex"}
                 return await _fetch_codex(active)
-            _, candidate_value = spec
+            spec_kind, spec_value = spec
+            if spec_kind == "magpie":
+                return await _fetch_magpie_plan(
+                    client, spec_value, active=candidate_is_active
+                )
             return await _fetch_active_plan(
-                client, candidate_value, active=candidate_is_active
+                client, spec_value, active=candidate_is_active
             )
 
         results = await asyncio.gather(

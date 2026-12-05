@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -437,6 +438,174 @@ def sync_jw_agent_instructions(codex_home: Path) -> Path:
 
 def jw_developer_instruction_overrides() -> list[str]:
     return ["-c", f"developer_instructions={json.dumps(jw_developer_instructions())}"]
+
+
+_MCP_SERVER_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+_MCP_MARKER = "jw-mcp-servers.json"
+
+
+def _mcp_section_target(header: str, name: str) -> bool:
+    if not (header.startswith("[") and header.endswith("]")):
+        return False
+    section = header.strip("[]").strip()
+    prefix = f"mcp_servers.{name}"
+    return section == prefix or section.startswith(prefix + ".")
+
+
+def _drop_mcp_sections(lines: list[str], names: set[str]) -> list[str]:
+    if not names:
+        return lines
+    retained: list[str] = []
+    skipping = False
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("["):
+            skipping = any(_mcp_section_target(stripped, name) for name in names)
+        if not skipping:
+            retained.append(line)
+    return retained
+
+
+def _exact_enabled_tools(value: object) -> tuple[list[str] | None, str | None]:
+    if value is None:
+        return None, None
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        return None, "invalid-tool-filter"
+    tools = [item.strip() for item in value if item.strip()]
+    if any(any(char in item for char in "*?[]") for item in tools):
+        return None, "unsupported-tool-filter"
+    return tools, None
+
+
+def _codex_mcp_server_lines(
+    name: str, server: dict[str, object], enabled_tools: list[str] | None = None
+) -> list[str]:
+    transport = str(server.get("transport") or "stdio")
+    is_url = transport in {"streamable_http", "http"}
+    lines = [f"[mcp_servers.{name}]"]
+    if is_url:
+        lines.append(f"url = {_toml_basic_string(str(server.get('url') or ''))}")
+    else:
+        command = str(server.get("command") or "")
+        args = server.get("args") or []
+        if not isinstance(args, list):
+            args = []
+        lines.append(f"command = {_toml_basic_string(command)}")
+        lines.append(
+            f"args = {json.dumps([str(arg) for arg in args], ensure_ascii=False)}"
+        )
+    lines.append('default_tools_approval_mode = "writes"')
+    if enabled_tools is not None:
+        lines.append(f"enabled_tools = {json.dumps(enabled_tools, ensure_ascii=False)}")
+    env = server.get("env") or {}
+    if not is_url and isinstance(env, dict) and env:
+        lines.extend(["", f"[mcp_servers.{name}.env]"])
+        for key, value in sorted(env.items()):
+            key_text = str(key)
+            if not re.fullmatch(r"[A-Za-z0-9_]+", key_text):
+                key_text = _toml_basic_string(key_text)
+            lines.append(f"{key_text} = {_toml_basic_string(str(value))}")
+    headers = server.get("headers") or {}
+    if is_url and isinstance(headers, dict) and headers:
+        lines.extend(["", f"[mcp_servers.{name}.http_headers]"])
+        for key, value in sorted(headers.items()):
+            key_text = str(key)
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", key_text):
+                key_text = _toml_basic_string(key_text)
+            lines.append(f"{key_text} = {_toml_basic_string(str(value))}")
+    return lines
+
+
+def sync_user_mcp_servers(codex_home: Path) -> dict[str, object]:
+    """Sync user-enabled stdio and streamable-HTTP MCP servers into the isolated Codex home.
+
+    Secrets are written only to ``config.toml`` (mode 0600), not to command-line
+    overrides where they would be visible in process listings.  Sections are
+    managed by name and recorded in a marker so removed/disabled connections
+    disappear on the next runtime restart while unrelated user edits survive.
+    """
+    config_path = codex_home / "config.toml"
+    marker_path = codex_home / _MCP_MARKER
+    try:
+        previous = set(json.loads(marker_path.read_text(encoding="utf-8")))
+    except Exception:
+        previous = set()
+
+    try:
+        from jw.mcp.client import load_mcp_config
+
+        configured = load_mcp_config()
+    except Exception:
+        configured = {}
+
+    supported: dict[str, dict[str, object]] = {}
+    enabled_tools_by_name: dict[str, list[str] | None] = {}
+    skipped: list[dict[str, str]] = []
+    for name, server in sorted((configured or {}).items()):
+        if not isinstance(server, dict):
+            continue
+        if server.get("enabled") is False:
+            continue
+        if not _MCP_SERVER_NAME_RE.fullmatch(str(name)):
+            skipped.append({"name": str(name), "reason": "unsupported-name"})
+            continue
+        transport = str(server.get("transport") or "")
+        if transport not in {"stdio", "streamable_http", "http"}:
+            skipped.append({"name": str(name), "reason": "unsupported-transport"})
+            continue
+        if transport == "stdio" and not server.get("command"):
+            skipped.append({"name": str(name), "reason": "missing-command"})
+            continue
+        if transport in {"streamable_http", "http"} and not server.get("url"):
+            skipped.append({"name": str(name), "reason": "missing-url"})
+            continue
+        enabled_tools, filter_error = _exact_enabled_tools(server.get("tools"))
+        if filter_error:
+            skipped.append({"name": str(name), "reason": filter_error})
+            continue
+        supported[str(name)] = server
+        enabled_tools_by_name[str(name)] = enabled_tools
+
+    try:
+        text = config_path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        text = "# Managed by JW.\n"
+    lines = text.splitlines()
+    managed_names = previous | set(supported)
+    lines = _drop_mcp_sections(lines, managed_names)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    for name, server in supported.items():
+        lines.extend(
+            [
+                "",
+                *_codex_mcp_server_lines(name, server, enabled_tools_by_name.get(name)),
+            ]
+        )
+    new_text = "\n".join(lines).rstrip() + "\n"
+    changed = new_text != text
+    if changed:
+        config_path.write_text(new_text, encoding="utf-8")
+        try:
+            config_path.chmod(0o600)
+        except OSError:
+            pass
+    marker_payload = sorted(supported)
+    if marker_payload or marker_path.exists():
+        marker_path.write_text(
+            json.dumps(marker_payload, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        try:
+            marker_path.chmod(0o600)
+        except OSError:
+            pass
+    return {
+        "count": len(supported),
+        "synced": sorted(supported),
+        "skipped": skipped,
+        "changed": changed,
+    }
 
 
 def jw_mcp_config_overrides(repo_root: Path | None = None) -> list[str]:

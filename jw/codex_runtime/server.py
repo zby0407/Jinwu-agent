@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+from pathlib import Path
 from typing import Any
 
 import uvicorn
@@ -16,14 +17,15 @@ from jw.langgraph_dev.http import app as jw_api_app
 
 
 async def get_info(_request: Request) -> JSONResponse:
-    return JSONResponse(
-        {
-            "version": "codex-runtime/1",
-            "runtime": "codex",
-            "flags": {"experimentalAppServer": True},
-        },
-        headers={"Cache-Control": "no-store"},
-    )
+    payload = {
+        "version": "codex-runtime/1",
+        "runtime": "codex",
+        "flags": {"experimentalAppServer": True},
+    }
+    workspace_dir = os.environ.get("JW_WORKSPACE_DIR")
+    if workspace_dir:
+        payload["workspaceDir"] = str(Path(workspace_dir).expanduser().resolve())
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
 
 LOCAL_ORIGIN_PATTERN = (
@@ -64,14 +66,14 @@ async def codex_root_app(scope: dict[str, Any], receive: Any, send: Any) -> None
         _allow_local_browser(response, scope)
         await response(scope, receive, send)
         return
-    await cors_api_app(scope, receive, send)
+    await jw_api_app(scope, receive, send)
 
 
 cors_api_app = CORSMiddleware(
     jw_api_app,
     allow_origin_regex=LOCAL_ORIGIN_PATTERN,
     allow_credentials=False,
-    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "X-Api-Key"],
 )
 
@@ -84,11 +86,19 @@ def main() -> None:
     # This module is the packaged runtime entry point. Daily refresh is
     # opt-out here, while direct ASGI app imports in tests stay inert.
     os.environ.setdefault("JW_UPDATE_SCHEDULER", "1")
+    os.environ.setdefault("JW_CRON_SCHEDULER", "1")
     parser = argparse.ArgumentParser(description="JW Codex runtime HTTP server")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, required=True)
     args = parser.parse_args()
     os.environ.setdefault("JW_AGENT_RUNTIME", "codex")
+    workspace_dir = os.environ.get("JW_WORKSPACE_DIR")
+    if workspace_dir:
+        from jw.codex_runtime.host import _write_workspace_sidecar
+
+        _write_workspace_sidecar(
+            Path(workspace_dir).expanduser().resolve(), os.getpid()
+        )
     uvicorn.run(
         codex_root_app,
         host=args.host,
