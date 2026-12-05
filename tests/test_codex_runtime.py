@@ -576,3 +576,49 @@ async def test_collab_hydration_interrupts_child_at_native_model_call_limit(
     )
     assert event["modelCalls"] == 2
     assert event["modelCallLimit"] == 1
+
+
+@pytest.mark.asyncio
+async def test_token_usage_notification_updates_snapshot_and_persists(tmp_path):
+    service = CodexRuntimeService(state_dir=tmp_path)
+    service._threads["jw-1"] = {
+        "threadId": "jw-1",
+        "codexThreadId": "codex-1",
+        "cwd": "/tmp/work",
+        "createdAt": 1,
+    }
+    usage = {
+        "total": {
+            "totalTokens": 18400,
+            "inputTokens": 15200,
+            "cachedInputTokens": 9000,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 3200,
+            "reasoningOutputTokens": 600,
+        },
+        "last": {
+            "totalTokens": 6400,
+            "inputTokens": 5100,
+            "cachedInputTokens": 3000,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 1300,
+            "reasoningOutputTokens": 200,
+        },
+        "modelContextWindow": 200000,
+    }
+
+    await service._handle_notification(
+        "thread/tokenUsage/updated",
+        {"threadId": "codex-1", "turnId": "t1", "tokenUsage": usage},
+    )
+
+    snapshot = service.snapshot("jw-1")
+    assert snapshot["tokenUsage"] == usage
+    assert snapshot["events"][-1]["type"] == "thread.tokenUsage"
+    assert snapshot["events"][-1]["tokenUsage"] == usage
+
+    reloaded = CodexRuntimeService(state_dir=tmp_path)
+    assert reloaded.snapshot("jw-1")["tokenUsage"] == usage
+
+    await reloaded.delete_thread("jw-1")
+    assert reloaded.snapshot("jw-1")["tokenUsage"] is None

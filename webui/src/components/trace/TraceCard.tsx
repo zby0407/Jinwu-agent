@@ -1,21 +1,21 @@
 "use client";
 
 /**
- * Codex-style execution trace — monochrome, single-line, collapsible rows
- * in the spirit of the OpenAI Codex CLI (`• exec` / `• thinking`) and
- * Linear's list aesthetic. No colored chips, no pills, no shadows, no
- * tinted surfaces: hierarchy comes from typography, spacing and a hairline.
+ * Capy-inspired minimal execution trace — quiet, borderless linear flow.
  *
- * This module is the shared visual language for the execution trace across
- * the app: it exposes controlled primitives (`TraceStepRow`,
- * `TraceGroupShell`, `AnimatedCollapse`, `CardMonoBlock`) that the real
- * rendering paths (ActionGroup / ToolCallBox / CodexAssistantThread) drive
- * with their own state, plus self-contained demo-friendly wrappers
- * (`ToolCallCard`, `ReasoningNote`, `TraceGroupPanel`) used by /trace-demo.
+ * Hierarchy comes from restrained typography, subtle hairlines, and generous
+ * breathing room rather than nested boxes or colored chips:
+ *  - `TraceGroupShell` renders a low-noise centered divider line
+ *    (`─── Worked for Xm Ys · N 步 ───`) that toggles the linear step stream.
+ *  - `TraceStepRow` renders a single quiet clickable line with an inline
+ *    chevron and a clean low-contrast monospace detail block when expanded.
+ *  - `AnimatedCollapse` and `CardMonoBlock` remain shared primitives across
+ *    ActionGroup, ToolCallBox, CodexAssistantThread, and /trace-demo.
  */
 
 import React, { type PropsWithChildren, useState } from "react";
 import {
+  ChevronDown,
   ChevronRight,
   FileText,
   Globe,
@@ -33,6 +33,21 @@ export function compact(value: string, length = 96): string {
   return value.length > length ? `${value.slice(0, length - 1)}…` : value;
 }
 
+/** Format milliseconds into a compact Capy-style duration (`13s`, `8m 7s`). */
+export function formatElapsedDuration(ms: number | null | undefined): string | null {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) return null;
+  const totalSeconds = Math.max(1, Math.round(ms / 1000));
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  if (minutes < 60) {
+    return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
+  }
+  const hours = Math.floor(minutes / 60);
+  const remMinutes = minutes % 60;
+  return remMinutes > 0 ? `${hours}h ${remMinutes}m` : `${hours}h`;
+}
+
 /* ------------------------------------------------------------------ */
 /* Kind icons — plain monochrome line icons, same size & color for all  */
 /* ------------------------------------------------------------------ */
@@ -48,7 +63,7 @@ export function ToolKindIcon({ kind }: { kind: ToolKind }) {
   const Icon = KIND_ICONS[kind];
   return (
     <Icon
-      className="size-3.5 shrink-0 text-muted-foreground"
+      className="size-3.5 shrink-0 text-muted-foreground/75"
       aria-hidden="true"
     />
   );
@@ -67,21 +82,21 @@ export function RowStatus({ status }: { status: CardStatus }) {
   if (status === "running") {
     return (
       <Loader2
-        className="size-3.5 shrink-0 animate-spin text-zinc-400"
+        className="size-3.5 shrink-0 animate-spin text-muted-foreground"
         aria-label="执行中"
       />
     );
   }
   if (status === "error") {
     return (
-      <span className="shrink-0 text-[11px] leading-4 text-red-500 dark:text-red-400">
+      <span className="shrink-0 text-[11.5px] leading-4 text-red-500 dark:text-red-400">
         {STATUS_TEXT.error}
       </span>
     );
   }
   if (status === "interrupted") {
     return (
-      <span className="shrink-0 text-[11px] font-medium leading-4 text-amber-600 dark:text-amber-500">
+      <span className="shrink-0 text-[11.5px] font-medium leading-4 text-amber-600 dark:text-amber-400">
         {STATUS_TEXT.interrupted}
       </span>
     );
@@ -113,7 +128,7 @@ export function AnimatedCollapse({
 }
 
 /* ------------------------------------------------------------------ */
-/* Mono detail blocks — terminal-output feel, no boxes                  */
+/* Mono detail blocks — quiet Capy-style terminal panel, no heavy box   */
 /* ------------------------------------------------------------------ */
 
 export function CardMonoBlock({
@@ -123,23 +138,25 @@ export function CardMonoBlock({
   className,
   children,
 }: PropsWithChildren<{
-  label: string;
+  label?: string;
   value?: string;
   tone?: "default" | "error";
   className?: string;
 }>) {
   return (
     <div className={className}>
-      <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
-        {label}
-      </div>
+      {label && (
+        <div className="mb-1 text-[10.5px] font-medium tracking-wide text-muted-foreground/80">
+          {label}
+        </div>
+      )}
       {value !== undefined ? (
         <pre
           className={cn(
-            "max-h-52 overflow-auto font-mono text-[11px] leading-5 whitespace-pre-wrap break-words",
+            "max-h-60 overflow-auto font-mono text-[12px] leading-[1.6] whitespace-pre-wrap break-words",
             tone === "error"
               ? "text-red-600/90 dark:text-red-400/90"
-              : "text-foreground"
+              : "text-foreground/90"
           )}
         >
           {value}
@@ -152,10 +169,9 @@ export function CardMonoBlock({
 }
 
 /* ------------------------------------------------------------------ */
-/* TraceStepRow — the controlled primitive: one single-line row with    */
-/* chevron, monochrome icon, mono name, truncated meta/summary, quiet   */
-/* status on the right, and an indented detail region below. All state  */
-/* is owned by the caller.                                              */
+/* TraceStepRow — Capy-style minimal single-line row.                   */
+/* No card border, quiet muted title + truncated meta/summary + inline  */
+/* chevron, expanding into a calm low-contrast monospace panel.         */
 /* ------------------------------------------------------------------ */
 
 export function TraceStepRow({
@@ -173,7 +189,7 @@ export function TraceStepRow({
   children,
 }: PropsWithChildren<{
   kind?: ToolKind;
-  /** Custom icon — overrides `kind`. Rendered monochrome at 3.5. */
+  /** Custom icon — kept for compatibility; rendered subtly on hover/state. */
   icon?: LucideIcon;
   name: React.ReactNode;
   /** Secondary mono fragment next to the tool name — command, path… */
@@ -197,33 +213,32 @@ export function TraceStepRow({
         disabled={!interactive}
         aria-expanded={interactive ? open : undefined}
         className={cn(
-          "-mx-2 flex w-[calc(100%+1rem)] items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          "-mx-1.5 flex w-[calc(100%+0.75rem)] items-center gap-2 rounded-md px-1.5 py-1 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
           interactive
-            ? "cursor-pointer hover:bg-zinc-500/[0.06]"
+            ? "cursor-pointer hover:bg-muted/50"
             : "cursor-default"
         )}
       >
-        <ChevronRight
-          className={cn(
-            "size-3.5 shrink-0 text-muted-foreground transition-transform duration-150",
-            open && "rotate-90",
-            !interactive && "opacity-0"
-          )}
-          aria-hidden="true"
-        />
         {IconCmp ? (
           <IconCmp
-            className="size-3.5 shrink-0 text-muted-foreground"
+            className="size-3.5 shrink-0 text-muted-foreground/70"
             aria-hidden="true"
           />
         ) : (
           <ToolKindIcon kind={kind ?? "generic"} />
         )}
-        <span className="shrink-0 font-mono text-[13px] font-medium leading-5 text-foreground">
+        <span
+          className={cn(
+            "shrink-0 text-[13px] leading-5 transition-colors",
+            open
+              ? "font-medium text-foreground/95"
+              : "font-normal text-muted-foreground group-hover/row:text-foreground"
+          )}
+        >
           {name}
         </span>
         {meta && (
-          <code className="min-w-0 flex-1 truncate font-mono text-[12px] leading-4 text-zinc-400">
+          <code className="min-w-0 flex-1 truncate font-mono text-[12px] leading-4 text-muted-foreground/75">
             {meta}
           </code>
         )}
@@ -233,7 +248,7 @@ export function TraceStepRow({
               "min-w-0 flex-1 truncate text-[12px] leading-4",
               status === "error"
                 ? "text-red-500/90 dark:text-red-400/90"
-                : "text-zinc-400"
+                : "text-muted-foreground/75"
             )}
             title={summary}
           >
@@ -242,14 +257,23 @@ export function TraceStepRow({
         )}
         {!meta && !summary && <span className="min-w-0 flex-1" />}
         {duration && (
-          <span className="shrink-0 font-mono text-[11px] tabular-nums leading-4 text-zinc-400/80">
+          <span className="shrink-0 font-mono text-[11px] tabular-nums leading-4 text-muted-foreground/65">
             {duration}
           </span>
         )}
         <RowStatus status={status} />
+        {interactive && (
+          <ChevronDown
+            className={cn(
+              "size-3.5 shrink-0 text-muted-foreground/60 transition-transform duration-150",
+              !open && "-rotate-90"
+            )}
+            aria-hidden="true"
+          />
+        )}
       </button>
       {open && interactive && children ? (
-        <div className="ml-[26px] mr-1 mt-0.5 mb-2.5 space-y-2.5 rounded-md bg-muted px-2.5 py-2">
+        <div className="my-1.5 ml-5 space-y-2.5 rounded-lg border border-border/55 bg-muted/45 px-3.5 py-2.5 dark:border-white/[0.07] dark:bg-[#131820]">
           {children}
         </div>
       ) : null}
@@ -258,9 +282,8 @@ export function TraceStepRow({
 }
 
 /* ------------------------------------------------------------------ */
-/* TraceGroupShell — controlled hairline group container. The header    */
-/* row is the toggle target; children render in a hairline-separated    */
-/* region below. State is owned by the caller.                          */
+/* TraceGroupShell — Capy-style centered hairline divider header.       */
+/* No outer box border; expands cleanly into a quiet vertical stream.   */
 /* ------------------------------------------------------------------ */
 
 export function TraceGroupShell({
@@ -272,35 +295,33 @@ export function TraceGroupShell({
 }: PropsWithChildren<{
   open: boolean;
   onToggle: () => void;
-  /** Content of the header row, between the chevron and the edge — caller
-   *  composes title / step count / spinner freely. */
+  /** Content of the divider toggle, centered between subtle hairlines. */
   header: React.ReactNode;
   className?: string;
 }>) {
   return (
-    <section
-      className={cn(
-        "rounded-lg border border-border/70",
-        className
-      )}
-    >
-      <button
-        type="button"
-        onClick={onToggle}
-        aria-expanded={open}
-        className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-zinc-500/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-      >
-        <ChevronRight
-          className={cn(
-            "size-3.5 shrink-0 text-muted-foreground transition-transform duration-150",
-            open && "rotate-90"
-          )}
-          aria-hidden="true"
-        />
-        {header}
-      </button>
+    <section className={cn("my-2.5", className)}>
+      <div className="flex items-center gap-3">
+        <div className="h-px flex-1 bg-border/55" aria-hidden="true" />
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={open}
+          className="group/trace inline-flex max-w-full items-center gap-1.5 rounded-full px-2.5 py-1 text-left text-[12.5px] leading-5 text-muted-foreground transition-colors hover:bg-muted/55 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {header}
+          <ChevronDown
+            className={cn(
+              "size-3.5 shrink-0 text-muted-foreground/65 transition-transform duration-150 group-hover/trace:text-foreground",
+              !open && "-rotate-90"
+            )}
+            aria-hidden="true"
+          />
+        </button>
+        <div className="h-px flex-1 bg-border/55" aria-hidden="true" />
+      </div>
       {open && (
-        <div className="space-y-0.5 border-t border-border/60 px-2.5 pb-2.5 pt-1.5">
+        <div className="mt-2 space-y-0.5 pl-0.5">
           {children}
         </div>
       )}
@@ -356,7 +377,7 @@ export function ToolCallCard({
             "text-[12px] leading-5",
             status === "error"
               ? "text-red-500/90 dark:text-red-400/90"
-              : "text-zinc-400"
+              : "text-muted-foreground"
           )}
         >
           {summary}
@@ -375,14 +396,16 @@ export function ToolCallCard({
 }
 
 /* ------------------------------------------------------------------ */
-/* Reasoning note — one muted italic line, expandable                   */
+/* Reasoning note — quiet Capy-style `Thought for Xs` disclosure        */
 /* ------------------------------------------------------------------ */
 
 export function ReasoningNote({
   text,
+  duration,
   defaultOpen = false,
 }: {
   text: string;
+  duration?: string | null;
   defaultOpen?: boolean;
 }) {
   const [open, setOpen] = useState(defaultOpen);
@@ -393,27 +416,27 @@ export function ReasoningNote({
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        className="-mx-2 flex w-[calc(100%+1rem)] items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-zinc-500/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="-mx-1.5 flex w-[calc(100%+0.75rem)] items-center gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
+        <span className="shrink-0 text-[13px] leading-5 text-muted-foreground">
+          {duration ? `思考过程 · ${duration}` : "思考过程"}
+        </span>
+        {!open && (
+          <span className="min-w-0 flex-1 truncate text-[12px] leading-4 text-muted-foreground/70">
+            {preview}
+          </span>
+        )}
         <ChevronRight
           className={cn(
-            "size-3.5 shrink-0 text-muted-foreground transition-transform duration-150",
+            "size-3.5 shrink-0 text-muted-foreground/60 transition-transform duration-150",
             open && "rotate-90"
           )}
           aria-hidden="true"
         />
-        <span className="shrink-0 text-[13px] leading-5 text-foreground">
-          思考过程
-        </span>
-        {!open && (
-          <span className="min-w-0 flex-1 truncate text-[12px] italic leading-4 text-zinc-400">
-            {preview}
-          </span>
-        )}
       </button>
       <AnimatedCollapse open={open}>
-        <div className="ml-[26px] mr-1 mt-0.5 mb-2.5 rounded-md bg-muted px-2.5 py-2">
-          <p className="text-[12.5px] leading-relaxed text-foreground whitespace-pre-wrap">
+        <div className="my-1.5 ml-3 border-l-2 border-border/60 pl-3 py-0.5">
+          <p className="text-[12.5px] leading-[1.7] text-muted-foreground whitespace-pre-wrap">
             {text}
           </p>
         </div>
@@ -429,12 +452,14 @@ export function ReasoningNote({
 export function TraceGroupPanel({
   title,
   stepCount,
+  duration,
   defaultOpen = true,
   children,
   live = false,
 }: PropsWithChildren<{
   title: string;
   stepCount?: number;
+  duration?: string | null;
   defaultOpen?: boolean;
   live?: boolean;
 }>) {
@@ -445,18 +470,18 @@ export function TraceGroupPanel({
       onToggle={() => setOpen((v) => !v)}
       header={
         <>
-          <span className="min-w-0 flex-1 truncate text-[13px] font-medium leading-5 text-foreground">
-            {title}
-          </span>
           {live && (
             <Loader2
-              className="size-3.5 shrink-0 animate-spin text-zinc-400"
+              className="size-3 shrink-0 animate-spin text-muted-foreground"
               aria-label="进行中"
             />
           )}
+          <span className="truncate font-normal">
+            {duration ? `${title} · ${duration}` : title}
+          </span>
           {typeof stepCount === "number" && (
-            <span className="shrink-0 text-[11px] tabular-nums leading-4 text-zinc-400">
-              {stepCount} 步
+            <span className="shrink-0 tabular-nums text-muted-foreground/70">
+              · {stepCount} 步
             </span>
           )}
         </>

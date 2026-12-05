@@ -226,24 +226,22 @@ export const ActionGroup = React.memo<ActionGroupProps>(function ActionGroup({
     : `执行轨迹 · ${count} 步`;
 
   return (
-    <div className="my-2">
+    <div className="my-2" data-message-role="assistant">
       <TraceGroupShell
         open={open}
         onToggle={handleToggle}
         header={
           <>
-            <span className="min-w-0 flex-1 truncate text-[13px] font-medium leading-5 text-foreground">
-              {headerText}
-            </span>
             {isStreaming && (
               <Loader2
-                className="size-3.5 shrink-0 animate-spin text-muted-foreground"
+                className="size-3 shrink-0 animate-spin text-muted-foreground"
                 aria-label="进行中"
               />
             )}
+            <span className="min-w-0 truncate">{headerText}</span>
             {hasError && !isStreaming && (
               <span className="shrink-0 text-[11px] leading-4 text-red-500 dark:text-red-400">
-                含失败步骤
+                · 含失败步骤
               </span>
             )}
           </>

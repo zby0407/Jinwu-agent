@@ -79,6 +79,7 @@ export function useCodexChat({
   const [backendMessages, setBackendMessages] = useState<Message[]>([]);
   const [items, setItems] = useState<any[]>([]);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
+  const [tokenUsage, setTokenUsage] = useState<any | null>(null);
   const [approvals, setApprovals] = useState<any[]>([]);
   const [goal, setGoal] = useState<any | null>(null);
   const [threadLoading, setThreadLoading] = useState(false);
@@ -95,6 +96,7 @@ export function useCodexChat({
     setBackendMessages((snapshot.messages || []) as Message[]);
     setItems(snapshot.items || []);
     setActiveTurnId(snapshot.activeTurnId || null);
+    setTokenUsage(snapshot.tokenUsage || null);
     setApprovals(snapshot.pendingApprovals || []);
     setGoal(snapshot.goal || null);
     for (const event of snapshot.events || []) lastSeqRef.current = Math.max(lastSeqRef.current, Number(event.seq || 0));
@@ -120,6 +122,7 @@ export function useCodexChat({
       setApprovals([]);
       setGoal(null);
       setActiveTurnId(null);
+      setTokenUsage(null);
       setThreadLoading(false);
       return;
     }
@@ -130,6 +133,7 @@ export function useCodexChat({
     setApprovals([]);
     setGoal(null);
     setActiveTurnId(null);
+    setTokenUsage(null);
     setThreadLoading(true);
     void refreshSnapshot(threadId).finally(() => {
       if (!cancelled && threadLoadSeqRef.current === loadSeq) setThreadLoading(false);
@@ -221,6 +225,8 @@ export function useCodexChat({
             setGoal(event.goal || null);
           } else if (event.type === "goal.cleared") {
             setGoal(null);
+          } else if (event.type === "thread.tokenUsage") {
+            setTokenUsage(event.tokenUsage || null);
           } else if (event.type === "thread.reverted") {
             void refreshSnapshot(threadId, false);
           } else if (event.type === "turn.started") {
@@ -448,6 +454,7 @@ export function useCodexChat({
     readCodexInfo,
     codexGoal: goal,
     codexActiveTurnId: activeTurnId,
+    codexTokenUsage: tokenUsage,
     resumeInterrupt,
     subAgentActivity: EMPTY_SUB_AGENT_ACTIVITY,
     runProgress: EMPTY_RUN_PROGRESS,
