@@ -445,9 +445,7 @@ def message_workspace(tmp_path, monkeypatch):
     )
     run_dir = Path(binding.workspace)
     (run_dir / "deliverables").mkdir(parents=True, exist_ok=True)
-    (run_dir / "deliverables" / "daily-papers.md").write_text(
-        "# papers\n", encoding="utf-8"
-    )
+    (run_dir / "deliverables" / "daily-papers.md").write_bytes(b"# papers\n")
     return base, thread_id, run_dir
 
 
