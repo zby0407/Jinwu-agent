@@ -123,7 +123,7 @@ export function InspectorPanel({ open, tab, deploymentUrl, apiKey, size, onTabCh
             </div>
             <div id={`${panelId}-content`} role="tabpanel" aria-labelledby={`${panelId}-${tab}`} className="min-h-0 flex-1 overflow-hidden">
               {tab === "workspace" && <div className="h-full overflow-y-auto p-3"><WorkspacePanel /></div>}
-              {tab === "artifacts" && <ArtifactsPanel />}
+              {tab === "artifacts" && <ArtifactsPanel deploymentUrl={deploymentUrl} apiKey={apiKey} />}
               {tab === "activity" && <RealtimeActivityPanel />}
               {tab === "resources" && (
                 <ResourceMonitorPanel key={deploymentUrl} active={open} deploymentUrl={deploymentUrl} apiKey={apiKey} />
