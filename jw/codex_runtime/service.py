@@ -139,6 +139,7 @@ class CodexRuntimeService:
         self._items: dict[str, list[dict[str, Any]]] = {}
         self._subscribers: dict[str, set[asyncio.Queue[dict[str, Any]]]] = {}
         self._active_turns: dict[str, str] = {}
+        self._token_usage: dict[str, dict[str, Any]] = {}
         self._pending_approvals: dict[str, dict[str, Any]] = {}
         self._approval_waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._loaded_codex_threads: set[str] = set()
@@ -155,7 +156,7 @@ class CodexRuntimeService:
             raw = json.loads(self.state_path.read_text(encoding="utf-8"))
         except Exception:
             return
-        for key in ("threads", "events", "messages", "items"):
+        for key in ("threads", "events", "messages", "items", "token_usage"):
             value = raw.get(key)
             if isinstance(value, dict):
                 setattr(self, f"_{key}", value)
@@ -180,6 +181,7 @@ class CodexRuntimeService:
             "events": {k: v[-300:] for k, v in self._events.items()},
             "messages": self._messages,
             "items": self._items,
+            "token_usage": self._token_usage,
             "seq": self._seq,
         }
         tmp = self.state_path.with_suffix(".tmp")
@@ -933,6 +935,7 @@ class CodexRuntimeService:
         self._items.pop(thread_id, None)
         self._events.pop(thread_id, None)
         self._active_turns.pop(thread_id, None)
+        self._token_usage.pop(thread_id, None)
         self._save_state()
         if record and record.get("codexThreadId"):
             try:
@@ -1030,6 +1033,7 @@ class CodexRuntimeService:
                 if int(event.get("seq", 0)) > after
             ],
             "activeTurnId": self._active_turns.get(thread_id),
+            "tokenUsage": self._token_usage.get(thread_id),
             "goal": record.get("goal") if record else None,
             "pendingApprovals": [
                 value
@@ -1722,6 +1726,19 @@ class CodexRuntimeService:
                     "payload": params,
                 },
             )
+            return
+        if method == "thread/tokenUsage/updated":
+            token_usage = params.get("tokenUsage")
+            if isinstance(token_usage, dict):
+                self._token_usage[jw_thread_id] = token_usage
+                self._append_event(
+                    jw_thread_id,
+                    {
+                        "type": "thread.tokenUsage",
+                        "turnId": turn_id,
+                        "tokenUsage": token_usage,
+                    },
+                )
             return
         if method == "thread/status/changed":
             self._append_event(

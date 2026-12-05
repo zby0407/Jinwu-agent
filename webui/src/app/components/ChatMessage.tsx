@@ -413,14 +413,14 @@ export const ChatMessage = React.memo<ChatMessageProps>(
                 data-message-content
                 data-jw-assistant-selectable={isUser ? undefined : "true"}
                 className={cn(
-                  "mt-4 overflow-hidden break-words text-sm font-normal leading-[150%]",
+                  "mt-3.5 overflow-hidden break-words font-normal",
                   isUser
-                    ? "chat-user-message rounded-xl rounded-br-none px-3 py-2"
-                    : "chat-assistant-message w-full rounded-xl rounded-bl-none border border-border px-4 py-3 sm:px-5"
+                    ? "chat-user-message rounded-2xl rounded-br-md px-4 py-2.5 text-sm leading-6 shadow-sm"
+                    : "chat-assistant-message w-full max-w-[74ch] rounded-xl border border-border/50 px-4 py-3 text-[15px] leading-[1.78] sm:px-5"
                 )}
               >
                 {isUser ? (
-                  <p className="m-0 whitespace-pre-wrap break-words text-sm leading-relaxed">
+                  <p className="m-0 whitespace-pre-wrap break-words text-sm leading-6">
                     {messageContent}
                   </p>
                 ) : researchTerminal ? (

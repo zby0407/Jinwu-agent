@@ -154,7 +154,7 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
     return (
       <div
         className={cn(
-          "prose min-w-0 max-w-full overflow-hidden break-words text-sm leading-relaxed text-inherit [&_h1:first-child]:mt-0 [&_h1]:mb-4 [&_h1]:mt-6 [&_h1]:font-semibold [&_h2:first-child]:mt-0 [&_h2]:mb-4 [&_h2]:mt-6 [&_h2]:font-semibold [&_h3:first-child]:mt-0 [&_h3]:mb-4 [&_h3]:mt-6 [&_h3]:font-semibold [&_h4:first-child]:mt-0 [&_h4]:mb-4 [&_h4]:mt-6 [&_h4]:font-semibold [&_h5:first-child]:mt-0 [&_h5]:mb-4 [&_h5]:mt-6 [&_h5]:font-semibold [&_h6:first-child]:mt-0 [&_h6]:mb-4 [&_h6]:mt-6 [&_h6]:font-semibold [&_p:last-child]:mb-0 [&_p]:mb-4",
+          "prose min-w-0 max-w-full overflow-hidden break-words text-[15px] leading-[1.78] tracking-[0.005em] text-inherit [&_h1:first-child]:mt-0 [&_h1]:mb-3.5 [&_h1]:mt-6 [&_h1]:text-[1.25em] [&_h1]:font-semibold [&_h1]:leading-snug [&_h2:first-child]:mt-0 [&_h2]:mb-3 [&_h2]:mt-5 [&_h2]:text-[1.125em] [&_h2]:font-semibold [&_h2]:leading-snug [&_h3:first-child]:mt-0 [&_h3]:mb-2.5 [&_h3]:mt-4 [&_h3]:text-[1.03em] [&_h3]:font-semibold [&_h3]:leading-snug [&_h4:first-child]:mt-0 [&_h4]:mb-2 [&_h4]:mt-4 [&_h4]:font-semibold [&_h5:first-child]:mt-0 [&_h5]:mb-2 [&_h5]:mt-3.5 [&_h5]:font-semibold [&_h6:first-child]:mt-0 [&_h6]:mb-2 [&_h6]:mt-3.5 [&_h6]:font-semibold [&_p:last-child]:mb-0 [&_p]:mb-3.5 [&_hr]:my-5 [&_hr]:border-border/70",
           allowHorizontalOverflow && "overflow-visible",
           className
         )}
@@ -231,7 +231,7 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
               }
               return (
                 <code
-                  className="rounded-sm bg-[var(--color-surface)] px-1 py-0.5 font-mono text-[0.9em]"
+                  className="mx-[0.08em] rounded-[5px] border border-border/60 bg-muted/75 px-1.5 py-[0.12em] font-mono text-[0.86em] font-normal text-foreground dark:border-white/[0.08] dark:bg-white/[0.07]"
                   {...props}
                 >
                   {children}
@@ -319,21 +319,21 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
             },
             blockquote({ children }: { children?: React.ReactNode }) {
               return (
-                <blockquote className="my-4 border-l-4 border-border pl-4 italic text-[var(--color-text-tertiary)]">
+                <blockquote className="my-4 border-l-2 border-border pl-4 text-muted-foreground">
                   {children}
                 </blockquote>
               );
             },
             ul({ children }: { children?: React.ReactNode }) {
               return (
-                <ul className="my-4 list-disc pl-6 [&>li:last-child]:mb-0 [&>li]:mb-1">
+                <ul className="my-3.5 list-disc pl-6 [&>li:last-child]:mb-0 [&>li]:mb-1.5 [&>li]:leading-[1.75]">
                   {children}
                 </ul>
               );
             },
             ol({ children }: { children?: React.ReactNode }) {
               return (
-                <ol className="my-4 list-decimal pl-6 [&>li:last-child]:mb-0 [&>li]:mb-1">
+                <ol className="my-3.5 list-decimal pl-6 [&>li:last-child]:mb-0 [&>li]:mb-1.5 [&>li]:leading-[1.75]">
                   {children}
                 </ol>
               );
@@ -368,7 +368,7 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
                 >
                   <table
                     className={cn(
-                      "w-full border-collapse [&_td]:border [&_td]:border-border [&_td]:p-2 [&_th]:border [&_th]:border-border [&_th]:bg-[var(--color-surface)] [&_th]:p-2 [&_th]:text-left [&_th]:font-semibold",
+                      "w-full border-collapse text-[13.5px] leading-6 [&_td]:border [&_td]:border-border/75 [&_td]:px-3 [&_td]:py-2 [&_th]:border [&_th]:border-border/75 [&_th]:bg-muted/50 [&_th]:px-3 [&_th]:py-2 [&_th]:text-left [&_th]:font-semibold",
                       allowHorizontalOverflow && "min-w-max"
                     )}
                   >
