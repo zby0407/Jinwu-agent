@@ -1,9 +1,17 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useMemo } from "react";
 import { createPortal } from "react-dom";
 import useSWR from "swr";
-import { CheckCircle2, CircleAlert, Download, FileText, X } from "lucide-react";
+import {
+  ArrowRight,
+  CheckCircle2,
+  CircleAlert,
+  Download,
+  FileText,
+  Inbox,
+  X,
+} from "lucide-react";
 import {
   cronRunFileUrl,
   fetchCronMessages,
@@ -14,6 +22,8 @@ import { formatCompactTime } from "@/lib/time";
 
 const TEXT_PREVIEWABLE = /\.(md|markdown|txt|json|csv|log|py|ts|tsx|js|html?)$/i;
 
+export type MessageFilter = "all" | "deliverables" | "error";
+
 function formatBytes(size: number): string {
   if (size < 1024) return `${size} B`;
   if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
@@ -22,10 +32,25 @@ function formatBytes(size: number): string {
 
 function firstLine(feedback: string): string {
   const line = feedback.trim().split("\n")[0] ?? "";
-  return line.length > 120 ? `${line.slice(0, 117)}…` : line;
+  return line.length > 140 ? `${line.slice(0, 137)}…` : line;
 }
 
-function DeliverablePreview({
+function hasInformativeFeedback(message: CronMessage): boolean {
+  const trimmed = message.feedback?.trim() ?? "";
+  if (!trimmed) return false;
+  if (trimmed === "完成" || trimmed === "已完成") return false;
+  return true;
+}
+
+export function useWorkbenchMessages(enabled: boolean) {
+  return useSWR(enabled ? "/api/cron/messages" : null, fetchCronMessages, {
+    revalidateOnFocus: false,
+    shouldRetryOnError: false,
+    refreshInterval: 60000,
+  });
+}
+
+export function DeliverablePreview({
   runId,
   name,
   onClose,
@@ -94,20 +119,25 @@ function MessageRow({
   onPreview: (runId: string, name: string) => void;
 }) {
   const ok = message.status === "completed";
+  const showFeedback = hasInformativeFeedback(message);
+
   return (
-    <li className="inbox-message">
+    <li className="inbox-message" data-status={ok ? "ok" : "error"}>
       <div className="inbox-message-head">
-        {ok ? (
-          <CheckCircle2 className="size-3.5 shrink-0 text-[var(--success,#16a34a)]" aria-label="已完成" />
-        ) : (
-          <CircleAlert className="size-3.5 shrink-0 text-[var(--danger,#dc2626)]" aria-label="失败" />
-        )}
-        <span className="inbox-message-name" title={message.jobName}>{message.jobName}</span>
-        <span className="inbox-message-time">
-          {message.completedAt ? formatCompactTime(new Date(message.completedAt)) : ""}
+        <span className="inbox-message-icon" aria-hidden="true">
+          {ok ? (
+            <CheckCircle2 className="size-3.5 text-[var(--color-success,#15803d)]" />
+          ) : (
+            <CircleAlert className="size-3.5 text-[var(--color-error,#b91c1c)]" />
+          )}
         </span>
+        <span className="inbox-message-name" title={message.jobName}>{message.jobName}</span>
+        {!ok && <span className="research-status" data-state="error">异常</span>}
+        <time className="inbox-message-time font-mono">
+          {message.completedAt ? formatCompactTime(new Date(message.completedAt)) : ""}
+        </time>
       </div>
-      {message.feedback && (
+      {showFeedback && (
         <p className="inbox-message-feedback" title={message.feedback}>{firstLine(message.feedback)}</p>
       )}
       {message.deliverables.length > 0 && (
@@ -125,7 +155,7 @@ function MessageRow({
             </button>
           ))}
           {message.deliverables.length > 4 && (
-            <span className="inbox-file-more">+{message.deliverables.length - 4}</span>
+            <span className="inbox-file-more font-mono">+{message.deliverables.length - 4}</span>
           )}
         </div>
       )}
@@ -133,36 +163,94 @@ function MessageRow({
   );
 }
 
-export function WorkbenchMessages({ enabled }: { enabled: boolean }) {
-  const { data, error } = useSWR(enabled ? "/api/cron/messages" : null, fetchCronMessages, {
-    revalidateOnFocus: false,
-    shouldRetryOnError: false,
-    refreshInterval: 60000,
-  });
-  const [preview, setPreview] = useState<{ runId: string; name: string } | null>(null);
+export function WorkbenchMessageBanner({
+  messages,
+  onOpenAll,
+  onPreview,
+}: {
+  messages: CronMessage[];
+  onOpenAll: () => void;
+  onPreview: (runId: string, name: string) => void;
+}) {
+  const featured = useMemo(
+    () => messages.find(item => item.deliverables.length > 0) ?? messages[0],
+    [messages],
+  );
+  if (!featured) return null;
+
+  const ok = featured.status === "completed";
+  const firstFile = featured.deliverables[0];
+  const time = featured.completedAt ? formatCompactTime(new Date(featured.completedAt)) : "";
+
+  return (
+    <div className="workbench-inbox-strip" aria-label="最新定时任务消息">
+      <div className="workbench-inbox-strip-main">
+        <span className="workbench-inbox-dot" data-status={ok ? "ok" : "error"} aria-hidden="true" />
+        <span className="workbench-inbox-strip-label">定时交付</span>
+        <span className="workbench-inbox-strip-name" title={featured.jobName}>{featured.jobName}</span>
+        {firstFile ? (
+          <button
+            type="button"
+            className="inbox-file-chip is-compact"
+            title={`${firstFile.name}（${formatBytes(firstFile.size)}）`}
+            onClick={() => onPreview(featured.runId, firstFile.name)}
+          >
+            <FileText className="size-3 shrink-0" aria-hidden="true" />
+            <span className="truncate">{firstFile.name.split("/").pop()}</span>
+          </button>
+        ) : hasInformativeFeedback(featured) ? (
+          <span className="workbench-inbox-strip-text" title={featured.feedback}>
+            {firstLine(featured.feedback)}
+          </span>
+        ) : null}
+        {time && <span className="workbench-inbox-strip-time font-mono">{time}</span>}
+      </div>
+      <button type="button" className="workbench-inbox-strip-all" onClick={onOpenAll}>
+        全部 {messages.length} 条 <ArrowRight className="size-3" aria-hidden="true" />
+      </button>
+    </div>
+  );
+}
+
+export function WorkbenchMessages({
+  enabled,
+  messages,
+  error,
+  filter = "all",
+  onPreview,
+}: {
+  enabled: boolean;
+  messages?: CronMessage[];
+  error?: unknown;
+  filter?: MessageFilter;
+  onPreview: (runId: string, name: string) => void;
+}) {
+  const filtered = useMemo(() => {
+    const list = messages ?? [];
+    if (filter === "deliverables") return list.filter(item => item.deliverables.length > 0);
+    if (filter === "error") return list.filter(item => item.status !== "completed");
+    return list;
+  }, [filter, messages]);
 
   let status = "正在加载消息…";
   if (!enabled) status = "后端未连接";
   else if (error) status = "无法加载消息";
-  else if (data) status = "暂无消息";
+  else if (messages) status = filter === "all" ? "暂无定时任务消息" : "该筛选下暂无消息";
 
   return (
-    <section className="workbench-inbox" aria-labelledby="inbox-title">
-      <div className="workbench-thread-head">
-        <h3 id="inbox-title">消息</h3>
-      </div>
-      {data && data.length > 0 ? (
+    <div className="workbench-inbox-panel">
+      {filtered.length > 0 ? (
         <ul className="inbox-message-list">
-          {data.map(message => (
-            <MessageRow key={message.runId} message={message} onPreview={(runId, name) => setPreview({ runId, name })} />
+          {filtered.map(message => (
+            <MessageRow key={message.runId} message={message} onPreview={onPreview} />
           ))}
         </ul>
       ) : (
-        <p className="inbox-empty" role="status">{status}</p>
+        <div className="workbench-list-status">
+          <span className="workbench-empty-icon"><Inbox className="size-5" aria-hidden="true" /></span>
+          <p role="status">{status}</p>
+        </div>
       )}
-      {preview && (
-        <DeliverablePreview runId={preview.runId} name={preview.name} onClose={() => setPreview(null)} />
-      )}
-    </section>
+    </div>
   );
 }

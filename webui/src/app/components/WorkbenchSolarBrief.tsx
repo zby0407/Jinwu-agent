@@ -171,10 +171,18 @@ export function WorkbenchSolarBrief({ backendReady, onOpenSolar }: {
   return (
     <section className="workbench-observatory" aria-labelledby="workbench-solar-title">
       <header className="workbench-obs-head">
-        <h3 id="workbench-solar-title" className="workbench-obs-title">
-          <span className="workbench-live-dot" aria-hidden="true" data-live={xray ? "on" : backendReady ? "sync" : "off"} />
-          今日太阳
-        </h3>
+        <div className="workbench-obs-head-left">
+          <h3 id="workbench-solar-title" className="workbench-obs-title">
+            <span className="workbench-live-dot" aria-hidden="true" data-live={xray ? "on" : backendReady ? "sync" : "off"} />
+            今日太阳
+          </h3>
+          <span className="workbench-obs-tag font-mono">
+            {xray ? "GOES · SDO" : backendReady ? "遥测同步中" : "遥测离线"}
+          </span>
+        </div>
+        <ObservationLink className="workbench-action" onOpen={onOpenSolar}>
+          查看完整监测 <ArrowUpRight className="size-3.5" aria-hidden="true" />
+        </ObservationLink>
       </header>
       <div className="workbench-obs-stage" data-has-image={channel && imageMeta ? "true" : "false"}>
         {availableChannels.length > 1 && (
@@ -217,13 +225,6 @@ export function WorkbenchSolarBrief({ backendReady, onOpenSolar }: {
       </div>
 
       <div className="workbench-obs-info">
-        <div className="workbench-obs-info-head">
-          <span className="font-mono">{xray ? "GOES · SDO 遥测简报" : backendReady ? "遥测同步中" : "遥测离线"}</span>
-          <ObservationLink className="workbench-action" onOpen={onOpenSolar}>
-            查看完整监测 <ArrowUpRight className="size-3.5" aria-hidden="true" />
-          </ObservationLink>
-        </div>
-
         <dl className="workbench-obs-metrics">
           {metrics.map(metric => (
             <div key={metric.label} className="workbench-obs-metric">

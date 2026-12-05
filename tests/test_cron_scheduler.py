@@ -511,7 +511,7 @@ async def test_messages_skips_running_and_surfaces_root_fallback(
     # Agent dropped the file at the run root instead of deliverables/.
     for child in (run_dir / "deliverables").iterdir():
         child.unlink()
-    (run_dir / "notes.md").write_text("loose file\n", encoding="utf-8")
+    (run_dir / "notes.md").write_bytes(b"loose file\n")
     job, run = _seed_run(thread_id=thread_id)
     # A still-running record must not appear in the inbox.
     _seed_running(job)
@@ -552,7 +552,7 @@ def test_archive_run_deliverables_snapshots_files(isolated_store, message_worksp
     base, thread_id, run_dir = message_workspace
     cron_scheduler.archive_run_deliverables(thread_id, "run-test-1")
     archive = cron_scheduler.deliverables_archive_dir("run-test-1")
-    assert (archive / "deliverables" / "daily-papers.md").read_text() == "# papers\n"
+    assert (archive / "deliverables" / "daily-papers.md").read_bytes() == b"# papers\n"
     # Workspace is wiped for the next run; the archive survives.
     (run_dir / "deliverables" / "daily-papers.md").unlink()
     assert (archive / "deliverables" / "daily-papers.md").is_file()
