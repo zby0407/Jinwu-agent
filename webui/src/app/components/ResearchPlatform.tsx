@@ -4,7 +4,7 @@ import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import Image from "next/image";
 import useSWR from "swr";
-import { ArrowUpRight, BookOpen, Bot, BrainCircuit, CalendarClock, ChevronRight, Database, FolderOpen, Home, Orbit, Pin, Plus, Search, Sun, Telescope, Wrench, Blocks, Zap } from "lucide-react";
+import { ArrowUpRight, BookOpen, Bot, BrainCircuit, CalendarClock, ChevronRight, Database, FolderOpen, Home, Newspaper, Orbit, Pin, Plus, Search, Sun, Telescope, Wrench, Blocks, Zap } from "lucide-react";
 import { WorkbenchSolarBrief } from "@/app/components/WorkbenchSolarBrief";
 import {
   DeliverablePreview,
@@ -28,6 +28,7 @@ const groups: { title: string; items: Destination[] }[] = [
     { label: "观测设施", icon: Telescope, view: "observatories" },
     { label: "太阳活动", icon: Sun, view: "solar" },
     { label: "数据中心", icon: Database, view: "data" },
+    { label: "每日论文", icon: Newspaper, view: "papers" },
     { label: "知识库", icon: BookOpen, view: "wiki" },
   ] },
   { title: "协同与工具", items: [

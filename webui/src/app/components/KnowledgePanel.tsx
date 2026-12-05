@@ -4,36 +4,46 @@ import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   BookOpen,
+  ChevronDown,
   ChevronRight,
-  ExternalLink,
-  FileSearch,
-  Gauge,
+  Clock,
+  GitBranch,
+  History,
   Library,
   Loader2,
+  Network,
+  Play,
   RefreshCw,
   Search,
+  Sparkles,
 } from "lucide-react";
+import {
+  KnowledgeDetailDrawer,
+  type DrawerSelection,
+} from "@/app/components/KnowledgeDetailDrawer";
+import {
+  KnowledgeGraphCanvas,
+  type UnifiedGraphEdge,
+  type UnifiedGraphNode,
+} from "@/app/components/KnowledgeGraphCanvas";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
-import { DataSourceSettings as LiteratureSubscriptionSettings } from "@/app/components/DataSourceSettings";
 import { cn } from "@/lib/utils";
 import {
   adjudicateKbConflict,
   fetchKbBuiltInWiki,
   fetchKbConflicts,
   fetchKbEntry,
+  fetchKbGraph,
   fetchKbGrowth,
-  fetchKbLiteratureDeltas,
-  fetchKbLiteratureFeeds,
   fetchKbSources,
   fetchKbWikiPatches,
+  runKbGrowth,
   type KbBuiltInCatalogEntry,
-  type KbBuiltInTaskBundle,
   type KbBuiltInWiki,
   type KbConflictRow,
   type KbEntryDetail,
+  type KbGraph,
   type KbGrowthDashboard,
-  type KbLiteratureDelta,
-  type KbLiteratureFeed,
   type KbSourceSummary,
   type KbWikiCandidatePatch,
 } from "@/lib/knowledgeBase";
@@ -74,6 +84,7 @@ const TYPE_LABELS: Record<string, string> = {
 };
 
 const FIELD_LABELS: Record<string, string> = {
+  definition: "定义与概述",
   claim: "核心主张",
   mechanism: "作用机制",
   scope: "适用范围",
@@ -94,26 +105,7 @@ const FIELD_LABELS: Record<string, string> = {
   remediation: "修复或规避方法",
 };
 
-const DELTA_LABELS: Record<string, string> = {
-  new_source: "新增来源",
-  new_version: "新版本",
-  metadata_updated: "元数据更新",
-  source_retracted: "撤稿复核",
-  feed_discovered: "订阅新命中",
-  feed_removed: "订阅移除",
-};
-
-function Loading({ text }: { text: string }) {
-  return (
-    <div className="flex items-center gap-2 py-8 text-sm text-muted-foreground">
-      <Loader2
-        className="size-4 animate-spin"
-        aria-hidden="true"
-      />
-      {text}
-    </div>
-  );
-}
+type WikiMode = "wiki" | "graph" | "evolution";
 
 function valueAsMarkdown(value: unknown): string {
   if (typeof value === "string") return value;
@@ -130,644 +122,88 @@ function valueAsMarkdown(value: unknown): string {
   return `\`\`\`json\n${JSON.stringify(value, null, 2)}\n\`\`\``;
 }
 
-function uniqueEntries(
-  entries: KbBuiltInCatalogEntry[]
-): KbBuiltInCatalogEntry[] {
-  return Array.from(
-    new Map(entries.map((entry) => [entry.id, entry])).values()
-  );
-}
-
-function liveEntriesForTask(
-  wiki: KbBuiltInWiki,
-  taskId: string
-): KbBuiltInCatalogEntry[] {
-  if (taskId === "all") {
-    return wiki.catalog_entries.filter((entry) => entry.live !== null);
-  }
-  const task = wiki.task_bundles.find((bundle) => bundle.id === taskId);
-  return uniqueEntries(
-    (task?.seed_entries ?? []).filter((entry) => entry.live !== null)
-  );
-}
-
-function DirectoryEntry({
-  entry,
-  active,
-  onSelect,
-}: {
-  entry: KbBuiltInCatalogEntry;
-  active: boolean;
-  onSelect: (entry: KbBuiltInCatalogEntry) => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={() => onSelect(entry)}
-      className={cn(
-        "group flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-        active
-          ? "bg-accent text-foreground"
-          : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-      )}
-    >
-      <BookOpen
-        className={cn(
-          "size-3.5 shrink-0",
-          active ? "text-[var(--brand)]" : "text-muted-foreground/70"
-        )}
-        aria-hidden="true"
-      />
-      <span className="min-w-0 flex-1 truncate text-sm">{entry.title_zh}</span>
-      <ChevronRight
-        className={cn(
-          "size-3.5 shrink-0",
-          active
-            ? "text-foreground"
-            : "text-transparent group-hover:text-muted-foreground"
-        )}
-        aria-hidden="true"
-      />
-    </button>
-  );
-}
-
-function EntryArticle({
-  entry,
-  titleById,
-  refreshKey,
-  onSelectRelated,
-}: {
-  entry: KbBuiltInCatalogEntry;
-  titleById: Map<string, string>;
-  refreshKey: number;
-  onSelectRelated: (id: string) => void;
-}) {
-  const [detail, setDetail] = useState<KbEntryDetail | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    fetchKbEntry(entry.id)
-      .then((data) => {
-        if (!cancelled) setDetail(data);
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setDetail(null);
-          setError("这个条目暂时无法读取，请稍后再试。");
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [entry.id, refreshKey]);
-
-  if (loading) return <Loading text="正在打开条目…" />;
-  if (error)
-    return <p className="py-8 text-sm text-[var(--color-error)]">{error}</p>;
-  if (!detail) return null;
-
-  const contentFields = Object.entries(detail.content).filter(
-    ([, value]) => valueAsMarkdown(value).trim().length > 0
-  );
-
-  return (
-    <article className="mx-auto w-full max-w-3xl pb-16">
-      <div className="border-b border-border pb-6">
-        <p className="text-sm text-muted-foreground">
-          {MODULE_LABELS[entry.module] ?? entry.module}
-        </p>
-        <h1 className="mt-2 text-2xl font-semibold tracking-tight sm:text-3xl">
-          {entry.title_zh}
-        </h1>
-        <span className="mt-3 inline-flex rounded-full bg-accent px-2 py-0.5 text-xs text-muted-foreground">
-          {TYPE_LABELS[entry.type] ?? entry.type}
-        </span>
-      </div>
-
-      <div className="mt-7 space-y-8">
-        {contentFields.map(([key, value]) => (
-          <section key={key}>
-            {key !== "definition" && (
-              <h2 className="mb-3 text-lg font-semibold">
-                {FIELD_LABELS[key] ?? key}
-              </h2>
-            )}
-            <MarkdownContent
-              content={valueAsMarkdown(value)}
-              className="text-[15px] leading-7"
-            />
-          </section>
-        ))}
-      </div>
-
-      <aside className="mt-10 rounded-lg border border-border bg-muted/20 p-4 text-sm">
-        {detail.valid_range && (
-          <div className="grid gap-1 sm:grid-cols-[5rem_1fr]">
-            <span className="text-muted-foreground">适用范围</span>
-            <span className="leading-6">{detail.valid_range}</span>
-          </div>
-        )}
-        {detail.source_ref && (
-          <div className="mt-3 grid gap-1 border-t border-border pt-3 sm:grid-cols-[5rem_1fr]">
-            <span className="text-muted-foreground">参考来源</span>
-            <span className="break-words leading-6">{detail.source_ref}</span>
-          </div>
-        )}
-        {detail.related_entries.length > 0 && (
-          <div className="mt-3 grid gap-2 border-t border-border pt-3 sm:grid-cols-[5rem_1fr]">
-            <span className="text-muted-foreground">相关条目</span>
-            <div className="flex flex-wrap gap-2">
-              {detail.related_entries.map((related) => {
-                const relatedTitle = titleById.get(related.id);
-                return relatedTitle ? (
-                  <button
-                    key={related.id}
-                    type="button"
-                    onClick={() => onSelectRelated(related.id)}
-                    className="rounded-md border border-border bg-background px-2 py-1 text-left text-xs transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    {relatedTitle}
-                  </button>
-                ) : null;
-              })}
-            </div>
-          </div>
-        )}
-      </aside>
-    </article>
-  );
-}
-
-function ResearchSources({
-  feed,
-  sources,
-  deltas,
-  pendingPatches,
-  loading,
-  error,
-}: {
-  feed: KbLiteratureFeed | null;
-  sources: KbSourceSummary[];
-  deltas: KbLiteratureDelta[];
-  pendingPatches: KbWikiCandidatePatch[];
-  loading: boolean;
-  error: string | null;
-}) {
-  if (loading) return <Loading text="正在读取研究来源…" />;
-  if (error)
-    return <p className="py-8 text-sm text-[var(--color-error)]">{error}</p>;
-
-  const seenTitles = new Set<string>();
-  const visibleSources = [...sources]
-    .sort((left, right) => {
-      const leftDate = left.publication_date || `${left.year || 0}`;
-      const rightDate = right.publication_date || `${right.year || 0}`;
-      return rightDate.localeCompare(leftDate);
-    })
-    .filter((source) => {
-      const titleKey = source.title
-        .normalize("NFKC")
-        .toLocaleLowerCase()
-        .replace(/[^\p{L}\p{N}]+/gu, "");
-      if (!titleKey || seenTitles.has(titleKey)) return false;
-      seenTitles.add(titleKey);
-      return true;
-    });
-
-  return (
-    <div className="mx-auto w-full max-w-4xl pb-16">
-      <div className="border-b border-border pb-6">
-        <p className="text-sm text-muted-foreground">动态来源候选层</p>
-        <h1 className="mt-2 text-2xl font-semibold tracking-tight sm:text-3xl">
-          {feed?.title_zh ?? "最新研究来源"}
-        </h1>
-        <p className="mt-3 max-w-3xl text-sm leading-6 text-muted-foreground">
-          这里只展示已通过主题门禁并按文献族去重的来源。论文命中不等于 Wiki
-          已采纳；它仍需绑定具体研究问题、逐字证据蒸馏和审核。
-        </p>
-        <div className="mt-4 flex flex-wrap gap-2 text-xs">
-          <span className="rounded-full bg-accent px-2.5 py-1 text-muted-foreground">
-            近 {feed?.lookback_years ?? "—"} 年
-          </span>
-          <span className="rounded-full bg-accent px-2.5 py-1 text-muted-foreground">
-            {feed?.providers.join(" · ") || "尚无来源配置"}
-          </span>
-          <span className="rounded-full bg-accent px-2.5 py-1 text-muted-foreground">
-            当前 {visibleSources.length} 篇候选论文
-          </span>
-          <span className="rounded-full bg-accent px-2.5 py-1 text-muted-foreground">
-            本期变化 {deltas.length}
-          </span>
-          <span
-            className={cn(
-              "rounded-full px-2.5 py-1",
-              pendingPatches.length
-                ? "bg-[var(--color-warning)]/10 text-[var(--color-warning)]"
-                : "bg-accent text-muted-foreground"
-            )}
-          >
-            待审 Wiki 补丁 {pendingPatches.length}
-          </span>
-          {feed?.latest_run ? (
-            <span
-              className={cn(
-                "rounded-full px-2.5 py-1",
-                feed.latest_run.status === "ok"
-                  ? "bg-[var(--color-success)]/10 text-[var(--color-success)]"
-                  : "bg-[var(--color-warning)]/10 text-[var(--color-warning)]"
-              )}
-            >
-              上次同步 {feed.latest_run.status} · {feed.latest_run.result_count}{" "}
-              个候选命中
-            </span>
-          ) : (
-            <span className="rounded-full bg-muted px-2.5 py-1 text-muted-foreground">
-              尚未同步
-            </span>
-          )}
-        </div>
-      </div>
-
-      {deltas.length > 0 && (
-        <section className="mt-6 rounded-lg border border-border bg-muted/15 p-4">
-          <div className="flex items-baseline justify-between gap-4">
-            <h2 className="text-sm font-semibold">增量收件箱</h2>
-            <span className="text-xs text-muted-foreground">
-              变化只触发评估，不会自动改写 Wiki
-            </span>
-          </div>
-          <div className="mt-3 space-y-2">
-            {deltas.slice(0, 5).map((delta) => (
-              <div
-                key={delta.event_key}
-                className="flex items-start justify-between gap-4 rounded-md bg-background px-3 py-2 text-xs"
-              >
-                <div className="min-w-0">
-                  <span
-                    className={cn(
-                      "mr-2 inline-flex rounded px-1.5 py-0.5",
-                      delta.event_type === "source_retracted"
-                        ? "bg-[var(--color-error)]/10 text-[var(--color-error)]"
-                        : "bg-accent text-muted-foreground"
-                    )}
-                  >
-                    {DELTA_LABELS[delta.event_type] ?? delta.event_type}
-                  </span>
-                  <span className="text-foreground">
-                    {String(delta.payload.title || delta.source_id)}
-                  </span>
-                </div>
-                <time className="shrink-0 text-muted-foreground">
-                  {delta.detected_at.slice(0, 10)}
-                </time>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {visibleSources.length === 0 ? (
-        <div className="py-16 text-center">
-          <FileSearch className="mx-auto size-8 text-muted-foreground/60" />
-          <p className="mt-3 text-sm text-muted-foreground">
-            这个主题还没有已同步的来源候选。
-          </p>
-          <p className="mt-1 text-xs text-muted-foreground">
-            维护流程可调用 lit_feed_sync({feed?.id ?? "feed_id"})。
-          </p>
-        </div>
-      ) : (
-        <div className="mt-6 space-y-3">
-          {visibleSources.map((source) => (
-            <article
-              key={source.source_id}
-              className="rounded-lg border border-border bg-card p-4"
-            >
-              <div className="flex items-start justify-between gap-4">
-                <div className="min-w-0">
-                  <a
-                    href={source.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="font-medium leading-6 text-foreground underline-offset-4 hover:underline"
-                  >
-                    {source.title || source.source_id}
-                  </a>
-                  <p className="mt-1 truncate text-xs text-muted-foreground">
-                    {source.authors.slice(0, 4).join(" · ") || "作者信息缺失"}
-                  </p>
-                </div>
-                <ExternalLink
-                  className="mt-1 size-4 shrink-0 text-muted-foreground"
-                  aria-hidden="true"
-                />
-              </div>
-              <div className="mt-3 flex flex-wrap gap-2 text-[11px]">
-                <span className="rounded bg-accent px-2 py-0.5">
-                  {source.provider}
-                </span>
-                <span className="rounded bg-accent px-2 py-0.5">
-                  {source.publication_date || source.year || "日期未知"}
-                </span>
-                {source.is_refereed && (
-                  <span className="bg-[var(--color-success)]/10 rounded px-2 py-0.5 text-[var(--color-success)]">
-                    同行评审
-                  </span>
-                )}
-                {source.is_retracted && (
-                  <span className="bg-[var(--color-error)]/10 rounded px-2 py-0.5 text-[var(--color-error)]">
-                    撤稿风险
-                  </span>
-                )}
-                <span className="rounded bg-accent px-2 py-0.5">
-                  {source.stage === "distilled"
-                    ? "已蒸馏候选"
-                    : source.stage === "fetched"
-                    ? "已抓取"
-                    : "仅缓存"}
-                </span>
-              </div>
-            </article>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-const DECISION_LABELS: Record<string, string> = {
-  uphold_canonical: "维持既有结论",
-  overturn_canonical: "推翻既有结论",
-  defer: "暂缓，继续收集证据",
-};
-
-const JOB_LABELS: Record<string, string> = {
-  seed_sync: "内置知识同步",
-  health_check: "健康检查",
-  distill_queue: "文献蒸馏队列",
-  feed_sync: "来源订阅同步",
-  compile_runs: "运行主张编译",
-};
-
-function MetricCard({
-  label,
-  value,
-  hint,
-}: {
-  label: string;
-  value: string;
-  hint: string;
-}) {
-  return (
-    <div className="rounded-lg border border-border bg-background p-3">
-      <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-        {label}
-      </p>
-      <p className="mt-1 text-xl font-semibold tabular-nums">{value}</p>
-      <p className="mt-1 text-xs text-muted-foreground">{hint}</p>
-    </div>
-  );
-}
-
-function percent(value: number | undefined): string {
-  if (value === undefined || Number.isNaN(value)) return "—";
+function formatRate(value: unknown): string {
+  if (typeof value !== "number" || Number.isNaN(value)) return "—";
   return `${Math.round(value * 100)}%`;
-}
-
-function GrowthBoard({
-  growth,
-  conflicts,
-  loading,
-  error,
-  onAdjudicate,
-}: {
-  growth: KbGrowthDashboard | null;
-  conflicts: KbConflictRow[];
-  loading: boolean;
-  error: string | null;
-  onAdjudicate: (
-    row: KbConflictRow,
-    decision: "uphold_canonical" | "overturn_canonical" | "defer"
-  ) => Promise<void>;
-}) {
-  if (loading) return <Loading text="正在读取 Wiki 成长状态…" />;
-  if (error) {
-    return <p className="py-8 text-sm text-[var(--color-error)]">{error}</p>;
-  }
-  const metrics = growth?.metrics ?? {};
-  const counts = metrics.counts ?? {};
-  const entries = (counts.entries ?? {}) as Record<string, number>;
-  const reproduction = (counts.reproduction ?? {}) as Record<string, number>;
-  const jobs = growth?.jobs ?? [];
-  const failedJobs = jobs.filter((job) => job.status === "failed");
-
-  return (
-    <div className="space-y-8">
-      <section>
-        <h2 className="flex items-center gap-2 text-sm font-semibold">
-          <Gauge className="size-4 text-[var(--brand)]" aria-hidden="true" />
-          成长指标
-        </h2>
-        <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <MetricCard
-            label="复用率"
-            value={percent(metrics.reuse_rate)}
-            hint="被研究运行实际读取过的知识条目占比"
-          />
-          <MetricCard
-            label="注入命中率"
-            value={percent(metrics.injection_rate)}
-            hint="读取中由宿主按阶段主动注入的比例"
-          />
-          <MetricCard
-            label="晋升精度"
-            value={percent(metrics.promotion_precision)}
-            hint="晋升条目中具备跨运行复现证据的比例"
-          />
-          <MetricCard
-            label="蒸馏转化率"
-            value={percent(metrics.distillation_conversion)}
-            hint="已获取文献中被蒸馏为知识条目的比例"
-          />
-        </div>
-        <p className="mt-3 text-xs text-muted-foreground">
-          条目 {entries.total ?? 0} 条（既有结论 {entries.canonical ?? 0}、
-          候选 {entries.candidate ?? 0}、已停用 {entries.deprecated ?? 0}）；
-          跨运行复现晋升 {reproduction.auto_promoted_canonical ?? 0} 条。
-        </p>
-      </section>
-
-      <section>
-        <h2 className="flex items-center gap-2 text-sm font-semibold">
-          <AlertTriangle
-            className="size-4 text-[var(--color-error)]"
-            aria-hidden="true"
-          />
-          待裁决的证据冲突（{conflicts.length}）
-        </h2>
-        <p className="mt-1 text-xs text-muted-foreground">
-          冲突会阻断相关条目的晋升。裁决只决定哪一条主张继续有效，晋升仍然需要跨运行复现证据。
-        </p>
-        {conflicts.length === 0 ? (
-          <p className="mt-3 rounded-lg border border-border bg-muted/10 p-3 text-sm text-muted-foreground">
-            当前没有未解决冲突。
-          </p>
-        ) : (
-          <ul className="mt-3 space-y-3">
-            {conflicts.map((row) => (
-              <li
-                key={`${row.candidate_id}:${row.canonical_id}`}
-                className="rounded-lg border border-border p-3"
-              >
-                <p className="text-sm">
-                  <span className="font-medium">{row.candidate_title}</span>
-                  <span className="mx-2 text-muted-foreground">与</span>
-                  <span className="font-medium">{row.canonical_title}</span>
-                  <span className="ml-2 text-muted-foreground">冲突</span>
-                </p>
-                <p className="mt-1 font-mono text-[11px] text-muted-foreground">
-                  {row.candidate_id} → {row.canonical_id}
-                </p>
-                {row.adjudications.length > 0 && (
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    已复核 {row.adjudications.length} 次（最近：
-                    {DECISION_LABELS[row.adjudications.at(-1)?.decision ?? ""] ??
-                      row.adjudications.at(-1)?.decision}
-                    ）
-                  </p>
-                )}
-                <div className="mt-2 flex flex-wrap gap-2">
-                  {(
-                    [
-                      "uphold_canonical",
-                      "overturn_canonical",
-                      "defer",
-                    ] as const
-                  ).map((decision) => (
-                    <button
-                      key={decision}
-                      type="button"
-                      onClick={() => void onAdjudicate(row, decision)}
-                      className="rounded-md border border-border px-2.5 py-1.5 text-xs transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    >
-                      {DECISION_LABELS[decision]}
-                    </button>
-                  ))}
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-
-      <section>
-        <h2 className="text-sm font-semibold">后台成长任务</h2>
-        <p className="mt-1 text-xs text-muted-foreground">
-          每轮研究结束后由宿主按节流策略自动排队，按日期分桶保证幂等；失败会自动重试，超过上限后停下等待人工处理。
-        </p>
-        {failedJobs.length > 0 && (
-          <p className="mt-2 text-xs text-[var(--color-error)]">
-            {failedJobs.length} 个任务已失败：
-            {failedJobs.map((job) => job.last_error || job.job_type).join("；")}
-          </p>
-        )}
-        <ul className="mt-3 divide-y divide-border rounded-lg border border-border">
-          {jobs.length === 0 && (
-            <li className="p-3 text-sm text-muted-foreground">
-              还没有执行过成长任务。
-            </li>
-          )}
-          {jobs.map((job) => (
-            <li
-              key={job.job_id}
-              className="flex items-center justify-between gap-3 p-3 text-sm"
-            >
-              <span className="min-w-0 truncate">
-                {JOB_LABELS[job.job_type] ?? job.job_type}
-              </span>
-              <span
-                className={cn(
-                  "shrink-0 rounded px-1.5 py-0.5 text-[11px]",
-                  job.status === "failed"
-                    ? "bg-[var(--color-error)]/10 text-[var(--color-error)]"
-                    : job.status === "done"
-                      ? "bg-muted text-muted-foreground"
-                      : "bg-accent text-foreground"
-                )}
-              >
-                {job.status} · {job.attempts}
-              </span>
-            </li>
-          ))}
-        </ul>
-      </section>
-    </div>
-  );
 }
 
 export function KnowledgePanel({
   refreshSignal = 0,
+  onAskJinwu,
 }: {
   refreshSignal?: number;
+  onAskJinwu?: (prompt: string) => void;
 }) {
-  const [wiki, setWiki] = useState<KbBuiltInWiki | null>(null);
-  const [viewMode, setViewMode] = useState<
-    "wiki" | "feeds" | "sources" | "growth"
-  >("wiki");
-  const [selectedTask, setSelectedTask] = useState("all");
-  const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
-  const [search, setSearch] = useState("");
+  const [mode, setMode] = useState<WikiMode>("wiki");
   const [refreshKey, setRefreshKey] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [feeds, setFeeds] = useState<KbLiteratureFeed[]>([]);
-  const [literatureRefreshKey, setLiteratureRefreshKey] = useState(0);
-  const [literatureTotal, setLiteratureTotal] = useState(0);
-  const [selectedFeedId, setSelectedFeedId] = useState("");
+  const [search, setSearch] = useState("");
+  const [collapsedModules, setCollapsedModules] = useState<Record<string, boolean>>({});
+
+  // Data states
+  const [wiki, setWiki] = useState<KbBuiltInWiki | null>(null);
+  const [graph, setGraph] = useState<KbGraph | null>(null);
   const [sources, setSources] = useState<KbSourceSummary[]>([]);
-  const [deltas, setDeltas] = useState<KbLiteratureDelta[]>([]);
-  const [pendingPatches, setPendingPatches] = useState<
-    KbWikiCandidatePatch[]
-  >([]);
-  const [sourcesLoading, setSourcesLoading] = useState(false);
-  const [sourcesError, setSourcesError] = useState<string | null>(null);
   const [growth, setGrowth] = useState<KbGrowthDashboard | null>(null);
   const [conflicts, setConflicts] = useState<KbConflictRow[]>([]);
-  const [growthLoading, setGrowthLoading] = useState(false);
-  const [growthError, setGrowthError] = useState<string | null>(null);
+  const [patches, setPatches] = useState<KbWikiCandidatePatch[]>([]);
+
+  const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
+  const [entryDetail, setEntryDetail] = useState<KbEntryDetail | null>(null);
+  const [entryLoading, setEntryLoading] = useState(false);
+
+  // Graph view state
+  const [graphFilter, setGraphFilter] = useState<
+    "all" | "entry" | "paper" | "attention"
+  >("all");
+  const [drawer, setDrawer] = useState<DrawerSelection | null>(null);
+
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [runningGrowth, setRunningGrowth] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError(null);
-    fetchKbBuiltInWiki()
-      .then((data) => {
+    Promise.allSettled([
+      fetchKbBuiltInWiki(),
+      fetchKbGraph(220),
+      fetchKbSources({ limit: 150 }),
+      fetchKbGrowth(),
+      fetchKbConflicts(50),
+      fetchKbWikiPatches({ status: "pending", limit: 50 }),
+    ])
+      .then((results) => {
         if (cancelled) return;
-        setWiki(data);
-        const liveEntries = data.catalog_entries.filter(
-          (entry) => entry.live !== null
-        );
-        setSelectedEntryId((current) =>
-          liveEntries.some((entry) => entry.id === current)
-            ? current
-            : liveEntries[0]?.id ?? null
-        );
-        if (!data.available) {
-          setError(data.error || "太阳活动 Wiki 暂时不可用。");
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
+        const [
+          wikiRes,
+          graphRes,
+          sourcesRes,
+          growthRes,
+          conflictsRes,
+          patchesRes,
+        ] = results;
+
+        if (wikiRes.status === "fulfilled") {
+          setWiki(wikiRes.value);
+          const live = wikiRes.value.catalog_entries.filter((e) => e.live !== null);
+          setSelectedEntryId((curr) =>
+            curr && live.some((e) => e.id === curr) ? curr : live[0]?.id ?? null
+          );
+          if (!wikiRes.value.available) {
+            setError(wikiRes.value.error || "太阳活动 Wiki 暂时不可用。");
+          }
+        } else {
           setError("无法连接太阳活动 Wiki，请检查后端服务。");
         }
+
+        if (graphRes.status === "fulfilled") setGraph(graphRes.value);
+        if (sourcesRes.status === "fulfilled") setSources(sourcesRes.value);
+        if (growthRes.status === "fulfilled") setGrowth(growthRes.value);
+        if (conflictsRes.status === "fulfilled")
+          setConflicts(conflictsRes.value.conflicts);
+        if (patchesRes.status === "fulfilled") setPatches(patchesRes.value);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -777,96 +213,187 @@ export function KnowledgePanel({
     };
   }, [refreshKey, refreshSignal]);
 
+  // Fetch active wiki entry detail when in wiki mode
   useEffect(() => {
+    if (!selectedEntryId) {
+      setEntryDetail(null);
+      return;
+    }
     let cancelled = false;
-    fetchKbLiteratureFeeds()
-      .then((catalog) => {
-        if (cancelled) return;
-        setFeeds(catalog.feeds);
-        setLiteratureTotal(catalog.total_sources || 0);
-        setSelectedFeedId((current) =>
-          catalog.feeds.some((feed) => feed.id === current)
-            ? current
-            : catalog.feeds[0]?.id ?? ""
-        );
-        if (catalog.status !== "ok") {
-          setSourcesError(catalog.diagnostic || "研究来源订阅暂时不可用。");
-        }
+    setEntryLoading(true);
+    fetchKbEntry(selectedEntryId)
+      .then((data) => {
+        if (!cancelled) setEntryDetail(data);
       })
       .catch(() => {
-        if (!cancelled) {
-          setFeeds([]);
-          setLiteratureTotal(0);
-          setSourcesError("无法读取研究来源订阅。");
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [refreshKey, refreshSignal, literatureRefreshKey]);
-
-  useEffect(() => {
-    if (viewMode !== "sources" || !selectedFeedId) return;
-    let cancelled = false;
-    setSourcesLoading(true);
-    setSourcesError(null);
-    Promise.all([
-      fetchKbSources({ feed_id: selectedFeedId, limit: 100 }),
-      fetchKbLiteratureDeltas({
-        feed_id: selectedFeedId,
-        include_baseline: false,
-        limit: 20,
-      }),
-      fetchKbWikiPatches({ status: "pending", limit: 100 }),
-    ])
-      .then(([rows, deltaRows, patchRows]) => {
-        if (!cancelled) {
-          setSources(rows);
-          setDeltas(deltaRows);
-          setPendingPatches(patchRows);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setSources([]);
-          setDeltas([]);
-          setPendingPatches([]);
-          setSourcesError("无法读取这个主题的来源候选。");
-        }
+        if (!cancelled) setEntryDetail(null);
       })
       .finally(() => {
-        if (!cancelled) setSourcesLoading(false);
+        if (!cancelled) setEntryLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [selectedFeedId, viewMode, refreshKey, refreshSignal, literatureRefreshKey]);
+  }, [selectedEntryId, refreshKey]);
 
-  useEffect(() => {
-    if (viewMode !== "growth") return;
-    let cancelled = false;
-    setGrowthLoading(true);
-    setGrowthError(null);
-    Promise.all([fetchKbGrowth(), fetchKbConflicts(50)])
-      .then(([dashboard, conflictList]) => {
-        if (cancelled) return;
-        setGrowth(dashboard);
-        setConflicts(conflictList.conflicts);
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setGrowthError("无法读取 Wiki 成长状态。");
+  const allLiveEntries = useMemo(
+    () => wiki?.catalog_entries.filter((e) => e.live !== null) ?? [],
+    [wiki]
+  );
+
+  const entryById = useMemo(
+    () => new Map(allLiveEntries.map((e) => [e.id, e])),
+    [allLiveEntries]
+  );
+
+  const titleById = useMemo(
+    () => new Map(allLiveEntries.map((e) => [e.id, e.title_zh])),
+    [allLiveEntries]
+  );
+
+  const attentionIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const c of conflicts) {
+      if (c.canonical_id) ids.add(c.canonical_id);
+      if (c.candidate_id) ids.add(c.candidate_id);
+    }
+    for (const p of patches) {
+      if (p.target_entry_id) ids.add(p.target_entry_id);
+    }
+    return ids;
+  }, [conflicts, patches]);
+
+  const groupedEntries = useMemo(() => {
+    const q = search.trim().toLocaleLowerCase();
+    const matched = q
+      ? allLiveEntries.filter((e) =>
+          `${e.title_zh} ${e.id} ${MODULE_LABELS[e.module] ?? e.module}`
+            .toLocaleLowerCase()
+            .includes(q)
+        )
+      : allLiveEntries;
+    const groups = new Map<string, KbBuiltInCatalogEntry[]>();
+    for (const entry of matched) {
+      const arr = groups.get(entry.module) ?? [];
+      arr.push(entry);
+      groups.set(entry.module, arr);
+    }
+    return [...groups.entries()].sort(
+      ([a], [b]) => MODULE_ORDER.indexOf(a) - MODULE_ORDER.indexOf(b)
+    );
+  }, [allLiveEntries, search]);
+
+  const selectedEntry = selectedEntryId ? entryById.get(selectedEntryId) ?? null : null;
+
+  // Build pure Wiki knowledge graph (entries + KB sources, no daily papers)
+  const { unifiedNodes, unifiedEdges } = useMemo(() => {
+    const nodeMap = new Map<string, UnifiedGraphNode>();
+    const edgeList: UnifiedGraphEdge[] = [];
+    const edgeKeys = new Set<string>();
+
+    function addEdge(source: string, target: string, relation: string) {
+      if (!source || !target || source === target) return;
+      const key = `${source}->${target}:${relation}`;
+      if (edgeKeys.has(key)) return;
+      edgeKeys.add(key);
+      edgeList.push({ source, target, relation });
+    }
+
+    for (const entry of allLiveEntries) {
+      nodeMap.set(entry.id, {
+        id: entry.id,
+        label: entry.title_zh,
+        kind: "entry",
+        subType: entry.type,
+        module: entry.module,
+        status: entry.live?.status,
+        hasAttention: attentionIds.has(entry.id),
+      });
+    }
+
+    if (graph) {
+      for (const n of graph.nodes) {
+        if (!nodeMap.has(n.id)) {
+          const isSource = n.kind === "source" || n.type === "source";
+          nodeMap.set(n.id, {
+            id: n.id,
+            label: titleById.get(n.id) ?? n.title ?? n.id,
+            kind: isSource ? "source" : "entry",
+            subType: isSource ? "source" : n.type,
+            status: n.status,
+            hasAttention: attentionIds.has(n.id),
+          });
         }
-      })
-      .finally(() => {
-        if (!cancelled) setGrowthLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [viewMode, refreshKey, refreshSignal]);
+      }
+      for (const e of graph.edges) {
+        if (nodeMap.has(e.source) && nodeMap.has(e.target)) {
+          addEdge(e.source, e.target, e.relation || "related");
+        }
+      }
+    }
 
-  async function adjudicateConflict(
+    return {
+      unifiedNodes: Array.from(nodeMap.values()),
+      unifiedEdges: edgeList,
+    };
+  }, [allLiveEntries, graph, attentionIds, titleById]);
+
+  function openInWiki(entryId: string) {
+    setSelectedEntryId(entryId);
+    setMode("wiki");
+  }
+
+  function locateInGraph(entryId: string) {
+    const entry = entryById.get(entryId);
+    setMode("graph");
+    setDrawer({
+      kind: "entry",
+      id: entryId,
+      title: entry?.title_zh ?? titleById.get(entryId) ?? entryId,
+      module: entry?.module,
+      type: entry?.type,
+    });
+  }
+
+  function handleSelectGraphNode(node: UnifiedGraphNode) {
+    if (node.kind === "entry") {
+      const entry = entryById.get(node.id);
+      setDrawer({
+        kind: "entry",
+        id: node.id,
+        title: entry?.title_zh ?? node.label,
+        module: entry?.module,
+        type: entry?.type,
+      });
+    } else {
+      setDrawer({
+        kind: "source",
+        id: node.id,
+        title: node.label,
+      });
+    }
+  }
+
+  async function handleRunGrowth() {
+    setRunningGrowth(true);
+    setNotice(null);
+    try {
+      const res = await runKbGrowth();
+      if (res.dashboard) setGrowth(res.dashboard);
+      setNotice(
+        res.status === "ok"
+          ? "已完成一轮 Wiki 自动成长进化"
+          : res.error || "成长周期未执行"
+      );
+      setRefreshKey((k) => k + 1);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "触发成长失败");
+    } finally {
+      setRunningGrowth(false);
+    }
+  }
+
+  async function handleAdjudicate(
     row: KbConflictRow,
     decision: "uphold_canonical" | "overturn_canonical" | "defer"
   ) {
@@ -882,319 +409,602 @@ export function KnowledgePanel({
         decision,
         rationale,
       });
-      setRefreshKey((key) => key + 1);
+      setNotice("已记录冲突裁决");
+      setRefreshKey((k) => k + 1);
     } catch (err) {
-      setGrowthError(
-        err instanceof Error ? err.message : "裁决提交失败，请重试。"
-      );
+      setNotice(err instanceof Error ? err.message : "裁决提交失败");
     }
   }
 
-  const taskBundles = useMemo(
-    () =>
-      (wiki?.task_bundles ?? []).filter((bundle) =>
-        bundle.seed_entries.some((entry) => entry.live !== null)
-      ),
-    [wiki]
-  );
-
-  const taskEntries = useMemo(
-    () => (wiki ? liveEntriesForTask(wiki, selectedTask) : []),
-    [wiki, selectedTask]
-  );
-
-  const visibleEntries = useMemo(() => {
-    const query = search.trim().toLocaleLowerCase();
-    if (!query) return taskEntries;
-    return taskEntries.filter((entry) =>
-      `${entry.title_zh} ${MODULE_LABELS[entry.module] ?? entry.module}`
-        .toLocaleLowerCase()
-        .includes(query)
+  const contentSections = useMemo(() => {
+    if (!entryDetail) return [];
+    return Object.entries(entryDetail.content).filter(
+      ([, v]) => valueAsMarkdown(v).trim().length > 0
     );
-  }, [search, taskEntries]);
+  }, [entryDetail]);
 
-  const groupedEntries = useMemo(() => {
-    const groups = new Map<string, KbBuiltInCatalogEntry[]>();
-    for (const entry of visibleEntries) {
-      const items = groups.get(entry.module) ?? [];
-      items.push(entry);
-      groups.set(entry.module, items);
-    }
-    return [...groups.entries()].sort(
-      ([left], [right]) =>
-        MODULE_ORDER.indexOf(left) - MODULE_ORDER.indexOf(right)
-    );
-  }, [visibleEntries]);
-
-  const allLiveEntries = useMemo(
-    () => wiki?.catalog_entries.filter((entry) => entry.live !== null) ?? [],
-    [wiki]
-  );
-  const selectedEntry =
-    allLiveEntries.find((entry) => entry.id === selectedEntryId) ?? null;
-  const titleById = useMemo(
-    () => new Map(allLiveEntries.map((entry) => [entry.id, entry.title_zh])),
-    [allLiveEntries]
-  );
-  const activeTask =
-    taskBundles.find((bundle) => bundle.id === selectedTask) ?? null;
-  const activeFeed = feeds.find((feed) => feed.id === selectedFeedId) ?? null;
-
-  function selectTask(taskId: string) {
-    if (!wiki) return;
-    const entries = liveEntriesForTask(wiki, taskId);
-    setSelectedTask(taskId);
-    setSearch("");
-    setSelectedEntryId(entries[0]?.id ?? null);
-  }
-
-  function selectRelated(id: string) {
-    if (!titleById.has(id)) return;
-    setSelectedEntryId(id);
-  }
+  const definitionSection = contentSections.find(([k]) => k === "definition");
+  const bodySections = contentSections.filter(([k]) => k !== "definition");
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-col bg-background">
-      <header className="shrink-0 border-b border-border">
-        <div className="flex items-center justify-between gap-3 px-4 py-3 sm:px-5">
-          <div className="flex min-w-0 items-center gap-3">
-            <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-accent text-[var(--brand)]">
-              <Library
-                className="size-4"
-                aria-hidden="true"
-              />
-            </span>
-            <div className="min-w-0">
-              <h1 className="truncate text-base font-semibold">
-                太阳活动研究 Wiki
-              </h1>
-              <p className="truncate text-xs text-muted-foreground">
-                太阳活动周、极区场、活动代理与耀斑
-              </p>
-            </div>
+    <div className="flex h-full min-h-0 w-full flex-col bg-background text-foreground">
+      {/* Wiki Masthead */}
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border bg-background/95 px-5 py-3">
+        <div className="flex items-center gap-2.5">
+          <div className="flex size-8 items-center justify-center rounded-lg border border-border bg-muted/40 text-[var(--brand)]">
+            <Library className="size-4" />
           </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <h1 className="text-sm font-semibold tracking-tight">
+                太阳活动研究百科
+              </h1>
+              <span className="rounded border border-border bg-muted/40 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                LLM Wiki
+              </span>
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              {allLiveEntries.length} 篇词条 · {sources.length} 篇溯源文献
+            </p>
+          </div>
+        </div>
+
+        {/* Center Wiki Search */}
+        <div className="relative w-full max-w-sm flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              if (mode !== "wiki") setMode("wiki");
+            }}
+            placeholder="搜索百科词条、物理概念、机制或模块…"
+            className="h-8 w-full rounded-full border border-border bg-muted/30 pl-8 pr-3 text-xs outline-none transition-colors focus:border-[var(--brand)] focus:bg-background"
+          />
+        </div>
+
+        {/* Clean separated mode switcher */}
+        <div className="flex items-center gap-2">
+          <div
+            role="tablist"
+            aria-label="Wiki 功能视图"
+            className="inline-flex rounded-lg border border-border bg-muted/30 p-0.5"
+          >
+            {(
+              [
+                ["wiki", "百科词条", BookOpen],
+                ["graph", "知识图谱", Network],
+                ["evolution", "成长进化", Sparkles],
+              ] as const
+            ).map(([key, label, Icon]) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={mode === key}
+                onClick={() => setMode(key)}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors",
+                  mode === key
+                    ? "bg-background text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                <Icon className="size-3.5" />
+                {label}
+                {key === "evolution" && patches.length + conflicts.length > 0 && (
+                  <span className="rounded-full bg-amber-500/15 px-1.5 text-[10px] font-semibold text-amber-600 dark:text-amber-400">
+                    {patches.length + conflicts.length}
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+
           <button
             type="button"
-            onClick={() => setRefreshKey((key) => key + 1)}
+            onClick={() => setRefreshKey((k) => k + 1)}
+            title="刷新 Wiki"
             aria-label="刷新 Wiki"
-            title="刷新"
-            className="rounded-md p-2 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
           >
-            <RefreshCw
-              className="size-4"
-              aria-hidden="true"
-            />
+            <RefreshCw className="size-4" />
           </button>
         </div>
-
-        <div
-          role="tablist"
-          aria-label="Wiki 内容视图"
-          className="flex gap-1 border-t border-border/70 px-4 pt-2 sm:px-5"
-        >
-          {[
-            ["wiki", "内置知识"],
-            [
-              "feeds",
-              feeds.length ? `文献订阅（${feeds.length}）` : "文献订阅",
-            ],
-            [
-              "sources",
-              literatureTotal ? `研究来源（${literatureTotal}）` : "研究来源",
-            ],
-            ["growth", "成长与冲突"],
-          ].map(([mode, label]) => (
-            <button
-              key={mode}
-              type="button"
-              role="tab"
-              aria-selected={viewMode === mode}
-              onClick={() =>
-                setViewMode(mode as "wiki" | "feeds" | "sources" | "growth")
-              }
-              className={cn(
-                "rounded-t-md px-3 py-2 text-sm transition-colors",
-                viewMode === mode
-                  ? "bg-accent font-medium text-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-
-        {viewMode === "wiki" && !loading && wiki?.available && (
-          <div className="flex flex-col gap-2 border-t border-border/70 px-4 py-3 sm:flex-row sm:items-center sm:px-5">
-            <label
-              htmlFor="wiki-task"
-              className="shrink-0 text-xs font-medium text-muted-foreground"
-            >
-              按研究任务浏览
-            </label>
-            <select
-              id="wiki-task"
-              value={selectedTask}
-              onChange={(event) => selectTask(event.target.value)}
-              className="h-9 min-w-0 rounded-md border border-border bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring sm:w-56"
-            >
-              <option value="all">全部知识</option>
-              {taskBundles.map((task: KbBuiltInTaskBundle) => (
-                <option
-                  key={task.id}
-                  value={task.id}
-                >
-                  {task.title_zh}
-                </option>
-              ))}
-            </select>
-            <p className="min-w-0 truncate text-xs text-muted-foreground">
-              {activeTask?.purpose_zh ??
-                "浏览当前 Wiki 中已经整理完成的知识条目。"}
-            </p>
-          </div>
-        )}
-
-        {viewMode === "sources" && (
-          <div className="flex flex-col gap-2 border-t border-border/70 px-4 py-3 sm:flex-row sm:items-center sm:px-5">
-            <label
-              htmlFor="wiki-feed"
-              className="shrink-0 text-xs font-medium text-muted-foreground"
-            >
-              按研究主题浏览
-            </label>
-            <select
-              id="wiki-feed"
-              value={selectedFeedId}
-              onChange={(event) => setSelectedFeedId(event.target.value)}
-              className="h-9 min-w-0 rounded-md border border-border bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring sm:w-64"
-            >
-              {feeds.map((feed) => (
-                <option
-                  key={feed.id}
-                  value={feed.id}
-                >
-                  {feed.title_zh}（{feed.source_count}）
-                </option>
-              ))}
-            </select>
-            <p className="min-w-0 truncate text-xs text-muted-foreground">
-              {activeFeed?.query ?? "尚无研究订阅。"}
-            </p>
-          </div>
-        )}
       </header>
 
-      {viewMode === "growth" ? (
-        <main className="min-h-0 flex-1 overflow-y-auto px-5 py-7 sm:px-8 lg:px-12 lg:py-10">
-          <GrowthBoard
-            growth={growth}
-            conflicts={conflicts}
-            loading={growthLoading}
-            error={growthError}
-            onAdjudicate={adjudicateConflict}
-          />
-        </main>
-      ) : viewMode === "feeds" ? (
-        <main className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6 lg:px-8">
-          <div className="mx-auto flex min-h-[620px] w-full max-w-6xl flex-col">
-            <LiteratureSubscriptionSettings
-              section="literature"
-              onFeedsChanged={() =>
-                setLiteratureRefreshKey((key) => key + 1)
-              }
-            />
-          </div>
-        </main>
-      ) : viewMode === "sources" ? (
-        <main className="min-h-0 flex-1 overflow-y-auto px-5 py-7 sm:px-8 lg:px-12 lg:py-10">
-          <ResearchSources
-            feed={activeFeed}
-            sources={sources}
-            deltas={deltas}
-            pendingPatches={pendingPatches}
-            loading={sourcesLoading}
-            error={sourcesError}
-          />
-        </main>
-      ) : loading ? (
-        <div className="px-6">
-          <Loading text="正在打开太阳活动 Wiki…" />
+      {error && (
+        <div className="border-b border-destructive/30 bg-destructive/10 px-5 py-2 text-xs text-destructive">
+          {error}
         </div>
-      ) : error ? (
-        <p className="px-6 py-8 text-sm text-[var(--color-error)]">{error}</p>
-      ) : (
-        <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
-          <aside className="flex w-full shrink-0 flex-col border-b border-border bg-muted/10 lg:w-72 lg:border-b-0 lg:border-r">
-            <div className="border-b border-border p-3">
-              <div className="relative">
-                <Search
-                  className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <input
-                  type="search"
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                  placeholder="搜索目录"
-                  aria-label="搜索 Wiki 目录"
-                  className="h-9 w-full rounded-md border border-border bg-background pl-9 pr-3 text-sm outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-ring"
-                />
-              </div>
-            </div>
+      )}
 
-            <nav
-              aria-label="Wiki 目录"
-              className="max-h-64 min-h-0 overflow-y-auto p-2 lg:max-h-none lg:flex-1"
-            >
-              {groupedEntries.map(([module, entries]) => (
-                <section
-                  key={module}
-                  className="mb-4 last:mb-0"
-                >
-                  <h2 className="px-2.5 pb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                    {MODULE_LABELS[module] ?? module}
-                  </h2>
-                  <div className="space-y-0.5">
-                    {entries.map((entry) => (
-                      <DirectoryEntry
-                        key={entry.id}
-                        entry={entry}
-                        active={entry.id === selectedEntryId}
-                        onSelect={(nextEntry) =>
-                          setSelectedEntryId(nextEntry.id)
-                        }
-                      />
-                    ))}
-                  </div>
-                </section>
-              ))}
-              {visibleEntries.length === 0 && (
-                <p className="px-3 py-6 text-center text-sm text-muted-foreground">
-                  没有匹配的条目
+      {notice && (
+        <div className="flex items-center justify-between border-b border-border bg-accent/50 px-5 py-1.5 text-xs">
+          <span>{notice}</span>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            className="text-muted-foreground hover:text-foreground"
+          >
+            关闭
+          </button>
+        </div>
+      )}
+
+      {/* MODE 1: WIKI ENCYCLOPEDIA */}
+      {mode === "wiki" && (
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          {/* Left: Collapsible Encyclopedia Directory Tree */}
+          <aside className="flex w-64 shrink-0 flex-col border-r border-border bg-muted/10">
+            <div className="border-b border-border/70 px-3.5 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              百科目录
+            </div>
+            <nav className="min-h-0 flex-1 overflow-y-auto p-2">
+              {loading && allLiveEntries.length === 0 ? (
+                <div className="flex items-center gap-2 px-3 py-6 text-xs text-muted-foreground">
+                  <Loader2 className="size-3.5 animate-spin" />
+                  正在加载目录…
+                </div>
+              ) : groupedEntries.length === 0 ? (
+                <p className="px-3 py-6 text-center text-xs text-muted-foreground">
+                  没有匹配的词条
                 </p>
+              ) : (
+                <div className="space-y-1">
+                  {groupedEntries.map(([module, entries]) => {
+                    const collapsed = !!collapsedModules[module] && !search.trim();
+                    return (
+                      <div key={module}>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCollapsedModules((prev) => ({
+                              ...prev,
+                              [module]: !prev[module],
+                            }))
+                          }
+                          className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs font-medium text-foreground/85 hover:bg-accent/60"
+                        >
+                          {collapsed ? (
+                            <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+                          ) : (
+                            <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+                          )}
+                          <span className="min-w-0 flex-1 truncate">
+                            {MODULE_LABELS[module] ?? module}
+                          </span>
+                          <span className="text-[10px] text-muted-foreground">
+                            {entries.length}
+                          </span>
+                        </button>
+
+                        {!collapsed && (
+                          <div className="ml-3.5 mt-0.5 space-y-0.5 border-l border-border/70 pl-2">
+                            {entries.map((entry) => {
+                              const active = entry.id === selectedEntryId;
+                              return (
+                                <button
+                                  key={entry.id}
+                                  type="button"
+                                  onClick={() => setSelectedEntryId(entry.id)}
+                                  className={cn(
+                                    "flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs transition-colors",
+                                    active
+                                      ? "bg-accent font-medium text-foreground"
+                                      : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+                                  )}
+                                >
+                                  <span className="min-w-0 flex-1 truncate">
+                                    {entry.title_zh}
+                                  </span>
+                                  {attentionIds.has(entry.id) && (
+                                    <span
+                                      title="有待审补丁或冲突"
+                                      className="size-1.5 shrink-0 rounded-full bg-amber-500"
+                                    />
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               )}
             </nav>
           </aside>
 
-          <main className="min-h-0 flex-1 overflow-y-auto px-5 py-7 sm:px-8 lg:px-12 lg:py-10">
-            {selectedEntry ? (
-              <EntryArticle
-                entry={selectedEntry}
-                titleById={titleById}
-                refreshKey={refreshKey}
-                onSelectRelated={selectRelated}
-              />
-            ) : (
-              <div className="mx-auto max-w-xl py-16 text-center">
-                <BookOpen className="mx-auto size-8 text-muted-foreground/60" />
+          {/* Center: Classic Encyclopedia Article Canvas */}
+          <main className="min-w-0 flex-1 overflow-y-auto px-6 py-8 sm:px-10 lg:px-14">
+            {entryLoading ? (
+              <div className="flex items-center gap-2 py-12 text-sm text-muted-foreground">
+                <Loader2 className="size-4 animate-spin" />
+                正在打开词条…
+              </div>
+            ) : !selectedEntry || !entryDetail ? (
+              <div className="mx-auto max-w-xl py-20 text-center">
+                <BookOpen className="mx-auto size-10 text-muted-foreground/40" />
                 <p className="mt-3 text-sm text-muted-foreground">
-                  从目录中选择一个条目开始阅读。
+                  从左侧百科目录选择一个词条开始阅读
                 </p>
               </div>
+            ) : (
+              <article className="mx-auto max-w-3xl pb-16">
+                {/* Breadcrumb */}
+                <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <span>{MODULE_LABELS[selectedEntry.module] ?? selectedEntry.module}</span>
+                  <ChevronRight className="size-3" />
+                  <span>{TYPE_LABELS[entryDetail.type] ?? entryDetail.type}</span>
+                </div>
+
+                {/* Title */}
+                <h1 className="mt-2 border-b border-border pb-4 font-serif text-3xl font-semibold tracking-tight">
+                  {selectedEntry.title_zh}
+                </h1>
+
+                {/* Lead / Definition callout */}
+                {definitionSection && (
+                  <div className="mt-6 rounded-lg border-l-4 border-[var(--brand)] bg-muted/25 px-5 py-4">
+                    <MarkdownContent
+                      content={valueAsMarkdown(definitionSection[1])}
+                      className="text-[15px] leading-7"
+                    />
+                  </div>
+                )}
+
+                {/* Body sections */}
+                <div className="mt-8 space-y-8">
+                  {bodySections.map(([key, value]) => (
+                    <section key={key} id={`wiki-sec-${key}`}>
+                      <h2 className="mb-3 border-b border-border/60 pb-1.5 text-lg font-semibold tracking-tight">
+                        {FIELD_LABELS[key] ?? key}
+                      </h2>
+                      <MarkdownContent
+                        content={valueAsMarkdown(value)}
+                        className="text-[15px] leading-7"
+                      />
+                    </section>
+                  ))}
+                </div>
+
+                {/* See Also / Related Wiki Entries */}
+                {entryDetail.related_entries.length > 0 && (
+                  <section className="mt-12 border-t border-border pt-6">
+                    <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-muted-foreground">
+                      参见 · 相关词条
+                    </h2>
+                    <div className="grid gap-2.5 sm:grid-cols-2">
+                      {entryDetail.related_entries.map((rel) => (
+                        <button
+                          key={rel.id}
+                          type="button"
+                          onClick={() => setSelectedEntryId(rel.id)}
+                          className="group flex items-center justify-between rounded-lg border border-border bg-muted/15 px-3.5 py-2.5 text-left transition-colors hover:border-[var(--brand)]/50 hover:bg-accent/50"
+                        >
+                          <div className="min-w-0">
+                            <div className="truncate text-sm font-medium group-hover:text-[var(--brand)]">
+                              {titleById.get(rel.id) ?? rel.title ?? rel.id}
+                            </div>
+                            <div className="text-[11px] text-muted-foreground">
+                              {TYPE_LABELS[rel.type] ?? rel.type}
+                            </div>
+                          </div>
+                          <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+                )}
+              </article>
             )}
           </main>
+
+          {/* Right: Classic Wiki Infobox & Outline */}
+          {selectedEntry && entryDetail && (
+            <aside className="hidden w-72 shrink-0 flex-col border-l border-border bg-muted/10 xl:flex">
+              <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4 text-xs">
+                {/* Infobox card */}
+                <div className="rounded-lg border border-border bg-background p-3.5 shadow-xs">
+                  <div className="border-b border-border pb-2 text-xs font-semibold">
+                    词条信息栏
+                  </div>
+                  <dl className="mt-2.5 space-y-2">
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-muted-foreground">类型</dt>
+                      <dd className="font-medium">
+                        {TYPE_LABELS[entryDetail.type] ?? entryDetail.type}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-muted-foreground">状态</dt>
+                      <dd className="font-medium">{entryDetail.status || "—"}</dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-muted-foreground">置信度</dt>
+                      <dd className="font-medium">{entryDetail.confidence || "—"}</dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-muted-foreground">修订版本</dt>
+                      <dd className="font-medium">v{entryDetail.version}</dd>
+                    </div>
+                    {entryDetail.valid_range && (
+                      <div className="border-t border-border/60 pt-2">
+                        <dt className="text-muted-foreground">适用范围</dt>
+                        <dd className="mt-0.5 leading-5">{entryDetail.valid_range}</dd>
+                      </div>
+                    )}
+                    {entryDetail.source_ref && (
+                      <div className="border-t border-border/60 pt-2">
+                        <dt className="text-muted-foreground">参考来源</dt>
+                        <dd className="mt-0.5 break-words leading-5">
+                          {entryDetail.source_ref}
+                        </dd>
+                      </div>
+                    )}
+                  </dl>
+                  <button
+                    type="button"
+                    onClick={() => locateInGraph(selectedEntry.id)}
+                    className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-md border border-border bg-muted/40 py-1.5 text-xs font-medium hover:bg-accent"
+                  >
+                    <Network className="size-3.5 text-[var(--brand)]" />
+                    在知识图谱中查看关联
+                  </button>
+                </div>
+
+                {/* Page Table of Contents */}
+                {bodySections.length > 0 && (
+                  <div>
+                    <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                      本页目录
+                    </div>
+                    <ul className="space-y-1 border-l border-border pl-3">
+                      {bodySections.map(([key]) => (
+                        <li key={key}>
+                          <a
+                            href={`#wiki-sec-${key}`}
+                            className="block py-0.5 text-muted-foreground hover:text-foreground"
+                          >
+                            {FIELD_LABELS[key] ?? key}
+                          </a>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {/* Version history */}
+                {entryDetail.versions.length > 0 && (
+                  <div>
+                    <div className="mb-2 flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                      <History className="size-3" />
+                      修订记录
+                    </div>
+                    <div className="space-y-1.5">
+                      {entryDetail.versions.slice(0, 4).map((v) => (
+                        <div
+                          key={v.version}
+                          className="rounded border border-border/70 bg-background px-2.5 py-1.5"
+                        >
+                          <div className="flex items-center justify-between font-medium">
+                            <span>v{v.version}</span>
+                            <span className="text-[10px] text-muted-foreground">
+                              {v.changed_by}
+                            </span>
+                          </div>
+                          {v.reason && (
+                            <p className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">
+                              {v.reason}
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </aside>
+          )}
         </div>
+      )}
+
+      {/* MODE 2: DEDICATED KNOWLEDGE GRAPH VIEW */}
+      {mode === "graph" && (
+        <main className="relative min-h-0 flex-1">
+          <KnowledgeGraphCanvas
+            nodes={unifiedNodes}
+            edges={unifiedEdges}
+            selectedId={drawer?.id ?? null}
+            filterKind={graphFilter}
+            onFilterKindChange={setGraphFilter}
+            onSelectNode={handleSelectGraphNode}
+            loading={loading}
+          />
+          <KnowledgeDetailDrawer
+            selection={drawer}
+            titleById={titleById}
+            refreshKey={refreshKey}
+            onClose={() => setDrawer(null)}
+            onSelectEntryId={(id) => locateInGraph(id)}
+            onOpenInWiki={openInWiki}
+            onAskJinwu={onAskJinwu}
+            onIngested={() => setRefreshKey((k) => k + 1)}
+          />
+        </main>
+      )}
+
+      {/* MODE 3: DEDICATED EVOLUTION & GOVERNANCE VIEW */}
+      {mode === "evolution" && (
+        <main className="min-h-0 flex-1 overflow-y-auto px-6 py-7 sm:px-10">
+          <div className="mx-auto max-w-5xl space-y-6 pb-16">
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-5">
+              <div>
+                <h2 className="text-xl font-semibold tracking-tight">
+                  Wiki 自动成长与进化
+                </h2>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  追踪文献蒸馏、待审词条补丁、证据冲突裁决与后台成长任务。
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={runningGrowth}
+                onClick={handleRunGrowth}
+                className="inline-flex items-center gap-1.5 rounded-md bg-[var(--brand)] px-3.5 py-2 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+              >
+                {runningGrowth ? (
+                  <Loader2 className="size-3.5 animate-spin" />
+                ) : (
+                  <Play className="size-3.5" />
+                )}
+                立即执行一轮成长进化
+              </button>
+            </div>
+
+            {/* KPI Row */}
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="rounded-lg border border-border bg-muted/15 p-4">
+                <div className="text-xs text-muted-foreground">百科词条总数</div>
+                <div className="mt-1 text-2xl font-semibold">
+                  {allLiveEntries.length}
+                </div>
+              </div>
+              <div className="rounded-lg border border-border bg-muted/15 p-4">
+                <div className="text-xs text-muted-foreground">已入库文献来源</div>
+                <div className="mt-1 text-2xl font-semibold">{sources.length}</div>
+              </div>
+              <div className="rounded-lg border border-border bg-muted/15 p-4">
+                <div className="text-xs text-muted-foreground">蒸馏转化率</div>
+                <div className="mt-1 text-2xl font-semibold">
+                  {formatRate(growth?.metrics?.distillation_conversion)}
+                </div>
+              </div>
+              <div className="rounded-lg border border-border bg-muted/15 p-4">
+                <div className="text-xs text-muted-foreground">知识复用率</div>
+                <div className="mt-1 text-2xl font-semibold">
+                  {formatRate(growth?.metrics?.reuse_rate)}
+                </div>
+              </div>
+            </div>
+
+            {/* Two-column governance queues */}
+            <div className="grid gap-6 lg:grid-cols-2">
+              <section className="space-y-3 rounded-lg border border-border p-4">
+                <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+                  <GitBranch className="size-4 text-amber-500" />
+                  待审词条补丁 ({patches.length})
+                </h3>
+                {patches.length === 0 ? (
+                  <p className="py-6 text-center text-xs text-muted-foreground">
+                    暂无待审补丁。
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {patches.map((p) => (
+                      <button
+                        key={p.patch_id}
+                        type="button"
+                        onClick={() => p.target_entry_id && openInWiki(p.target_entry_id)}
+                        className="block w-full rounded-md border border-border bg-muted/10 p-3 text-left text-xs hover:bg-accent/50"
+                      >
+                        <div className="font-medium">
+                          {p.entry_title || p.target_entry_id || p.patch_id}
+                        </div>
+                        <div className="mt-1 line-clamp-2 text-muted-foreground">
+                          {p.patch?.rationale || p.source_title || p.relation}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              <section className="space-y-3 rounded-lg border border-border p-4">
+                <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+                  <AlertTriangle className="size-4 text-rose-500" />
+                  证据冲突裁决 ({conflicts.length})
+                </h3>
+                {conflicts.length === 0 ? (
+                  <p className="py-6 text-center text-xs text-muted-foreground">
+                    当前知识库无未决冲突。
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {conflicts.map((c) => (
+                      <div
+                        key={`${c.candidate_id}-${c.canonical_id}`}
+                        className="rounded-md border border-border bg-muted/10 p-3 text-xs"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => openInWiki(c.canonical_id)}
+                          className="font-medium hover:underline"
+                        >
+                          {c.canonical_title || c.canonical_id}
+                        </button>
+                        <p className="mt-0.5 text-muted-foreground">
+                          候选：{c.candidate_title || c.candidate_id}
+                        </p>
+                        <div className="mt-2.5 flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleAdjudicate(c, "uphold_canonical")}
+                            className="rounded border border-border bg-background px-2.5 py-1 text-[11px] hover:bg-accent"
+                          >
+                            维持原词条
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleAdjudicate(c, "overturn_canonical")}
+                            className="rounded border border-border bg-background px-2.5 py-1 text-[11px] hover:bg-accent"
+                          >
+                            采纳新候选
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
+
+            {/* Recent growth jobs */}
+            <section className="space-y-3 rounded-lg border border-border p-4">
+              <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+                <Clock className="size-4 text-muted-foreground" />
+                近期成长任务记录 ({growth?.jobs?.length ?? 0})
+              </h3>
+              {(growth?.jobs?.length ?? 0) === 0 ? (
+                <p className="py-4 text-center text-xs text-muted-foreground">
+                  暂无后台成长记录。
+                </p>
+              ) : (
+                <div className="divide-y divide-border text-xs">
+                  {growth?.jobs.slice(0, 10).map((job) => (
+                    <div
+                      key={job.job_id}
+                      className="flex flex-wrap items-center justify-between gap-2 py-2"
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className="font-medium">{job.job_type}</span>
+                        <span className="rounded bg-accent px-1.5 py-0.5 text-[10px]">
+                          {job.status}
+                        </span>
+                      </div>
+                      <span className="text-[11px] text-muted-foreground">
+                        {job.updated_at}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+        </main>
       )}
     </div>
   );

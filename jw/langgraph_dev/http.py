@@ -43,6 +43,7 @@ from jw.coding_plan_usage import collect_coding_plan_usage
 from jw.config import get_effective_config
 from jw.langgraph_dev.codex_api import CODEX_ROUTES
 from jw.langgraph_dev.data_sources_api import DATA_SOURCE_ROUTES
+from jw.langgraph_dev.daily_papers_api import DAILY_PAPERS_ROUTES
 from jw.langgraph_dev.knowledge_api import KB_ROUTES
 from jw.langgraph_dev.literature_credentials_api import LITERATURE_CREDENTIAL_ROUTES
 from jw.langgraph_dev.maintenance import (
@@ -488,6 +489,7 @@ app = Starlette(
         ),
         *CODEX_ROUTES,
         # Read-only knowledge-base surface (see knowledge_api.py).
+        *DAILY_PAPERS_ROUTES,
         *KB_ROUTES,
         # Observational data-source status and toggles (see data_sources_api.py).
         *DATA_SOURCE_ROUTES,

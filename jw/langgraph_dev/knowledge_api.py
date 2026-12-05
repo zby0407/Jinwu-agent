@@ -1548,6 +1548,29 @@ async def get_growth(request: Request) -> JSONResponse:
     return _json(await asyncio.to_thread(_fetch_growth))
 
 
+def _run_growth_cycle() -> dict[str, Any]:
+    if KnowledgeStore is None:
+        return {"status": "unavailable", "error": "knowledge_base unavailable"}
+    try:
+        from knowledge_base.growth import run_growth_cycle
+    except Exception as exc:
+        return {"status": "unavailable", "error": str(exc)}
+    with KnowledgeStore() as store:
+        result = run_growth_cycle(store)
+    return {"status": "ok", "result": result, "dashboard": _fetch_growth()}
+
+
+async def run_growth(request: Request) -> JSONResponse:
+    """Trigger one bounded LLM-Wiki growth cycle and return updated status."""
+
+    try:
+        payload = await asyncio.to_thread(_run_growth_cycle)
+    except Exception as exc:
+        return _json({"status": "error", "error": str(exc)}, status_code=500)
+    status_code = 503 if payload.get("status") == "unavailable" else 200
+    return _json(payload, status_code=status_code)
+
+
 async def list_conflicts(request: Request) -> JSONResponse:
     """Return unresolved evidence conflicts for review."""
 
@@ -1615,10 +1638,129 @@ async def list_usage(request: Request) -> JSONResponse:
     return _json(rows)
 
 
+def _ingest_source(body: dict[str, Any]) -> dict[str, Any]:
+    title = str(body.get("title") or "").strip()
+    if not title:
+        raise ValueError("title is required")
+    doi = str(body.get("doi") or "").strip()
+    url = str(body.get("url") or "").strip()
+    source_id = str(body.get("source_id") or "").strip()
+    if not source_id:
+        arxiv_match = re.search(
+            r"arxiv\.org/(?:abs|pdf)/([0-9]+\.[0-9]+(?:v\d+)?)", url, re.I
+        )
+        if arxiv_match:
+            source_id = f"arxiv:{arxiv_match.group(1)}"
+        elif doi:
+            source_id = f"doi:{doi.lower()}"
+        else:
+            slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:48] or "paper"
+            source_id = f"daily:{slug}"
+    authors = body.get("authors")
+    if isinstance(authors, str):
+        authors = [a.strip() for a in re.split(r"[,;、]", authors) if a.strip()]
+    elif not isinstance(authors, list):
+        authors = []
+    pub_date = str(body.get("publication_date") or "").strip()
+    year = body.get("year")
+    if year is None and pub_date:
+        m = re.match(r"(\d{4})", pub_date)
+        if m:
+            year = int(m.group(1))
+    record: dict[str, Any] = {
+        "source_id": source_id,
+        "title": title,
+        "authors": authors,
+        "year": int(year) if year is not None and str(year).isdigit() else None,
+        "publication_date": pub_date,
+        "doi": doi,
+        "url": url,
+        "abstract": str(body.get("abstract") or "").strip(),
+        "provider": str(body.get("provider") or "").strip(),
+        "is_refereed": bool(body.get("is_refereed", False)),
+    }
+    with KnowledgeStore() as store:
+        saved = store.upsert_lit_source(record)
+        return {"status": "ok", "source": saved}
+
+
+async def create_source(request: Request) -> JSONResponse:
+    """Ingest or refresh a paper in the literature cache (lit_sources)."""
+
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, ValueError):
+        return _json({"error": "request body must be JSON"}, status_code=400)
+    if KnowledgeStore is None:
+        return _json({"error": "knowledge_base unavailable"}, status_code=503)
+    try:
+        result = await asyncio.to_thread(_ingest_source, body)
+    except Exception as exc:
+        return _json({"error": str(exc)}, status_code=400)
+    return _json(result)
+
+
+def _propose_entry(body: dict[str, Any]) -> dict[str, Any]:
+    title = str(body.get("title") or "").strip()
+    if not title:
+        raise ValueError("title is required")
+    entry_type = str(body.get("entry_type") or "mechanism").strip()
+    content = body.get("content")
+    if not isinstance(content, dict) or not content:
+        raise ValueError("content must be a non-empty object")
+    source_type = str(body.get("source_type") or "literature").strip()
+    source_ref = str(body.get("source_ref") or "").strip()
+    if not source_ref:
+        raise ValueError("source_ref is required")
+    confidence = str(body.get("confidence") or "medium").strip()
+    valid_range = str(body.get("valid_range") or "").strip()
+    run_id = str(body.get("run_id") or "").strip()
+    source_id = str(body.get("source_id") or "").strip()
+    with KnowledgeStore() as store:
+        result = kb_service.propose(
+            store,
+            entry_type=entry_type,
+            title=title,
+            content=content,
+            source_type=source_type,
+            source_ref=source_ref,
+            confidence=confidence,
+            valid_range=valid_range,
+            agent="webui",
+            run_id=run_id,
+            created_by="webui:daily-papers",
+        )
+        entry = result.get("entry") or {}
+        if source_id and entry.get("id"):
+            try:
+                if store.get_lit_source(source_id) is not None:
+                    store.set_lit_distilled(source_id, str(entry["id"]))
+            except Exception:
+                pass
+        return result
+
+
+async def create_entry(request: Request) -> JSONResponse:
+    """Propose a new candidate LLM-Wiki entry from the WebUI."""
+
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, ValueError):
+        return _json({"error": "request body must be JSON"}, status_code=400)
+    if kb_service is None or KnowledgeStore is None:
+        return _json({"error": "knowledge_base unavailable"}, status_code=503)
+    try:
+        result = await asyncio.to_thread(_propose_entry, body)
+    except Exception as exc:
+        return _json({"error": str(exc)}, status_code=400)
+    return _json(result)
+
+
 KB_ROUTES = [
     Route("/api/kb/builtin", get_builtin_wiki, methods=["GET"]),
     Route("/api/kb/overview", get_overview, methods=["GET"]),
     Route("/api/kb/entries", list_entries, methods=["GET"]),
+    Route("/api/kb/entries", create_entry, methods=["POST"]),
     Route("/api/kb/entries/{entry_id}", get_entry, methods=["GET"]),
     Route("/api/kb/literature/feeds", list_literature_feeds, methods=["GET"]),
     Route("/api/kb/literature/feeds", create_literature_feed, methods=["POST"]),
@@ -1632,10 +1774,12 @@ KB_ROUTES = [
     Route("/api/kb/literature/impacts", list_literature_impacts, methods=["GET"]),
     Route("/api/kb/wiki/patches", list_wiki_candidate_patches, methods=["GET"]),
     Route("/api/kb/sources", list_sources, methods=["GET"]),
+    Route("/api/kb/sources", create_source, methods=["POST"]),
     Route("/api/kb/sources/{source_id:path}", get_source, methods=["GET"]),
     Route("/api/kb/graph", get_graph, methods=["GET"]),
     Route("/api/kb/usage", list_usage, methods=["GET"]),
     Route("/api/kb/growth", get_growth, methods=["GET"]),
+    Route("/api/kb/growth/run", run_growth, methods=["POST"]),
     Route("/api/kb/conflicts", list_conflicts, methods=["GET"]),
     Route("/api/kb/conflicts", adjudicate_conflict, methods=["POST"]),
 ]
