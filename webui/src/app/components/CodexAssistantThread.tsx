@@ -42,6 +42,10 @@ import {
   resolveWorkspaceImage,
   workspaceImageFileName,
 } from "@/lib/workspaceImage";
+import {
+  collectAssistantImagesInContainer,
+  useChatFeedback,
+} from "@/app/components/ChatFeedbackContext";
 
 type JsonObject = Record<string, unknown>;
 
@@ -74,11 +78,13 @@ function UserTextPart({ text }: TextMessagePartProps) {
 function AssistantTextPart({ text }: TextMessagePartProps) {
   const { threadId } = useContext(CodexThreadRenderContext);
   return (
-    <MarkdownContent
-      content={text}
-      className="prose-sm max-w-none text-sm leading-6"
-      genuiSessionId={threadId ?? undefined}
-    />
+    <div data-jw-assistant-selectable="true">
+      <MarkdownContent
+        content={text}
+        className="prose-sm max-w-none text-sm leading-6"
+        genuiSessionId={threadId ?? undefined}
+      />
+    </div>
   );
 }
 
@@ -113,6 +119,8 @@ function TraceTextPart({ text }: TextMessagePartProps) {
 
 function CodexImageVisual({ image, filename }: { image: string; filename?: string }) {
   const { threadId } = useContext(CodexThreadRenderContext);
+  const feedback = useChatFeedback();
+  const imgRef = useRef<HTMLImageElement | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     setFailed(false);
@@ -127,35 +135,64 @@ function CodexImageVisual({ image, filename }: { image: string; filename?: strin
     );
   }
   const workspacePath = resolved.workspacePath;
-  const openWorkspaceImage = workspacePath
-    ? () =>
-        dispatchFileLink({
-          kind: "workspace",
-          display: workspacePath,
-          path: workspacePath,
-        })
-    : undefined;
+  const openImage = () => {
+    if (feedback) {
+      const container =
+        imgRef.current?.closest<HTMLElement>("[data-jw-chat-scroll-root]") ??
+        imgRef.current?.ownerDocument?.body ??
+        null;
+      const gallery = collectAssistantImagesInContainer(container);
+      feedback.openLightbox(
+        {
+          src: resolved.src,
+          alt: label,
+          workspacePath,
+          external: resolved.external,
+        },
+        gallery
+      );
+      return;
+    }
+    if (workspacePath) {
+      dispatchFileLink({
+        kind: "workspace",
+        display: workspacePath,
+        path: workspacePath,
+      });
+    }
+  };
+  const interactive = Boolean(feedback || workspacePath);
   return (
     <figure className="my-3 overflow-hidden rounded-lg border border-border bg-muted/30">
       <img
+        ref={imgRef}
         src={resolved.src}
         alt={label}
         loading="lazy"
+        data-jw-lightbox-src={resolved.src}
+        data-jw-lightbox-workspace-path={workspacePath ?? ""}
+        data-jw-lightbox-external={resolved.external ? "1" : "0"}
         onError={() => setFailed(true)}
-        onClick={openWorkspaceImage}
+        onClick={interactive ? openImage : undefined}
         onKeyDown={(event) => {
-          if (!openWorkspaceImage) return;
+          if (!interactive) return;
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
-            openWorkspaceImage();
+            openImage();
           }
         }}
-        tabIndex={openWorkspaceImage ? 0 : undefined}
-        role={openWorkspaceImage ? "button" : undefined}
-        title={openWorkspaceImage ? `打开 ${workspacePath}` : label}
+        tabIndex={interactive ? 0 : undefined}
+        role={interactive ? "button" : undefined}
+        title={
+          feedback
+            ? `点击放大查看或批注${workspacePath ? ` (${workspacePath})` : ""}`
+            : workspacePath
+              ? `打开 ${workspacePath}`
+              : label
+        }
         className={cn(
           "mx-auto h-auto max-h-[420px] max-w-full object-contain",
-          openWorkspaceImage &&
+          interactive &&
             "cursor-zoom-in transition-shadow hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         )}
       />

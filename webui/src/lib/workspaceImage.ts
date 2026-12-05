@@ -52,6 +52,15 @@ export function resolveWorkspaceImage(
     return { src: trimmed, external: true };
   }
 
+  // Same-origin data/blob URLs or backend proxy paths (/be/..., /api/...)
+  if (
+    /^data:image\//i.test(trimmed) ||
+    /^blob:/i.test(trimmed) ||
+    trimmed.startsWith("/be/")
+  ) {
+    return { src: trimmed, external: false };
+  }
+
   if (
     trimmed === WORKSPACE_FILE_API ||
     trimmed.startsWith(`${WORKSPACE_FILE_API}?`)

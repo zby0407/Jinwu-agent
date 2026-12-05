@@ -1,0 +1,847 @@
+"use client";
+
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  ExternalLink,
+  Hand,
+  Loader2,
+  MapPin,
+  Maximize2,
+  RotateCcw,
+  Send,
+  Square,
+  Trash2,
+  Undo2,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
+import {
+  normalizeBoxCoords,
+  type ImageAnnotationBox,
+} from "@/lib/chatFeedback";
+import {
+  annotationColor,
+  buildAnnotatedFileName,
+  compositeAnnotatedImage,
+} from "@/lib/imageAnnotationCanvas";
+import { useChatFeedback } from "@/app/components/ChatFeedbackContext";
+import { toast } from "sonner";
+
+type ToolMode = "pan" | "box" | "point";
+
+interface DraftBox {
+  startX: number;
+  startY: number;
+  currX: number;
+  currY: number;
+}
+
+let boxIdCounter = 0;
+function nextBoxId(): string {
+  boxIdCounter += 1;
+  return `img-box-${Date.now()}-${boxIdCounter}`;
+}
+
+export function ImageLightbox() {
+  const feedback = useChatFeedback();
+  const lightbox = feedback?.lightbox;
+  const isOpen = Boolean(lightbox?.open && lightbox.images.length > 0);
+  const currentImage = isOpen
+    ? lightbox!.images[lightbox!.currentIndex] ?? lightbox!.images[0]
+    : null;
+
+  const [tool, setTool] = useState<ToolMode>("pan");
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [annotations, setAnnotations] = useState<ImageAnnotationBox[]>([]);
+  const [activeBoxId, setActiveBoxId] = useState<string | null>(null);
+  const [draftBox, setDraftBox] = useState<DraftBox | null>(null);
+  const [naturalSize, setNaturalSize] = useState<{ width: number; height: number }>({
+    width: 1000,
+    height: 700,
+  });
+  const [submitting, setSubmitting] = useState(false);
+
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const imageWrapRef = useRef<HTMLDivElement | null>(null);
+  const panDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+  } | null>(null);
+  const commentInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+
+  // Reset per-image state whenever current image or open state changes.
+  useEffect(() => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+    setDraftBox(null);
+    setAnnotations([]);
+    setActiveBoxId(null);
+    setTool("pan");
+  }, [currentImage?.src, isOpen]);
+
+  const closeLightbox = feedback?.closeLightbox;
+  const setLightboxIndex = feedback?.setLightboxIndex;
+  const totalImages = lightbox?.images.length ?? 0;
+  const currentIndex = lightbox?.currentIndex ?? 0;
+
+  const goPrev = useCallback(() => {
+    if (!setLightboxIndex || totalImages <= 1) return;
+    setLightboxIndex((currentIndex - 1 + totalImages) % totalImages);
+  }, [currentIndex, setLightboxIndex, totalImages]);
+
+  const goNext = useCallback(() => {
+    if (!setLightboxIndex || totalImages <= 1) return;
+    setLightboxIndex((currentIndex + 1) % totalImages);
+  }, [currentIndex, setLightboxIndex, totalImages]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const inInput =
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeLightbox?.();
+        return;
+      }
+      if (inInput) return;
+      if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        goPrev();
+      } else if (event.key === "ArrowRight") {
+        event.preventDefault();
+        goNext();
+      } else if (event.key === "+" || event.key === "=") {
+        event.preventDefault();
+        setZoom((z) => Math.min(4, Number((z + 0.25).toFixed(2))));
+      } else if (event.key === "-") {
+        event.preventDefault();
+        setZoom((z) => Math.max(0.25, Number((z - 0.25).toFixed(2))));
+      } else if (event.key === "0") {
+        event.preventDefault();
+        setZoom(1);
+        setPan({ x: 0, y: 0 });
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [closeLightbox, goNext, goPrev, isOpen]);
+
+  const normalizedPointFromEvent = useCallback(
+    (clientX: number, clientY: number): { x: number; y: number } | null => {
+      const wrap = imageWrapRef.current;
+      if (!wrap) return null;
+      const rect = wrap.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      const x = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+      const y = Math.min(1, Math.max(0, (clientY - rect.top) / rect.height));
+      return { x, y };
+    },
+    []
+  );
+
+  const handleStageWheel = useCallback(
+    (event: React.WheelEvent<HTMLDivElement>) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      const delta = event.deltaY < 0 ? 0.15 : -0.15;
+      setZoom((z) => Math.min(4, Math.max(0.25, Number((z + delta).toFixed(2)))));
+    },
+    []
+  );
+
+  const handleStagePointerDown = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      if (tool !== "pan" || event.button !== 0) return;
+      if (event.target !== event.currentTarget && !imageWrapRef.current?.contains(event.target as Node)) {
+        return;
+      }
+      panDragRef.current = {
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        originX: pan.x,
+        originY: pan.y,
+      };
+      event.currentTarget.setPointerCapture(event.pointerId);
+    },
+    [pan.x, pan.y, tool]
+  );
+
+  const handleStagePointerMove = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      const drag = panDragRef.current;
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      setPan({
+        x: drag.originX + (event.clientX - drag.startX),
+        y: drag.originY + (event.clientY - drag.startY),
+      });
+    },
+    []
+  );
+
+  const handleStagePointerUp = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      if (panDragRef.current?.pointerId === event.pointerId) {
+        panDragRef.current = null;
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+          event.currentTarget.releasePointerCapture(event.pointerId);
+        }
+      }
+    },
+    []
+  );
+
+  const handleOverlayPointerDown = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      if (tool === "pan" || event.button !== 0) return;
+      event.stopPropagation();
+      const pt = normalizedPointFromEvent(event.clientX, event.clientY);
+      if (!pt) return;
+
+      if (tool === "point") {
+        const id = nextBoxId();
+        const box: ImageAnnotationBox = {
+          id,
+          index: annotations.length + 1,
+          x: Number(pt.x.toFixed(4)),
+          y: Number(pt.y.toFixed(4)),
+          w: 0,
+          h: 0,
+          comment: "",
+          kind: "point",
+        };
+        setAnnotations((prev) => [...prev, box]);
+        setActiveBoxId(id);
+        requestAnimationFrame(() => commentInputRefs.current[id]?.focus());
+        return;
+      }
+
+      // Box drawing start
+      event.currentTarget.setPointerCapture(event.pointerId);
+      setDraftBox({
+        startX: pt.x,
+        startY: pt.y,
+        currX: pt.x,
+        currY: pt.y,
+      });
+    },
+    [annotations.length, normalizedPointFromEvent, tool]
+  );
+
+  const handleOverlayPointerMove = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      if (!draftBox) return;
+      event.stopPropagation();
+      const pt = normalizedPointFromEvent(event.clientX, event.clientY);
+      if (!pt) return;
+      setDraftBox((prev) =>
+        prev ? { ...prev, currX: pt.x, currY: pt.y } : null
+      );
+    },
+    [draftBox, normalizedPointFromEvent]
+  );
+
+  const handleOverlayPointerUp = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      if (!draftBox) return;
+      event.stopPropagation();
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+      const normalized = normalizeBoxCoords(
+        draftBox.startX,
+        draftBox.startY,
+        draftBox.currX,
+        draftBox.currY
+      );
+      setDraftBox(null);
+
+      // Ignore accidental tiny clicks (< 1% width & height)
+      if (normalized.w < 0.01 && normalized.h < 0.01) {
+        return;
+      }
+
+      const id = nextBoxId();
+      const newBox: ImageAnnotationBox = {
+        id,
+        index: annotations.length + 1,
+        ...normalized,
+        comment: "",
+        kind: "box",
+      };
+      setAnnotations((prev) => [...prev, newBox]);
+      setActiveBoxId(id);
+      requestAnimationFrame(() => commentInputRefs.current[id]?.focus());
+    },
+    [annotations.length, draftBox]
+  );
+
+  const updateAnnotationComment = useCallback((id: string, comment: string) => {
+    setAnnotations((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, comment } : item))
+    );
+  }, []);
+
+  const removeAnnotation = useCallback((id: string) => {
+    setAnnotations((prev) =>
+      prev
+        .filter((item) => item.id !== id)
+        .map((item, idx) => ({ ...item, index: idx + 1 }))
+    );
+  }, []);
+
+  const undoLastAnnotation = useCallback(() => {
+    setAnnotations((prev) => prev.slice(0, -1));
+  }, []);
+
+  const handleHandBack = useCallback(
+    async (sendImmediately: boolean) => {
+      if (!currentImage || !feedback) return;
+      if (annotations.length === 0) {
+        toast.error("请先在图片上框选或标点添加至少一处标注。");
+        return;
+      }
+      setSubmitting(true);
+      try {
+        const reindexed = annotations.map((item, idx) => ({
+          ...item,
+          index: idx + 1,
+        }));
+        const sourceLabel =
+          currentImage.workspacePath || currentImage.alt || currentImage.src;
+        const composited = await compositeAnnotatedImage(
+          currentImage.src,
+          reindexed,
+          naturalSize
+        );
+        const fileName = buildAnnotatedFileName(sourceLabel);
+        let uploadedPath: string | undefined;
+        let uploadedName: string | undefined;
+        if (feedback.uploadAnnotatedImage) {
+          const file = new File([composited.blob], fileName, {
+            type: "image/png",
+          });
+          const uploaded = await feedback.uploadAnnotatedImage(file);
+          if (uploaded) {
+            uploadedPath = uploaded.path;
+            uploadedName = uploaded.name;
+          }
+        }
+        feedback.handBackImageFeedback?.(
+          {
+            sourceLabel,
+            workspacePath: currentImage.workspacePath,
+            annotatedFilePath: uploadedPath,
+            annotatedFileName: uploadedName ?? fileName,
+            previewUrl: composited.dataUrl,
+            annotations: reindexed,
+          },
+          { sendImmediately }
+        );
+        if (composited.usedFallbackCanvas) {
+          toast.info("外链图片受跨域限制，已生成标注坐标图并附上归一化坐标。");
+        } else if (sendImmediately) {
+          toast.success("已将图片批注与标注图发送给 Agent 修改。");
+        } else {
+          toast.success("已生成带标注预览图并加入输入框待发批注。");
+        }
+        feedback.closeLightbox();
+      } catch (error) {
+        toast.error(
+          error instanceof Error ? error.message : "导出标注图片失败。"
+        );
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [annotations, currentImage, feedback, naturalSize]
+  );
+
+  const previewDraftRect = useMemo(() => {
+    if (!draftBox) return null;
+    return normalizeBoxCoords(
+      draftBox.startX,
+      draftBox.startY,
+      draftBox.currX,
+      draftBox.currY
+    );
+  }, [draftBox]);
+
+  if (!isOpen || !currentImage || typeof document === "undefined") {
+    return null;
+  }
+
+  const displayTitle =
+    currentImage.workspacePath || currentImage.alt || "图片预览";
+
+  return createPortal(
+    <div
+      data-jw-image-lightbox="true"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`图片查看与批注：${displayTitle}`}
+      className="fixed inset-0 z-[70] flex flex-col bg-slate-950/92 text-slate-100 backdrop-blur-sm"
+    >
+      {/* Top toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-slate-900/90 px-4 py-2.5">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span
+            className="max-w-[36vw] truncate text-sm font-medium text-white"
+            title={displayTitle}
+          >
+            {displayTitle}
+          </span>
+          {totalImages > 1 && (
+            <span className="rounded-full bg-white/10 px-2 py-0.5 text-xs tabular-nums text-slate-300">
+              {currentIndex + 1} / {totalImages}
+            </span>
+          )}
+        </div>
+
+        {/* Mode & Zoom controls */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div
+            role="group"
+            aria-label="标注工具"
+            className="flex items-center rounded-lg border border-white/15 bg-white/5 p-0.5 text-xs"
+          >
+            <button
+              type="button"
+              onClick={() => setTool("pan")}
+              data-jw-lightbox-tool="pan"
+              aria-pressed={tool === "pan"}
+              className={cn(
+                "inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition-colors",
+                tool === "pan"
+                  ? "bg-white text-slate-900 font-medium"
+                  : "text-slate-300 hover:bg-white/10 hover:text-white"
+              )}
+            >
+              <Hand className="size-3.5" aria-hidden="true" />
+              拖拽查看
+            </button>
+            <button
+              type="button"
+              onClick={() => setTool("box")}
+              data-jw-lightbox-tool="box"
+              aria-pressed={tool === "box"}
+              className={cn(
+                "inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition-colors",
+                tool === "box"
+                  ? "bg-red-500 text-white font-medium"
+                  : "text-slate-300 hover:bg-white/10 hover:text-white"
+              )}
+            >
+              <Square className="size-3.5" aria-hidden="true" />
+              画框批注
+            </button>
+            <button
+              type="button"
+              onClick={() => setTool("point")}
+              data-jw-lightbox-tool="point"
+              aria-pressed={tool === "point"}
+              className={cn(
+                "inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition-colors",
+                tool === "point"
+                  ? "bg-red-500 text-white font-medium"
+                  : "text-slate-300 hover:bg-white/10 hover:text-white"
+              )}
+            >
+              <MapPin className="size-3.5" aria-hidden="true" />
+              打点批注
+            </button>
+          </div>
+
+          <div className="mx-1 h-4 w-px bg-white/15" aria-hidden="true" />
+
+          <button
+            type="button"
+            onClick={() =>
+              setZoom((z) => Math.max(0.25, Number((z - 0.25).toFixed(2))))
+            }
+            aria-label="缩小"
+            title="缩小 (-)"
+            className="rounded-md p-1.5 text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
+          >
+            <ZoomOut className="size-4" aria-hidden="true" />
+          </button>
+          <span
+            data-jw-lightbox-zoom="true"
+            className="min-w-12 text-center text-xs tabular-nums text-slate-200"
+          >
+            {Math.round(zoom * 100)}%
+          </span>
+          <button
+            type="button"
+            onClick={() =>
+              setZoom((z) => Math.min(4, Number((z + 0.25).toFixed(2))))
+            }
+            aria-label="放大"
+            title="放大 (+)"
+            className="rounded-md p-1.5 text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
+          >
+            <ZoomIn className="size-4" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setZoom(1);
+              setPan({ x: 0, y: 0 });
+            }}
+            aria-label="适配窗口"
+            title="适配窗口 (0)"
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
+          >
+            <Maximize2 className="size-3.5" aria-hidden="true" />
+            适配
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setZoom(1.5);
+              setPan({ x: 0, y: 0 });
+            }}
+            aria-label="放大至 150%"
+            title="放大至 150%"
+            className="rounded-md px-2 py-1 text-xs text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
+          >
+            150%
+          </button>
+
+          <div className="mx-1 h-4 w-px bg-white/15" aria-hidden="true" />
+
+          <a
+            href={currentImage.src}
+            download={currentImage.workspacePath?.split("/").pop() || "image.png"}
+            aria-label="下载图片"
+            title="下载原图"
+            className="rounded-md p-1.5 text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
+          >
+            <Download className="size-4" aria-hidden="true" />
+          </a>
+          <a
+            href={currentImage.src}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="在新窗口打开图片"
+            title="在新窗口打开"
+            className="rounded-md p-1.5 text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
+          >
+            <ExternalLink className="size-4" aria-hidden="true" />
+          </a>
+          <button
+            type="button"
+            onClick={() => feedback?.closeLightbox()}
+            aria-label="关闭灯箱"
+            title="关闭 (Esc)"
+            className="ml-1 rounded-md p-1.5 text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
+          >
+            <X className="size-5" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      {/* Main body: interactive canvas stage + right annotation panel */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <div
+          ref={stageRef}
+          onWheel={handleStageWheel}
+          onPointerDown={handleStagePointerDown}
+          onPointerMove={handleStagePointerMove}
+          onPointerUp={handleStagePointerUp}
+          onPointerCancel={handleStagePointerUp}
+          className={cn(
+            "relative flex flex-1 items-center justify-center overflow-hidden select-none p-6",
+            tool === "pan" ? "cursor-grab active:cursor-grabbing" : "cursor-crosshair"
+          )}
+        >
+          {totalImages > 1 && (
+            <>
+              <button
+                type="button"
+                onClick={goPrev}
+                aria-label="上一张图片"
+                className="absolute left-4 top-1/2 z-20 -translate-y-1/2 rounded-full border border-white/15 bg-slate-900/80 p-2 text-white shadow-lg transition-colors hover:bg-slate-800"
+              >
+                <ChevronLeft className="size-5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={goNext}
+                aria-label="下一张图片"
+                className="absolute right-4 top-1/2 z-20 -translate-y-1/2 rounded-full border border-white/15 bg-slate-900/80 p-2 text-white shadow-lg transition-colors hover:bg-slate-800"
+              >
+                <ChevronRight className="size-5" aria-hidden="true" />
+              </button>
+            </>
+          )}
+
+          <div
+            ref={imageWrapRef}
+            style={{
+              transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+              transformOrigin: "center center",
+            }}
+            className="relative inline-block max-h-full max-w-full transition-transform duration-75"
+          >
+            <img
+              src={currentImage.src}
+              alt={displayTitle}
+              draggable={false}
+              onLoad={(event) => {
+                const el = event.currentTarget;
+                if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+                  setNaturalSize({
+                    width: el.naturalWidth,
+                    height: el.naturalHeight,
+                  });
+                }
+              }}
+              className="block max-h-[calc(100vh-9rem)] max-w-[calc(100vw-24rem)] rounded-md object-contain shadow-2xl"
+            />
+
+            {/* Interactive annotation overlay */}
+            <div
+              data-jw-lightbox-overlay="true"
+              onPointerDown={handleOverlayPointerDown}
+              onPointerMove={handleOverlayPointerMove}
+              onPointerUp={handleOverlayPointerUp}
+              className={cn(
+                "absolute inset-0",
+                tool === "pan" ? "pointer-events-none" : "pointer-events-auto cursor-crosshair"
+              )}
+            >
+              {annotations.map((box, idx) => {
+                const color = annotationColor(idx);
+                const isActive = activeBoxId === box.id;
+                if (box.kind === "point") {
+                  return (
+                    <button
+                      key={box.id}
+                      type="button"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setActiveBoxId(box.id);
+                        commentInputRefs.current[box.id]?.focus();
+                      }}
+                      style={{
+                        left: `${box.x * 100}%`,
+                        top: `${box.y * 100}%`,
+                        backgroundColor: color,
+                      }}
+                      className={cn(
+                        "pointer-events-auto absolute flex size-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white text-[11px] font-bold text-white shadow-md",
+                        isActive && "ring-2 ring-white/80 ring-offset-1 ring-offset-slate-900"
+                      )}
+                    >
+                      {idx + 1}
+                    </button>
+                  );
+                }
+
+                return (
+                  <div
+                    key={box.id}
+                    data-jw-lightbox-box={idx + 1}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setActiveBoxId(box.id);
+                      commentInputRefs.current[box.id]?.focus();
+                    }}
+                    style={{
+                      left: `${box.x * 100}%`,
+                      top: `${box.y * 100}%`,
+                      width: `${box.w * 100}%`,
+                      height: `${box.h * 100}%`,
+                      borderColor: color,
+                      backgroundColor: `${color}26`,
+                    }}
+                    className={cn(
+                      "pointer-events-auto absolute border-2 shadow-sm",
+                      isActive && "ring-2 ring-white/80"
+                    )}
+                  >
+                    <span
+                      style={{ backgroundColor: color }}
+                      className="absolute -left-2.5 -top-2.5 flex size-5 items-center justify-center rounded-full border border-white text-[10px] font-bold text-white shadow"
+                    >
+                      {idx + 1}
+                    </span>
+                  </div>
+                );
+              })}
+
+              {previewDraftRect && (
+                <div
+                  style={{
+                    left: `${previewDraftRect.x * 100}%`,
+                    top: `${previewDraftRect.y * 100}%`,
+                    width: `${previewDraftRect.w * 100}%`,
+                    height: `${previewDraftRect.h * 100}%`,
+                  }}
+                  className="pointer-events-none absolute border-2 border-dashed border-red-400 bg-red-500/20"
+                />
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Right sidebar: annotation list & hand-back controls */}
+        <aside className="flex w-80 shrink-0 flex-col border-l border-white/10 bg-slate-900/95">
+          <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
+            <div>
+              <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-200">
+                图片批注（{annotations.length}）
+              </h2>
+              <p className="mt-0.5 text-[11px] text-slate-400">
+                选择“画框批注”或“打点批注”在图上标记修改点
+              </p>
+            </div>
+            {annotations.length > 0 && (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={undoLastAnnotation}
+                  aria-label="撤销最后一个标注"
+                  title="撤销最后一个标注"
+                  className="rounded p-1 text-slate-400 transition-colors hover:bg-white/10 hover:text-white"
+                >
+                  <Undo2 className="size-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAnnotations([])}
+                  aria-label="清空全部标注"
+                  title="清空全部标注"
+                  className="rounded p-1 text-slate-400 transition-colors hover:bg-white/10 hover:text-red-400"
+                >
+                  <RotateCcw className="size-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
+            {annotations.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-white/15 bg-white/[0.03] p-4 text-center text-xs leading-relaxed text-slate-400">
+                切换到上方 <strong className="text-slate-200">画框批注</strong>{" "}
+                后在图中拖动框选需要调整的区域（如坐标轴字体、图例位置），填写意见后即可合成标注图交还 Agent 修改。
+              </div>
+            ) : (
+              annotations.map((box, idx) => {
+                const color = annotationColor(idx);
+                const isActive = activeBoxId === box.id;
+                return (
+                  <div
+                    key={box.id}
+                    onClick={() => setActiveBoxId(box.id)}
+                    className={cn(
+                      "rounded-lg border p-2.5 transition-colors",
+                      isActive
+                        ? "border-sky-400/70 bg-white/10"
+                        : "border-white/10 bg-white/5 hover:border-white/20"
+                    )}
+                  >
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs font-medium text-slate-100">
+                        <span
+                          style={{ backgroundColor: color }}
+                          className="inline-flex size-4 items-center justify-center rounded-full text-[10px] font-bold text-white"
+                        >
+                          {idx + 1}
+                        </span>
+                        <span>{box.kind === "point" ? "标点" : "框选区域"}</span>
+                        <span className="font-mono text-[10px] text-slate-400">
+                          [{box.x.toFixed(2)}, {box.y.toFixed(2)}
+                          {box.kind === "point"
+                            ? ""
+                            : `, ${box.w.toFixed(2)}, ${box.h.toFixed(2)}`}
+                          ]
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          removeAnnotation(box.id);
+                        }}
+                        aria-label={`删除标注 #${idx + 1}`}
+                        className="rounded p-1 text-slate-400 transition-colors hover:bg-white/10 hover:text-red-400"
+                      >
+                        <Trash2 className="size-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                    <input
+                      ref={(el) => {
+                        commentInputRefs.current[box.id] = el;
+                      }}
+                      type="text"
+                      value={box.comment}
+                      onChange={(event) =>
+                        updateAnnotationComment(box.id, event.target.value)
+                      }
+                      placeholder="填写修改意见，如：这里坐标轴字体太小…"
+                      aria-label={`标注 #${idx + 1} 修改意见`}
+                      data-jw-lightbox-comment={idx + 1}
+                      className="w-full rounded-md border border-white/15 bg-slate-950/80 px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500 outline-none focus:border-sky-400"
+                    />
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          <div className="space-y-2 border-t border-white/10 p-3">
+            <button
+              type="button"
+              disabled={submitting || annotations.length === 0}
+              onClick={() => void handleHandBack(false)}
+              data-jw-lightbox-attach="true"
+              className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-sky-600 px-3 py-2 text-xs font-medium text-white transition-colors hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {submitting ? (
+                <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Send className="size-3.5" aria-hidden="true" />
+              )}
+              交还给 Agent 修改（放入输入框）
+            </button>
+            <button
+              type="button"
+              disabled={submitting || annotations.length === 0}
+              onClick={() => void handleHandBack(true)}
+              data-jw-lightbox-send-now="true"
+              className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-white/20 bg-white/5 px-3 py-1.5 text-xs text-slate-200 transition-colors hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              直接发送给 Agent
+            </button>
+          </div>
+        </aside>
+      </div>
+    </div>,
+    document.body
+  );
+}

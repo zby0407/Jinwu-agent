@@ -1,0 +1,155 @@
+export interface QuoteItem {
+  id: string;
+  text: string;
+  messageId?: string;
+}
+
+export interface TextAnnotationItem {
+  id: string;
+  quote: string;
+  comment: string;
+  messageId?: string;
+  createdAt: number;
+}
+
+export interface ImageAnnotationBox {
+  id: string;
+  index: number;
+  /** Normalized image coordinates in [0, 1]. */
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  comment: string;
+  kind?: "box" | "point";
+}
+
+export interface ImageFeedbackDraft {
+  id: string;
+  /** Original image src or workspace path. */
+  sourceLabel: string;
+  workspacePath?: string;
+  /** Uploaded annotated PNG path in the workspace (if upload succeeded). */
+  annotatedFilePath?: string;
+  annotatedFileName?: string;
+  /** Preview object URL or data URL for display in the pending bar. */
+  previewUrl?: string;
+  annotations: ImageAnnotationBox[];
+  createdAt: number;
+}
+
+export interface LightboxImageItem {
+  src: string;
+  alt?: string;
+  workspacePath?: string;
+  external?: boolean;
+  messageId?: string;
+}
+
+export function normalizeSelectionText(raw: string): string {
+  return raw.replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+export function truncateExcerpt(text: string, maxLen = 140): string {
+  const compact = text.replace(/\s+/g, " ").trim();
+  if (compact.length <= maxLen) return compact;
+  return `${compact.slice(0, Math.max(1, maxLen - 1))}…`;
+}
+
+export function clamp01(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(1, Math.max(0, value));
+}
+
+export function normalizeBoxCoords(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number
+): { x: number; y: number; w: number; h: number } {
+  const left = clamp01(Math.min(x1, x2));
+  const top = clamp01(Math.min(y1, y2));
+  const right = clamp01(Math.max(x1, x2));
+  const bottom = clamp01(Math.max(y1, y2));
+  return {
+    x: Number(left.toFixed(4)),
+    y: Number(top.toFixed(4)),
+    w: Number((right - left).toFixed(4)),
+    h: Number((bottom - top).toFixed(4)),
+  };
+}
+
+function formatBlockquote(text: string): string {
+  return text
+    .split("\n")
+    .map((line) => `> ${line}`)
+    .join("\n");
+}
+
+/**
+ * Assemble the final user prompt combining quoted snippets, text annotations,
+ * image annotation feedback, and optional extra user instructions.
+ */
+export function buildFeedbackMessage(options: {
+  userText: string;
+  quotes?: QuoteItem[];
+  textAnnotations?: TextAnnotationItem[];
+  imageFeedbacks?: ImageFeedbackDraft[];
+}): string {
+  const sections: string[] = [];
+  const quotes = options.quotes ?? [];
+  const textAnnotations = options.textAnnotations ?? [];
+  const imageFeedbacks = options.imageFeedbacks ?? [];
+  const trimmedUserText = options.userText.trim();
+
+  if (quotes.length > 0) {
+    const quoteBlocks = quotes.map((q, idx) => {
+      const header = quotes.length > 1 ? `引用片段 ${idx + 1}：` : "引用内容：";
+      return `${header}\n${formatBlockquote(q.text.trim())}`;
+    });
+    sections.push(quoteBlocks.join("\n\n"));
+  }
+
+  if (textAnnotations.length > 0) {
+    const lines: string[] = ["请根据以下文本批注修改上述回复："];
+    textAnnotations.forEach((item, idx) => {
+      lines.push(`${idx + 1}. 原文片段：`);
+      lines.push(formatBlockquote(item.quote.trim()));
+      lines.push(`   修改意见：${item.comment.trim()}`);
+    });
+    sections.push(lines.join("\n"));
+  }
+
+  if (imageFeedbacks.length > 0) {
+    imageFeedbacks.forEach((img, imgIdx) => {
+      const lines: string[] = [];
+      const title =
+        imageFeedbacks.length > 1
+          ? `请根据以下图片批注（图 ${imgIdx + 1}）修改图像：`
+          : "请根据以下图片批注修改图像：";
+      lines.push(title);
+      lines.push(`- 原图引用：${img.workspacePath || img.sourceLabel}`);
+      if (img.annotatedFilePath) {
+        lines.push(`- 带标注预览图：${img.annotatedFilePath}`);
+      }
+      img.annotations.forEach((box, idx) => {
+        const num = idx + 1;
+        const rect = `[${box.x.toFixed(3)}, ${box.y.toFixed(3)}, ${box.w.toFixed(3)}, ${box.h.toFixed(3)}]`;
+        const kindLabel = box.kind === "point" ? "标点" : "框选区域";
+        const note = box.comment.trim() || "请检查并优化此处";
+        lines.push(`  ${num}. ${kindLabel} ${rect}：${note}`);
+      });
+      sections.push(lines.join("\n"));
+    });
+  }
+
+  if (trimmedUserText) {
+    if (textAnnotations.length > 0 || imageFeedbacks.length > 0) {
+      sections.push(`补充说明：\n${trimmedUserText}`);
+    } else {
+      sections.push(trimmedUserText);
+    }
+  }
+
+  return sections.join("\n\n").trim();
+}

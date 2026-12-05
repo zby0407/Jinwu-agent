@@ -1,0 +1,113 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import test from "node:test";
+import ts from "typescript";
+
+async function loadModule(relPath) {
+  const source = fs.readFileSync(new URL(relPath, import.meta.url), "utf8");
+  const output = ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.ESNext,
+      target: ts.ScriptTarget.ES2022,
+    },
+  }).outputText;
+  return import(`data:text/javascript;base64,${Buffer.from(output).toString("base64")}`);
+}
+
+test("normalizeSelectionText trims and collapses excess blank lines", async () => {
+  const { normalizeSelectionText } = await loadModule("../src/lib/chatFeedback.ts");
+  assert.equal(normalizeSelectionText("  hello\r\n\r\n\r\nworld  "), "hello\n\nworld");
+  assert.equal(normalizeSelectionText("   "), "");
+});
+
+test("normalizeBoxCoords clamps to [0, 1] and handles reverse drag direction", async () => {
+  const { normalizeBoxCoords } = await loadModule("../src/lib/chatFeedback.ts");
+  const box = normalizeBoxCoords(0.8, 0.9, 0.2, 0.15);
+  assert.deepEqual(box, { x: 0.2, y: 0.15, w: 0.6, h: 0.75 });
+
+  const clamped = normalizeBoxCoords(-0.3, 1.4, 0.5, 0.2);
+  assert.deepEqual(clamped, { x: 0, y: 0.2, w: 0.5, h: 0.8 });
+});
+
+test("buildFeedbackMessage formats quotes, multi-item text annotations, and extra notes cleanly", async () => {
+  const { buildFeedbackMessage } = await loadModule("../src/lib/chatFeedback.ts");
+  const msg = buildFeedbackMessage({
+    userText: "整体语气再简洁一些。",
+    quotes: [
+      { id: "q1", text: "预测模型在 24h 窗口的 Brier Score 为 0.082。" },
+    ],
+    textAnnotations: [
+      {
+        id: "a1",
+        quote: "Brier Score 为 0.082",
+        comment: "请补充与气候态基线的 BSS 对比值",
+        createdAt: 1,
+      },
+      {
+        id: "a2",
+        quote: "样本覆盖第 24 太阳周期",
+        comment: "这里应明确起止年份（2010–2019）",
+        createdAt: 2,
+      },
+    ],
+  });
+
+  assert.match(msg, /引用内容：\n> 预测模型在 24h 窗口的 Brier Score 为 0\.082。/);
+  assert.match(msg, /请根据以下文本批注修改上述回复：/);
+  assert.match(msg, /1\. 原文片段：\n> Brier Score 为 0\.082\n {3}修改意见：请补充与气候态基线的 BSS 对比值/);
+  assert.match(msg, /2\. 原文片段：\n> 样本覆盖第 24 太阳周期\n {3}修改意见：这里应明确起止年份（2010–2019）/);
+  assert.match(msg, /补充说明：\n整体语气再简洁一些。/);
+});
+
+test("buildFeedbackMessage formats image annotations with normalized coordinates and uploaded path", async () => {
+  const { buildFeedbackMessage } = await loadModule("../src/lib/chatFeedback.ts");
+  const msg = buildFeedbackMessage({
+    userText: "",
+    imageFeedbacks: [
+      {
+        id: "img1",
+        sourceLabel: "outputs/flare_roc.png",
+        workspacePath: "outputs/flare_roc.png",
+        annotatedFilePath: "/inputs/flare_roc-annotated-20261205.png",
+        annotations: [
+          {
+            id: "b1",
+            index: 1,
+            x: 0.12,
+            y: 0.78,
+            w: 0.35,
+            h: 0.15,
+            comment: "这里坐标轴字体太小",
+            kind: "box",
+          },
+          {
+            id: "b2",
+            index: 2,
+            x: 0.65,
+            y: 0.2,
+            w: 0,
+            h: 0,
+            comment: "图例遮挡了曲线",
+            kind: "point",
+          },
+        ],
+        createdAt: 10,
+      },
+    ],
+  });
+
+  assert.match(msg, /请根据以下图片批注修改图像：/);
+  assert.match(msg, /- 原图引用：outputs\/flare_roc\.png/);
+  assert.match(msg, /- 带标注预览图：\/inputs\/flare_roc-annotated-20261205\.png/);
+  assert.match(msg, /1\. 框选区域 \[0\.120, 0\.780, 0\.350, 0\.150\]：这里坐标轴字体太小/);
+  assert.match(msg, /2\. 标点 \[0\.650, 0\.200, 0\.000, 0\.000\]：图例遮挡了曲线/);
+});
+
+test("resolveWorkspaceImage preserves /be/ proxy paths and data URLs", async () => {
+  const { resolveWorkspaceImage } = await loadModule("../src/lib/workspaceImage.ts");
+  const beImg = resolveWorkspaceImage("/be/files/charts/solar.png", "t1");
+  assert.deepEqual(beImg, { src: "/be/files/charts/solar.png", external: false });
+
+  const dataImg = resolveWorkspaceImage("data:image/png;base64,iVBORw0KGgo=", "t1");
+  assert.deepEqual(dataImg, { src: "data:image/png;base64,iVBORw0KGgo=", external: false });
+});

@@ -411,6 +411,7 @@ export const ChatMessage = React.memo<ChatMessageProps>(
             <div className={cn("relative flex items-end gap-0")}>
               <div
                 data-message-content
+                data-jw-assistant-selectable={isUser ? undefined : "true"}
                 className={cn(
                   "mt-4 overflow-hidden break-words text-sm font-normal leading-[150%]",
                   isUser
