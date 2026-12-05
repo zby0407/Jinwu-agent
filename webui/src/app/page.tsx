@@ -20,6 +20,7 @@ import { ChatInterface } from "@/app/components/ChatInterface";
 import { ChatSurface } from "@/app/components/ChatDotBackground";
 import { SkillsMarketplace } from "@/app/components/SkillsMarketplace";
 import { MemoryPanel } from "@/app/components/MemoryPanel";
+import { DailyPapersView } from "@/app/components/DailyPapersView";
 import { KnowledgePanel } from "@/app/components/KnowledgePanel";
 import { ScheduledTasksPanel } from "@/app/components/ScheduledTasksPanel";
 import { HealthIndicator } from "@/app/components/HealthIndicator";
@@ -82,7 +83,7 @@ function HomePageInner({
   const legacyInspectorTab = view === "workspace" || view === "artifacts" ? view : null;
   const showChat = view === null || legacyInspectorTab !== null;
   const navigationView = showChat ? null : view === "workflow" ? "schedule" : view;
-  const compactNavigation = showChat || navigationView === "solar" || navigationView === "wiki" || navigationView === "memory" || navigationView === "schedule";
+  const compactNavigation = showChat || navigationView === "solar" || navigationView === "wiki" || navigationView === "papers" || navigationView === "memory" || navigationView === "schedule";
   const inspectorOpen = showChat && (inspector === "1" || legacyInspectorTab !== null);
   const activeInspectorTab: InspectorTab = legacyInspectorTab ?? (
     inspectorTab === "artifacts" || inspectorTab === "activity" || inspectorTab === "resources" ? inspectorTab : "workspace"
@@ -458,7 +459,15 @@ function HomePageInner({
                     initialExecId={memoryExec}
                   />
                 )}
-                {view === "wiki" && <KnowledgePanel />}
+                {view === "wiki" && (
+                  <KnowledgePanel onAskJinwu={openResearchDraft} />
+                )}
+                {view === "papers" && (
+                  <DailyPapersView
+                    onAskJinwu={openResearchDraft}
+                    onOpenWiki={() => navigate("wiki")}
+                  />
+                )}
                 {(view === "schedule" || view === "workflow") && <ScheduledTasksPanel />}
               </ResizablePanel>
 

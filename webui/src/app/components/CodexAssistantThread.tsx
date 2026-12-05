@@ -36,6 +36,7 @@ import {
   TraceGroupShell,
   TraceStepRow,
   compact,
+  formatElapsedDuration,
   type CardStatus,
 } from "@/components/trace/TraceCard";
 import {
@@ -76,7 +77,7 @@ function AssistantTextPart({ text }: TextMessagePartProps) {
   return (
     <MarkdownContent
       content={text}
-      className="prose-sm max-w-none text-sm leading-6"
+      className="prose-sm max-w-[74ch] text-[15px] leading-[1.78] tracking-[0.005em]"
       genuiSessionId={threadId ?? undefined}
     />
   );
@@ -734,19 +735,11 @@ function CodexAnyToolPart(props: ToolCallMessagePartProps) {
 }
 
 function ToolGroup({ children }: PropsWithChildren<{ startIndex: number; endIndex: number }>) {
-  return (
-    <div className="my-3 overflow-hidden rounded-lg border border-border bg-card/70 shadow-sm">
-      {children}
-    </div>
-  );
+  return <div className="my-2 space-y-0.5">{children}</div>;
 }
 
 function ReasoningGroup({ children }: PropsWithChildren<{ startIndex: number; endIndex: number }>) {
-  return (
-    <div className="my-3 overflow-hidden rounded-lg border border-border bg-card/70 shadow-sm">
-      {children}
-    </div>
-  );
+  return <div className="my-2 space-y-0.5">{children}</div>;
 }
 
 function userText(message: ThreadMessage): string {
@@ -880,8 +873,8 @@ function UserMessage({ message }: { message: ThreadMessage }) {
 
 function AssistantMessage() {
   return (
-    <MessagePrimitive.Root className="mb-5 flex justify-start">
-      <div className="min-w-0 max-w-[92%] flex-1 text-foreground">
+    <MessagePrimitive.Root className="mb-6 flex justify-start">
+      <div className="min-w-0 w-full flex-1 text-foreground">
         <MessagePrimitive.Parts
           components={{
             Text: AssistantTextPart,
@@ -915,6 +908,30 @@ function runningTraceTool(message: ThreadMessage) {
     }
   }
   return null;
+}
+
+function traceDurationMs(message: ThreadMessage): number | null {
+  let minStart = Number.POSITIVE_INFINITY;
+  let maxEnd = 0;
+  let sumDuration = 0;
+  for (const part of message.content) {
+    if (part.type !== "tool-call") continue;
+    const artifact = isObject(part.artifact) ? part.artifact : null;
+    if (!artifact) continue;
+    if (typeof artifact.durationMs === "number" && Number.isFinite(artifact.durationMs) && artifact.durationMs > 0) {
+      sumDuration += artifact.durationMs;
+    }
+    if (typeof artifact.startedAtMs === "number" && Number.isFinite(artifact.startedAtMs) && artifact.startedAtMs > 0) {
+      minStart = Math.min(minStart, artifact.startedAtMs);
+    }
+    if (typeof artifact.completedAtMs === "number" && Number.isFinite(artifact.completedAtMs) && artifact.completedAtMs > 0) {
+      maxEnd = Math.max(maxEnd, artifact.completedAtMs);
+    }
+  }
+  if (Number.isFinite(minStart) && maxEnd > minStart) {
+    return maxEnd - minStart;
+  }
+  return sumDuration > 0 ? sumDuration : null;
 }
 
 function TraceMessage({ message }: { message: ThreadMessage }) {
@@ -962,6 +979,7 @@ function TraceMessage({ message }: { message: ThreadMessage }) {
   const recoveredError = hasError && hasFollowingAnswer;
   const active = !settled;
   const stepCount = message.content.length;
+  const elapsedLabel = formatElapsedDuration(traceDurationMs(message));
   const subheading = active
     ? runningTool
       ? `正在执行 ${latestLabel}`
@@ -973,8 +991,8 @@ function TraceMessage({ message }: { message: ThreadMessage }) {
       : "点击展开查看工具与推理细节";
 
   return (
-    <MessagePrimitive.Root className="mb-5 flex justify-start">
-      <div className="min-w-0 max-w-[92%] flex-1 text-foreground">
+    <MessagePrimitive.Root className="mb-4 flex justify-start">
+      <div className="min-w-0 max-w-full flex-1 text-foreground">
         <TraceGroupShell
           open={open}
           onToggle={() => {
@@ -983,27 +1001,29 @@ function TraceMessage({ message }: { message: ThreadMessage }) {
           }}
           header={
             <>
-              <span className="min-w-0 flex-1 truncate text-[13px] font-medium leading-5 text-foreground">
-                {active
-                  ? `执行轨迹 · ${stepCount} 步 · ${runningTool ? `正在执行 ${latestLabel}` : "正在整理结果"}`
-                  : `执行轨迹 · ${stepCount} 步`}
-              </span>
               {active && (
                 <Loader2
-                  className="size-3.5 shrink-0 animate-spin text-muted-foreground"
+                  className="size-3 shrink-0 animate-spin text-muted-foreground"
                   aria-label="进行中"
                 />
               )}
+              <span className="min-w-0 truncate">
+                {active
+                  ? `执行轨迹 · ${stepCount} 步 · ${runningTool ? `正在执行 ${latestLabel}` : "正在整理结果"}`
+                  : elapsedLabel
+                    ? `执行轨迹 · ${stepCount} 步 · 用时 ${elapsedLabel}`
+                    : `执行轨迹 · ${stepCount} 步`}
+              </span>
               {hasError && !active && (
                 <span
                   className={cn(
                     "shrink-0 text-[11px] leading-4",
                     recoveredError
-                      ? "text-amber-600 dark:text-amber-500"
+                      ? "text-amber-600 dark:text-amber-400"
                       : "text-red-500 dark:text-red-400"
                   )}
                 >
-                  {recoveredError ? "含已恢复的失败步骤" : "含失败步骤"}
+                  · {recoveredError ? "已恢复失败" : "含失败步骤"}
                 </span>
               )}
             </>

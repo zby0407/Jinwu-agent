@@ -129,6 +129,8 @@ import {
 } from "@/lib/modelCommand";
 import { useAvailableModels } from "@/app/hooks/useAvailableModels";
 import { CodingPlanUsageIndicator } from "@/app/components/CodingPlanUsageIndicator";
+import { ContextUsageIndicator } from "@/app/components/ContextUsageIndicator";
+import { computeContextUsage } from "@/lib/contextUsage";
 import { ModelPickerDialog, type ManagedModelOption } from "@/app/components/ModelPickerDialog";
 import { useClient } from "@/providers/ClientProvider";
 import { getConfig } from "@/lib/config";
@@ -492,6 +494,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       recoverFailedRun,
       codexItems,
       codexActiveTurnId,
+      codexTokenUsage,
     } = useChatContext();
     // Picker source: only the provider-native models exposed by model
     // management. There is deliberately no static registry or curated fallback.
@@ -728,6 +731,30 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       assistant?.config,
       modelRegistry.defaultEntry,
     ]);
+
+    const contextUsage = useMemo(
+      () =>
+        computeContextUsage({
+          messages,
+          codexItems,
+          codexTokenUsage,
+          modelName:
+            modelOverride?.model ??
+            modelRegistry.defaultEntry?.name ??
+            currentModel?.name ??
+            null,
+          compacted: Boolean(summarizationEvent),
+        }),
+      [
+        messages,
+        codexItems,
+        codexTokenUsage,
+        modelOverride?.model,
+        modelRegistry.defaultEntry?.name,
+        currentModel?.name,
+        summarizationEvent,
+      ]
+    );
 
     // Bind captured sub-agent activity (keyed by subgraph namespace) to each task
     // tool call → its live steps. B': match a finished sub-agent to a task by its
@@ -3310,7 +3337,28 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                     </button>
                   )}
                 </div>
-                <div className="flex justify-end gap-2">
+                <div className="flex items-center justify-end gap-1.5">
+                  <ContextUsageIndicator
+                    usage={contextUsage}
+                    canCompact={Boolean(threadId && compactThread && !isLoading)}
+                    onCompact={
+                      threadId && compactThread
+                        ? () => {
+                            void compactThread()
+                              .then(() =>
+                                toast.success("已开始压缩当前会话上下文。")
+                              )
+                              .catch((error: unknown) =>
+                                toast.error(
+                                  error instanceof Error
+                                    ? error.message
+                                    : "无法压缩上下文。"
+                                )
+                              );
+                          }
+                        : undefined
+                    }
+                  />
                   {isLoading ? (
                     <ComposerPrimitive.Cancel
                       disabled={isStopping}

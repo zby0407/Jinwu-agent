@@ -52,6 +52,12 @@ export interface KbEntryDetail {
     title: string;
     status: string;
   }>;
+  backlinks?: Array<{
+    id: string;
+    type: string;
+    title: string;
+    status: string;
+  }>;
   source: KbSourceSummary | null;
 }
 
@@ -584,6 +590,41 @@ export async function fetchKbGrowth(): Promise<KbGrowthDashboard> {
   return kbGet<KbGrowthDashboard>("/api/kb/growth");
 }
 
+export async function runKbGrowth(): Promise<{
+  status: string;
+  result?: Record<string, unknown>;
+  dashboard?: KbGrowthDashboard;
+  error?: string;
+}> {
+  return kbSend("/api/kb/growth/run", "POST", {});
+}
+
+export async function uploadKbDocuments(
+  files: FileList | File[]
+): Promise<{
+  status: string;
+  job_id: string;
+  files: string[];
+  message: string;
+}> {
+  const { url, headers } = kbRequest("/api/kb/upload");
+  const form = new FormData();
+  const list = Array.from(files);
+  for (const file of list) {
+    form.append("files", file, file.name);
+  }
+  const r = await fetch(url, {
+    method: "POST",
+    headers,
+    body: form,
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    throw new Error(data?.error || `上传失败 (${r.status})`);
+  }
+  return data;
+}
+
 export async function fetchKbConflicts(limit = 50): Promise<KbConflictList> {
   return kbGet<KbConflictList>(`/api/kb/conflicts?limit=${limit}`);
 }
@@ -596,4 +637,54 @@ export async function adjudicateKbConflict(input: {
   evidence_ref?: string;
 }): Promise<{ status: string; decision: string; retired_entry_id: string }> {
   return kbSend("/api/kb/conflicts", "POST", input);
+}
+
+export interface AddKbSourceInput {
+  source_id?: string;
+  title: string;
+  authors?: string[];
+  year?: number | null;
+  publication_date?: string;
+  doi?: string;
+  url?: string;
+  abstract?: string;
+  provider?: string;
+  is_refereed?: boolean;
+}
+
+export async function addKbSource(
+  input: AddKbSourceInput,
+): Promise<{ status: string; source: KbSourceSummary }> {
+  return kbSend("/api/kb/sources", "POST", input);
+}
+
+export interface ProposeKbEntryInput {
+  entry_type:
+    | "concept"
+    | "mechanism"
+    | "data_source"
+    | "experiment_paradigm"
+    | "hypothesis_template"
+    | "finding"
+    | "counterexample"
+    | "lesson";
+  title: string;
+  content: Record<string, unknown>;
+  source_type?: string;
+  source_ref: string;
+  confidence?: "high" | "medium" | "low";
+  valid_range?: string;
+  run_id?: string;
+  source_id?: string;
+}
+
+export async function proposeKbEntry(
+  input: ProposeKbEntryInput,
+): Promise<{
+  status: string;
+  entry: KbEntrySummary;
+  conflicts?: unknown[];
+  warning?: string;
+}> {
+  return kbSend("/api/kb/entries", "POST", input);
 }

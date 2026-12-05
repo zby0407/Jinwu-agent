@@ -406,6 +406,40 @@ def _fetch_entry(entry_id: str) -> dict[str, Any] | None:
                 for related_id in related_ids
             ]
         entry["related_entries"] = related_entries
+        # Compute backlinks: other entries referencing this entry via related_ids or [[...]]/mention
+        backlinks: list[dict[str, Any]] = []
+        entry_title = str(entry.get("title") or "").strip()
+        other_rows = conn.execute(
+            "SELECT id, type, title, status, related_ids, content FROM entries WHERE id != ?",
+            (entry_id,),
+        ).fetchall()
+        for other in other_rows:
+            other_related = _parse_json(other["related_ids"], [])
+            other_related_ids = {str(v) for v in other_related if str(v).strip()}
+            other_content_str = str(other["content"] or "")
+            is_linked = entry_id in other_related_ids
+            if not is_linked and entry_id in other_content_str:
+                is_linked = True
+            if (
+                not is_linked
+                and entry_title
+                and len(entry_title) >= 3
+                and (
+                    f"[[{entry_title}]]" in other_content_str
+                    or entry_title in other_content_str
+                )
+            ):
+                is_linked = True
+            if is_linked:
+                backlinks.append(
+                    {
+                        "id": str(other["id"]),
+                        "type": str(other["type"] or ""),
+                        "title": str(other["title"] or other["id"]),
+                        "status": str(other["status"] or ""),
+                    }
+                )
+        entry["backlinks"] = backlinks
         lit_source_id = str(entry["provenance"].get("lit_source_id") or "")
         source = None
         if lit_source_id:
@@ -1548,6 +1582,29 @@ async def get_growth(request: Request) -> JSONResponse:
     return _json(await asyncio.to_thread(_fetch_growth))
 
 
+def _run_growth_cycle() -> dict[str, Any]:
+    if KnowledgeStore is None:
+        return {"status": "unavailable", "error": "knowledge_base unavailable"}
+    try:
+        from knowledge_base.growth import run_growth_cycle
+    except Exception as exc:
+        return {"status": "unavailable", "error": str(exc)}
+    with KnowledgeStore() as store:
+        result = run_growth_cycle(store)
+    return {"status": "ok", "result": result, "dashboard": _fetch_growth()}
+
+
+async def run_growth(request: Request) -> JSONResponse:
+    """Trigger one bounded LLM-Wiki growth cycle and return updated status."""
+
+    try:
+        payload = await asyncio.to_thread(_run_growth_cycle)
+    except Exception as exc:
+        return _json({"status": "error", "error": str(exc)}, status_code=500)
+    status_code = 503 if payload.get("status") == "unavailable" else 200
+    return _json(payload, status_code=status_code)
+
+
 async def list_conflicts(request: Request) -> JSONResponse:
     """Return unresolved evidence conflicts for review."""
 
@@ -1615,10 +1672,345 @@ async def list_usage(request: Request) -> JSONResponse:
     return _json(rows)
 
 
+def _ingest_source(body: dict[str, Any]) -> dict[str, Any]:
+    title = str(body.get("title") or "").strip()
+    if not title:
+        raise ValueError("title is required")
+    doi = str(body.get("doi") or "").strip()
+    url = str(body.get("url") or "").strip()
+    source_id = str(body.get("source_id") or "").strip()
+    if not source_id:
+        arxiv_match = re.search(
+            r"arxiv\.org/(?:abs|pdf)/([0-9]+\.[0-9]+(?:v\d+)?)", url, re.I
+        )
+        if arxiv_match:
+            source_id = f"arxiv:{arxiv_match.group(1)}"
+        elif doi:
+            source_id = f"doi:{doi.lower()}"
+        else:
+            slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:48] or "paper"
+            source_id = f"daily:{slug}"
+    authors = body.get("authors")
+    if isinstance(authors, str):
+        authors = [a.strip() for a in re.split(r"[,;、]", authors) if a.strip()]
+    elif not isinstance(authors, list):
+        authors = []
+    pub_date = str(body.get("publication_date") or "").strip()
+    year = body.get("year")
+    if year is None and pub_date:
+        m = re.match(r"(\d{4})", pub_date)
+        if m:
+            year = int(m.group(1))
+    record: dict[str, Any] = {
+        "source_id": source_id,
+        "title": title,
+        "authors": authors,
+        "year": int(year) if year is not None and str(year).isdigit() else None,
+        "publication_date": pub_date,
+        "doi": doi,
+        "url": url,
+        "abstract": str(body.get("abstract") or "").strip(),
+        "provider": str(body.get("provider") or "").strip(),
+        "is_refereed": bool(body.get("is_refereed", False)),
+    }
+    with KnowledgeStore() as store:
+        saved = store.upsert_lit_source(record)
+        return {"status": "ok", "source": saved}
+
+
+async def create_source(request: Request) -> JSONResponse:
+    """Ingest or refresh a paper in the literature cache (lit_sources)."""
+
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, ValueError):
+        return _json({"error": "request body must be JSON"}, status_code=400)
+    if KnowledgeStore is None:
+        return _json({"error": "knowledge_base unavailable"}, status_code=503)
+    try:
+        result = await asyncio.to_thread(_ingest_source, body)
+    except Exception as exc:
+        return _json({"error": str(exc)}, status_code=400)
+    return _json(result)
+
+
+def _propose_entry(body: dict[str, Any]) -> dict[str, Any]:
+    title = str(body.get("title") or "").strip()
+    if not title:
+        raise ValueError("title is required")
+    entry_type = str(body.get("entry_type") or "mechanism").strip()
+    content = body.get("content")
+    if not isinstance(content, dict) or not content:
+        raise ValueError("content must be a non-empty object")
+    source_type = str(body.get("source_type") or "literature").strip()
+    source_ref = str(body.get("source_ref") or "").strip()
+    if not source_ref:
+        raise ValueError("source_ref is required")
+    confidence = str(body.get("confidence") or "medium").strip()
+    valid_range = str(body.get("valid_range") or "").strip()
+    run_id = str(body.get("run_id") or "").strip()
+    source_id = str(body.get("source_id") or "").strip()
+    with KnowledgeStore() as store:
+        result = kb_service.propose(
+            store,
+            entry_type=entry_type,
+            title=title,
+            content=content,
+            source_type=source_type,
+            source_ref=source_ref,
+            confidence=confidence,
+            valid_range=valid_range,
+            agent="webui",
+            run_id=run_id,
+            created_by="webui:daily-papers",
+        )
+        entry = result.get("entry") or {}
+        if source_id and entry.get("id"):
+            try:
+                if store.get_lit_source(source_id) is not None:
+                    store.set_lit_distilled(source_id, str(entry["id"]))
+            except Exception:
+                pass
+        return result
+
+
+async def create_entry(request: Request) -> JSONResponse:
+    """Propose a new candidate LLM-Wiki entry from the WebUI."""
+
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, ValueError):
+        return _json({"error": "request body must be JSON"}, status_code=400)
+    if kb_service is None or KnowledgeStore is None:
+        return _json({"error": "knowledge_base unavailable"}, status_code=503)
+    try:
+        result = await asyncio.to_thread(_propose_entry, body)
+    except Exception as exc:
+        return _json({"error": str(exc)}, status_code=400)
+    return _json(result)
+
+
+_UPLOAD_SUPPORTED_EXTS = {".md", ".markdown", ".txt", ".docx", ".pdf"}
+_UPLOAD_MAX_ARCHIVE_FILES = 60
+
+
+def _extract_text_from_bytes(filename: str, raw: bytes) -> str:
+    """Extract plain text from .md, .txt, .docx, or .pdf bytes."""
+    import io
+
+    ext = Path(filename).suffix.lower()
+    if ext in {".md", ".markdown", ".txt"}:
+        for enc in ("utf-8", "utf-8-sig", "gb18030", "latin-1"):
+            try:
+                return raw.decode(enc)
+            except UnicodeDecodeError:
+                continue
+        return raw.decode("utf-8", errors="ignore")
+
+    if ext == ".docx":
+        try:
+            import docx
+
+            doc = docx.Document(io.BytesIO(raw))
+            parts = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
+            for table in doc.tables:
+                for row in table.rows:
+                    cells = [c.text.strip() for c in row.cells if c.text.strip()]
+                    if cells:
+                        parts.append(" | ".join(cells))
+            return "\n\n".join(parts)
+        except Exception:
+            return ""
+
+    if ext == ".pdf":
+        try:
+            from pypdf import PdfReader
+
+            reader = PdfReader(io.BytesIO(raw))
+            pages = [(page.extract_text() or "").strip() for page in reader.pages]
+            return "\n\n".join(p for p in pages if p)
+        except Exception:
+            try:
+                import pymupdf
+
+                doc = pymupdf.open(stream=raw, filetype="pdf")
+                return "\n\n".join(page.get_text().strip() for page in doc)
+            except Exception:
+                return ""
+    return ""
+
+
+def _unpack_uploaded_files(
+    items: list[tuple[str, bytes]],
+) -> list[tuple[str, str]]:
+    """Expand uploaded files and .zip archives into (display_name, text) pairs."""
+    import io
+    import zipfile
+
+    docs: list[tuple[str, str]] = []
+    for filename, raw in items:
+        ext = Path(filename).suffix.lower()
+        if ext == ".zip":
+            try:
+                with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                    count = 0
+                    for info in zf.infolist():
+                        if info.is_dir():
+                            continue
+                        inner_name = info.filename
+                        if inner_name.startswith("__MACOSX/") or Path(
+                            inner_name
+                        ).name.startswith("."):
+                            continue
+                        if (
+                            Path(inner_name).suffix.lower()
+                            not in _UPLOAD_SUPPORTED_EXTS
+                        ):
+                            continue
+                        if count >= _UPLOAD_MAX_ARCHIVE_FILES:
+                            break
+                        try:
+                            text = _extract_text_from_bytes(
+                                inner_name, zf.read(info.filename)
+                            )
+                        except Exception:
+                            text = ""
+                        if text.strip():
+                            docs.append((f"{Path(filename).name}/{inner_name}", text))
+                            count += 1
+            except Exception:
+                continue
+        elif ext in _UPLOAD_SUPPORTED_EXTS:
+            text = _extract_text_from_bytes(filename, raw)
+            if text.strip():
+                docs.append((filename, text))
+    return docs
+
+
+def _process_upload_batch(
+    job_id: str,
+    items: list[tuple[str, bytes]],
+    file_names: list[str],
+) -> None:
+    """Background worker: extract text, ingest into KB, run growth, notify workbench."""
+    import hashlib
+    from jw.langgraph_dev.cron_api import push_workbench_notification
+
+    try:
+        docs = _unpack_uploaded_files(items)
+        ingested: list[str] = []
+        failed: list[str] = []
+        for doc_name, text in docs:
+            try:
+                digest = hashlib.sha256(
+                    f"{doc_name}:{text[:2048]}".encode("utf-8", errors="ignore")
+                ).hexdigest()[:12]
+                title = Path(doc_name).stem.replace("_", " ").strip() or doc_name
+                _ingest_source(
+                    {
+                        "source_id": f"upload:{digest}",
+                        "title": title,
+                        "abstract": text[:12000],
+                        "provider": "user_upload",
+                        "url": "",
+                        "authors": ["用户上传"],
+                    }
+                )
+                ingested.append(doc_name)
+            except Exception:
+                failed.append(doc_name)
+
+        growth_ok = False
+        if ingested:
+            try:
+                res = _run_growth_cycle()
+                growth_ok = res.get("status") == "ok"
+            except Exception:
+                growth_ok = False
+
+        if ingested:
+            preview = "、".join(Path(n).name for n in ingested[:5])
+            if len(ingested) > 5:
+                preview += f" 等 {len(ingested)} 份文档"
+            feedback = (
+                f"已成功将 {len(ingested)} 份上传文档加入 LLM Wiki"
+                f"（{preview}）"
+                + ("，并完成一轮知识库自动成长进化。" if growth_ok else "。")
+            )
+            if failed:
+                feedback += f" 另有 {len(failed)} 份解析失败。"
+            push_workbench_notification(
+                title="LLM Wiki 文档入库完成",
+                feedback=feedback,
+                status="completed",
+                job_id=job_id,
+                trigger="kb_upload",
+            )
+        else:
+            push_workbench_notification(
+                title="LLM Wiki 文档入库未找到有效内容",
+                feedback=(
+                    f"上传的文件（{', '.join(file_names[:5])}）中未提取到可入库的文本内容。"
+                    "请确认文件格式为 md / txt / docx / pdf 或包含上述文件的 zip 压缩包。"
+                ),
+                status="error",
+                job_id=job_id,
+                trigger="kb_upload",
+            )
+    except Exception as exc:
+        push_workbench_notification(
+            title="LLM Wiki 文档入库失败",
+            feedback=f"后台处理上传文档时发生错误：{exc}",
+            status="error",
+            job_id=job_id,
+            trigger="kb_upload",
+        )
+
+
+async def upload_kb_documents(request: Request) -> JSONResponse:
+    """Accept uploaded docs (.md/.txt/.docx/.pdf/.zip) and ingest asynchronously."""
+    import uuid
+
+    try:
+        form = await request.form()
+    except Exception as exc:
+        return _json({"error": f"无法解析上传表单: {exc}"}, status_code=400)
+
+    items: list[tuple[str, bytes]] = []
+    file_names: list[str] = []
+    for _, value in form.multi_items():
+        if hasattr(value, "read") and hasattr(value, "filename"):
+            fname = str(getattr(value, "filename", "") or "").strip()
+            if not fname:
+                continue
+            raw = await value.read()
+            if raw:
+                items.append((fname, raw))
+                file_names.append(fname)
+
+    if not items:
+        return _json({"error": "请至少选择一个文件上传"}, status_code=400)
+
+    job_id = f"kb-upload-{uuid.uuid4().hex[:10]}"
+    asyncio.create_task(
+        asyncio.to_thread(_process_upload_batch, job_id, items, file_names)
+    )
+    return _json(
+        {
+            "status": "accepted",
+            "job_id": job_id,
+            "files": file_names,
+            "message": f"已接收 {len(file_names)} 个文件，正在后台异步加入 LLM Wiki，完成后将在工作台消息页面通知。",
+        },
+        status_code=202,
+    )
+
+
 KB_ROUTES = [
     Route("/api/kb/builtin", get_builtin_wiki, methods=["GET"]),
     Route("/api/kb/overview", get_overview, methods=["GET"]),
     Route("/api/kb/entries", list_entries, methods=["GET"]),
+    Route("/api/kb/entries", create_entry, methods=["POST"]),
     Route("/api/kb/entries/{entry_id}", get_entry, methods=["GET"]),
     Route("/api/kb/literature/feeds", list_literature_feeds, methods=["GET"]),
     Route("/api/kb/literature/feeds", create_literature_feed, methods=["POST"]),
@@ -1632,10 +2024,13 @@ KB_ROUTES = [
     Route("/api/kb/literature/impacts", list_literature_impacts, methods=["GET"]),
     Route("/api/kb/wiki/patches", list_wiki_candidate_patches, methods=["GET"]),
     Route("/api/kb/sources", list_sources, methods=["GET"]),
+    Route("/api/kb/sources", create_source, methods=["POST"]),
     Route("/api/kb/sources/{source_id:path}", get_source, methods=["GET"]),
     Route("/api/kb/graph", get_graph, methods=["GET"]),
     Route("/api/kb/usage", list_usage, methods=["GET"]),
     Route("/api/kb/growth", get_growth, methods=["GET"]),
+    Route("/api/kb/growth/run", run_growth, methods=["POST"]),
+    Route("/api/kb/upload", upload_kb_documents, methods=["POST"]),
     Route("/api/kb/conflicts", list_conflicts, methods=["GET"]),
     Route("/api/kb/conflicts", adjudicate_conflict, methods=["POST"]),
 ]

@@ -48,6 +48,7 @@ export default function TraceDemoPage() {
         {/* Collapsed group */}
         <TraceGroupPanel
           title="检索 GOES X 射线观测数据"
+          duration="8m 7s"
           stepCount={5}
           defaultOpen={false}
         >
@@ -63,8 +64,9 @@ export default function TraceDemoPage() {
         </TraceGroupPanel>
 
         {/* Expanded group — mixed states */}
-        <TraceGroupPanel title="分析耀斑峰值流量分布" stepCount={6} live>
+        <TraceGroupPanel title="分析耀斑峰值流量分布" duration="14m 11s" stepCount={6} live>
           <ReasoningNote
+            duration="13s"
             defaultOpen={false}
             text={
               "用户想要按耀斑等级统计峰值流量的分布情况。我先检查数据目录里已有的 GOES 文件，确认覆盖的时间范围，再决定是否需要重新下载。考虑到 X 级事件较少（54 个），分箱时要注意样本量不足导致的统计噪声，可能需要对 X 级单独用对数坐标展示。"
