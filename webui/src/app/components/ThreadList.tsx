@@ -431,58 +431,38 @@ export function ThreadList({
         <button
           type="button"
           onClick={() => onThreadSelect(thread.id)}
+          title={`${thread.title} · ${formatFullTime(thread.updatedAt)}`}
           className={cn(
-            "grid w-full cursor-pointer items-center gap-2 rounded-md py-2 pl-2.5 pr-28 text-left transition-colors duration-200 md:pr-2.5 md:group-focus-within:pr-28 md:group-hover:pr-28",
-            "platform-blue-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+            "flex w-full cursor-pointer items-center gap-2 rounded-lg py-1.5 pl-2.5 pr-2 text-left text-[13px] leading-snug transition-colors duration-150 md:group-focus-within:pr-24 md:group-hover:pr-24",
+            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
             currentThreadId === thread.id
-              ? "border border-primary bg-accent hover:bg-accent"
-              : "border border-transparent bg-transparent"
+              ? "bg-black/[0.08] font-medium text-foreground dark:bg-white/[0.11]"
+              : "font-normal text-foreground/85 hover:bg-black/[0.04] hover:text-foreground dark:hover:bg-white/[0.05]"
           )}
           aria-current={currentThreadId === thread.id}
         >
-          <div className="min-w-0 flex-1">
-            {/* Title + Timestamp Row */}
-            <div className="mb-0.5 flex items-center justify-between gap-2">
-              <h3 className="flex min-w-0 items-center gap-1.5 text-sm font-semibold">
-                {thread.pinned && (
-                  <Pin
-                    className="size-3 flex-shrink-0 text-[var(--brand)]"
-                    aria-hidden="true"
-                  />
-                )}
-                <span className="truncate">{thread.title}</span>
-              </h3>
-              <span className="ml-2 flex-shrink-0 text-xs tabular-nums text-muted-foreground">
-                <time
-                  dateTime={thread.updatedAt.toISOString()}
-                  title={formatFullTime(thread.updatedAt)}
-                >
-                  {formatTime(thread.updatedAt, now)}
-                </time>
-              </span>
-            </div>
-            {/* Description + Status Row */}
-            <div className="flex items-center justify-between">
-              <p className="flex-1 truncate text-[13px] text-muted-foreground">
-                {thread.description}
-              </p>
-              <div className="ml-2 flex-shrink-0">
-                <span
-                  role="img"
-                  aria-label={`状态：${STATUS_LABELS[thread.status]}`}
-                  title={`状态：${STATUS_LABELS[thread.status]}`}
-                  className={cn(
-                    "h-2 w-2 rounded-full",
-                    getThreadColor(thread.status)
-                  )}
-                />
-              </div>
-            </div>
-          </div>
+          {thread.pinned && (
+            <Pin
+              className="size-3 flex-shrink-0 text-muted-foreground"
+              aria-hidden="true"
+            />
+          )}
+          <span className="min-w-0 flex-1 truncate">{thread.title}</span>
+          {thread.status !== "idle" && (
+            <span
+              role="img"
+              aria-label={`状态：${STATUS_LABELS[thread.status]}`}
+              title={`状态：${STATUS_LABELS[thread.status]}`}
+              className={cn(
+                "size-1.5 flex-shrink-0 rounded-full",
+                getThreadColor(thread.status)
+              )}
+            />
+          )}
         </button>
         {/* Per-thread actions — siblings of the select button (not nested);
           shown on touch, reveal on hover/focus on desktop. */}
-        <div className="absolute right-1.5 top-1.5 flex items-center gap-0.5 rounded-md bg-accent/95 p-0.5 opacity-100 shadow-sm backdrop-blur-sm transition-opacity md:opacity-0 md:group-focus-within:opacity-100 md:group-hover:opacity-100">
+        <div className="absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-0.5 rounded-md bg-[var(--shell-bg)]/95 p-0.5 opacity-100 backdrop-blur-sm transition-opacity md:opacity-0 md:group-focus-within:opacity-100 md:group-hover:opacity-100">
           <button
             type="button"
             aria-label={
@@ -566,30 +546,30 @@ export function ThreadList({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <button
-        ref={newChatRef}
-        type="button"
-        onClick={() => {
-          if (onNewChat) {
-            onNewChat();
-          } else {
-            setThreadId(null);
-            setView(null);
-          }
-          onClose?.();
-        }}
-        className="platform-blue-hover mx-3 mt-3 flex shrink-0 items-center gap-2 rounded-lg border border-border bg-accent px-3 py-2.5 text-left text-sm font-semibold text-accent-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-      >
-        <Telescope
-          className="size-4"
-          aria-hidden="true"
-        />
-        开始新实验
-      </button>
-      <div className="flex-shrink-0 border-b border-border p-2.5">
+      <div className="flex flex-shrink-0 flex-col gap-1.5 px-2.5 pb-1.5 pt-2.5">
+        <button
+          ref={newChatRef}
+          type="button"
+          onClick={() => {
+            if (onNewChat) {
+              onNewChat();
+            } else {
+              setThreadId(null);
+              setView(null);
+            }
+            onClose?.();
+          }}
+          className="flex h-8 w-full shrink-0 items-center gap-2 rounded-lg border border-black/[0.1] bg-gradient-to-b from-white to-[#f6f7f9] px-2.5 text-left text-[13px] font-medium text-foreground shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_1px_2px_rgba(15,23,42,0.06)] transition-[background,border-color,box-shadow,transform] duration-150 hover:border-black/[0.16] active:translate-y-[0.5px] active:shadow-[inset_0_1.5px_2.5px_rgba(15,23,42,0.12)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring dark:border-white/[0.1] dark:from-[#232734] dark:to-[#1a1d27] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_1px_2px_rgba(0,0,0,0.35)]"
+        >
+          <Telescope
+            className="size-3.5 text-muted-foreground"
+            aria-hidden="true"
+          />
+          开始新实验
+        </button>
         <div className="relative">
           <Search
-            className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+            className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
             aria-hidden="true"
           />
           <input
@@ -601,31 +581,31 @@ export function ThreadList({
             aria-label="搜索研究会话"
             autoComplete="off"
             spellCheck={false}
-            className="w-full rounded-md border border-border bg-background py-1.5 pl-8 pr-8 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            className="h-8 w-full rounded-lg border border-black/[0.06] bg-white/70 py-1 pl-8 pr-7 text-[13px] outline-none transition-colors placeholder:text-muted-foreground/80 focus:border-black/[0.15] focus:bg-white focus-visible:ring-2 focus-visible:ring-ring/20 dark:border-white/[0.08] dark:bg-white/[0.05] dark:focus:bg-white/[0.08]"
           />
           {search && (
             <button
               type="button"
               aria-label="清除研究会话搜索"
               onClick={() => setSearch("")}
-              className="absolute right-1 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              className="absolute right-1 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
             >
               <X
-                className="size-3.5"
+                className="size-3"
                 aria-hidden="true"
               />
             </button>
           )}
         </div>
       </div>
-      <div className="grid flex-shrink-0 grid-cols-[1fr_auto] items-center gap-2 border-b border-border px-3 py-2.5">
-        <h2 className="text-base font-semibold tracking-tight">最近记录</h2>
-        <div className="flex items-center gap-2">
+      <div className="grid flex-shrink-0 grid-cols-[1fr_auto] items-center gap-2 px-3 pb-1 pt-1.5">
+        <h2 className="text-xs font-medium text-muted-foreground">最近记录</h2>
+        <div className="flex items-center gap-1">
           <Select
             value={statusFilter}
             onValueChange={(v) => setStatusFilter(v as StatusFilter)}
           >
-            <SelectTrigger className="w-fit">
+            <SelectTrigger className="h-6 w-fit gap-1 border-transparent bg-transparent px-1.5 text-xs text-muted-foreground shadow-none hover:bg-black/[0.05] hover:text-foreground dark:hover:bg-white/[0.06]">
               <SelectValue />
             </SelectTrigger>
             <SelectContent align="end">
@@ -697,14 +677,14 @@ export function ThreadList({
           )}
 
         {!threads.error && !isEmpty && filtered.length > 0 && (
-          <div className="box-border w-full max-w-full overflow-hidden p-1.5">
+          <div className="box-border w-full max-w-full overflow-hidden px-2 pb-3 pt-0.5">
             {/* Pinned threads — shown only when at least one thread is pinned. */}
             {pinned.length > 0 && (
-              <div className="mb-3">
-                <h4 className="m-0 px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+              <div className="mb-2">
+                <h4 className="m-0 px-2.5 pb-1 pt-2 text-[11px] font-medium text-muted-foreground/80">
                   已置顶
                 </h4>
-                <div className="flex flex-col gap-1">
+                <div className="flex flex-col gap-0.5">
                   {pinned.map((thread) => renderThreadCard(thread))}
                 </div>
               </div>
@@ -719,12 +699,12 @@ export function ThreadList({
               return (
                 <div
                   key={group}
-                  className="mb-3"
+                  className="mb-2"
                 >
-                  <h4 className="m-0 px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                  <h4 className="m-0 px-2.5 pb-1 pt-2 text-[11px] font-medium text-muted-foreground/80">
                     {GROUP_LABELS[group]}
                   </h4>
-                  <div className="flex flex-col gap-1">
+                  <div className="flex flex-col gap-0.5">
                     {groupThreads.map((thread) => renderThreadCard(thread))}
                   </div>
                 </div>
