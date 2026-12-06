@@ -320,7 +320,7 @@ function HomePageInner({
   return (
     <>
       <div className="flex h-screen flex-col">
-        <header className="platform-header flex h-14 items-center justify-between border-b border-border bg-card px-3 sm:px-5 md:hidden">
+        <header className="platform-header flex h-14 items-center justify-between border-b border-[var(--canvas-border)] bg-[var(--canvas-bg)] px-3 sm:px-5 md:hidden">
           <div className="flex min-w-0 items-center gap-3">
             <Dialog open={isDesktopLayout === false && mobileSidebar === "navigation"} onOpenChange={open => setMobileSidebar(open ? "navigation" : null)}>
               <DialogTrigger asChild>
@@ -360,12 +360,12 @@ function HomePageInner({
           </div>
         </header>
 
-        <div className="platform-shell relative flex-1 overflow-hidden bg-background">
+        <div className="platform-shell relative flex-1 overflow-hidden bg-[var(--shell-bg)]">
           <RealtimeActivityProvider>
             <div className="relative z-10 flex h-full min-w-0">
               {isDesktopLayout && (
                 <>
-                  <aside className="platform-primary-sidebar flex h-full shrink-0 flex-col border-r border-border bg-card" data-compact={compactNavigation}>
+                  <aside className="platform-primary-sidebar flex h-full shrink-0 flex-col bg-transparent" data-compact={compactNavigation}>
                     <div className="platform-sidebar-brand-row">
                       <button
                         type="button"
@@ -388,7 +388,7 @@ function HomePageInner({
                     id={historySidebarId}
                     aria-label="研究会话"
                     hidden={!showChat}
-                    className="relative h-full min-h-0 shrink-0 border-r border-border bg-card"
+                    className="relative h-full min-h-0 shrink-0 border-l border-black/[0.04] bg-transparent dark:border-white/[0.05]"
                     style={{ width: historyWidth }}
                   >
                     <ThreadList onNewChat={startNewChat} onThreadSelect={selectThread} onMutateReady={registerHistoryRefresh} />
@@ -403,11 +403,12 @@ function HomePageInner({
                   </aside>
                 </>
               )}
-            <ResizablePanelGroup
-              direction="horizontal"
-              autoSaveId="jw-chat"
-              className="relative z-10 min-w-0 flex-1"
-            >
+            <div className="platform-canvas-frame relative z-10 flex min-w-0 flex-1 overflow-hidden md:p-2 md:pl-1.5">
+              <ResizablePanelGroup
+                direction="horizontal"
+                autoSaveId="jw-chat"
+                className="platform-main-canvas relative z-10 min-w-0 flex-1 overflow-hidden bg-[var(--canvas-bg)] md:rounded-2xl md:border md:border-[var(--canvas-border)] md:shadow-[var(--canvas-shadow)]"
+              >
                 <ResizablePanel id="chat" className="relative flex min-w-0 flex-col" order={2}>
                 {/* Chat stays mounted across view switches. We hide it via
                   `display:none` (rather than unmounting) so flipping to
@@ -480,7 +481,7 @@ function HomePageInner({
                   </ResizablePanel>
                 </>
               )}
-            </ResizablePanelGroup>
+              </ResizablePanelGroup>
               {showChat && (
                 <InspectorPanel
                   open={inspectorOpen}
@@ -492,6 +493,7 @@ function HomePageInner({
                   onToggle={toggleInspector}
                 />
               )}
+            </div>
             </div>
           </RealtimeActivityProvider>
         </div>

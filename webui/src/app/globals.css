@@ -10,28 +10,37 @@
 
   :root {
     color-scheme: light;
+    /* Modern Kimi / Capy-inspired surface hierarchy */
+    --shell-bg: #eef0f4;
+    --canvas-bg: #ffffff;
+    --canvas-border: rgba(15, 23, 42, 0.08);
+    --canvas-shadow: 0 1px 3px rgba(15, 23, 42, 0.05), 0 8px 24px -12px rgba(15, 23, 42, 0.08);
+    --surface-subtle: #f6f7f9;
+    --surface-hover: rgba(15, 23, 42, 0.05);
+    --surface-active: rgba(15, 23, 42, 0.08);
+
     /* A common palette also covers dialogs and menus rendered outside the page shell. */
-    --color-primary: #0f172a;
-    --color-user-message: #ffffff;
-    --color-user-message-bg: #3575b4;
-    --color-avatar-bg: #dbeafe;
-    --color-secondary: #475569;
+    --color-primary: #111827;
+    --color-user-message: #111827;
+    --color-user-message-bg: #f3f4f6;
+    --color-avatar-bg: #eef2ff;
+    --color-secondary: #4b5563;
     --color-success: #15803d;
-    --color-warning: #92400e;
-    --color-error: #b91c1c;
-    --color-background: #f8fafc;
-    --color-subagent-hover: #eff6ff;
+    --color-warning: #b45309;
+    --color-error: #dc2626;
+    --color-background: #ffffff;
+    --color-subagent-hover: #f3f4f6;
     --color-surface: #ffffff;
-    --color-border: #cbd5e1;
-    --color-border-light: #e2e8f0;
-    --color-text-primary: #0f172a;
-    --color-text-secondary: #475569;
-    --color-text-tertiary: #64748b;
-    --color-file-button: #eff6ff;
-    --color-file-button-hover: #dbeafe;
-    --brand: #0369a1;
-    --brand-hover: #075985;
-    --brand-solid: #0369a1;
+    --color-border: rgba(15, 23, 42, 0.1);
+    --color-border-light: rgba(15, 23, 42, 0.06);
+    --color-text-primary: #111827;
+    --color-text-secondary: #4b5563;
+    --color-text-tertiary: #6b7280;
+    --color-file-button: #f3f4f6;
+    --color-file-button-hover: #e5e7eb;
+    --brand: #111827;
+    --brand-hover: #1f2937;
+    --brand-solid: #111827;
     --brand-foreground: #ffffff;
 
     /* deep-agents-ui base tokens. Its tailwind.config.mjs maps semantic classes
@@ -107,27 +116,27 @@
     --chat-max-width: 900px;
 
     /* Tailwind/Radix UI component variables */
-    --radius: 0.5rem;
-    --background: 210 40% 98%;
-    --foreground: 222 47% 11%;
+    --radius: 0.75rem;
+    --background: 0 0% 100%;
+    --foreground: 221 39% 11%;
     --card: 0 0% 100%;
-    --card-foreground: 222 47% 11%;
+    --card-foreground: 221 39% 11%;
     --popover: 0 0% 100%;
-    --popover-foreground: 222 47% 11%;
-    --primary: 201 96% 32%;
+    --popover-foreground: 221 39% 11%;
+    --primary: 221 39% 11%;
     --primary-foreground: 0 0% 100%;
-    --secondary: 210 40% 96%;
-    --secondary-foreground: 222 47% 11%;
-    --muted: 210 40% 96%;
-    --muted-foreground: 215 16% 40%;
-    --accent: 204 100% 95%;
-    --accent-foreground: 201 96% 25%;
-    --destructive: 0 72% 46%;
+    --secondary: 220 14% 96%;
+    --secondary-foreground: 221 39% 11%;
+    --muted: 220 14% 96%;
+    --muted-foreground: 220 9% 46%;
+    --accent: 220 14% 94%;
+    --accent-foreground: 221 39% 11%;
+    --destructive: 0 72% 51%;
     --destructive-foreground: 0 0% 100%;
-    --border: 214 32% 91%;
-    --input: 214 32% 91%;
-    --ring: 201 96% 32%;
-    --sidebar: 0 0% 100%;
+    --border: 220 13% 91%;
+    --input: 220 13% 89%;
+    --ring: 221 39% 11%;
+    --sidebar: 220 14% 96%;
     --chart-1: 201 96% 32%;
     --chart-2: 173 39% 54%;
     --chart-3: 212 61% 49%;
@@ -137,43 +146,55 @@
 
   :root.dark {
     color-scheme: dark;
-    --color-primary: #e8eef6;
-    --color-secondary: #c4d0df;
-    --color-background: #171d27;
-    --color-subagent-hover: #253347;
-    --color-surface: #1d2532;
-    --color-border: #3a4a60;
-    --color-border-light: #2f3d50;
-    --color-text-primary: #e8eef6;
-    --color-text-secondary: #c4d0df;
-    --color-text-tertiary: #a5b5ca;
-    --color-file-button: #223249;
-    --color-file-button-hover: #2d4663;
-    --color-avatar-bg: #273c53;
+    --shell-bg: #0c0e13;
+    --canvas-bg: #161921;
+    --canvas-border: rgba(255, 255, 255, 0.09);
+    --canvas-shadow: 0 1px 3px rgba(0, 0, 0, 0.4), 0 12px 32px -12px rgba(0, 0, 0, 0.6);
+    --surface-subtle: #1c202a;
+    --surface-hover: rgba(255, 255, 255, 0.06);
+    --surface-active: rgba(255, 255, 255, 0.1);
+
+    --color-primary: #f3f4f6;
+    --color-user-message: #f3f4f6;
+    --color-user-message-bg: #232836;
+    --color-secondary: #cbd5e1;
+    --color-background: #161921;
+    --color-subagent-hover: #1e2330;
+    --color-surface: #161921;
+    --color-border: rgba(255, 255, 255, 0.1);
+    --color-border-light: rgba(255, 255, 255, 0.06);
+    --color-text-primary: #f3f4f6;
+    --color-text-secondary: #cbd5e1;
+    --color-text-tertiary: #94a3b8;
+    --color-file-button: #1e2330;
+    --color-file-button-hover: #282f40;
+    --color-avatar-bg: #232836;
     --color-success: #86efac;
     --color-warning: #facc80;
     --color-error: #fca5a5;
-    --brand: #7dd3fc;
-    --brand-hover: #bae6fd;
-    --background: 218 26% 12%;
-    --foreground: 214 32% 93%;
-    --card: 218 24% 15%;
-    --card-foreground: 214 32% 93%;
-    --popover: 218 24% 15%;
-    --popover-foreground: 214 32% 93%;
-    --primary: 199 89% 77%;
-    --primary-foreground: 222 47% 11%;
-    --secondary: 218 22% 19%;
-    --secondary-foreground: 214 32% 93%;
-    --muted: 218 22% 19%;
-    --muted-foreground: 215 20% 73%;
-    --accent: 216 27% 23%;
-    --accent-foreground: 214 32% 93%;
-    --destructive: 0 62% 45%;
-    --border: 216 19% 28%;
-    --input: 216 19% 28%;
-    --ring: 199 89% 77%;
-    --sidebar: 218 24% 15%;
+    --brand: #f3f4f6;
+    --brand-hover: #ffffff;
+    --brand-solid: #f3f4f6;
+    --brand-foreground: #111827;
+    --background: 224 20% 11%;
+    --foreground: 220 14% 96%;
+    --card: 224 20% 11%;
+    --card-foreground: 220 14% 96%;
+    --popover: 224 20% 11%;
+    --popover-foreground: 220 14% 96%;
+    --primary: 220 14% 96%;
+    --primary-foreground: 221 39% 11%;
+    --secondary: 223 18% 15%;
+    --secondary-foreground: 220 14% 96%;
+    --muted: 223 18% 15%;
+    --muted-foreground: 215 16% 65%;
+    --accent: 223 18% 18%;
+    --accent-foreground: 220 14% 96%;
+    --destructive: 0 62% 50%;
+    --border: 223 15% 20%;
+    --input: 223 15% 22%;
+    --ring: 220 14% 85%;
+    --sidebar: 223 19% 8%;
     --chart-1: 199 89% 67%;
     --chart-2: 173 45% 62%;
     --chart-3: 212 72% 69%;
@@ -212,7 +233,7 @@ body {
   font-size: 1rem;
   line-height: 1.5;
   color: var(--color-text-primary);
-  background-color: var(--color-background);
+  background-color: var(--shell-bg);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -416,14 +437,12 @@ body {
 }
 
 .platform-blue-hover {
-  background-image: linear-gradient(90deg, rgb(147 197 253 / 38%), transparent 85%);
-  background-size: 0 100%;
-  background-repeat: no-repeat;
-  transition: background-size 180ms ease, color 180ms ease;
+  background-image: none;
+  transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease, color 150ms ease, transform 120ms ease;
 }
 
 .platform-blue-hover:is(:hover, :focus-visible) {
-  background-size: 100% 100%;
+  background-image: none;
 }
 
 .platform-mobile-drawer {
@@ -844,18 +863,18 @@ button {
 /* Workbench */
 .research-page { container-type: inline-size; }
 .workbench-sheet {
-  --wb-canvas: light-dark(#f3f6f8, #0b1118);
-  --wb-line: light-dark(#e6ecf0, var(--color-border-light));
-  --wb-card-border: light-dark(#dce5eb, var(--color-border-light));
-  --wb-surface: light-dark(#ffffff, var(--color-surface));
-  --wb-soft: light-dark(#f6f9fb, hsl(var(--muted) / 0.55));
-  --wb-hover: light-dark(#edf5f9, hsl(var(--accent) / 0.72));
-  --wb-ink: light-dark(#13232f, var(--color-text-primary));
-  --wb-muted: light-dark(#566b7a, var(--color-text-secondary));
-  --wb-dim: light-dark(#7c909e, var(--color-text-tertiary));
-  --wb-teal: light-dark(#0e5c78, var(--brand));
-  --wb-teal-soft: light-dark(#e8f4f8, rgba(56, 189, 248, 0.14));
-  --wb-shadow: light-dark(0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 3px rgba(0, 0, 0, 0.28));
+  --wb-canvas: var(--canvas-bg);
+  --wb-line: var(--canvas-border);
+  --wb-card-border: var(--canvas-border);
+  --wb-surface: var(--canvas-bg);
+  --wb-soft: var(--surface-subtle);
+  --wb-hover: var(--surface-hover);
+  --wb-ink: var(--color-text-primary);
+  --wb-muted: var(--color-text-secondary);
+  --wb-dim: var(--color-text-tertiary);
+  --wb-teal: var(--brand);
+  --wb-teal-soft: var(--surface-subtle);
+  --wb-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
   --wb-pad: clamp(14px, 1.8cqw, 22px);
   --wb-inset: clamp(14px, 1.45cqw, 18px);
   display: flex;
@@ -2823,4 +2842,191 @@ button {
   border-radius: 14px;
   background: var(--color-surface, #ffffff);
   padding: 18px 20px;
+
+
+/* ==========================================================================
+   Unified Modern UI System (Kimi / Capy-inspired Floating Canvas)
+   ========================================================================== */
+
+/* 1. App Shell & Left Two-Column Rail */
+.platform-shell {
+  background-color: var(--shell-bg);
+}
+
+.platform-primary-sidebar {
+  background-color: transparent;
+  border-right: none;
+}
+
+.platform-sidebar-footer {
+  border-top-color: var(--canvas-border);
+}
+
+.platform-nav-item,
+.platform-nav-button {
+  border-radius: 0.625rem;
+  transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+}
+
+.platform-nav-item:hover,
+.platform-nav-button:hover,
+.platform-blue-hover:hover {
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.92), rgba(244, 246, 249, 0.92)) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 1px 2px rgba(15, 23, 42, 0.06);
+  color: var(--color-text-primary) !important;
+}
+
+:root.dark .platform-nav-item:hover,
+:root.dark .platform-nav-button:hover,
+:root.dark .platform-blue-hover:hover {
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.04)) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
+.platform-nav-item:active,
+.platform-nav-button:active,
+.platform-blue-hover:active {
+  transform: translateY(0.5px);
+  box-shadow: inset 0 1.5px 2.5px rgba(15, 23, 42, 0.12);
+}
+
+.workbench-primary-btn,
+.research-action-primary {
+  border: 1px solid rgba(0, 0, 0, 0.8) !important;
+  background: linear-gradient(180deg, #2a2f3a 0%, #151821 100%) !important;
+  color: #ffffff !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 -1px 0 rgba(0, 0, 0, 0.35), 0 1px 2px rgba(0, 0, 0, 0.2), 0 2px 4px -1px rgba(0, 0, 0, 0.14) !important;
+}
+
+.workbench-primary-btn:active,
+.research-action-primary:active {
+  transform: translateY(0.5px);
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.4) !important;
+}
+
+.workbench-env-chip,
+.research-action {
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  background: linear-gradient(180deg, #ffffff 0%, #f6f7f9 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), inset 0 -1px 0 rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+
+.workbench-env-chip:active,
+.research-action:active {
+  transform: translateY(0.5px);
+  box-shadow: inset 0 1.5px 3px rgba(15, 23, 42, 0.12);
+}
+
+:root.dark .workbench-env-chip,
+:root.dark .research-action {
+  border-color: rgba(255, 255, 255, 0.12);
+  background: linear-gradient(180deg, #232734 0%, #1a1d27 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), inset 0 -1px 0 rgba(0, 0, 0, 0.4), 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
+.platform-nav-item[aria-current="page"],
+.platform-nav-item[data-active="true"],
+.platform-nav-button[aria-current="page"],
+.platform-nav-button[data-active="true"] {
+  background-color: var(--canvas-bg) !important;
+  color: var(--color-text-primary) !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+
+:root.dark .platform-nav-item[aria-current="page"],
+:root.dark .platform-nav-item[data-active="true"],
+:root.dark .platform-nav-button[aria-current="page"],
+:root.dark .platform-nav-button[data-active="true"] {
+  background-color: var(--surface-active) !important;
+  box-shadow: none;
+}
+
+/* 2. Right Floating Rounded-Corner Canvas & Inspector Card */
+.platform-main-canvas {
+  background-color: var(--canvas-bg);
+}
+
+@media (min-width: 768px) {
+  .platform-canvas-frame .chat-workspace-dock {
+    height: 100%;
+  }
+
+  .platform-canvas-frame .chat-workspace-dock[data-open="true"] {
+    margin-left: 8px;
+  }
+
+  .platform-canvas-frame .chat-workspace-drawer {
+    border-radius: 1rem;
+    border: 1px solid var(--canvas-border);
+    background-color: var(--canvas-bg);
+    box-shadow: var(--canvas-shadow);
+    overflow: hidden;
+  }
+}
+
+/* 3. Chat Surface & Composer Refinement */
+.chat-surface {
+  background-color: var(--canvas-bg);
+}
+
+.chat-composer,
+[data-testid="chat-composer"],
+form:has(textarea[aria-label]) {
+  border-radius: 1.25rem;
+}
+
+/* 4. Secondary Pages Unified Canvas & Cards */
+.research-page {
+  background: var(--canvas-bg) !important;
+  color: var(--color-text-primary) !important;
+}
+
+.research-page-inner {
+  padding: 24px clamp(20px, 3vw, 40px) 48px;
+}
+
+.research-page-header h2 {
+  color: var(--color-text-primary);
+  letter-spacing: -0.025em;
+}
+
+.research-page-header p {
+  color: var(--color-text-tertiary);
+}
+
+.research-card,
+.research-panel,
+.workbench-card,
+.solar-card,
+.data-card {
+  border-radius: 0.875rem;
+  border-color: var(--canvas-border);
+  background-color: var(--canvas-bg);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  transition: border-color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+}
+
+.research-card:hover,
+.workbench-card:hover {
+  border-color: var(--color-border);
+  box-shadow: 0 4px 12px -4px rgba(15, 23, 42, 0.06);
+}
+
+/* 5. Subtle Modern Scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: rgba(100, 116, 139, 0.22);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(100, 116, 139, 0.4);
 }
