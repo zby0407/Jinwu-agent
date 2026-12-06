@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CircleAlert, Gauge, RefreshCw } from "lucide-react";
+import { CircleAlert, Gauge, RotateCw as RefreshCw } from "@/components/kubai-icons";
 import { getConfig } from "@/lib/config";
 import { MODEL_MANAGEMENT_CHANGED_EVENT } from "@/app/hooks/useAvailableModels";
 import { cn } from "@/lib/utils";

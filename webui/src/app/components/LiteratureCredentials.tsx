@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { KeyRound, Loader2, ShieldCheck, Trash2 } from "lucide-react";
+import { KeyRound, LoaderCircle as Loader2, ShieldCheck, Trash as Trash2 } from "@/components/kubai-icons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";

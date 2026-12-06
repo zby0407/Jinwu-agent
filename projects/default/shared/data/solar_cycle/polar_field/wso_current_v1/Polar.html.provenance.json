@@ -9,8 +9,8 @@
     "refresh_policy": "daily_authoritative_source_check",
     "retrieval_source_kind": "authority",
     "retrieval_url": "http://wso.stanford.edu/Polar.html",
-    "retrieved_at": "2026-12-04T03:01:06.889906+00:00",
-    "update_run_id": "c225e3d326a54d3496e688daacf588cb",
+    "retrieved_at": "2026-12-06T03:04:04.590268+00:00",
+    "update_run_id": "a7ee200287eb48418665bb86d457b843",
     "update_trigger": "automatic",
     "validation": {
       "cadence": "centered 30-day average reported every 10 days",
@@ -26,6 +26,6 @@
       "unit": "microtesla"
     }
   },
-  "registered_at": "2026-12-04T03:01:33.070727+00:00",
+  "registered_at": "2026-12-06T03:04:21.641543+00:00",
   "schema_version": "project-data-provenance-v1"
 }

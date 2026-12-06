@@ -2,18 +2,7 @@
 
 import { useEffect, useMemo, useState, useRef, useCallback } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import {
-  Ellipsis,
-  Loader2,
-  MessageSquare,
-  Pencil,
-  Pin,
-  PinOff,
-  Search,
-  Telescope,
-  Trash2,
-  X,
-} from "lucide-react";
+import { Ellipsis, LoaderCircle as Loader2, MessageSquare, Pencil, Pin, PinOff, Search, Telescope, Trash as Trash2, X } from "@/components/kubai-icons";
 import { useQueryState } from "nuqs";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";

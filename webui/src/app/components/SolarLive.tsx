@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import useSWR from "swr";
-import { CalendarDays, CircleDot, Orbit, Radiation, RefreshCw, Sun, X, Zap } from "lucide-react";
+import { CalendarDays, CircleDot, Orbit, Radiation, RotateCw as RefreshCw, Sun, X, Zap } from "@/components/kubai-icons";
 import { HistoryControls, nearestFrame, useHistoryTimes, type HistorySelection } from "@/app/components/SolarHistory";
 import { SolarSourceLink as SourceLink } from "@/app/components/SolarSourceLink";
 import { observationTime } from "@/lib/todaySun";

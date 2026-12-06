@@ -133,7 +133,7 @@ function MarkdownImage({
             : (alt ?? workspacePath)
       }
       className={cn(
-        "my-2 h-auto max-w-full rounded-md border border-border",
+        "mx-auto my-2 block h-auto max-w-full rounded-md border border-border",
         interactive &&
           "cursor-zoom-in transition-shadow hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       )}

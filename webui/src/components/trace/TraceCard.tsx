@@ -14,16 +14,7 @@
  */
 
 import React, { type PropsWithChildren, useState } from "react";
-import {
-  ChevronDown,
-  ChevronRight,
-  FileText,
-  Globe,
-  Loader2,
-  SquareTerminal,
-  Wrench,
-  type LucideIcon,
-} from "lucide-react";
+import { ChevronDown, ChevronRight, FileText, Globe, LoaderCircle as Loader2, SquareTerminal, Wrench, type KubaiIconComponent as LucideIcon } from "@/components/kubai-icons";
 import { cn } from "@/lib/utils";
 
 export type CardStatus = "running" | "complete" | "error" | "interrupted";

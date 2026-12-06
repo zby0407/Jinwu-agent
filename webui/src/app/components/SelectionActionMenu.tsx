@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, Copy, MessageSquarePlus, Quote, X } from "lucide-react";
+import { Check, Copy, MessageSquarePlus, Quote, X } from "@/components/kubai-icons";
 import { copyText } from "@/lib/clipboard";
 import { normalizeSelectionText, truncateExcerpt } from "@/lib/chatFeedback";
 import { useChatFeedback } from "@/app/components/ChatFeedbackContext";

@@ -1,16 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import {
-  Database,
-  ExternalLink,
-  FileText,
-  KeyRound,
-  Loader2,
-  Plus,
-  RefreshCw,
-  Search,
-} from "lucide-react";
+import { Database, ExternalLink, FileText, KeyRound, LoaderCircle as Loader2, Plus, RotateCw as RefreshCw, Search } from "@/components/kubai-icons";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";

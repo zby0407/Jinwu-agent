@@ -1,17 +1,10 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  Check,
-  Cloud,
-  Cpu,
-  RotateCcw,
-  Search,
-  Server,
-  Sparkles,
-} from "lucide-react";
+import { Check, Cloud, Cpu, RotateCcw, Search, Server, Sparkles } from "@/components/kubai-icons";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { BrandLogoSvg, modelBrandIcon, PROVIDER_ICONS } from "@/lib/providerIcons";
 
 export interface ManagedModelOption {
   model: string;
@@ -96,6 +89,7 @@ function modelHint(
 }
 
 function ProviderIcon({ provider }: { provider: string | undefined }) {
+  const brand = provider ? PROVIDER_ICONS[provider] : undefined;
   const Icon = provider === "ollama" ? Cpu : provider?.startsWith("custom-") ? Server : Cloud;
   return (
     <span
@@ -103,7 +97,33 @@ function ProviderIcon({ provider }: { provider: string | undefined }) {
       className="flex size-10 items-center justify-center rounded-xl border border-border bg-background text-foreground shadow-sm"
       title={providerLabel(provider)}
     >
-      <Icon className="size-5" />
+      {brand ? (
+        <BrandLogoSvg icon={brand} className="size-5" />
+      ) : (
+        <Icon className="size-5" />
+      )}
+    </span>
+  );
+}
+
+function ModelBrandBadge({ model }: { model: ManagedModelOption }) {
+  const brand = modelBrandIcon(model.model, model.model_provider);
+  const Icon =
+    model.model_provider === "ollama"
+      ? Cpu
+      : model.model_provider?.startsWith("custom-")
+        ? Server
+        : Cloud;
+  return (
+    <span
+      aria-hidden="true"
+      className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground"
+    >
+      {brand ? (
+        <BrandLogoSvg icon={brand} className="size-4" />
+      ) : (
+        <Icon className="size-4" />
+      )}
     </span>
   );
 }
@@ -274,10 +294,11 @@ export function ModelPickerDialog({
                         disabled={pendingKey !== null}
                         onClick={() => void choose(model)}
                         className={cn(
-                          "grid w-full grid-cols-[1fr_auto_auto] items-center gap-3 px-5 py-2.5 text-left transition-colors hover:bg-accent/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-60",
+                          "grid w-full grid-cols-[auto_1fr_auto_auto] items-center gap-3 px-5 py-2.5 text-left transition-colors hover:bg-accent/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-60",
                           isActive && "bg-accent/80"
                         )}
                       >
+                        <ModelBrandBadge model={model} />
                         <span className="min-w-0">
                           <span className="block truncate text-[15px] font-medium text-foreground">
                             {displayModelName(model)}

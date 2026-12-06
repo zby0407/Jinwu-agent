@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import useSWR from "swr";
-import { ChevronLeft, ChevronRight, StepBack, StepForward } from "lucide-react";
+import { ChevronLeft, ChevronRight, StepBack, StepForward } from "@/components/kubai-icons";
 import { SolarSourceLink as SourceLink } from "@/app/components/SolarSourceLink";
 import {
   fetchSolarHistory,

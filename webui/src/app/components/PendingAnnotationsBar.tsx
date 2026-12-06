@@ -1,16 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import {
-  Check,
-  Image as ImageIcon,
-  MessageSquareText,
-  Pencil,
-  Quote,
-  Send,
-  Trash2,
-  X,
-} from "lucide-react";
+import { Check, Image as ImageIcon, MessageSquareText, Pencil, Quote, Send, Trash as Trash2, X } from "@/components/kubai-icons";
 import { useChatFeedback } from "@/app/components/ChatFeedbackContext";
 import { truncateExcerpt } from "@/lib/chatFeedback";
 import { toast } from "sonner";

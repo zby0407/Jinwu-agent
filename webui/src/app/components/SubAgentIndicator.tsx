@@ -2,7 +2,7 @@
 
 import React from "react";
 import { Button } from "@/components/ui/button";
-import { Bot, ChevronDown, ChevronUp, Loader2 } from "lucide-react";
+import { Bot, ChevronDown, ChevronUp, LoaderCircle as Loader2 } from "@/components/kubai-icons";
 import type { SubAgent } from "@/app/types/types";
 import { isSubAgentRunning } from "@/lib/runLifecycle";
 

@@ -3,15 +3,7 @@
 import React, { useMemo } from "react";
 import { createPortal } from "react-dom";
 import useSWR from "swr";
-import {
-  ArrowRight,
-  CheckCircle2,
-  CircleAlert,
-  Download,
-  FileText,
-  Inbox,
-  X,
-} from "lucide-react";
+import { ArrowRight, CircleAlert, CircleCheck as CheckCircle2, Download, FileText, Inbox, X } from "@/components/kubai-icons";
 import {
   cronRunFileUrl,
   fetchCronMessages,

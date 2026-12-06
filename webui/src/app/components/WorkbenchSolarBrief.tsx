@@ -3,7 +3,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { ArrowUpRight } from "lucide-react";
+import { ArrowUpRight } from "@/components/kubai-icons";
 import useSWR from "swr";
 import { SolarSourceLink } from "@/app/components/SolarSourceLink";
 import {

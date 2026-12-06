@@ -1,17 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import {
-  ArrowUpCircle,
-  Download,
-  Loader2,
-  PackagePlus,
-  Puzzle,
-  RotateCw,
-  Store,
-  Trash2,
-  Upload,
-} from "lucide-react";
+import { CircleArrowUp as ArrowUpCircle, Download, FilePlus as PackagePlus, LoaderCircle as Loader2, Puzzle, RotateCw, Store, Trash as Trash2, Upload } from "@/components/kubai-icons";
 import { ToggleSwitch } from "@/components/ui/switch";
 import {
   SkillDetailDialog,

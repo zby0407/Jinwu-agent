@@ -1,15 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import {
-  ChevronDown,
-  ExternalLink,
-  FileText,
-  Hash,
-  Loader2,
-  Maximize2,
-  Type,
-} from "lucide-react";
+import { ChevronDown, ExternalLink, FileText, Hash, LoaderCircle as Loader2, Maximize as Maximize2, Type } from "@/components/kubai-icons";
 import { DataPreviewTable } from "@/app/components/DataPreviewTable";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";

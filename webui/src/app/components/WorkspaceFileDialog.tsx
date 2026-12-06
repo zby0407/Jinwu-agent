@@ -1,20 +1,7 @@
 "use client";
 
 import React, { useMemo, useState, useEffect, useRef } from "react";
-import {
-  Download,
-  Loader2,
-  FileText,
-  Pencil,
-  Save,
-  Trash2,
-  Eye,
-  Clipboard,
-  ExternalLink,
-  RefreshCw,
-  ZoomIn,
-  ZoomOut,
-} from "lucide-react";
+import { Clipboard, Download, ExternalLink, Eye, FileText, LoaderCircle as Loader2, Pencil, RotateCw as RefreshCw, Save, Trash as Trash2, ZoomIn, ZoomOut } from "@/components/kubai-icons";
 import {
   Dialog,
   DialogContent,

@@ -1,21 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  BarChart3,
-  Clipboard,
-  Code2,
-  Database,
-  Download,
-  ExternalLink,
-  FileArchive,
-  FileText,
-  FolderSearch,
-  GitBranch,
-  Loader2,
-  PackageOpen,
-  RefreshCw,
-} from "lucide-react";
+import { ChartBar as BarChart3, Clipboard, Code as Code2, Database, Download, ExternalLink, FileArchive, FileText, FolderSearch, GitBranch, LoaderCircle as Loader2, Package as PackageOpen, RotateCw as RefreshCw } from "@/components/kubai-icons";
 import { useQueryState } from "nuqs";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";

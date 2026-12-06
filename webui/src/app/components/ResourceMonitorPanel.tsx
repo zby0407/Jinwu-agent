@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type ReactNode } from "react";
-import { Cpu, Gauge, HardDrive, MemoryStick, MonitorCog } from "lucide-react";
+import { Cpu, Gauge, HardDrive, MemoryStick, Monitor as MonitorCog } from "@/components/kubai-icons";
 
 type GpuDevice = {
   id: string;

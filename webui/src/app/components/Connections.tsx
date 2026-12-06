@@ -1,25 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  AlertTriangle,
-  BookOpen,
-  Check,
-  CheckCircle2,
-  Database,
-  ExternalLink,
-  Library,
-  Loader2,
-  Mail,
-  CalendarDays,
-  Plug,
-  RefreshCw,
-  Satellite,
-  Search,
-  Settings,
-  Trash2,
-  XCircle,
-} from "lucide-react";
+import { BookOpen, CalendarDays, Check, CircleCheck as CheckCircle2, CircleX as XCircle, Database, ExternalLink, Library, LoaderCircle as Loader2, Mail, Plug, RotateCw as RefreshCw, Satellite, Search, Settings, Trash as Trash2, TriangleAlert as AlertTriangle } from "@/components/kubai-icons";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";

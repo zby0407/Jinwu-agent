@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Download, ExternalLink, Loader2, Search } from "lucide-react";
+import { Download, ExternalLink, LoaderCircle as Loader2, Search } from "@/components/kubai-icons";
 import { DataPreviewTable } from "@/app/components/DataPreviewTable";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";

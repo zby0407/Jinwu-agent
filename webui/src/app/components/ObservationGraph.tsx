@@ -13,7 +13,7 @@ import {
   type ObsGraphData,
   type ObsNode,
 } from "@/lib/observationGraph";
-import { X, ZoomIn, ZoomOut, Maximize2 } from "lucide-react";
+import { Maximize as Maximize2, X, ZoomIn, ZoomOut } from "@/components/kubai-icons";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
 
 // ---------------------------------------------------------------------------
