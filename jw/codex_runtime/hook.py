@@ -29,6 +29,11 @@ _STAGE_BY_AGENT = {
     "solar-experiment": "experiment_design",
     "solar-evidence": "evidence",
 }
+_FLARE_FORECAST_TOOL = "jw_flare_forecast_24h"
+_FLARE_FORECAST_LEGACY_DENIAL = (
+    "The current flare forecast request already used jw_flare_forecast_24h; "
+    "do not fetch, retry, or issue again. Return the existing verified delivery or failure."
+)
 
 
 def _log(
@@ -852,6 +857,94 @@ def _deny_pretool(reason: str) -> dict[str, Any]:
     }
 
 
+def _flare_forecast_reuse_reason(payload: dict[str, Any]) -> str:
+    transcript = str(payload.get("transcript_path") or "")
+    turn_id = str(payload.get("turn_id") or "")
+    tool_use_id = str(payload.get("tool_use_id") or "")
+    if not transcript or not turn_id or not tool_use_id:
+        return (
+            "JW did not execute the flare forecast because it could not verify this "
+            "request's turn and tool-call identity. Restore the active Codex transcript "
+            "metadata before requesting a forecast; do not infer that one was issued."
+        )
+
+    active_turn_id = ""
+    current_turn_found = False
+    current_turn_malformed = False
+    current_call_found = False
+    prior_calls: dict[str, str | None] = {}
+    try:
+        with open(transcript, encoding="utf-8") as handle:
+            for line in handle:
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    if active_turn_id == turn_id:
+                        current_turn_malformed = True
+                    continue
+                if not isinstance(record, dict):
+                    continue
+                record_type = str(record.get("type") or "")
+                item = record.get("payload")
+                if not isinstance(item, dict):
+                    continue
+                if record_type == "event_msg" and item.get("type") == "task_started":
+                    active_turn_id = str(item.get("turn_id") or "")
+                    current_turn_found = current_turn_found or active_turn_id == turn_id
+                    continue
+                if record_type != "response_item" or active_turn_id != turn_id:
+                    continue
+                if (
+                    item.get("type") == "function_call"
+                    and item.get("name") == _FLARE_FORECAST_TOOL
+                ):
+                    call_id = str(item.get("call_id") or "")
+                    if call_id == tool_use_id:
+                        current_call_found = True
+                    elif call_id:
+                        prior_calls[call_id] = None
+                    else:
+                        prior_calls[""] = None
+                elif item.get("type") == "function_call_output":
+                    call_id = str(item.get("call_id") or "")
+                    if call_id in prior_calls:
+                        prior_calls[call_id] = str(item.get("output") or "")
+    except OSError:
+        return (
+            "JW did not execute the flare forecast because the active Codex transcript "
+            "could not be read. Restore transcript access and verify the request state "
+            "before retrying; no forecast delivery is confirmed."
+        )
+
+    if current_turn_malformed:
+        return (
+            "JW did not execute the flare forecast because the active Codex transcript "
+            "contains an incomplete record, so prior execution cannot be ruled out. "
+            "Have the runtime operator reconcile the task receipt before retrying."
+        )
+    if not current_turn_found or not current_call_found:
+        return (
+            "JW did not execute the flare forecast because the active request could not "
+            "be matched to its Codex turn and tool call. Verify the runtime transcript "
+            "metadata before retrying; no forecast delivery is confirmed."
+        )
+
+    for output in prior_calls.values():
+        if output is None:
+            return (
+                "A previous flare forecast call in this request has no recorded result, "
+                "so its execution state is unknown. Do not retry or claim delivery; have "
+                "the runtime operator reconcile the task receipt before another forecast."
+            )
+        if _FLARE_FORECAST_LEGACY_DENIAL not in output:
+            return (
+                "A flare forecast call already ran in this request. Do not call it again; "
+                "return its recorded verified delivery or explicit failure. If no result "
+                "is available, have the runtime operator reconcile the task receipt."
+            )
+    return ""
+
+
 def _pretool_result(payload: dict[str, Any]) -> dict[str, Any]:
     payload_agent_type = str(
         payload.get("agent_type") or ""
@@ -863,20 +956,10 @@ def _pretool_result(payload: dict[str, Any]) -> dict[str, Any]:
     )
     canonical = tool_name.removeprefix("mcp__jw__")
 
-    if canonical == "jw_flare_forecast_24h":
-        transcript = str(payload.get("transcript_path") or "")
-        try:
-            prior = (
-                open(transcript, encoding="utf-8").read().count("jw_flare_forecast_24h")
-                if transcript
-                else 0
-            )
-        except OSError:
-            prior = 0
-        if prior:
-            return _deny_pretool(
-                "The current flare forecast request already used jw_flare_forecast_24h; do not fetch, retry, or issue again. Return the existing verified delivery or failure."
-            )
+    if canonical == _FLARE_FORECAST_TOOL:
+        reason = _flare_forecast_reuse_reason(payload)
+        if reason:
+            return _deny_pretool(reason)
 
     if payload_agent_type == "solar-experiment" and _terminal_guard_active(payload):
         return {
@@ -1068,13 +1151,35 @@ def _posttool_result(payload: dict[str, Any]) -> dict[str, Any]:
         response = payload.get("tool_response")
         if not isinstance(response, str):
             response = json.dumps(response, ensure_ascii=False, default=str)
+        try:
+            envelope = json.loads(response)
+        except (TypeError, json.JSONDecodeError):
+            envelope = {}
+        forecast = envelope.get("forecast") if isinstance(envelope, dict) else None
+        completed = (
+            isinstance(envelope, dict)
+            and envelope.get("status") == "ok"
+            and isinstance(forecast, dict)
+            and forecast.get("status") == "completed"
+        )
+        if completed:
+            boundary = (
+                "JW returned status=ok with forecast.status=completed; the bridge "
+                "validated the receipt's artifact hashes and byte lengths. Use only "
+                "delivery_markdown as the reader-facing answer.\n"
+            )
+        else:
+            boundary = (
+                "No validated completed forecast is present in this tool result. Do not "
+                "claim a forecast was issued or infer probabilities; relay its explicit "
+                "failure and safe next action, and do not retry in this request.\n"
+            )
         return {
             "hookSpecificOutput": {
                 "hookEventName": "PostToolUse",
                 "additionalContext": (
                     "<flare_forecast_delivery>\n"
-                    "The flare forecast tool has returned. Use only its verified delivery_markdown as the reader-facing answer; "
-                    "if status is not completed, state the explicit failure and do not infer probabilities.\n"
+                    + boundary
                     + response[:8000]
                     + "\n</flare_forecast_delivery>"
                 ),

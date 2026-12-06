@@ -33,8 +33,36 @@ def turn_id(messages):
 
 
 def verified_delivery(root: Path, receipt: dict):
-    for row in receipt.get("artifacts", []):
+    if not isinstance(receipt, dict) or not isinstance(receipt.get("status"), str):
+        raise ValueError("Forecast delivery receipt is malformed")
+    artifacts = receipt.get("artifacts")
+    if not isinstance(artifacts, list):
+        raise ValueError("Forecast delivery receipt has no artifact manifest")
+    rows_by_path = {}
+    for row in artifacts:
+        if (
+            not isinstance(row, dict)
+            or not isinstance(row.get("path"), str)
+            or not row["path"]
+            or not isinstance(row.get("sha256"), str)
+            or not isinstance(row.get("bytes"), int)
+            or isinstance(row["bytes"], bool)
+        ):
+            raise ValueError("Forecast delivery artifact manifest is malformed")
+        if row["path"] in rows_by_path:
+            raise ValueError("Forecast delivery artifact path is duplicated")
+        rows_by_path[row["path"]] = row
+    if receipt["status"] == "completed":
+        for field in ("report_path", "html_path", "forecast_path"):
+            relative = receipt.get(field)
+            if not isinstance(relative, str) or relative not in rows_by_path:
+                raise ValueError(
+                    f"Forecast delivery receipt is missing required artifact: {field}"
+                )
+    for row in artifacts:
         path = child(root, row["path"])
+        if not path.is_file():
+            raise ValueError("Forecast delivery artifact is missing")
         if sha(path) != row["sha256"] or path.stat().st_size != row["bytes"]:
             raise ValueError("Forecast delivery bytes changed")
     return receipt

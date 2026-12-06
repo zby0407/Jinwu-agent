@@ -1101,23 +1101,193 @@ def test_live_flare_request_injects_bounded_native_forecast_directive(tmp_path):
     assert "exactly once" in text
 
 
-def test_flare_posttool_returns_verified_delivery_boundary(tmp_path):
+def _flare_pretool_payload(tmp_path, records, *, tool_use_id="current-call"):
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text(
+        "".join(json.dumps(record) + "\n" for record in records),
+        encoding="utf-8",
+    )
+    return {
+        "cwd": str(tmp_path),
+        "transcript_path": str(transcript),
+        "turn_id": "current-turn",
+        "tool_use_id": tool_use_id,
+        "tool_name": "mcp__jw__jw_flare_forecast_24h",
+        "tool_input": {},
+    }
+
+
+def _flare_turn(turn_id, *items):
+    return [
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": turn_id}},
+        *({"type": "response_item", "payload": item} for item in items),
+    ]
+
+
+def _flare_call(call_id):
+    return {
+        "type": "function_call",
+        "name": "jw_flare_forecast_24h",
+        "call_id": call_id,
+        "arguments": "{}",
+    }
+
+
+def test_flare_pretool_ignores_prompt_mentions_and_the_current_pending_call(tmp_path):
+    from jw.codex_runtime.hook import _pretool_result
+
+    records = _flare_turn(
+        "current-turn",
+        {
+            "type": "message",
+            "role": "assistant",
+            "content": [
+                {
+                    "type": "output_text",
+                    "text": "Call jw_flare_forecast_24h exactly once",
+                }
+            ],
+        },
+        _flare_call("current-call"),
+    )
+
+    result = _pretool_result(_flare_pretool_payload(tmp_path, records))
+
+    assert result.get("hookSpecificOutput", {}).get("permissionDecision") != "deny"
+
+
+def test_flare_pretool_allows_recovery_after_its_legacy_pre_execution_denial(
+    tmp_path,
+):
+    from jw.codex_runtime.hook import (
+        _FLARE_FORECAST_LEGACY_DENIAL,
+        _pretool_result,
+    )
+
+    records = _flare_turn(
+        "current-turn",
+        _flare_call("rejected-call"),
+        {
+            "type": "function_call_output",
+            "call_id": "rejected-call",
+            "output": _FLARE_FORECAST_LEGACY_DENIAL,
+        },
+        _flare_call("current-call"),
+    )
+
+    result = _pretool_result(_flare_pretool_payload(tmp_path, records))
+
+    assert result.get("hookSpecificOutput", {}).get("permissionDecision") != "deny"
+
+
+@pytest.mark.parametrize(
+    ("prior_output", "expected_reason"),
+    [
+        ('{"status":"ok","forecast":{"status":"completed"}}', "already ran"),
+        (None, "execution state is unknown"),
+        ("Permission denied by runtime", "already ran"),
+    ],
+)
+def test_flare_pretool_blocks_prior_execution_or_ambiguous_state(
+    tmp_path, prior_output, expected_reason
+):
+    from jw.codex_runtime.hook import _pretool_result
+
+    records = _flare_turn("current-turn", _flare_call("prior-call"))
+    if prior_output is not None:
+        records.append(
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "function_call_output",
+                    "call_id": "prior-call",
+                    "output": prior_output,
+                },
+            }
+        )
+    records.append({"type": "response_item", "payload": _flare_call("current-call")})
+
+    result = _pretool_result(_flare_pretool_payload(tmp_path, records))
+
+    output = result["hookSpecificOutput"]
+    assert output["permissionDecision"] == "deny"
+    assert expected_reason in output["permissionDecisionReason"]
+
+
+def test_flare_pretool_scopes_prior_call_guard_to_current_turn(tmp_path):
+    from jw.codex_runtime.hook import _pretool_result
+
+    records = _flare_turn(
+        "previous-turn",
+        _flare_call("previous-call"),
+        {
+            "type": "function_call_output",
+            "call_id": "previous-call",
+            "output": '{"status":"ok","forecast":{"status":"completed"}}',
+        },
+    )
+    records.extend(_flare_turn("current-turn", _flare_call("current-call")))
+
+    result = _pretool_result(_flare_pretool_payload(tmp_path, records))
+
+    assert result.get("hookSpecificOutput", {}).get("permissionDecision") != "deny"
+
+
+def test_flare_posttool_distinguishes_verified_delivery_from_failure(tmp_path):
     import json
 
     from jw.codex_runtime.hook import _posttool_result
 
-    result = _posttool_result(
+    completed = _posttool_result(
         {
             "cwd": str(tmp_path),
             "tool_name": "mcp__jw__jw_flare_forecast_24h",
             "tool_response": json.dumps(
-                {"status": "ok", "delivery_markdown": "forecast"}
+                {
+                    "status": "ok",
+                    "forecast": {"status": "completed"},
+                    "delivery_markdown": "forecast",
+                }
             ),
         }
     )
-    text = result["hookSpecificOutput"]["additionalContext"]
-    assert "<flare_forecast_delivery>" in text
-    assert "delivery_markdown" in text
+    completed_text = completed["hookSpecificOutput"]["additionalContext"]
+    assert "validated the receipt's artifact hashes and byte lengths" in completed_text
+    assert "delivery_markdown" in completed_text
+
+    failure = _posttool_result(
+        {
+            "cwd": str(tmp_path),
+            "tool_name": "mcp__jw__jw_flare_forecast_24h",
+            "tool_response": json.dumps(
+                {
+                    "status": "ok",
+                    "forecast": {
+                        "status": "not_issued",
+                        "message": "input was not eligible",
+                    },
+                    "delivery_markdown": "explicit failure",
+                }
+            ),
+        }
+    )
+    failure_text = failure["hookSpecificOutput"]["additionalContext"]
+    assert "No validated completed forecast" in failure_text
+    assert "Do not claim a forecast was issued" in failure_text
+
+    bridge_error = _posttool_result(
+        {
+            "cwd": str(tmp_path),
+            "tool_name": "mcp__jw__jw_flare_forecast_24h",
+            "tool_response": json.dumps(
+                {"status": "error", "error": "bridge unavailable"}
+            ),
+        }
+    )
+    assert (
+        "No validated completed forecast"
+        in bridge_error["hookSpecificOutput"]["additionalContext"]
+    )
 
 
 def test_sync_user_mcp_servers_writes_stdio_config_and_removes_disabled(
