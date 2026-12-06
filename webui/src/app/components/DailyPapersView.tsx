@@ -640,7 +640,7 @@ export function DailyPapersView({
             type="button"
             disabled={!connected || refreshing}
             onClick={() => handleRefresh()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--color-primary,#1d4ed8)] px-3 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--brand-solid)] px-3 py-1.5 text-xs font-medium text-[var(--brand-foreground)] transition-opacity hover:opacity-90 disabled:opacity-50"
           >
             <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} aria-hidden="true" />
             {refreshing ? "拉取中…" : "拉取今日论文"}
@@ -693,7 +693,7 @@ export function DailyPapersView({
                     }
                   }}
                   placeholder="添加关键词后回车…"
-                  className="w-36 rounded-lg border border-[var(--color-border,#e2e8f0)] bg-[var(--color-background,#f8fafc)] px-2.5 py-1 text-xs outline-none focus:border-[var(--color-primary,#1d4ed8)]"
+                  className="w-36 rounded-lg border border-[var(--color-border,#e2e8f0)] bg-[var(--color-background,#f8fafc)] px-2.5 py-1 text-xs outline-none placeholder:text-muted-foreground focus:border-[var(--color-primary,#1d4ed8)]"
                 />
                 <button
                   type="button"
@@ -723,7 +723,7 @@ export function DailyPapersView({
                 type="button"
                 disabled={refreshing}
                 onClick={() => handleRefresh(draftTopics, draftLimit)}
-                className="rounded-lg bg-[var(--color-primary,#1d4ed8)] px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+                className="rounded-lg bg-[var(--brand-solid)] px-3 py-1.5 text-xs font-medium text-[var(--brand-foreground)] hover:opacity-90 disabled:opacity-50"
               >
                 保存并立即拉取
               </button>
@@ -770,7 +770,7 @@ export function DailyPapersView({
             type="button"
             disabled={refreshing}
             onClick={() => handleRefresh()}
-            className="mt-1 inline-flex items-center gap-1.5 rounded-lg bg-[var(--color-primary,#1d4ed8)] px-4 py-2 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+            className="mt-1 inline-flex items-center gap-1.5 rounded-lg bg-[var(--brand-solid)] px-4 py-2 text-xs font-medium text-[var(--brand-foreground)] hover:opacity-90 disabled:opacity-50"
           >
             <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
             {refreshing ? "正在从 arXiv 拉取…" : "立即拉取今日论文"}
@@ -846,7 +846,7 @@ export function DailyPapersView({
                       ? "在收藏夹中搜索…"
                       : "筛选标题、作者、摘要…"
                   }
-                  className="w-full rounded-lg border border-[var(--color-border,#e2e8f0)] bg-[var(--color-background,#f8fafc)] py-1.5 pr-2.5 pl-8 text-xs outline-none focus:border-[var(--color-primary,#1d4ed8)]"
+                  className="w-full rounded-lg border border-[var(--color-border,#e2e8f0)] bg-[var(--color-background,#f8fafc)] py-1.5 pr-2.5 pl-8 text-xs outline-none placeholder:text-muted-foreground focus:border-[var(--color-primary,#1d4ed8)]"
                 />
               </div>
             </div>
@@ -877,7 +877,7 @@ export function DailyPapersView({
                           <span
                             className={`mt-0.5 flex size-4 shrink-0 items-center justify-center rounded font-mono text-[10px] font-semibold ${
                               selected
-                                ? "bg-[var(--color-primary,#1d4ed8)] text-white"
+                                ? "bg-[var(--brand-solid)] text-[var(--brand-foreground)]"
                                 : "bg-[var(--color-surface-muted,#e2e8f0)] text-[var(--color-text-secondary,#475569)]"
                             }`}
                           >
@@ -967,7 +967,7 @@ export function DailyPapersView({
                     <button
                       type="button"
                       onClick={() => setViewMode("issue")}
-                      className="mt-1 inline-flex items-center gap-1.5 rounded-lg bg-[var(--color-primary,#1d4ed8)] px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90"
+                      className="mt-1 inline-flex items-center gap-1.5 rounded-lg bg-[var(--brand-solid)] px-3.5 py-1.5 text-xs font-medium text-[var(--brand-foreground)] hover:opacity-90"
                     >
                       去逛逛每日期刊
                     </button>
@@ -1346,7 +1346,7 @@ export function DailyPapersView({
                       <button
                         type="submit"
                         disabled={submittingWiki}
-                        className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-[var(--color-primary,#1d4ed8)] py-2 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+                        className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-[var(--brand-solid)] py-2 text-xs font-medium text-[var(--brand-foreground)] hover:opacity-90 disabled:opacity-50"
                       >
                         {submittingWiki ? <Loader2 className="size-3.5 animate-spin" /> : null}
                         提交为 LLM Wiki 候选条目
@@ -1357,7 +1357,7 @@ export function DailyPapersView({
                   <button
                     type="button"
                     onClick={() => handleAskPaper(activePaper)}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--color-primary,#1d4ed8)] px-3.5 py-2.5 text-xs font-medium text-white transition-opacity hover:opacity-90"
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--brand-solid)] px-3.5 py-2.5 text-xs font-medium text-[var(--brand-foreground)] transition-opacity hover:opacity-90"
                   >
                     <Bot className="size-4" />
                     就这篇论文问金乌

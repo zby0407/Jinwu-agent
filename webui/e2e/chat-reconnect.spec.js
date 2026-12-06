@@ -153,6 +153,7 @@ async function installBackend(
     empty = false,
     extraThreads = 0,
     threadTitle = "隔离回放测试",
+    threadActions = false,
     managedModels = null,
     dropFirstJoin = false,
   } = {}
@@ -169,6 +170,8 @@ async function installBackend(
   observations.set(page, observed);
   let persisted = false;
   let streamCompleted = false;
+  let threadMetadata = { graph_id: "JW", title: threadTitle };
+  let threadDeleted = false;
   page.on("pageerror", (error) => observed.errors.push(error.message));
   page.on("console", (message) => {
     if (message.type() !== "error") return;
@@ -209,7 +212,7 @@ async function installBackend(
     created_at: "2026-01-01T00:00:00.000Z",
     updated_at: "2026-01-01T00:00:00.000Z",
     status: "idle",
-    metadata: { graph_id: "JW", title: threadTitle },
+    metadata: threadMetadata,
     values: current().values,
     interrupts: {},
   });
@@ -281,12 +284,24 @@ async function installBackend(
           thread_id: `00000000-0000-4000-8000-${String(1000 + index).padStart(12, "0")}`,
           metadata: { graph_id: "JW", title: `历史样例 ${index + 1}` },
         }));
-        return json([primary, ...more]);
+        return json(threadDeleted ? more : [primary, ...more]);
       }
       if (method === "GET" && apiPath === `/threads/${THREAD_ID}/state`)
         return json(current());
       if (method === "GET" && apiPath === `/threads/${THREAD_ID}`)
         return json(thread());
+      if (threadActions && apiPath === `/threads/${THREAD_ID}`) {
+        if (method === "PATCH") {
+          observed.mutations.push(`${method} ${apiPath}`);
+          threadMetadata = request.postDataJSON().metadata;
+          return json(thread());
+        }
+        if (method === "DELETE") {
+          observed.mutations.push(`${method} ${apiPath}`);
+          threadDeleted = true;
+          return route.fulfill({ status: 204 });
+        }
+      }
       if (method === "GET" && apiPath === `/threads/${THREAD_ID}/runs`)
         return json([]);
       if (method === "POST" && apiPath === `/threads/${THREAD_ID}/history`)
@@ -528,7 +543,7 @@ test("desktop research history, icon hints and the chat palette work with existi
   await search.fill("隔离回放");
   await expect(sidebar.getByText("历史样例 1", { exact: true })).toHaveCount(0);
   await expect(sidebar.getByRole("combobox")).toBeVisible();
-  await expect(sidebar.getByLabel("更多会话操作")).toHaveCount(0);
+  await expect(sidebar.getByLabel("更多会话操作")).toHaveCount(1);
   await previous.click();
   await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_ID}`));
   await expect(previous).toHaveAttribute("aria-current", "true");
@@ -600,6 +615,75 @@ test("codex traces collapse as one group after the final answer", async ({ page,
   await expect(trace).toHaveAttribute("aria-expanded", "true");
   await expect(page.getByRole("button", { name: /运行命令 cat cycles\.txt/ })).toBeVisible();
   await expect(page.getByRole("heading", { name: "最终总结" })).toBeVisible();
+});
+
+test("sidebar row actions pin, rename and delete with long titles", async ({ page, baseURL }) => {
+  const threadTitle = "怀柔望远镜采集记录与太阳活动观测图像质量核对及后续研究会话";
+  const renamedTitle = "太阳活动观测";
+  const { observed } = await installBackend(page, baseURL, { threadTitle, threadActions: true });
+  await page.goto(`/?threadId=${THREAD_ID}`);
+
+  const sidebar = page.getByRole("complementary", { name: "研究会话" });
+  const row = sidebar.locator(".thread-list-row").filter({ hasText: threadTitle });
+  const select = row.getByRole("button", { name: threadTitle, exact: true });
+  const more = sidebar.getByRole("button", { name: `更多会话操作“${threadTitle}”` });
+  const menu = page.getByRole("menu");
+  const viewport = sidebar.locator("[data-slot=scroll-area-viewport]");
+  await expect(select).toBeVisible();
+  await expect(row.getByRole("button")).toHaveCount(3);
+  await expect(row.locator(".thread-list-title")).toHaveCSS("mask-image", /linear-gradient/);
+  expect(await row.locator(".thread-list-title").evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
+  expect(await viewport.evaluate(el => el.scrollWidth === el.clientWidth)).toBe(true);
+  const actionBounds = await more.boundingBox();
+  const viewportBounds = await viewport.boundingBox();
+  expect(actionBounds.x + actionBounds.width)
+    .toBeLessThanOrEqual(viewportBounds.x + viewportBounds.width);
+
+  await more.press("Enter");
+  await expect(menu.getByRole("menuitem")).toHaveText(["置顶", "重命名", "删除"]);
+  await expect(menu.getByRole("menuitem", { name: "置顶", exact: true })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await expect(more).toBeFocused();
+
+  await row.getByRole("button", { name: `置顶“${threadTitle}”` }).click();
+  const pinned = sidebar.getByRole("heading", { name: "已置顶" });
+  await expect(pinned).toBeVisible();
+  await expect(row.getByRole("button", { name: `取消置顶“${threadTitle}”` })).toHaveAttribute("aria-pressed", "true");
+  await page.reload();
+  await expect(pinned).toBeVisible();
+  await more.click();
+  await menu.getByRole("menuitem", { name: "取消置顶" }).click();
+  await expect(pinned).toHaveCount(0);
+
+  await more.click();
+  await menu.getByRole("menuitem", { name: "重命名" }).click();
+  const rename = page.getByRole("dialog", { name: "重命名研究会话" });
+  const titleInput = rename.getByRole("textbox");
+  await expect(titleInput).toBeFocused();
+  await titleInput.fill(renamedTitle);
+  await titleInput.press("Enter");
+  await expect(rename).toBeHidden();
+  const renamedMore = sidebar.getByRole("button", { name: `更多会话操作“${renamedTitle}”` });
+  await expect(renamedMore).toBeFocused();
+
+  await renamedMore.click();
+  await menu.getByRole("menuitem", { name: "删除" }).click();
+  const confirm = page.getByRole("dialog", { name: "删除此研究会话？" });
+  await confirm.getByRole("button", { name: "取消" }).click();
+  await expect(renamedMore).toBeFocused();
+  await renamedMore.click();
+  await menu.getByRole("menuitem", { name: "删除" }).click();
+  await confirm.getByRole("button", { name: "删除", exact: true }).click();
+  await expect(renamedMore).toHaveCount(0);
+  await expect(sidebar.getByRole("button", { name: "开始新实验" })).toBeFocused();
+  await expect(page).not.toHaveURL(/threadId=/);
+  expect(observed.mutations).toEqual([
+    `PATCH /threads/${THREAD_ID}`,
+    `PATCH /threads/${THREAD_ID}`,
+    `PATCH /threads/${THREAD_ID}`,
+    `DELETE /threads/${THREAD_ID}`,
+  ]);
 });
 
 test("research workspace slides both ways and stays in the current conversation", async ({ page, baseURL }) => {
@@ -846,6 +930,13 @@ test("mobile research history opens separately and closes after selecting or sta
   await openHistory.click();
   const history = page.getByRole("dialog", { name: "研究会话" });
   await expect(history).toBeVisible();
+  const more = history.getByRole("button", { name: /^更多会话操作/ });
+  await more.click();
+  await history.getByRole("menuitem", { name: "重命名" }).click();
+  const rename = page.getByRole("dialog", { name: "重命名研究会话" });
+  await expect(rename.getByRole("textbox")).toBeFocused();
+  await rename.getByRole("button", { name: "取消" }).click();
+  await expect(more).toBeFocused();
   await history.getByRole("button", { name: /^隔离回放测试/ }).click();
   await expect(history).toBeHidden();
   await expect(page.getByText(HUMAN.content, { exact: true })).toBeVisible();

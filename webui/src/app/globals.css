@@ -31,6 +31,7 @@
     --color-background: #ffffff;
     --color-subagent-hover: #f3f4f6;
     --color-surface: #ffffff;
+    --color-surface-muted: var(--surface-subtle);
     --color-border: rgba(15, 23, 42, 0.1);
     --color-border-light: rgba(15, 23, 42, 0.06);
     --color-text-primary: #111827;
@@ -460,6 +461,21 @@ body {
   transform: none;
   --tw-enter-scale: 1;
   --tw-exit-scale: 1;
+}
+
+/* Radix sizes this wrapper as a table, which can widen the list to fit a title. */
+.thread-list-scroll [data-slot="scroll-area-viewport"] > div {
+  display: block !important;
+}
+
+.thread-list-title {
+  mask-image: linear-gradient(to right, #000 calc(100% - 1rem), transparent);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .thread-list-row:not(:hover, :focus-within, :has([aria-current="true"], [aria-expanded="true"])) .thread-list-actions {
+    opacity: 0;
+  }
 }
 
 .chat-surface {

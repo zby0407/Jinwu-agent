@@ -391,7 +391,7 @@ export function KnowledgeDetailDrawer({
                   type="button"
                   disabled={ingesting}
                   onClick={() => handleIngestPaper(selection.paper)}
-                  className="inline-flex items-center gap-1 rounded-md bg-[var(--brand)] px-2.5 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+                  className="inline-flex items-center gap-1 rounded-md bg-[var(--brand-solid)] px-2.5 py-1.5 text-xs font-medium text-[var(--brand-foreground)] hover:opacity-90 disabled:opacity-50"
                 >
                   {ingesting ? (
                     <Loader2 className="size-3.5 animate-spin" />

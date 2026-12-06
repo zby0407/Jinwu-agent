@@ -125,7 +125,7 @@ export function PendingAnnotationsBar({
                     );
                   }}
                   data-jw-send-annotations="true"
-                  className="inline-flex items-center gap-1 rounded-md bg-[var(--brand)] px-2.5 py-1 text-[11px] font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                  className="inline-flex items-center gap-1 rounded-md bg-[var(--brand-solid)] px-2.5 py-1 text-[11px] font-medium text-[var(--brand-foreground)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <Send className="size-3" aria-hidden="true" />
                   一键交还 Agent 修改
@@ -203,7 +203,7 @@ export function PendingAnnotationsBar({
                         setEditingId(null);
                       }}
                       aria-label="保存批注"
-                      className="inline-flex h-7 items-center gap-1 rounded bg-[var(--brand)] px-2 text-[11px] text-white disabled:opacity-40"
+                      className="inline-flex h-7 items-center gap-1 rounded bg-[var(--brand-solid)] px-2 text-[11px] text-[var(--brand-foreground)] disabled:opacity-40"
                     >
                       <Check className="size-3" aria-hidden="true" />
                       保存
