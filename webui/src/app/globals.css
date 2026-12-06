@@ -2796,6 +2796,54 @@ button {
 }
 
 
+/* Daily Papers — animated rainbow AI brief card */
+@keyframes ai-rainbow-spin {
+  0% {
+    transform: translate(-50%, -50%) rotate(0deg);
+  }
+  100% {
+    transform: translate(-50%, -50%) rotate(360deg);
+  }
+}
+
+.ai-brief-rainbow-shell {
+  position: relative;
+  overflow: hidden;
+  border-radius: 16px;
+  padding: 2px;
+  box-shadow: 0 6px 24px -10px rgba(99, 102, 241, 0.35);
+}
+
+.ai-brief-rainbow-shell::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 220%;
+  aspect-ratio: 1 / 1;
+  background: conic-gradient(
+    from 0deg,
+    #ff3b6b,
+    #ff9500,
+    #ffd60a,
+    #34c759,
+    #00c7be,
+    #0a84ff,
+    #af52de,
+    #ff3b6b
+  );
+  animation: ai-rainbow-spin 4.5s linear infinite;
+  z-index: 0;
+}
+
+.ai-brief-rainbow-inner {
+  position: relative;
+  z-index: 1;
+  border-radius: 14px;
+  background: var(--color-surface, #ffffff);
+  padding: 18px 20px;
+
+
 /* ==========================================================================
    Unified Modern UI System (Kimi / Capy-inspired Floating Canvas)
    ========================================================================== */

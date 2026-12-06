@@ -441,6 +441,44 @@ def test_modified_report_is_not_returned_as_verified(tmp_path, monkeypatch):
         )
 
 
+def test_verified_delivery_requires_completed_receipt_and_all_primary_artifacts(
+    tmp_path,
+):
+    paths = {
+        "report_path": "deliverables/flare_forecast/run/report.md",
+        "html_path": "deliverables/flare_forecast/run/report.html",
+        "forecast_path": "deliverables/flare_forecast/run/issued_forecast.json",
+    }
+    artifacts = []
+    for path in paths.values():
+        target = tmp_path / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(path, encoding="utf-8")
+        artifacts.append(
+            {
+                "path": path,
+                "bytes": target.stat().st_size,
+                "sha256": assets.sha(target),
+            }
+        )
+    receipt = {"status": "completed", "artifacts": artifacts, **paths}
+
+    assert service.verified_delivery(tmp_path, receipt) == receipt
+
+    with pytest.raises(ValueError, match="missing required artifact: html_path"):
+        service.verified_delivery(
+            tmp_path, {**receipt, "artifacts": [artifacts[0], artifacts[2]]}
+        )
+    interrupted = {
+        **receipt,
+        "status": "attempt_in_progress_or_interrupted",
+        "report_path": None,
+        "html_path": None,
+        "forecast_path": None,
+    }
+    assert service.verified_delivery(tmp_path, interrupted) == interrupted
+
+
 def test_provider_parallel_calls_blocked_without_execution():
     middleware = FlareForecastMiddleware()
     request = ModelRequest(
