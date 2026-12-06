@@ -15,27 +15,7 @@ import {
   useAuiState,
 } from "@assistant-ui/react";
 import { Button } from "@/components/ui/button";
-import {
-  Square,
-  ArrowUp,
-  Check,
-  CheckCircle,
-  Clock,
-  Circle,
-  FileIcon,
-  FolderOpen,
-  ShieldCheck,
-  Sparkles,
-  TriangleAlert,
-  Paperclip,
-  X,
-  Pencil,
-  CornerDownRight,
-  Trash2,
-  GripVertical,
-  Ellipsis,
-  ListX,
-} from "lucide-react";
+import { ArrowUp, Check, Circle, CircleCheck as CheckCircle, Clock, CornerDownRight, File as FileIcon, FolderOpen, GripVertical, ListX, MoreHorizontal as Ellipsis, Paperclip, Pencil, ShieldCheck, Sparkles, Square, Trash as Trash2, TriangleAlert, X } from "@/components/kubai-icons";
 import { ChatMessage } from "@/app/components/ChatMessage";
 import {
   ActionGroup,
@@ -132,6 +112,7 @@ import { CodingPlanUsageIndicator } from "@/app/components/CodingPlanUsageIndica
 import { ContextUsageIndicator } from "@/app/components/ContextUsageIndicator";
 import { computeContextUsage } from "@/lib/contextUsage";
 import { ModelPickerDialog, type ManagedModelOption } from "@/app/components/ModelPickerDialog";
+import { BrandLogoSvg, modelBrandIcon } from "@/lib/providerIcons";
 import { useClient } from "@/providers/ClientProvider";
 import { getConfig } from "@/lib/config";
 import {
@@ -149,6 +130,20 @@ import {
   hasPendingFeedback,
   type FeedbackSubmitResult,
 } from "@/lib/chatFeedback";
+
+/** Composer model-chip icon: the model family's brand logo when known, else the generic sparkles. */
+function ModelTriggerIcon({ model }: { model: { name: string; provider: string | null } }) {
+  const brand = modelBrandIcon(model.name, model.provider);
+  if (!brand) {
+    return (
+      <Sparkles
+        className="size-3.5 shrink-0 text-[var(--brand)]"
+        aria-hidden="true"
+      />
+    );
+  }
+  return <BrandLogoSvg icon={brand} className="size-3.5 shrink-0" />;
+}
 
 type DashboardNavTarget =
   | {
@@ -3399,10 +3394,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                         aria-expanded={modelPickerOpen}
                         className="inline-flex h-8 min-w-0 max-w-[min(14rem,38vw)] items-center gap-1.5 rounded-full border border-border/70 bg-background/60 px-2.5 text-xs text-muted-foreground shadow-sm backdrop-blur-md transition-colors hover:bg-accent/80 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
-                        <Sparkles
-                          className="size-3.5 shrink-0 text-[var(--brand)]"
-                          aria-hidden="true"
-                        />
+                        <ModelTriggerIcon model={currentModel} />
                         <span className="truncate font-medium text-foreground">
                           {currentModel.name}
                         </span>

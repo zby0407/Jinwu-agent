@@ -7,15 +7,7 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
-import {
-  CheckCircleIcon,
-  ChevronDownIcon,
-  CircleIcon,
-  ClockIcon,
-  StopCircleIcon,
-  WrenchIcon,
-  XCircleIcon,
-} from "lucide-react";
+import { ChevronDown as ChevronDownIcon, Circle as CircleIcon, CircleCheck as CheckCircleIcon, CircleStop as StopCircleIcon, CircleX as XCircleIcon, Clock as ClockIcon, Wrench as WrenchIcon } from "@/components/kubai-icons";
 import type { ComponentProps, ReactNode } from "react";
 import { isValidElement } from "react";
 

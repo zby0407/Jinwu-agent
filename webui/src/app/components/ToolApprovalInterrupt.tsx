@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { AlertCircle, Check, X, Pencil } from "lucide-react";
+import { Check, CircleAlert as AlertCircle, Pencil, X } from "@/components/kubai-icons";
 import type { ActionRequest, ReviewConfig } from "@/app/types/types";
 import { cn } from "@/lib/utils";
 import { stringifyUnknown } from "@/app/utils/utils";

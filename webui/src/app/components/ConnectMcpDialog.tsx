@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { AlertTriangle, Check, ChevronDown, Loader2, X } from "lucide-react";
+import { Check, ChevronDown, LoaderCircle as Loader2, TriangleAlert as AlertTriangle, X } from "@/components/kubai-icons";
 import { ToggleSwitch } from "@/components/ui/switch";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";

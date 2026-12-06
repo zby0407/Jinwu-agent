@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { ChevronRight, Layers } from "lucide-react";
+import { ChevronRight, Layers } from "@/components/kubai-icons";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
 import { extractSummaryBody } from "@/lib/summarization";
 import { cn } from "@/lib/utils";

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { FileArchive, FolderSearch, FolderUp, Loader2 } from "lucide-react";
+import { FileArchive, FolderSearch, FolderUp, LoaderCircle as Loader2 } from "@/components/kubai-icons";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {

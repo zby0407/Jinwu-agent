@@ -1,20 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  ChevronDown,
-  ChevronRight,
-  Clipboard,
-  FileCode2,
-  GitBranch,
-  GitCommitHorizontal,
-  GitMerge,
-  Loader2,
-  RefreshCw,
-  Search,
-  Tag,
-  X,
-} from "lucide-react";
+import { ChevronDown, ChevronRight, Clipboard, FileCode as FileCode2, GitBranch, GitCommit as GitCommitHorizontal, GitMerge, LoaderCircle as Loader2, RotateCw as RefreshCw, Search, Tag, X } from "@/components/kubai-icons";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import {

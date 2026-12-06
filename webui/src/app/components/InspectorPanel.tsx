@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type CSSProperties } from "react";
-import { FolderOpen, Gauge, PackageOpen, Zap } from "lucide-react";
+import { FolderOpen, Gauge, Package as PackageOpen, Zap } from "@/components/kubai-icons";
 import { ArtifactsPanel } from "@/app/components/ArtifactsPanel";
 import { PanelEdgeToggle } from "@/app/components/PanelEdgeToggle";
 import { RealtimeActivityPanel } from "@/app/components/RealtimeActivityPanel";

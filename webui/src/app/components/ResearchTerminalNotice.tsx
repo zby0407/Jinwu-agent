@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, ChevronDown } from "lucide-react";
+import { ChevronDown, TriangleAlert as AlertTriangle } from "@/components/kubai-icons";
 import {
   describeResearchTerminal,
   parseResearchTerminalMessage,

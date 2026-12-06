@@ -1,14 +1,6 @@
 "use client";
 
-import {
-  Loader2,
-  Bot,
-  CheckCircle2,
-  AlertCircle,
-  Wrench,
-  ListTodo,
-  Zap,
-} from "lucide-react";
+import { Bot, CircleAlert as AlertCircle, CircleCheck as CheckCircle2, ListTodo, LoaderCircle as Loader2, Wrench, Zap } from "@/components/kubai-icons";
 import { useRealtimeActivity } from "@/providers/RealtimeActivityProvider";
 import { cn } from "@/lib/utils";
 import { lastTextOf } from "@/lib/subAgentActivity";

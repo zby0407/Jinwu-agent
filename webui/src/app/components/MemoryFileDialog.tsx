@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { FileText, Loader2 } from "lucide-react";
+import { FileText, LoaderCircle as Loader2 } from "@/components/kubai-icons";
 import {
   Dialog,
   DialogContent,

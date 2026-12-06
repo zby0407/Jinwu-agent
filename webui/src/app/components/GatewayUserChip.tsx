@@ -1,6 +1,6 @@
 "use client";
 
-import { LogOut, UserRound } from "lucide-react";
+import { LogOut, UserRound } from "@/components/kubai-icons";
 import { type GatewayMe } from "@/lib/gatewayMode";
 
 // Full-width user panel for the sidebar footer: avatar, display name,

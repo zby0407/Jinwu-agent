@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Loader2, RefreshCw, ChevronDown, Network } from "lucide-react";
+import { ChevronDown, LoaderCircle as Loader2, Network, RotateCw as RefreshCw } from "@/components/kubai-icons";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { nodeColor } from "@/lib/observationGraph";
 

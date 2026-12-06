@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { MessageCircleQuestion } from "lucide-react";
+import { MessageCircleQuestion } from "@/components/kubai-icons";
 import { cn } from "@/lib/utils";
 
 interface Choice {

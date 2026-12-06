@@ -1,13 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import {
-  Bot,
-  Brain,
-  ChevronUp,
-  Loader2,
-  MessageSquareText,
-} from "lucide-react";
+import { Bot, Brain, ChevronUp, LoaderCircle as Loader2, MessageSquareText } from "@/components/kubai-icons";
 import type { Message } from "@langchain/langgraph-sdk";
 import type { ActionRequest, ReviewConfig, ToolCall } from "@/app/types/types";
 import type { SubAgentStep } from "@/lib/subAgentActivity";

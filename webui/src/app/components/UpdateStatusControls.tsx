@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CalendarClock, Loader2, RefreshCw, ShieldCheck } from "lucide-react";
+import { CalendarClock, LoaderCircle as Loader2, RotateCw as RefreshCw, ShieldCheck } from "@/components/kubai-icons";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {

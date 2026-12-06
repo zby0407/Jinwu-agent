@@ -1,12 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import {
-  CheckCircle2,
-  CircleDashed,
-  ShieldAlert,
-  ShieldCheck,
-} from "lucide-react";
+import { CircleCheck as CheckCircle2, CircleDashed, ShieldAlert, ShieldCheck } from "@/components/kubai-icons";
 import { cn } from "@/lib/utils";
 import { describeResearchTerminal } from "@/lib/researchReviewTerminal";
 import {

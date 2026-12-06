@@ -2,29 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import useSWR from "swr";
-import {
-  BookMarked,
-  BookOpen,
-  Bot,
-  Calendar,
-  Check,
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  ExternalLink,
-  FileText,
-  Languages,
-  Library,
-  Loader2,
-  Newspaper,
-  Plus,
-  RefreshCw,
-  Search,
-  SlidersHorizontal,
-  Sparkles,
-  Star,
-  X,
-} from "lucide-react";
+import { BookMarked, BookOpen, Bot, Calendar, Check, ChevronDown, ChevronRight, CircleCheck as CheckCircle2, ExternalLink, FileText, Languages, Library, LoaderCircle as Loader2, Newspaper, Plus, RotateCw as RefreshCw, Search, Sliders as SlidersHorizontal, Sparkles, Star, X } from "@/components/kubai-icons";
 import {
   fetchDailyPapers,
   refreshDailyPapers,
@@ -552,13 +530,13 @@ export function DailyPapersView({
 
   return (
     <main
-      className="flex h-full w-full min-w-0 flex-col overflow-hidden bg-[var(--color-background,#f6f8fa)] text-[var(--color-text-primary,#0f172a)]"
+      className="daily-papers-view flex h-full w-full min-w-0 flex-col overflow-hidden bg-[var(--color-background,#f6f8fa)] text-[var(--color-text-primary,#0f172a)]"
       aria-label="每日论文"
     >
       {/* Top Editorial Bar */}
       <header className="flex h-[54px] shrink-0 items-center justify-between gap-4 border-b border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] px-5">
         <div className="flex min-w-0 items-center gap-3">
-          <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[var(--color-primary,#1d4ed8)]/10 text-[var(--color-primary,#1d4ed8)]">
+          <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[var(--papers-accent-solid,#1d4ed8)]/10 text-[var(--papers-accent,#1d4ed8)]">
             <Newspaper className="size-4" aria-hidden="true" />
           </div>
           <div className="flex min-w-0 items-center gap-2">
@@ -568,7 +546,7 @@ export function DailyPapersView({
                 : activeIssue?.title || "每日论文"}
             </h1>
             {(viewMode === "favorites" || activeIssue) && (
-              <span className="shrink-0 rounded-full bg-[var(--color-surface-muted,#f1f5f9)] px-2 py-0.5 font-mono text-[11px] text-[var(--color-text-secondary,#475569)]">
+              <span className="shrink-0 rounded-full bg-[var(--papers-muted,#f1f5f9)] px-2 py-0.5 font-mono text-[11px] text-[var(--color-text-secondary,#475569)]">
                 {viewMode === "favorites"
                   ? starredPapers.length
                   : activeIssue?.papers.length ?? 0}{" "}
@@ -579,30 +557,6 @@ export function DailyPapersView({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          <button
-            type="button"
-            onClick={() =>
-              setViewMode(m => (m === "favorites" ? "issue" : "favorites"))
-            }
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-              viewMode === "favorites"
-                ? "border-amber-400 bg-amber-50 text-amber-800 dark:border-amber-500/60 dark:bg-amber-950/50 dark:text-amber-200"
-                : "border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] text-[var(--color-text-secondary,#475569)] hover:bg-[var(--color-surface-muted,#f1f5f9)]"
-            }`}
-          >
-            <Star
-              className={`size-3.5 ${
-                viewMode === "favorites" || starredPapers.length > 0
-                  ? "fill-amber-400 text-amber-400"
-                  : ""
-              }`}
-              aria-hidden="true"
-            />
-            收藏夹
-            <span className="rounded-full bg-black/5 px-1.5 py-0.2 font-mono text-[10px] dark:bg-white/10">
-              {starredPapers.length}
-            </span>
-          </button>
           {filteredPapers.length > 0 && (
             <button
               type="button"
@@ -610,8 +564,8 @@ export function DailyPapersView({
               onClick={handleToggleTranslateAll}
               className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
                 allTranslated
-                  ? "border-[var(--color-primary,#1d4ed8)] bg-[var(--color-primary,#1d4ed8)]/10 text-[var(--color-primary,#1d4ed8)]"
-                  : "border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] text-[var(--color-text-secondary,#475569)] hover:bg-[var(--color-surface-muted,#f1f5f9)]"
+                  ? "border-[var(--papers-accent,#1d4ed8)] bg-[var(--papers-accent-solid,#1d4ed8)]/10 text-[var(--papers-accent,#1d4ed8)]"
+                  : "border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] text-[var(--color-text-secondary,#475569)] hover:bg-[var(--papers-muted,#f1f5f9)]"
               }`}
             >
               {translatingAll ? (
@@ -628,8 +582,8 @@ export function DailyPapersView({
             onClick={() => setShowPrefs(v => !v)}
             className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
               showPrefs
-                ? "border-[var(--color-primary,#1d4ed8)] bg-[var(--color-primary,#1d4ed8)]/10 text-[var(--color-primary,#1d4ed8)]"
-                : "border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] text-[var(--color-text-secondary,#475569)] hover:bg-[var(--color-surface-muted,#f1f5f9)]"
+                ? "border-[var(--papers-accent,#1d4ed8)] bg-[var(--papers-accent-solid,#1d4ed8)]/10 text-[var(--papers-accent,#1d4ed8)]"
+                : "border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] text-[var(--color-text-secondary,#475569)] hover:bg-[var(--papers-muted,#f1f5f9)]"
             }`}
           >
             <SlidersHorizontal className="size-3.5" aria-hidden="true" />
@@ -640,7 +594,7 @@ export function DailyPapersView({
             type="button"
             disabled={!connected || refreshing}
             onClick={() => handleRefresh()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--brand-solid)] px-3 py-1.5 text-xs font-medium text-[var(--brand-foreground)] transition-opacity hover:opacity-90 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--papers-accent-solid,#1d4ed8)] px-3 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
           >
             <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} aria-hidden="true" />
             {refreshing ? "拉取中…" : "拉取今日论文"}
@@ -649,7 +603,7 @@ export function DailyPapersView({
           <button
             type="button"
             onClick={onOpenWiki}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] px-2.5 py-1.5 text-xs font-medium text-[var(--color-text-secondary,#475569)] transition-colors hover:bg-[var(--color-surface-muted,#f1f5f9)] hover:text-[var(--color-text-primary,#0f172a)]"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] px-2.5 py-1.5 text-xs font-medium text-[var(--color-text-secondary,#475569)] transition-colors hover:bg-[var(--papers-muted,#f1f5f9)] hover:text-[var(--color-text-primary,#0f172a)]"
           >
             <BookOpen className="size-3.5" aria-hidden="true" />
             知识库 / 文献库
@@ -668,7 +622,7 @@ export function DailyPapersView({
               {draftTopics.map(topic => (
                 <span
                   key={topic}
-                  className="inline-flex items-center gap-1 rounded-full bg-[var(--color-primary,#1d4ed8)]/10 px-2.5 py-0.5 text-xs font-medium text-[var(--color-primary,#1d4ed8)]"
+                  className="inline-flex items-center gap-1 rounded-full bg-[var(--papers-accent-solid,#1d4ed8)]/10 px-2.5 py-0.5 text-xs font-medium text-[var(--papers-accent,#1d4ed8)]"
                 >
                   {topic}
                   <button
@@ -693,12 +647,12 @@ export function DailyPapersView({
                     }
                   }}
                   placeholder="添加关键词后回车…"
-                  className="w-36 rounded-lg border border-[var(--color-border,#e2e8f0)] bg-[var(--color-background,#f8fafc)] px-2.5 py-1 text-xs outline-none placeholder:text-muted-foreground focus:border-[var(--color-primary,#1d4ed8)]"
+                  className="w-36 rounded-lg border border-[var(--color-border,#e2e8f0)] bg-[var(--color-background,#f8fafc)] px-2.5 py-1 text-xs outline-none placeholder:text-muted-foreground focus:border-[var(--papers-accent,#1d4ed8)]"
                 />
                 <button
                   type="button"
                   onClick={handleAddTopic}
-                  className="rounded-lg border border-[var(--color-border,#e2e8f0)] px-2 py-1 text-xs hover:bg-[var(--color-surface-muted,#f1f5f9)]"
+                  className="rounded-lg border border-[var(--color-border,#e2e8f0)] px-2 py-1 text-xs hover:bg-[var(--papers-muted,#f1f5f9)]"
                 >
                   添加
                 </button>
@@ -723,7 +677,7 @@ export function DailyPapersView({
                 type="button"
                 disabled={refreshing}
                 onClick={() => handleRefresh(draftTopics, draftLimit)}
-                className="rounded-lg bg-[var(--brand-solid)] px-3 py-1.5 text-xs font-medium text-[var(--brand-foreground)] hover:opacity-90 disabled:opacity-50"
+                className="rounded-lg bg-[var(--papers-accent-solid,#1d4ed8)] px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
               >
                 保存并立即拉取
               </button>
@@ -770,7 +724,7 @@ export function DailyPapersView({
             type="button"
             disabled={refreshing}
             onClick={() => handleRefresh()}
-            className="mt-1 inline-flex items-center gap-1.5 rounded-lg bg-[var(--brand-solid)] px-4 py-2 text-xs font-medium text-[var(--brand-foreground)] hover:opacity-90 disabled:opacity-50"
+            className="mt-1 inline-flex items-center gap-1.5 rounded-lg bg-[var(--papers-accent-solid,#1d4ed8)] px-4 py-2 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
           >
             <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
             {refreshing ? "正在从 arXiv 拉取…" : "立即拉取今日论文"}
@@ -781,7 +735,7 @@ export function DailyPapersView({
           {/* Left Column: Mode Switch, Issue Switcher & Paper TOC */}
           <aside className="flex min-h-0 flex-col border-r border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)]">
             <div className="border-b border-[var(--color-border,#e2e8f0)] p-3">
-              <div className="mb-2.5 grid grid-cols-2 gap-1 rounded-lg bg-[var(--color-surface-muted,#f1f5f9)] p-0.5">
+              <div className="mb-2.5 grid grid-cols-2 gap-1 rounded-lg bg-[var(--papers-muted,#f1f5f9)] p-0.5">
                 <button
                   type="button"
                   onClick={() => setViewMode("issue")}
@@ -824,7 +778,7 @@ export function DailyPapersView({
                     aria-label="选择每日论文期数"
                     value={activeIssue?.id ?? ""}
                     onChange={e => setSelectedIssueId(e.target.value)}
-                    className="w-full rounded-lg border border-[var(--color-border,#e2e8f0)] bg-[var(--color-background,#f8fafc)] px-2.5 py-1.5 text-xs text-[var(--color-text-primary,#0f172a)] outline-none focus:border-[var(--color-primary,#1d4ed8)]"
+                    className="w-full rounded-lg border border-[var(--color-border,#e2e8f0)] bg-[var(--color-background,#f8fafc)] px-2.5 py-1.5 text-xs text-[var(--color-text-primary,#0f172a)] outline-none focus:border-[var(--papers-accent,#1d4ed8)]"
                   >
                     {issues.map(issue => (
                       <option key={issue.id} value={issue.id}>
@@ -846,7 +800,7 @@ export function DailyPapersView({
                       ? "在收藏夹中搜索…"
                       : "筛选标题、作者、摘要…"
                   }
-                  className="w-full rounded-lg border border-[var(--color-border,#e2e8f0)] bg-[var(--color-background,#f8fafc)] py-1.5 pr-2.5 pl-8 text-xs outline-none placeholder:text-muted-foreground focus:border-[var(--color-primary,#1d4ed8)]"
+                  className="w-full rounded-lg border border-[var(--color-border,#e2e8f0)] bg-[var(--color-background,#f8fafc)] py-1.5 pr-2.5 pl-8 text-xs outline-none placeholder:text-muted-foreground focus:border-[var(--papers-accent,#1d4ed8)]"
                 />
               </div>
             </div>
@@ -869,16 +823,16 @@ export function DailyPapersView({
                         onClick={() => scrollToPaper(paper.id)}
                         className={`flex w-full flex-col gap-1 rounded-lg px-2.5 py-2 text-left transition-colors ${
                           selected
-                            ? "bg-[var(--color-primary,#1d4ed8)]/10 text-[var(--color-primary,#1d4ed8)]"
-                            : "hover:bg-[var(--color-surface-muted,#f1f5f9)]"
+                            ? "bg-[var(--papers-accent-solid,#1d4ed8)]/10 text-[var(--papers-accent,#1d4ed8)]"
+                            : "hover:bg-[var(--papers-muted,#f1f5f9)]"
                         }`}
                       >
                         <div className="flex items-start gap-2">
                           <span
                             className={`mt-0.5 flex size-4 shrink-0 items-center justify-center rounded font-mono text-[10px] font-semibold ${
                               selected
-                                ? "bg-[var(--brand-solid)] text-[var(--brand-foreground)]"
-                                : "bg-[var(--color-surface-muted,#e2e8f0)] text-[var(--color-text-secondary,#475569)]"
+                                ? "bg-[var(--papers-accent-solid,#1d4ed8)] text-white"
+                                : "bg-[var(--papers-muted-strong,#e2e8f0)] text-[var(--color-text-secondary,#475569)]"
                             }`}
                           >
                             {idx + 1}
@@ -925,7 +879,7 @@ export function DailyPapersView({
                 <div className="ai-brief-rainbow-shell">
                   <div className="ai-brief-rainbow-inner">
                     <div className="mb-1.5 flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold tracking-wide text-[var(--color-primary,#1d4ed8)]">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold tracking-wide text-[var(--papers-accent,#1d4ed8)]">
                         <Sparkles className="size-3.5" aria-hidden="true" />
                         AI 导读 · 本期研究方向概览
                       </span>
@@ -934,7 +888,7 @@ export function DailyPapersView({
                           {activeIssue.topics.slice(0, 3).map(t => (
                             <span
                               key={t}
-                              className="rounded-full bg-[var(--color-surface-muted,#f1f5f9)] px-2 py-0.5 text-[10px] font-medium text-[var(--color-text-secondary,#475569)]"
+                              className="rounded-full bg-[var(--papers-muted,#f1f5f9)] px-2 py-0.5 text-[10px] font-medium text-[var(--color-text-secondary,#475569)]"
                             >
                               {t}
                             </span>
@@ -967,7 +921,7 @@ export function DailyPapersView({
                     <button
                       type="button"
                       onClick={() => setViewMode("issue")}
-                      className="mt-1 inline-flex items-center gap-1.5 rounded-lg bg-[var(--brand-solid)] px-3.5 py-1.5 text-xs font-medium text-[var(--brand-foreground)] hover:opacity-90"
+                      className="mt-1 inline-flex items-center gap-1.5 rounded-lg bg-[var(--papers-accent-solid,#1d4ed8)] px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90"
                     >
                       去逛逛每日期刊
                     </button>
@@ -993,13 +947,13 @@ export function DailyPapersView({
                     onClick={() => setSelectedPaperId(paper.id)}
                     className={`cursor-pointer rounded-2xl border bg-[var(--color-surface,#ffffff)] p-6 transition-all ${
                       selected
-                        ? "border-[var(--color-primary,#1d4ed8)] ring-2 ring-[var(--color-primary,#1d4ed8)]/15"
-                        : "border-[var(--color-border,#e2e8f0)] hover:border-[var(--color-primary,#1d4ed8)]/40"
+                        ? "border-[var(--papers-accent,#1d4ed8)] ring-2 ring-[var(--papers-accent,#1d4ed8)]/15"
+                        : "border-[var(--color-border,#e2e8f0)] hover:border-[var(--papers-accent,#1d4ed8)]/40"
                     }`}
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex items-start gap-3">
-                        <span className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-md bg-[var(--color-primary,#1d4ed8)]/10 font-mono text-xs font-semibold text-[var(--color-primary,#1d4ed8)]">
+                        <span className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-md bg-[var(--papers-accent-solid,#1d4ed8)]/10 font-mono text-xs font-semibold text-[var(--papers-accent,#1d4ed8)]">
                           {idx + 1}
                         </span>
                         <div>
@@ -1030,7 +984,7 @@ export function DailyPapersView({
                                 target="_blank"
                                 rel="noreferrer"
                                 onClick={e => e.stopPropagation()}
-                                className="inline-flex items-center gap-1 font-medium text-[var(--color-primary,#1d4ed8)] hover:underline"
+                                className="inline-flex items-center gap-1 font-medium text-[var(--papers-accent,#1d4ed8)] hover:underline"
                               >
                                 arXiv
                                 <ExternalLink className="size-3" />
@@ -1042,7 +996,7 @@ export function DailyPapersView({
                                 target="_blank"
                                 rel="noreferrer"
                                 onClick={e => e.stopPropagation()}
-                                className="inline-flex items-center gap-1 font-medium text-[var(--color-primary,#1d4ed8)] hover:underline"
+                                className="inline-flex items-center gap-1 font-medium text-[var(--papers-accent,#1d4ed8)] hover:underline"
                               >
                                 <FileText className="size-3" />
                                 PDF
@@ -1054,7 +1008,7 @@ export function DailyPapersView({
                               {paper.categories.map(cat => (
                                 <span
                                   key={cat}
-                                  className="rounded-md bg-[var(--color-surface-muted,#f1f5f9)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--color-text-secondary,#475569)]"
+                                  className="rounded-md bg-[var(--papers-muted,#f1f5f9)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--color-text-secondary,#475569)]"
                                 >
                                   {cat}
                                 </span>
@@ -1071,7 +1025,7 @@ export function DailyPapersView({
                           toggleStar(paper);
                         }}
                         aria-label={isStarred ? "取消收藏" : "收藏论文"}
-                        className="rounded-lg p-1.5 text-[var(--color-text-secondary,#94a3b8)] hover:bg-[var(--color-surface-muted,#f1f5f9)]"
+                        className="rounded-lg p-1.5 text-[var(--color-text-secondary,#94a3b8)] hover:bg-[var(--papers-muted,#f1f5f9)]"
                       >
                         <Star
                           className={`size-4 ${isStarred ? "fill-amber-400 text-amber-400" : ""}`}
@@ -1095,7 +1049,7 @@ export function DailyPapersView({
                           className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
                             showZh
                               ? "bg-sky-500/12 text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
-                              : "border border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] text-[var(--color-text-primary,#0f172a)] hover:bg-[var(--color-surface-muted,#f1f5f9)]"
+                              : "border border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] text-[var(--color-text-primary,#0f172a)] hover:bg-[var(--papers-muted,#f1f5f9)]"
                           }`}
                         >
                           {isTranslating ? (
@@ -1112,7 +1066,7 @@ export function DailyPapersView({
                           className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
                             inLib
                               ? "bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
-                              : "border border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] text-[var(--color-text-primary,#0f172a)] hover:bg-[var(--color-surface-muted,#f1f5f9)]"
+                              : "border border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] text-[var(--color-text-primary,#0f172a)] hover:bg-[var(--papers-muted,#f1f5f9)]"
                           }`}
                         >
                           {savingSourceId === paper.id ? (
@@ -1136,7 +1090,7 @@ export function DailyPapersView({
                           className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
                             inWiki
                               ? "bg-indigo-500/12 text-indigo-700 hover:bg-indigo-500/20 dark:text-indigo-300"
-                              : "border border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] text-[var(--color-text-primary,#0f172a)] hover:bg-[var(--color-surface-muted,#f1f5f9)]"
+                              : "border border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] text-[var(--color-text-primary,#0f172a)] hover:bg-[var(--papers-muted,#f1f5f9)]"
                           }`}
                         >
                           <BookMarked className="size-3.5" />
@@ -1146,9 +1100,9 @@ export function DailyPapersView({
                         <button
                           type="button"
                           onClick={() => handleAskPaper(paper)}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] px-2.5 py-1.5 text-xs font-medium text-[var(--color-text-primary,#0f172a)] transition-colors hover:bg-[var(--color-surface-muted,#f1f5f9)]"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] px-2.5 py-1.5 text-xs font-medium text-[var(--color-text-primary,#0f172a)] transition-colors hover:bg-[var(--papers-muted,#f1f5f9)]"
                         >
-                          <Bot className="size-3.5 text-[var(--color-primary,#1d4ed8)]" />
+                          <Bot className="size-3.5 text-[var(--papers-accent,#1d4ed8)]" />
                           就这篇问金乌
                         </button>
                       </div>
@@ -1208,7 +1162,7 @@ export function DailyPapersView({
                         href={activePaper.url}
                         target="_blank"
                         rel="noreferrer"
-                        className="inline-flex items-center gap-1 font-medium text-[var(--color-primary,#1d4ed8)] hover:underline"
+                        className="inline-flex items-center gap-1 font-medium text-[var(--papers-accent,#1d4ed8)] hover:underline"
                       >
                         arXiv 原文
                         <ExternalLink className="size-3.5" />
@@ -1219,7 +1173,7 @@ export function DailyPapersView({
                         href={activePaper.pdf_url}
                         target="_blank"
                         rel="noreferrer"
-                        className="inline-flex items-center gap-1 font-medium text-[var(--color-primary,#1d4ed8)] hover:underline"
+                        className="inline-flex items-center gap-1 font-medium text-[var(--papers-accent,#1d4ed8)] hover:underline"
                       >
                         <FileText className="size-3.5" />
                         打开 PDF
@@ -1240,7 +1194,7 @@ export function DailyPapersView({
                     className={`flex w-full items-center justify-between rounded-xl border px-3.5 py-2.5 text-left text-xs font-medium transition-colors ${
                       isInLibrary(activePaper)
                         ? "border-emerald-200 bg-emerald-50/70 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200"
-                        : "border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] hover:bg-[var(--color-surface-muted,#f1f5f9)]"
+                        : "border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] hover:bg-[var(--papers-muted,#f1f5f9)]"
                     }`}
                   >
                     <span className="flex items-center gap-2">
@@ -1249,7 +1203,7 @@ export function DailyPapersView({
                       ) : isInLibrary(activePaper) ? (
                         <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400" />
                       ) : (
-                        <Library className="size-4 text-[var(--color-primary,#1d4ed8)]" />
+                        <Library className="size-4 text-[var(--papers-accent,#1d4ed8)]" />
                       )}
                       {isInLibrary(activePaper) ? "已加入文献库（点击刷新）" : "添加到文献库"}
                     </span>
@@ -1262,7 +1216,7 @@ export function DailyPapersView({
                     className={`flex w-full items-center justify-between rounded-xl border px-3.5 py-2.5 text-left text-xs font-medium transition-colors ${
                       isInWiki(activePaper)
                         ? "border-indigo-200 bg-indigo-50/70 text-indigo-800 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-200"
-                        : "border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] hover:bg-[var(--color-surface-muted,#f1f5f9)]"
+                        : "border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] hover:bg-[var(--papers-muted,#f1f5f9)]"
                     }`}
                   >
                     <span className="flex items-center gap-2">
@@ -1288,7 +1242,7 @@ export function DailyPapersView({
                         <select
                           value={wikiType}
                           onChange={e => setWikiType(e.target.value as WikiEntryType)}
-                          className="w-full rounded-lg border border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--color-primary,#1d4ed8)]"
+                          className="w-full rounded-lg border border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--papers-accent,#1d4ed8)]"
                         >
                           {WIKI_TYPE_OPTIONS.map(opt => (
                             <option key={opt.value} value={opt.value}>
@@ -1306,7 +1260,7 @@ export function DailyPapersView({
                           type="text"
                           value={wikiTitle}
                           onChange={e => setWikiTitle(e.target.value)}
-                          className="w-full rounded-lg border border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--color-primary,#1d4ed8)]"
+                          className="w-full rounded-lg border border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--papers-accent,#1d4ed8)]"
                         />
                       </div>
 
@@ -1318,7 +1272,7 @@ export function DailyPapersView({
                           rows={5}
                           value={wikiBody}
                           onChange={e => setWikiBody(e.target.value)}
-                          className="w-full rounded-lg border border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] p-2 text-xs leading-relaxed outline-none focus:border-[var(--color-primary,#1d4ed8)]"
+                          className="w-full rounded-lg border border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] p-2 text-xs leading-relaxed outline-none focus:border-[var(--papers-accent,#1d4ed8)]"
                         />
                       </div>
 
@@ -1346,7 +1300,7 @@ export function DailyPapersView({
                       <button
                         type="submit"
                         disabled={submittingWiki}
-                        className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-[var(--brand-solid)] py-2 text-xs font-medium text-[var(--brand-foreground)] hover:opacity-90 disabled:opacity-50"
+                        className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-[var(--papers-accent-solid,#1d4ed8)] py-2 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
                       >
                         {submittingWiki ? <Loader2 className="size-3.5 animate-spin" /> : null}
                         提交为 LLM Wiki 候选条目
@@ -1357,7 +1311,7 @@ export function DailyPapersView({
                   <button
                     type="button"
                     onClick={() => handleAskPaper(activePaper)}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--brand-solid)] px-3.5 py-2.5 text-xs font-medium text-[var(--brand-foreground)] transition-opacity hover:opacity-90"
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--papers-accent-solid,#1d4ed8)] px-3.5 py-2.5 text-xs font-medium text-white transition-opacity hover:opacity-90"
                   >
                     <Bot className="size-4" />
                     就这篇论文问金乌

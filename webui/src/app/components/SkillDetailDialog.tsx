@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Puzzle, Loader2, CheckCircle2 } from "lucide-react";
+import { CircleCheck as CheckCircle2, LoaderCircle as Loader2, Puzzle } from "@/components/kubai-icons";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { MarkdownContent } from "@/app/components/MarkdownContent";

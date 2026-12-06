@@ -13,21 +13,7 @@ import {
   type ThreadMessage,
   type ToolCallMessagePartProps,
 } from "@assistant-ui/react";
-import {
-  Archive,
-  Bot,
-  Brain,
-  Copy,
-  FilePenLine,
-  Globe,
-  ListChecks,
-  Loader2,
-  MessageSquareText,
-  Pencil,
-  Terminal,
-  Undo2,
-  Wrench,
-} from "lucide-react";
+import { Archive, Bot, Brain, Copy, Globe, ListChecks, LoaderCircle as Loader2, MessageSquareText, Pencil, PencilLine as FilePenLine, Terminal, Undo2, Wrench } from "@/components/kubai-icons";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
 import { dispatchFileLink } from "@/lib/fileLink";
 import { cn } from "@/lib/utils";
@@ -82,7 +68,7 @@ function AssistantTextPart({ text }: TextMessagePartProps) {
     <div data-jw-assistant-selectable="true">
       <MarkdownContent
         content={text}
-        className="prose-sm max-w-[74ch] text-[15px] leading-[1.78] tracking-[0.005em]"
+        className="prose-sm max-w-none text-[15px] leading-[1.78] tracking-[0.005em]"
         genuiSessionId={threadId ?? undefined}
       />
     </div>

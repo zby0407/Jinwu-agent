@@ -1,20 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  ChevronRight,
-  ChevronDown,
-  Folder,
-  FileText,
-  RefreshCw,
-  Download,
-  Loader2,
-  Image as ImageIcon,
-  Database,
-  Code2,
-  File as FileIcon,
-  GitBranch,
-} from "lucide-react";
+import { ChevronDown, ChevronRight, Code as Code2, Database, Download, File as FileIcon, FileText, Folder, GitBranch, Image as ImageIcon, LoaderCircle as Loader2, RotateCw as RefreshCw } from "@/components/kubai-icons";
 import { cn } from "@/lib/utils";
 import { WorkspaceFileDialog } from "@/app/components/WorkspaceFileDialog";
 import type { WorkspaceEntry } from "@/app/api/workspace/route";

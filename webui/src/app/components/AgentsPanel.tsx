@@ -1,16 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  ArrowUp,
-  BellRing,
-  Bot,
-  ChevronDown,
-  ChevronRight,
-  CornerUpLeft,
-  Loader2,
-  RefreshCw,
-} from "lucide-react";
+import { ArrowUp, BellRing, Bot, ChevronDown, ChevronRight, CornerUpLeft, LoaderCircle as Loader2, RotateCw as RefreshCw } from "@/components/kubai-icons";
 import { useQueryState } from "nuqs";
 import { toast } from "sonner";
 import { useClient } from "@/providers/ClientProvider";

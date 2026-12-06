@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Layers } from "lucide-react";
+import { Layers, TriangleAlert as AlertTriangle } from "@/components/kubai-icons";
 import { cn } from "@/lib/utils";
 import {
   contextUsageTone,

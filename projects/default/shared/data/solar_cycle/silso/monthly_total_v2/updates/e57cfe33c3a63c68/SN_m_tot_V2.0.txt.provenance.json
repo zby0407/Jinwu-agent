@@ -10,8 +10,8 @@
     "refresh_policy": "daily_authoritative_source_check",
     "retrieval_source_kind": "authority",
     "retrieval_url": "https://www.sidc.be/SILSO/DATA/SN_m_tot_V2.0.txt",
-    "retrieved_at": "2026-12-04T03:01:06.889906+00:00",
-    "update_run_id": "c225e3d326a54d3496e688daacf588cb",
+    "retrieved_at": "2026-12-06T03:04:04.590268+00:00",
+    "update_run_id": "a7ee200287eb48418665bb86d457b843",
     "update_trigger": "automatic",
     "validation": {
       "coverage_end": "2026-11",
@@ -20,6 +20,6 @@
       "row_count": 3335
     }
   },
-  "registered_at": "2026-12-04T03:01:10.710843+00:00",
+  "registered_at": "2026-12-06T03:04:08.870394+00:00",
   "schema_version": "project-data-provenance-v1"
 }

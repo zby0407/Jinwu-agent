@@ -1,15 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  type LucideIcon,
-  Compass,
-  FolderOpen,
-  Loader2,
-  Pencil,
-  Sparkles,
-  User,
-} from "lucide-react";
+import { Compass, FolderOpen, LoaderCircle as Loader2, Pencil, Sparkles, User, type KubaiIconComponent as LucideIcon } from "@/components/kubai-icons";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";

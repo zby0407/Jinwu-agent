@@ -1,17 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import {
-  BookOpen,
-  CheckCircle2,
-  ExternalLink,
-  FileText,
-  Languages,
-  Loader2,
-  PlusCircle,
-  Sparkles,
-  X,
-} from "lucide-react";
+import { BookOpen, CircleCheck as CheckCircle2, CirclePlus as PlusCircle, ExternalLink, FileText, Languages, LoaderCircle as Loader2, Sparkles, X } from "@/components/kubai-icons";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
 import {
   addKbSource,

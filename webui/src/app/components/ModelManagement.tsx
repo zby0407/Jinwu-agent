@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type ComponentType } from "react";
-import { KeyRound, Orbit, SlidersHorizontal } from "lucide-react";
+import { KeyRound, Orbit, Sliders as SlidersHorizontal } from "@/components/kubai-icons";
 import { ModelSettings } from "@/app/components/ModelSettings";
 import { ScientificDataInterfaces } from "@/app/components/ScientificDataInterfaces";
 import { cn } from "@/lib/utils";

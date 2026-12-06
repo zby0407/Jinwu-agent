@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Assistant } from "@langchain/langgraph-sdk";
 import { ClientProvider, useClient, useRuntimeStatus } from "@/providers/ClientProvider";
-import { Menu, MessagesSquare } from "lucide-react";
+import { Menu, MessagesSquare } from "@/components/kubai-icons";
 import {
   ResizableHandle,
   ResizablePanel,

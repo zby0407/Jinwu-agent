@@ -1,14 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  Maximize2,
-  Minimize2,
-  RotateCcw,
-  Sparkles,
-  ZoomIn,
-  ZoomOut,
-} from "lucide-react";
+import { Maximize as Maximize2, Minimize as Minimize2, RotateCcw, Sparkles, ZoomIn, ZoomOut } from "@/components/kubai-icons";
 import { cn } from "@/lib/utils";
 
 export interface UnifiedGraphNode {

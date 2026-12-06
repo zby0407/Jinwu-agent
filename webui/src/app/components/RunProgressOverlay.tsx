@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { AlertTriangle, Loader2 } from "lucide-react";
+import { LoaderCircle as Loader2, TriangleAlert as AlertTriangle } from "@/components/kubai-icons";
 import { useRealtimeActivity } from "@/providers/RealtimeActivityProvider";
 import {
   choosePrimaryProgress,

@@ -8,16 +8,7 @@ import {
   type ColumnDef,
   type SortingState,
 } from "@tanstack/react-table";
-import {
-  ArrowDown,
-  ArrowDownUp,
-  ArrowLeft,
-  ArrowUp,
-  Download,
-  ExternalLink,
-  Loader2,
-  Search,
-} from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowUp, ArrowUpDown as ArrowDownUp, Download, ExternalLink, LoaderCircle as Loader2, Search } from "@/components/kubai-icons";
 import { toast } from "sonner";
 import { ToggleSwitch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";

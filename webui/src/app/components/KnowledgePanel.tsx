@@ -1,28 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  AlertTriangle,
-  ArrowDownLeft,
-  ArrowUpRight,
-  BookOpen,
-  ChevronDown,
-  ChevronRight,
-  Clock,
-  GitBranch,
-  History,
-  Library,
-  Link2,
-  Loader2,
-  Network,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Play,
-  RefreshCw,
-  Search,
-  Sparkles,
-  Upload,
-} from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, BookOpen, ChevronDown, ChevronRight, Clock, GitBranch, History, Library, Link2, LoaderCircle as Loader2, Network, PanelLeftClose, PanelLeftOpen, Play, RotateCw as RefreshCw, Search, Sparkles, TriangleAlert as AlertTriangle, Upload } from "@/components/kubai-icons";
 import {
   KnowledgeDetailDrawer,
   type DrawerSelection,

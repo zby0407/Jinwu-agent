@@ -10,16 +10,7 @@ import {
   type ColumnDef,
   type SortingState,
 } from "@tanstack/react-table";
-import {
-  ArrowDown,
-  ArrowDownUp,
-  ArrowUp,
-  Database,
-  Loader2,
-  RefreshCw,
-  Satellite,
-  Search,
-} from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown as ArrowDownUp, Database, LoaderCircle as Loader2, RotateCw as RefreshCw, Satellite, Search } from "@/components/kubai-icons";
 import { UpdateStatusControls } from "@/app/components/UpdateStatusControls";
 import type { ObservationalDataSource } from "@/lib/dataSources";
 

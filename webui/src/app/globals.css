@@ -8,6 +8,36 @@
     outline-color: hsl(var(--primary));
   }
 
+  /* 每日论文 view: blue accent for fills/links and muted tag surfaces, themed per mode.
+     Light: classic editorial blue on white; dark: brighter blue readable on dark surfaces. */
+  .daily-papers-view {
+    --papers-accent: #1d4ed8;
+    --papers-accent-solid: #1d4ed8;
+    --papers-muted: #f1f5f9;
+    --papers-muted-strong: #e2e8f0;
+  }
+  .dark .daily-papers-view {
+    --papers-accent: #7ba7f5;
+    --papers-accent-solid: #3b82f6;
+    --papers-muted: rgba(255, 255, 255, 0.07);
+    --papers-muted-strong: rgba(255, 255, 255, 0.12);
+  }
+
+  /* Near-black brand logos (Anthropic, OpenAI, Moonshot, Ollama) become illegible
+     on dark surfaces; lift them to a light slate tone in dark mode. */
+  .dark .jw-brand-darkable {
+    color: #cbd5e1 !important;
+  }
+
+  /* Kubai icons are decorative inside buttons/links: never show a focus or tap outline on the svg itself */
+  .kubai-icon,
+  .kubai-icon:focus,
+  .kubai-icon:focus-visible,
+  .kubai-icon * {
+    outline: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
   :root {
     color-scheme: light;
     /* Modern Kimi / Capy-inspired surface hierarchy */

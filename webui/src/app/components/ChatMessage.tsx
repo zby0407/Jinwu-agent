@@ -21,17 +21,7 @@ import type {
 import { Message } from "@langchain/langgraph-sdk";
 import type { SubAgentStep } from "@/lib/subAgentActivity";
 import { isAsyncUpdateMessage } from "@/lib/asyncAgents";
-import {
-  AlertTriangle,
-  Bell,
-  Brain,
-  Check,
-  ChevronLeft,
-  ChevronRight,
-  Copy,
-  Pencil,
-  RotateCcw,
-} from "lucide-react";
+import { Bell, Brain, Check, ChevronLeft, ChevronRight, Copy, Pencil, RotateCcw, TriangleAlert as AlertTriangle } from "@/components/kubai-icons";
 import {
   extractSubAgentContent,
   extractStringFromMessageContent,
@@ -416,7 +406,7 @@ export const ChatMessage = React.memo<ChatMessageProps>(
                   "mt-3.5 overflow-hidden break-words font-normal",
                   isUser
                     ? "chat-user-message rounded-2xl rounded-br-md px-4 py-2.5 text-sm leading-6 shadow-sm"
-                    : "chat-assistant-message w-full max-w-[74ch] rounded-xl border border-border/50 px-4 py-3 text-[15px] leading-[1.78] sm:px-5"
+                    : "chat-assistant-message w-full rounded-xl border border-border/50 px-4 py-3 text-[15px] leading-[1.78] sm:px-5"
                 )}
               >
                 {isUser ? (

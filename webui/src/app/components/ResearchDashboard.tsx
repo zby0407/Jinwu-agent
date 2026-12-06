@@ -1,16 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  Network,
-  Activity,
-  FolderOpen,
-  Clock,
-  ArrowRight,
-  Pin,
-  MessageSquare,
-  History,
-} from "lucide-react";
+import { Activity, ArrowRight, Clock, FolderOpen, History, MessageSquare, Network, Pin } from "@/components/kubai-icons";
 import { nodeColor, type ObsGraphData } from "@/lib/observationGraph";
 import { listScheduledTasks } from "@/app/hooks/useScheduledTasks";
 import { useThreads } from "@/app/hooks/useThreads";

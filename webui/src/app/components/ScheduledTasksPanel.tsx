@@ -1,32 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Activity,
-  AlertTriangle,
-  ArrowLeft,
-  Calendar,
-  CalendarClock,
-  Check,
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  ClipboardList,
-  Clock,
-  FlaskConical,
-  Globe2,
-  Loader2,
-  Pencil,
-  Play,
-  Plus,
-  RefreshCw,
-  Repeat2,
-  Search,
-  Square,
-  Trash2,
-  X,
-  type LucideIcon,
-} from "lucide-react";
+import { Activity, ArrowLeft, Calendar, CalendarClock, Check, ChevronDown, ChevronRight, CircleCheck as CheckCircle2, ClipboardList, Clock, Flask as FlaskConical, Globe as Globe2, LoaderCircle as Loader2, Pencil, Play, Plus, Repeat as Repeat2, RotateCw as RefreshCw, Search, Square, Trash as Trash2, TriangleAlert as AlertTriangle, X, type KubaiIconComponent as LucideIcon } from "@/components/kubai-icons";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";

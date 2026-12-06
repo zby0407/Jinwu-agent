@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight } from "@/components/kubai-icons";
 import { cn } from "@/lib/utils";
 
 interface PanelEdgeToggleProps {

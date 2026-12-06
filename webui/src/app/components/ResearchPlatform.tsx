@@ -4,7 +4,7 @@ import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import Image from "next/image";
 import useSWR from "swr";
-import { ArrowUpRight, BookOpen, Bot, BrainCircuit, CalendarClock, ChevronRight, Database, FolderOpen, Home, Newspaper, Orbit, Pin, Plus, Search, Sun, Telescope, Wrench, Blocks, Zap } from "lucide-react";
+import { ArrowUpRight, Blocks, BookOpen, Bot, Brain as BrainCircuit, CalendarClock, ChevronRight, Database, FolderOpen, Home, Newspaper, Orbit, Pin, Plus, Search, Sun, Telescope, Wrench, Zap } from "@/components/kubai-icons";
 import { WorkbenchSolarBrief } from "@/app/components/WorkbenchSolarBrief";
 import {
   DeliverablePreview,

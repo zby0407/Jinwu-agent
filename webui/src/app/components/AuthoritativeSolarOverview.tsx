@@ -7,16 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import {
-  Activity,
-  CalendarClock,
-  CircleAlert,
-  Database,
-  ExternalLink,
-  Loader2,
-  RefreshCw,
-  Sun,
-} from "lucide-react";
+import { Activity, CalendarClock, CircleAlert, Database, ExternalLink, LoaderCircle as Loader2, RotateCw as RefreshCw, Sun } from "@/components/kubai-icons";
 import {
   fetchSolarActivityOverview,
   type SolarActivityOverview,

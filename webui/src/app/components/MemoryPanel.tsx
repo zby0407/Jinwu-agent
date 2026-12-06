@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Network, Fingerprint, History, RefreshCw } from "lucide-react";
+import { Fingerprint, History, Network, RotateCw as RefreshCw } from "@/components/kubai-icons";
 import { setMemorySeenAt } from "@/lib/memoryActivity";
 import { ObservationGraph } from "@/app/components/ObservationGraph";
 import { IdentityTab } from "@/app/components/IdentityTab";
