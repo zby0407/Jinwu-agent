@@ -9,7 +9,6 @@ import {
   CheckCircle2,
   Database,
   ExternalLink,
-  FlaskConical,
   Library,
   Loader2,
   Mail,
@@ -93,6 +92,28 @@ function IconBadge({ tone }: { tone: "enabled" | "warning" }) {
   );
 }
 
+function McpLogo({ id, category, label }: { id?: string; category: string; label: string }) {
+  const [failed, setFailed] = useState(false);
+  const Icon = categoryIcon(category);
+  if (id && !failed) {
+    return (
+      <span className="relative flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-border bg-white">
+        <img
+          src={`/mcp-logos/${id}.png`}
+          alt={`${label} logo`}
+          className="size-7 object-contain"
+          onError={() => setFailed(true)}
+        />
+      </span>
+    );
+  }
+  return (
+    <span className="relative flex size-10 shrink-0 items-center justify-center rounded-xl bg-accent text-[var(--brand)]">
+      <Icon className="size-5" aria-hidden="true" />
+    </span>
+  );
+}
+
 function CatalogCard({
   entry,
   busy,
@@ -110,15 +131,14 @@ function CatalogCard({
   onTest: () => void;
   onRemove: () => void;
 }) {
-  const Icon = categoryIcon(entry.category);
   const installed = entry.installed && entry.server;
   const enabled = entry.server?.enabled ?? false;
   const missing = entry.missingCommands.length > 0;
   return (
     <article className="min-w-0 rounded-xl border border-border bg-card shadow-sm transition-colors hover:border-sky-300">
       <div className="flex items-center gap-3 px-3 py-2.5">
-        <span className="relative flex size-10 shrink-0 items-center justify-center rounded-xl bg-accent text-[var(--brand)]">
-          <Icon className="size-5" aria-hidden="true" />
+        <span className="relative shrink-0">
+          <McpLogo id={entry.id} category={entry.category} label={entry.label} />
           {enabled && <IconBadge tone="enabled" />}
           {!enabled && missing && <IconBadge tone="warning" />}
         </span>
@@ -127,7 +147,7 @@ function CatalogCard({
             <h4 className="truncate text-sm font-semibold tracking-tight">{entry.label}</h4>
             <span className="shrink-0 text-[11px] text-muted-foreground">
               {entry.sourceLabel}
-              {entry.maturity === "experimental" ? " · 实验" : ""}
+              {entry.maturity === "experimental" && !entry.sourceLabel.includes("实验") ? " · 实验" : ""}
             </span>
             {installed && enabled && (
               <span className="flex shrink-0 items-center gap-0.5 text-[11px] font-medium text-emerald-600">
@@ -267,8 +287,8 @@ function CustomServerRow({
   return (
     <article className="min-w-0 rounded-xl border border-border bg-card shadow-sm transition-colors hover:border-sky-300">
       <div className="flex items-center gap-3 px-3 py-2.5">
-        <span className="relative flex size-10 shrink-0 items-center justify-center rounded-xl bg-accent text-[var(--brand)]">
-          <FlaskConical className="size-5" aria-hidden="true" />
+        <span className="relative shrink-0">
+          <McpLogo category="custom" label={server.name} />
           {server.enabled && <IconBadge tone="enabled" />}
         </span>
         <div className="min-w-0 flex-1">
@@ -383,8 +403,32 @@ export function Connections() {
   );
 
   const filtering = query.trim().length > 0 || categoryFilter !== "all";
-  const visibleDirectory =
-    filtering || expanded ? directoryEntries : directoryEntries.slice(0, COLLAPSED_COUNT);
+
+  const groupedDirectory = useMemo(() => {
+    const groups = new Map<string, { label: string; entries: McpCatalogItem[] }>();
+    for (const entry of directoryEntries) {
+      const group = groups.get(entry.category) ?? { label: entry.categoryLabel, entries: [] };
+      group.entries.push(entry);
+      groups.set(entry.category, group);
+    }
+    return [...groups.entries()]
+      .sort(([a], [b]) => categoryRank(a) - categoryRank(b))
+      .map(([id, group]) => ({ id, ...group }));
+  }, [directoryEntries]);
+
+  const visibleGroups = useMemo(() => {
+    if (filtering || expanded) return groupedDirectory;
+    let remaining = COLLAPSED_COUNT;
+    const result: typeof groupedDirectory = [];
+    for (const group of groupedDirectory) {
+      if (remaining <= 0) break;
+      result.push({ ...group, entries: group.entries.slice(0, remaining) });
+      remaining -= group.entries.length;
+    }
+    return result;
+  }, [groupedDirectory, filtering, expanded]);
+
+  const visibleCount = visibleGroups.reduce((total, group) => total + group.entries.length, 0);
 
   const installedCount = catalog.filter((entry) => entry.installed).length + customServers.length;
   const enabledCount =
@@ -600,24 +644,38 @@ export function Connections() {
                   </button>
                 )}
               </div>
-              {visibleDirectory.length === 0 ? (
+              {visibleCount === 0 ? (
                 <div className="rounded-xl border border-dashed border-border px-4 py-8 text-center text-xs text-muted-foreground">
                   {filtering ? "没有匹配的连接，换个关键词或分类试试。" : "目录中的连接都已添加。"}
                 </div>
               ) : (
-                <div className="grid gap-3 xl:grid-cols-2">
-                  {visibleDirectory.map((entry) => (
-                    <CatalogCard
-                      key={entry.id}
-                      entry={entry}
-                      busy={busyName === entry.id}
-                      testState={testStates[entry.id] ?? { status: "idle" }}
-                      onConfigure={() => openDialog(entry)}
-                      onToggle={(enabled) => void toggle(entry.id, enabled)}
-                      onTest={() => void test(entry.id)}
-                      onRemove={() => void remove(entry.id, entry.label)}
-                    />
-                  ))}
+                <div className="space-y-5">
+                  {visibleGroups.map((group) => {
+                    const GroupIcon = categoryIcon(group.id);
+                    return (
+                      <section key={group.id} aria-label={group.label}>
+                        <div className="mb-2 flex items-center gap-1.5">
+                          <GroupIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                          <h5 className="text-xs font-medium text-muted-foreground">{group.label}</h5>
+                          <span className="text-[11px] text-muted-foreground/60">{group.entries.length}</span>
+                        </div>
+                        <div className="grid gap-3 xl:grid-cols-2">
+                          {group.entries.map((entry) => (
+                            <CatalogCard
+                              key={entry.id}
+                              entry={entry}
+                              busy={busyName === entry.id}
+                              testState={testStates[entry.id] ?? { status: "idle" }}
+                              onConfigure={() => openDialog(entry)}
+                              onToggle={(enabled) => void toggle(entry.id, enabled)}
+                              onTest={() => void test(entry.id)}
+                              onRemove={() => void remove(entry.id, entry.label)}
+                            />
+                          ))}
+                        </div>
+                      </section>
+                    );
+                  })}
                 </div>
               )}
             </section>

@@ -70,7 +70,7 @@ function StepNumber({
             transition={{ duration: 0.16, ease: "easeOut" }}
             className="flex"
           >
-            <Check className="size-3.5" strokeWidth={3} aria-hidden="true" />
+            <Check className="size-3.5" strokeWidth={3} aria-hidden="true" alt="" />
           </motion.span>
         ) : (
           <motion.span
@@ -100,7 +100,7 @@ function SuccessCheck({ reduced }: { reduced: boolean }) {
       }
       className="mx-auto flex size-12 items-center justify-center rounded-full bg-blue-500 shadow-lg shadow-blue-500/25"
     >
-      <Check className="size-6 text-white" strokeWidth={3} aria-hidden="true" />
+      <Check className="size-6 text-white" strokeWidth={3} aria-hidden="true" alt="" />
     </motion.span>
   );
 }
@@ -299,12 +299,12 @@ export function ConnectMcpDialog({
               aria-label="关闭"
               className="absolute right-4 top-4 rounded-md p-1 text-neutral-400 transition-colors hover:bg-neutral-100 hover:text-neutral-600 dark:hover:bg-neutral-800"
             >
-              <X className="size-4" aria-hidden="true" />
+              <X className="size-4" aria-hidden="true" alt="" />
             </button>
 
             <motion.div layout={!reduced} transition={stepTransition} className="px-6 pb-6 pt-5">
-              <div className="flex size-9 items-center justify-center rounded-lg border border-neutral-200 bg-neutral-50 text-neutral-500 dark:border-neutral-700 dark:bg-neutral-800">
-                <span className="text-sm font-semibold">{entry.label.slice(0, 1)}</span>
+              <div className="flex size-9 items-center justify-center overflow-hidden rounded-lg border border-neutral-200 bg-white dark:border-neutral-700 dark:bg-neutral-800">
+                <img src={`/mcp-logos/${entry.id}.png`} className="size-6 object-contain" aria-hidden="true" alt="" />
               </div>
               <AnimatePresence mode="wait" initial={false}>
                 {phase === "steps" ? (
@@ -358,7 +358,7 @@ export function ConnectMcpDialog({
                                   transition={{ duration: 0.15 }}
                                 >
                                   <div className="mt-2 flex items-center gap-2.5 rounded-lg border border-neutral-200 px-3.5 py-2.5 text-sm text-neutral-700 dark:border-neutral-700 dark:text-neutral-200">
-                                    <Loader2 className="size-4 animate-spin text-neutral-400" aria-hidden="true" />
+                                    <Loader2 className="size-4 animate-spin text-neutral-400" aria-hidden="true" alt="" />
                                     正在连接 {entry.label}…
                                   </div>
                                   <p className="mt-2 text-xs text-neutral-500">
@@ -440,7 +440,7 @@ export function ConnectMcpDialog({
                                   )}
                                   {authError && (
                                     <div className="mt-2 flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs leading-5 text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
-                                      <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                                      <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" alt="" />
                                       <span className="min-w-0 break-all">{authError}</span>
                                     </div>
                                   )}
@@ -555,7 +555,7 @@ export function ConnectMcpDialog({
 
                                   {authError && (
                                     <div className="mt-2 flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs leading-5 text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
-                                      <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                                      <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" alt="" />
                                       <span className="min-w-0 break-all">{authError}</span>
                                     </div>
                                   )}
@@ -567,7 +567,7 @@ export function ConnectMcpDialog({
                                       disabled={connecting || enabledCapabilities.length === 0}
                                       className="inline-flex h-9 items-center gap-2 rounded-lg bg-neutral-900 px-4 text-sm font-medium text-white transition-colors hover:bg-neutral-800 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-white dark:text-neutral-900 dark:hover:bg-neutral-200"
                                     >
-                                      {connecting && <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />}
+                                      {connecting && <Loader2 className="size-3.5 animate-spin" aria-hidden="true" alt="" />}
                                       {editing ? "保存配置" : `连接 ${entry.label}`}
                                     </button>
                                     <button
@@ -606,7 +606,7 @@ export function ConnectMcpDialog({
                     <div className="mx-auto mt-4 max-w-xs divide-y divide-neutral-100 rounded-lg border border-neutral-200 text-left dark:divide-neutral-800 dark:border-neutral-700">
                       {enabledCapabilities.slice(0, 4).map((row) => (
                         <div key={row.capability} className="flex items-center gap-2 px-3 py-2 text-sm text-neutral-700 dark:text-neutral-200">
-                          <Check className="size-3.5 shrink-0 text-emerald-500" strokeWidth={3} aria-hidden="true" />
+                          <Check className="size-3.5 shrink-0 text-emerald-500" strokeWidth={3} aria-hidden="true" alt="" />
                           <span className="min-w-0 flex-1 truncate">{row.capability}</span>
                           <span className="text-[11px] text-neutral-400">{row.write ? "写" : "读"}</span>
                         </div>
