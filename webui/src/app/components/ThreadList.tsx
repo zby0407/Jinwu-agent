@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useMemo, useState, useRef, useCallback } from "react";
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
-  Download,
+  Ellipsis,
   Loader2,
   MessageSquare,
   Pencil,
@@ -28,14 +29,13 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
-import { formatTime, formatFullTime } from "@/lib/time";
+import { formatFullTime } from "@/lib/time";
 import type { ThreadItem } from "@/app/hooks/useThreads";
 import {
   useThreads,
   deleteThread,
   renameThread,
   pinThread,
-  exportThread,
 } from "@/app/hooks/useThreads";
 import { getThreadAutoApprove } from "@/lib/autoApprove";
 import {
@@ -136,6 +136,145 @@ function EmptyState() {
   );
 }
 
+const rowActionClass =
+  "grid size-6 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-[var(--surface-hover)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
+
+const menuItemClass =
+  "flex cursor-pointer select-none items-center gap-2 rounded-md px-2.5 py-1.5 outline-none data-[highlighted]:bg-[var(--surface-hover)] data-[disabled]:pointer-events-none data-[disabled]:opacity-50";
+
+function ThreadRow({
+  thread,
+  selected,
+  pinBusy,
+  menuContainer,
+  onSelect,
+  onPin,
+  onRename,
+  onDelete,
+}: {
+  thread: ThreadItem;
+  selected: boolean;
+  pinBusy: boolean;
+  menuContainer: HTMLDivElement | null;
+  onSelect: () => void;
+  onPin: () => void;
+  onRename: (trigger: HTMLButtonElement | null) => void;
+  onDelete: (trigger: HTMLButtonElement | null) => void;
+}) {
+  const moreRef = useRef<HTMLButtonElement>(null);
+  const openingDialog = useRef(false);
+  const pinLabel = thread.pinned ? "取消置顶" : "置顶";
+  const PinMenuIcon = thread.pinned ? PinOff : Pin;
+
+  function openDialog(onOpen: typeof onRename) {
+    openingDialog.current = true;
+    onOpen(moreRef.current);
+  }
+
+  return (
+    <div className="thread-list-row group relative min-w-0">
+      <button
+        type="button"
+        onClick={onSelect}
+        title={`${thread.title} · ${formatFullTime(thread.updatedAt)}`}
+        aria-current={selected}
+        className={cn(
+          "flex h-8 w-full min-w-0 items-center gap-2 rounded-lg pl-2.5 pr-[3.75rem] text-left text-[13px] leading-snug transition-colors duration-150",
+          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          selected
+            ? "bg-[var(--surface-active)] font-medium text-foreground"
+            : "text-foreground/85 group-hover:bg-[var(--surface-hover)] group-hover:text-foreground"
+        )}
+      >
+        <span className="thread-list-title min-w-0 flex-1 overflow-hidden whitespace-nowrap">
+          {thread.title}
+        </span>
+        {thread.status !== "idle" && (
+          <span
+            role="img"
+            aria-label={`状态：${STATUS_LABELS[thread.status]}`}
+            title={`状态：${STATUS_LABELS[thread.status]}`}
+            className={cn(
+              "size-1.5 shrink-0 rounded-full",
+              getThreadColor(thread.status)
+            )}
+          />
+        )}
+      </button>
+      <div className="thread-list-actions absolute inset-y-0 right-1 flex items-center gap-0.5 transition-opacity duration-150">
+        <button
+          type="button"
+          aria-label={`${pinLabel}“${thread.title}”`}
+          aria-pressed={thread.pinned}
+          title={pinLabel}
+          onClick={onPin}
+          disabled={pinBusy}
+          className={cn(rowActionClass, thread.pinned && "text-[var(--brand)]")}
+        >
+          <Pin
+            className={cn("size-3.5", thread.pinned && "fill-current")}
+            aria-hidden="true"
+          />
+        </button>
+        <DropdownMenu.Root modal={false}>
+          <DropdownMenu.Trigger
+            ref={moreRef}
+            aria-label={`更多会话操作“${thread.title}”`}
+            title="更多"
+            className={cn(
+              rowActionClass,
+              "data-[state=open]:bg-[var(--surface-active)] data-[state=open]:text-foreground"
+            )}
+          >
+            <Ellipsis className="size-4" aria-hidden="true" />
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Portal container={menuContainer}>
+            <DropdownMenu.Content
+              align="end"
+              sideOffset={5}
+              collisionPadding={8}
+              hideWhenDetached
+              onCloseAutoFocus={(event) => {
+                if (openingDialog.current) event.preventDefault();
+                openingDialog.current = false;
+              }}
+              className="z-[60] min-w-32 rounded-xl border border-[var(--canvas-border)] bg-[var(--canvas-bg)] p-1 text-[13px] text-foreground shadow-lg"
+            >
+              <DropdownMenu.Item
+                className={menuItemClass}
+                onSelect={onPin}
+                disabled={pinBusy}
+              >
+                <PinMenuIcon className="size-3.5" aria-hidden="true" />
+                {pinLabel}
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                className={menuItemClass}
+                onSelect={() => openDialog(onRename)}
+                disabled={pinBusy}
+              >
+                <Pencil className="size-3.5" aria-hidden="true" />
+                重命名
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                className={cn(
+                  menuItemClass,
+                  "text-red-600 data-[highlighted]:bg-red-500/10 dark:text-red-400"
+                )}
+                onSelect={() => openDialog(onDelete)}
+                disabled={pinBusy}
+              >
+                <Trash2 className="size-3.5" aria-hidden="true" />
+                删除
+              </DropdownMenu.Item>
+            </DropdownMenu.Content>
+          </DropdownMenu.Portal>
+        </DropdownMenu.Root>
+      </div>
+    </div>
+  );
+}
+
 interface ThreadListProps {
   onThreadSelect: (id: string) => void;
   onClose?: () => void;
@@ -162,9 +301,7 @@ export function ThreadList({
   const [actionBusy, setActionBusy] = useState(false);
   const [now, setNow] = useState(() => new Date());
   const [pinBusyIds, setPinBusyIds] = useState<Set<string>>(() => new Set());
-  const [exportBusyIds, setExportBusyIds] = useState<Set<string>>(
-    () => new Set()
-  );
+  const [menuContainer, setMenuContainer] = useState<HTMLDivElement | null>(null);
 
   const threads = useThreads({
     enabled: backendReady,
@@ -311,12 +448,22 @@ export function ThreadList({
   // so a fast second Enter could fire a mutation twice. The ref guards instantly.
   const actionBusyRef = useRef(false);
   const pinBusyIdsRef = useRef<Set<string>>(new Set());
-  const exportBusyIdsRef = useRef<Set<string>>(new Set());
 
-  // After deleting a thread its row (and the trigger button) is gone, so move
-  // keyboard focus to a stable target (New Chat) instead of dropping to <body>.
   const newChatRef = useRef<HTMLButtonElement>(null);
+  const dialogTriggerRef = useRef<HTMLButtonElement | null>(null);
   const pendingDeleteFocusRef = useRef(false);
+
+  const restoreDialogFocus = (event: Event) => {
+    event.preventDefault();
+    const trigger = dialogTriggerRef.current;
+    dialogTriggerRef.current = null;
+    if (trigger?.isConnected && !pendingDeleteFocusRef.current) {
+      trigger.focus();
+    } else {
+      newChatRef.current?.focus();
+    }
+    pendingDeleteFocusRef.current = false;
+  };
 
   const submitRename = async () => {
     if (!renameTarget || actionBusyRef.current) return;
@@ -377,7 +524,7 @@ export function ThreadList({
     });
     try {
       await pinThread(thread.id, !thread.pinned);
-      mutateFn();
+      await mutateRef.current();
     } catch {
       toast.error(
         thread.pinned ? "取消置顶失败，请重试。" : "置顶失败，请重试。"
@@ -392,160 +539,29 @@ export function ThreadList({
     }
   };
 
-  const runExport = async (thread: ThreadItem) => {
-    if (exportBusyIdsRef.current.has(thread.id)) return;
-    exportBusyIdsRef.current.add(thread.id);
-    setExportBusyIds((current) => {
-      const next = new Set(current);
-      next.add(thread.id);
-      return next;
-    });
-    try {
-      await exportThread(thread.id, thread.title);
-    } catch {
-      toast.error("导出失败，请重试。");
-    } finally {
-      exportBusyIdsRef.current.delete(thread.id);
-      setExportBusyIds((current) => {
-        const next = new Set(current);
-        next.delete(thread.id);
-        return next;
-      });
-    }
-  };
-
-  // A single thread row (select button + per-thread actions). Used by both the
-  // pinned "Research" section and the time-grouped "Recents" sections; the only
-  // difference is the Pin ↔ Unpin action, driven by `thread.pinned`.
-  const renderThreadCard = (thread: ThreadItem) => {
-    const pinBusy = pinBusyIds.has(thread.id);
-    const exportBusy = exportBusyIds.has(thread.id);
-
-    return (
-      <div
-        key={thread.id}
-        className="group relative"
-      >
-        {/* Selectable row — a native button so Enter/Space and role come for
-          free. Action buttons are SIBLINGS (below), never nested inside. */}
-        <button
-          type="button"
-          onClick={() => onThreadSelect(thread.id)}
-          title={`${thread.title} · ${formatFullTime(thread.updatedAt)}`}
-          className={cn(
-            "flex w-full cursor-pointer items-center gap-2 rounded-lg py-1.5 pl-2.5 pr-2 text-left text-[13px] leading-snug transition-colors duration-150 md:group-focus-within:pr-24 md:group-hover:pr-24",
-            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-            currentThreadId === thread.id
-              ? "bg-black/[0.08] font-medium text-foreground dark:bg-white/[0.11]"
-              : "font-normal text-foreground/85 hover:bg-black/[0.04] hover:text-foreground dark:hover:bg-white/[0.05]"
-          )}
-          aria-current={currentThreadId === thread.id}
-        >
-          {thread.pinned && (
-            <Pin
-              className="size-3 flex-shrink-0 text-muted-foreground"
-              aria-hidden="true"
-            />
-          )}
-          <span className="min-w-0 flex-1 truncate">{thread.title}</span>
-          {thread.status !== "idle" && (
-            <span
-              role="img"
-              aria-label={`状态：${STATUS_LABELS[thread.status]}`}
-              title={`状态：${STATUS_LABELS[thread.status]}`}
-              className={cn(
-                "size-1.5 flex-shrink-0 rounded-full",
-                getThreadColor(thread.status)
-              )}
-            />
-          )}
-        </button>
-        {/* Per-thread actions — siblings of the select button (not nested);
-          shown on touch, reveal on hover/focus on desktop. */}
-        <div className="absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-0.5 rounded-md bg-[var(--shell-bg)]/95 p-0.5 opacity-100 backdrop-blur-sm transition-opacity md:opacity-0 md:group-focus-within:opacity-100 md:group-hover:opacity-100">
-          <button
-            type="button"
-            aria-label={
-              thread.pinned
-                ? `取消置顶“${thread.title}”`
-                : `置顶“${thread.title}”`
-            }
-            title={thread.pinned ? "取消置顶" : "置顶"}
-            onClick={() => togglePin(thread)}
-            disabled={pinBusy}
-            className={cn(
-              "rounded p-1 transition-colors hover:bg-background focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
-              thread.pinned
-                ? "text-[var(--brand)] hover:text-[var(--brand)]"
-                : "text-muted-foreground hover:text-foreground"
-            )}
-          >
-            {thread.pinned ? (
-              <PinOff
-                className="size-3.5"
-                aria-hidden="true"
-              />
-            ) : (
-              <Pin
-                className="size-3.5"
-                aria-hidden="true"
-              />
-            )}
-          </button>
-          <button
-            type="button"
-            aria-label={`重命名“${thread.title}”`}
-            title="重命名"
-            onClick={() => {
-              setRenameTarget(thread);
-              setRenameValue(thread.title);
-            }}
-            className="rounded p-1 text-muted-foreground transition-colors hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <Pencil
-              className="size-3.5"
-              aria-hidden="true"
-            />
-          </button>
-          <button
-            type="button"
-            aria-label={`将“${thread.title}”导出为 JSON`}
-            title="导出 JSON"
-            onClick={() => runExport(thread)}
-            disabled={exportBusy}
-            className="rounded p-1 text-muted-foreground transition-colors hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {exportBusy ? (
-              <Loader2
-                className="size-3.5 animate-spin"
-                aria-hidden="true"
-              />
-            ) : (
-              <Download
-                className="size-3.5"
-                aria-hidden="true"
-              />
-            )}
-          </button>
-          <button
-            type="button"
-            aria-label={`删除“${thread.title}”`}
-            title="删除"
-            onClick={() => setDeleteTarget(thread)}
-            className="rounded p-1 text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <Trash2
-              className="size-3.5"
-              aria-hidden="true"
-            />
-          </button>
-        </div>
-      </div>
-    );
-  };
+  const renderThreadCard = (thread: ThreadItem) => (
+    <ThreadRow
+      key={thread.id}
+      thread={thread}
+      selected={currentThreadId === thread.id}
+      pinBusy={pinBusyIds.has(thread.id)}
+      menuContainer={menuContainer}
+      onSelect={() => onThreadSelect(thread.id)}
+      onPin={() => togglePin(thread)}
+      onRename={(trigger) => {
+        dialogTriggerRef.current = trigger;
+        setRenameTarget(thread);
+        setRenameValue(thread.title);
+      }}
+      onDelete={(trigger) => {
+        dialogTriggerRef.current = trigger;
+        setDeleteTarget(thread);
+      }}
+    />
+  );
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div ref={setMenuContainer} className="flex h-full min-h-0 min-w-0 flex-col">
       <div className="flex flex-shrink-0 flex-col gap-1.5 px-2.5 pb-1.5 pt-2.5">
         <button
           ref={newChatRef}
@@ -652,7 +668,7 @@ export function ThreadList({
         <p role="status" className="p-4 text-sm text-muted-foreground">
           {elapsedMs === 0 ? "正在连接，稍候加载会话。" : "后端未连接，会话将在连接恢复后加载。"}
         </p>
-      ) : <ScrollArea className="h-0 min-h-0 flex-1">
+      ) : <ScrollArea className="thread-list-scroll h-0 min-h-0 min-w-0 flex-1">
         {threads.error && <ErrorState message={threads.error.message} />}
 
         {!threads.error && !threads.data && threads.isLoading && (
@@ -742,7 +758,10 @@ export function ThreadList({
           if (!open && !actionBusy) setRenameTarget(null);
         }}
       >
-        <DialogContent className="sm:max-w-md">
+        <DialogContent
+          className="sm:max-w-md"
+          onCloseAutoFocus={restoreDialogFocus}
+        >
           <DialogHeader>
             <DialogTitle>重命名研究会话</DialogTitle>
             <DialogDescription>为该研究会话设置自定义标题。</DialogDescription>
@@ -789,15 +808,7 @@ export function ThreadList({
       >
         <DialogContent
           className="sm:max-w-md"
-          onCloseAutoFocus={(e) => {
-            // After a delete the trigger row is gone — send focus to New Chat
-            // instead of letting it fall to <body>.
-            if (pendingDeleteFocusRef.current) {
-              e.preventDefault();
-              pendingDeleteFocusRef.current = false;
-              newChatRef.current?.focus();
-            }
-          }}
+          onCloseAutoFocus={restoreDialogFocus}
         >
           <DialogHeader>
             <DialogTitle>删除此研究会话？</DialogTitle>

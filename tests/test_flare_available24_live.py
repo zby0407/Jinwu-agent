@@ -1,16 +1,17 @@
 """Synthetic-only tests: no network, historical preparation, model or plots."""
 
-from copy import deepcopy
-from datetime import datetime, timedelta, timezone
 import json
+from copy import deepcopy
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import Mock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+from jw.flare_forecast import workflow
 from jw.flare_forecast._frozen import available24_live as live
 
-UTC = timezone.utc
 NOW = datetime(2026, 10, 12, 16, 30, tzinfo=UTC)
 VERSIONS = {
     "BLD_VERS": ["v10.0.5"],
@@ -477,6 +478,65 @@ def test_native_transport_total_deadline_rejects_before_next_read(monkeypatch):
     monkeypatch.setattr(live.time, "monotonic", lambda: 100)
     with pytest.raises(TimeoutError, match="deadline"):
         response._set_timeout()
+
+
+@pytest.mark.parametrize("bypass", [False, True])
+def test_workflow_uses_windows_proxy_unless_bypassed(
+    tmp_path, contract, monkeypatch, bypass
+):
+    request = workflow.urllib.request
+    proxies = {"no": "jsoc.stanford.edu" if bypass else "localhost,127.0.0.1"}
+    monkeypatch.setattr(request, "getproxies", lambda: proxies)
+    monkeypatch.setattr(
+        request,
+        "proxy_bypass",
+        lambda host: request.proxy_bypass_environment(host, proxies),
+    )
+    monkeypatch.setattr(
+        request,
+        "getproxies_registry",
+        lambda: {"http": "proxy.example:8123"},
+        raising=False,
+    )
+    monkeypatch.setattr(
+        request, "proxy_bypass_registry", lambda host: False, raising=False
+    )
+    monkeypatch.setattr(workflow, "make_live_contract", lambda *_: contract)
+    monkeypatch.setattr(workflow, "load", lambda _name: live)
+    fetch = live.fetch
+    monkeypatch.setattr(
+        live, "fetch", lambda *args, **kwargs: fetch(*args, **kwargs, clock=lambda: NOW)
+    )
+
+    responses = iter([schema(), payload([row()])])
+    connections = []
+
+    def connect(host, port=None, *, timeout):
+        expected = ("jsoc.stanford.edu", None) if bypass else ("proxy.example", 8123)
+        assert (host, port) == expected
+        assert timeout == 30
+        conn = Mock()
+        response = conn.getresponse.return_value
+        response.status = 200
+        response.getheaders.return_value = []
+        response.read1.side_effect = [json.dumps(next(responses)).encode(), b""]
+        connections.append(conn)
+        return conn
+
+    monkeypatch.setattr(workflow.http.client, "HTTPConnection", connect)
+    output = tmp_path / "live"
+    result = workflow.fetch_live(tmp_path / "assets", output)
+    assert result["status"] == "eligible"
+    assert result["forecast_issued"] is False
+    assert len(connections) == 2
+    for conn, op in zip(connections, ["series_struct", "rs_list"], strict=True):
+        method, target = conn.request.call_args.args
+        assert method == "GET"
+        assert target.startswith(
+            "/cgi-bin/ajax/jsoc_info?" if bypass else live.ENDPOINT + "?"
+        )
+        assert parse_qs(urlsplit(target).query)["op"] == [op]
+        conn.close.assert_called_once()
 
 
 def test_query_native_grid_contains_every_720_second_slot_in_12h():

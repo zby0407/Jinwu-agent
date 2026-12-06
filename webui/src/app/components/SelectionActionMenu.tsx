@@ -415,7 +415,7 @@ export function SelectionActionMenu({
                 onClick={handleSubmitAnnotation}
                 disabled={!comment.trim()}
                 data-jw-annotation-submit="true"
-                className="rounded-md bg-[var(--brand)] px-2.5 py-1 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                className="rounded-md bg-[var(--brand-solid)] px-2.5 py-1 text-xs font-medium text-[var(--brand-foreground)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 添加批注
               </button>

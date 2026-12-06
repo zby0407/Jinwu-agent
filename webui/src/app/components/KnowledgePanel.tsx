@@ -547,7 +547,7 @@ export function KnowledgePanel({
                 if (focusReading) setFocusReading(false);
               }}
               placeholder="搜索词条…"
-              className="h-8 w-full rounded-full border border-border/70 bg-muted/30 pl-8 pr-3 text-xs outline-none transition-all focus:w-60 focus:border-[var(--brand)] focus:bg-background"
+              className="h-8 w-full rounded-full border border-border/70 bg-muted/30 pl-8 pr-3 text-xs outline-none transition-all placeholder:text-muted-foreground focus:w-60 focus:border-[var(--brand)] focus:bg-background"
             />
           </div>
 
@@ -564,7 +564,7 @@ export function KnowledgePanel({
             disabled={uploading}
             onClick={() => uploadInputRef.current?.click()}
             title="上传 md / txt / word / pdf 文档或 zip 压缩包，后台异步加入 LLM Wiki"
-            className="inline-flex items-center gap-1.5 rounded-full bg-[var(--brand)] px-3.5 py-1.5 text-xs font-medium text-white shadow-xs transition-all hover:opacity-90 active:scale-[0.98] disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-full bg-[var(--brand-solid)] px-3.5 py-1.5 text-xs font-medium text-[var(--brand-foreground)] shadow-xs transition-all hover:opacity-90 active:scale-[0.98] disabled:opacity-50"
           >
             {uploading ? (
               <Loader2 className="size-3.5 animate-spin" />
@@ -983,7 +983,7 @@ export function KnowledgePanel({
                 type="button"
                 disabled={runningGrowth}
                 onClick={handleRunGrowth}
-                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--brand)] px-4 py-2 text-xs font-medium text-white shadow-xs transition-all hover:opacity-90 active:scale-[0.98] disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--brand-solid)] px-4 py-2 text-xs font-medium text-[var(--brand-foreground)] shadow-xs transition-all hover:opacity-90 active:scale-[0.98] disabled:opacity-50"
               >
                 {runningGrowth ? (
                   <Loader2 className="size-3.5 animate-spin" />

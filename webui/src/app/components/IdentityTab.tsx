@@ -79,7 +79,7 @@ function ProfileRow({
         className={cn(
           "flex size-7 shrink-0 items-center justify-center rounded-md transition-colors",
           selected
-            ? "bg-[var(--brand)] text-white"
+            ? "bg-[var(--brand-solid)] text-[var(--brand-foreground)]"
             : "bg-muted text-[var(--brand)] group-hover:bg-background"
         )}
       >

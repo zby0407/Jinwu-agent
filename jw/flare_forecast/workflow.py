@@ -1,9 +1,13 @@
 """Explicit live acquisition and review-gated single issuance; no implicit fit."""
 
 import csv
+import http.client
 import json
+import time
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .assets import child, sha
 from .engine import PACKAGE, inventory, load
@@ -42,6 +46,64 @@ def make_live_contract(root: Path, output: Path) -> Path:
     return output
 
 
+def _http_proxy_for(host: str) -> tuple[str, int | None] | None:
+    if urllib.request.proxy_bypass(host):
+        return None
+    value = urllib.request.getproxies().get("http")
+    if not value:
+        # On Windows even an environment containing only NO_PROXY masks WinINET.
+        registry_proxies = getattr(urllib.request, "getproxies_registry", None)
+        if registry_proxies and not urllib.request.proxy_bypass_registry(host):
+            value = registry_proxies().get("http")
+    if not value:
+        return None
+
+    try:
+        proxy = urlsplit(value if "://" in value else f"http://{value}")
+        if (
+            proxy.scheme == "http"
+            and proxy.hostname
+            and proxy.username is None
+            and proxy.path in ("", "/")
+            and not proxy.query
+            and not proxy.fragment
+        ):
+            return proxy.hostname, proxy.port
+    except ValueError:
+        return None
+    return None
+
+
+def _http_proxy_transport(core, host: str, port: int | None):
+    class ProxyHTTPResponse(core.BoundedHTTPResponse):
+        def __init__(self, url, timeout):
+            if url.partition("?")[0] != core.ENDPOINT:
+                raise ValueError("unregistered_HTTP_origin")
+            self.url, self.deadline = url, time.monotonic() + timeout
+            self.connection = http.client.HTTPConnection(host, port, timeout=timeout)
+            self.response = None
+            try:
+                self.connection.connect()
+                self._set_timeout()
+                self.connection.request(
+                    "GET",
+                    url,
+                    headers={
+                        "Accept": "application/json",
+                        "User-Agent": "JW-available24-live/1",
+                    },
+                )
+                self._set_timeout()
+                self.response = self.connection.getresponse()
+                self.status_code = self.response.status
+                self.headers = dict(self.response.getheaders())
+            except Exception:
+                self.close()
+                raise
+
+    return ProxyHTTPResponse
+
+
 def fetch_live(assets: Path, output: Path) -> dict:
     assets, output = assets.resolve(), output.resolve()
     if output.is_relative_to(assets) or assets.is_relative_to(output):
@@ -49,7 +111,10 @@ def fetch_live(assets: Path, output: Path) -> dict:
     if output.exists():
         raise ValueError("Acquisition output already exists")
     contract = make_live_contract(assets, output.with_suffix(".contract.json"))
-    result = load("available24_live").fetch(contract, output)
+    core = load("available24_live")
+    proxy = _http_proxy_for(urlsplit(core.ENDPOINT).netloc)
+    transport = _http_proxy_transport(core, *proxy) if proxy else core.request_once
+    result = core.fetch(contract, output, transport=transport)
     return {
         "status": result["status"],
         "live_dir": str(output),
