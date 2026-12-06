@@ -25,16 +25,7 @@ import {
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import {
   Select,
   SelectContent,
@@ -52,6 +43,7 @@ import {
   type McpCatalogItem,
   type McpServerState,
 } from "@/lib/mcpConnections";
+import { ConnectMcpDialog, type ConnectSubmitInput } from "./ConnectMcpDialog";
 
 type TestState =
   | { status: "idle" }
@@ -60,6 +52,7 @@ type TestState =
   | { status: "error"; message: string };
 
 const categoryOrder = [
+  "papers-research",
   "international-literature",
   "solar-space-physics",
   "library-notes",
@@ -70,6 +63,7 @@ const categoryOrder = [
 const COLLAPSED_COUNT = 6;
 
 function categoryIcon(category: string) {
+  if (category === "papers-research") return BookOpen;
   if (category === "solar-space-physics") return Satellite;
   if (category === "library-notes") return Library;
   if (category === "international-literature") return BookOpen;
@@ -78,221 +72,9 @@ function categoryIcon(category: string) {
   return Database;
 }
 
-function splitCsv(value: string): string[] {
-  return value
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
-
 function categoryRank(category: string): number {
   const index = categoryOrder.indexOf(category);
   return index === -1 ? 99 : index;
-}
-
-function ConnectionDialog({
-  entry,
-  open,
-  busy,
-  onOpenChange,
-  onSubmit,
-}: {
-  entry: McpCatalogItem | null;
-  open: boolean;
-  busy: boolean;
-  onOpenChange: (open: boolean) => void;
-  onSubmit: (input: {
-    env: Record<string, string>;
-    headers: Record<string, string>;
-    tools: string[];
-    exposeTo: string[];
-  }) => void;
-}) {
-  const [envValues, setEnvValues] = useState<Record<string, string>>({});
-  const [headerValues, setHeaderValues] = useState<Record<string, string>>({});
-  const [toolsText, setToolsText] = useState("");
-  const [exposeText, setExposeText] = useState("main");
-
-  useEffect(() => {
-    if (!entry || !open) return;
-    setEnvValues({});
-    setHeaderValues({});
-    setToolsText(entry.server?.tools.join(", ") ?? "");
-    setExposeText(entry.server?.exposeTo.join(", ") ?? "main");
-  }, [entry, open]);
-
-  if (!entry) return null;
-  const installed = entry.installed;
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-xl">
-        <DialogHeader>
-          <DialogTitle>
-            {installed ? `配置 ${entry.label}` : `连接 ${entry.label}`}
-          </DialogTitle>
-          <DialogDescription>{entry.description}</DialogDescription>
-        </DialogHeader>
-        <div className="space-y-4">
-          <div className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs leading-5 text-muted-foreground">
-            {entry.url ? (
-              <div>
-                远程服务：<code>{entry.url}</code>
-              </div>
-            ) : (
-              <div>
-                启动方式：<code>{entry.command} {entry.args.join(" ")}</code>
-              </div>
-            )}
-            {entry.installNote && <div className="mt-1">{entry.installNote}</div>}
-            <div className="mt-1">
-              密钥只写入当前后端用户的 MCP 配置；界面不会回显已保存值。
-            </div>
-          </div>
-
-          {(entry.headerFields ?? []).map((field) => {
-            const configured = entry.server?.headers.some(
-              (item) => item.name === field.name && item.configured
-            );
-            return (
-              <div key={field.name} className="space-y-1.5">
-                <Label htmlFor={`mcp-header-${field.name}`}>
-                  {field.label}
-                  {field.required && <span className="text-red-600"> *</span>}
-                  {configured && (
-                    <span className="ml-2 text-xs font-normal text-emerald-700">
-                      已保存
-                    </span>
-                  )}
-                </Label>
-                <Input
-                  id={`mcp-header-${field.name}`}
-                  type={field.secret ? "password" : "text"}
-                  autoComplete="off"
-                  value={headerValues[field.name] ?? ""}
-                  placeholder={
-                    configured
-                      ? "留空则保留已保存值"
-                      : field.name
-                  }
-                  onChange={(event) =>
-                    setHeaderValues((current) => ({
-                      ...current,
-                      [field.name]: event.target.value,
-                    }))
-                  }
-                />
-                {field.description && (
-                  <p className="text-xs leading-5 text-muted-foreground">
-                    {field.description}
-                  </p>
-                )}
-              </div>
-            );
-          })}
-
-          {entry.envFields.length > 0 ? (
-            <div className="space-y-3">
-              {entry.envFields.map((field) => {
-                const configured = entry.server?.env.some(
-                  (item) => item.name === field.name && item.configured
-                );
-                return (
-                  <div key={field.name} className="space-y-1.5">
-                    <Label htmlFor={`mcp-env-${field.name}`}>
-                      {field.label}
-                      {field.required && <span className="text-red-600"> *</span>}
-                      {configured && (
-                        <span className="ml-2 text-xs font-normal text-emerald-700">
-                          已保存
-                        </span>
-                      )}
-                    </Label>
-                    <Input
-                      id={`mcp-env-${field.name}`}
-                      type={field.secret ? "password" : "text"}
-                      autoComplete="off"
-                      value={envValues[field.name] ?? ""}
-                      placeholder={
-                        configured
-                          ? "留空则保留已保存值"
-                          : field.default
-                            ? `默认：${field.default}`
-                            : field.name
-                      }
-                      onChange={(event) =>
-                        setEnvValues((current) => ({
-                          ...current,
-                          [field.name]: event.target.value,
-                        }))
-                      }
-                    />
-                    {field.description && (
-                      <p className="text-xs leading-5 text-muted-foreground">
-                        {field.description}
-                      </p>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          ) : (entry.headerFields ?? []).length === 0 ? (
-            <p className="text-sm text-muted-foreground">此连接不需要账号或密钥。</p>
-          ) : null}
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="mcp-expose-to">暴露给代理</Label>
-              <Input
-                id="mcp-expose-to"
-                value={exposeText}
-                onChange={(event) => setExposeText(event.target.value)}
-                placeholder="main"
-              />
-              <p className="text-xs text-muted-foreground">逗号分隔；默认 main。</p>
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="mcp-tools">工具白名单</Label>
-              <Input
-                id="mcp-tools"
-                value={toolsText}
-                onChange={(event) => setToolsText(event.target.value)}
-                placeholder="留空暴露全部工具"
-              />
-              <p className="text-xs text-muted-foreground">
-                逗号分隔的精确工具名；留空不限制。
-              </p>
-            </div>
-          </div>
-        </div>
-        <DialogFooter>
-          <Button
-            variant="outline"
-            onClick={() => onOpenChange(false)}
-            disabled={busy}
-          >
-            取消
-          </Button>
-          <Button
-            onClick={() =>
-              onSubmit({
-                env: envValues,
-                headers: headerValues,
-                tools: splitCsv(toolsText),
-                exposeTo: splitCsv(exposeText).length
-                  ? splitCsv(exposeText)
-                  : ["main"],
-              })
-            }
-            disabled={busy}
-          >
-            {busy && <Loader2 className="animate-spin" aria-hidden="true" />}
-            {installed ? "保存配置" : "添加连接"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
 }
 
 function IconBadge({ tone }: { tone: "enabled" | "warning" }) {
@@ -347,6 +129,12 @@ function CatalogCard({
               {entry.sourceLabel}
               {entry.maturity === "experimental" ? " · 实验" : ""}
             </span>
+            {installed && enabled && (
+              <span className="flex shrink-0 items-center gap-0.5 text-[11px] font-medium text-emerald-600">
+                <Check className="size-3" strokeWidth={3} aria-hidden="true" />
+                已连接
+              </span>
+            )}
             {installed && !enabled && (
               <span className="shrink-0 text-[11px] font-medium text-amber-700">已停用</span>
             )}
@@ -616,25 +404,32 @@ export function Connections() {
     }
   }, []);
 
-  const submitDialog = useCallback(
-    async (input: { env: Record<string, string>; headers: Record<string, string>; tools: string[]; exposeTo: string[] }) => {
+  const installEntry = useCallback(
+    async (input: ConnectSubmitInput) => {
       if (!dialogEntry) return;
       setBusyName(dialogEntry.id);
       try {
-        const result = dialogEntry.installed
-          ? await updateMcpConnection(dialogEntry.id, input)
-          : await installMcpConnection({ catalogId: dialogEntry.id, ...input });
+        const result = await installMcpConnection({ catalogId: dialogEntry.id, ...input });
         notifyRestart(result);
-        toast.success(dialogEntry.installed ? "MCP 配置已保存。" : "MCP 连接已添加。");
-        setDialogOpen(false);
-        await load();
-      } catch (error) {
-        toast.error(error instanceof Error ? error.message : "保存 MCP 连接失败。");
       } finally {
         setBusyName(null);
       }
     },
-    [dialogEntry, load, notifyRestart]
+    [dialogEntry, notifyRestart]
+  );
+
+  const updateEntry = useCallback(
+    async (input: ConnectSubmitInput) => {
+      if (!dialogEntry) return;
+      setBusyName(dialogEntry.id);
+      try {
+        const result = await updateMcpConnection(dialogEntry.id, input);
+        notifyRestart(result);
+      } finally {
+        setBusyName(null);
+      }
+    },
+    [dialogEntry, notifyRestart]
   );
 
   const toggle = useCallback(
@@ -833,12 +628,13 @@ export function Connections() {
           密钥只保存在当前后端用户配置中，界面不回显；写操作会逐次请求批准。观测数据请前往数据中心，文献订阅已归入知识库。OpenAlex、CNKI、万方等需要 OAuth 或机构浏览器会话的连接会在后续阶段加入。
         </div>
       </div>
-      <ConnectionDialog
+      <ConnectMcpDialog
         entry={dialogEntry}
         open={dialogOpen}
-        busy={busyName === dialogEntry?.id}
         onOpenChange={setDialogOpen}
-        onSubmit={(input) => void submitDialog(input)}
+        onInstall={installEntry}
+        onUpdate={updateEntry}
+        onSuccessClosed={() => void load()}
       />
     </main>
   );
