@@ -26,6 +26,10 @@ const CHUNKS = Array.from({ length: 1000 }, (_, index) =>
 );
 const REPORT = CHUNKS.join("");
 const ANSWER = { id: "answer-1", type: "ai", content: REPORT };
+const ROUTER_OUTPUT = '{"mode":"full_research","task_intent":"general"}';
+const SSE_TIME = 1_700_000_000_000;
+const sseId = (offset) => `${SSE_TIME + offset}-0`;
+const messageSseId = (index) => sseId(2 + Math.floor(index / 3));
 const PROJECT_INPUT_PATH = "/project/data/solar/cycles.txt";
 const PROJECT_INPUT_CONTENT =
   "registered solar data\nsource: isolated fixture\n";
@@ -156,6 +160,7 @@ async function installBackend(
     threadActions = false,
     managedModels = null,
     dropFirstJoin = false,
+    submitStream = false,
   } = {}
 ) {
   const backendPrefix = "/be";
@@ -166,10 +171,12 @@ async function installBackend(
     unexpected: [],
     errors: [],
     projectReads: [],
+    submissions: [],
   };
   observations.set(page, observed);
   let persisted = false;
   let streamCompleted = false;
+  let submittedHuman;
   let threadMetadata = { graph_id: "JW", title: threadTitle };
   let threadDeleted = false;
   page.on("pageerror", (error) => observed.errors.push(error.message));
@@ -190,7 +197,7 @@ async function installBackend(
       ? newer
       : snapshot(
           "003",
-          empty
+          empty || (submitStream && !submittedHuman)
             ? []
             : activityTurn
             ? [
@@ -203,8 +210,8 @@ async function installBackend(
             : projectPreview
             ? [HUMAN, PROJECT_ANSWER]
             : persisted
-            ? [HUMAN, ANSWER]
-            : [HUMAN]
+            ? [submittedHuman ?? HUMAN, ANSWER]
+            : [submittedHuman ?? HUMAN]
         );
   const history = () => (versions ? [newer, older, root] : [current()]);
   const thread = () => ({
@@ -226,6 +233,37 @@ async function installBackend(
     version: 1,
     created_at: "2026-01-01T00:00:00.000Z",
     updated_at: "2026-01-01T00:00:00.000Z",
+  };
+
+  const streamResponse = (lastEventId, drop, headers = {}) => {
+    const message = (id, messageId, content, node) => ({
+      id,
+      event: "messages",
+      data: [
+        { type: "AIMessageChunk", id: messageId, content },
+        { langgraph_node: node, langgraph_checkpoint_ns: "" },
+      ],
+    });
+    const frames = [
+      { id: sseId(0), event: "values", data: current().values },
+      message(sseId(1), "internal-route", ROUTER_OUTPUT, "research_router.before_agent"),
+      ...CHUNKS.slice(0, drop ? 10 : CHUNKS.length).map((content, index) =>
+        message(messageSseId(index), ANSWER.id, content, "model")
+      ),
+    ];
+    if (!drop) {
+      persisted = true;
+      streamCompleted = true;
+    }
+    return {
+      status: 200,
+      contentType: "text/event-stream",
+      headers: { "Cache-Control": "no-cache", ...headers },
+      body: frames
+        .filter((frame) => frame.id > lastEventId)
+        .map(({ id, event, data }) => `id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+        .join(""),
+    };
   };
 
   await page.route("**/*", async (route) => {
@@ -307,6 +345,19 @@ async function installBackend(
       if (method === "POST" && apiPath === `/threads/${THREAD_ID}/history`)
         return json(history());
       if (
+        submitStream &&
+        method === "POST" &&
+        apiPath === `/threads/${THREAD_ID}/runs/stream`
+      ) {
+        const submission = request.postDataJSON();
+        observed.submissions.push(submission);
+        submittedHuman = submission.input.messages[0];
+        observed.mutations.push(`${method} ${apiPath}`);
+        return route.fulfill(streamResponse("-1", true, {
+          "Content-Location": `/threads/${THREAD_ID}/runs/${RUN_ID}`,
+        }));
+      }
+      if (
         method === "GET" &&
         apiPath === `/threads/${THREAD_ID}/runs/${RUN_ID}`
       ) {
@@ -320,38 +371,12 @@ async function installBackend(
         method === "GET" &&
         apiPath === `/threads/${THREAD_ID}/runs/${RUN_ID}/stream`
       ) {
-        observed.joins.push({
-          lastEventId: request.headers()["last-event-id"],
-        });
-        const initialValues = current().values;
-        // This is a completed server run with a buffered SSE tail. Rejoining
-        // replays that tail, while later state/history reads see its persisted
-        // answer, just as they do against LangGraph after normal completion.
-        const chunksToSend =
+        const lastEventId = request.headers()["last-event-id"];
+        observed.joins.push({ lastEventId });
+        return route.fulfill(streamResponse(
+          lastEventId ?? "-1",
           dropFirstJoin && observed.joins.length === 1
-            ? CHUNKS.slice(0, 10)
-            : CHUNKS;
-        if (chunksToSend.length === CHUNKS.length) {
-          persisted = true;
-          streamCompleted = true;
-        }
-        const body =
-          `event: values\ndata: ${JSON.stringify(initialValues)}\n\n` +
-          chunksToSend
-            .map(
-              (content, index) =>
-                `id: ${index}\nevent: messages\ndata: ${JSON.stringify([
-                  { type: "AIMessageChunk", id: ANSWER.id, content },
-                  { langgraph_node: "model", langgraph_checkpoint_ns: "" },
-                ])}\n\n`
-            )
-            .join("");
-        return route.fulfill({
-          status: 200,
-          contentType: "text/event-stream",
-          headers: { "Cache-Control": "no-cache" },
-          body,
-        });
+        ));
       }
       if (apiPath === "/api/models")
         return json({ entries: [], default: null });
@@ -368,6 +393,8 @@ async function installBackend(
       }
       if (method === "POST" && apiPath === "/runs/crons/search")
         return json([]);
+      if (method === "GET" && apiPath === "/api/cron/jobs")
+        return json({ jobs: [] });
       if (apiPath === "/info") return json({ version: "e2e" });
       if (method === "GET" && apiPath === "/api/coding-plan-usage")
         return json({ available: false });
@@ -617,7 +644,7 @@ test("codex traces collapse as one group after the final answer", async ({ page,
   await expect(page.getByRole("heading", { name: "最终总结" })).toBeVisible();
 });
 
-test("sidebar row actions pin, rename and delete with long titles", async ({ page, baseURL }) => {
+test("sidebar row actions reveal on hover or keyboard focus and work with long titles", async ({ page, baseURL }) => {
   const threadTitle = "怀柔望远镜采集记录与太阳活动观测图像质量核对及后续研究会话";
   const renamedTitle = "太阳活动观测";
   const { observed } = await installBackend(page, baseURL, { threadTitle, threadActions: true });
@@ -626,19 +653,41 @@ test("sidebar row actions pin, rename and delete with long titles", async ({ pag
   const sidebar = page.getByRole("complementary", { name: "研究会话" });
   const row = sidebar.locator(".thread-list-row").filter({ hasText: threadTitle });
   const select = row.getByRole("button", { name: threadTitle, exact: true });
+  const title = row.locator(".thread-list-title");
+  const actions = row.locator(".thread-list-actions");
   const more = sidebar.getByRole("button", { name: `更多会话操作“${threadTitle}”` });
   const menu = page.getByRole("menu");
   const viewport = sidebar.locator("[data-slot=scroll-area-viewport]");
   await expect(select).toBeVisible();
+  await expect(select).toHaveAttribute("aria-current", "true");
   await expect(row.getByRole("button")).toHaveCount(3);
-  await expect(row.locator(".thread-list-title")).toHaveCSS("mask-image", /linear-gradient/);
-  expect(await row.locator(".thread-list-title").evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
+  await expect(title).toHaveCSS("mask-image", "none");
+  await expect(actions).toHaveCSS("pointer-events", "none");
+  await expect(actions).toHaveCSS("opacity", "0");
+  const idleTitleWidth = await title.evaluate(el => el.clientWidth);
+  expect(await title.evaluate(el => el.scrollWidth)).toBeGreaterThan(idleTitleWidth);
+
+  await select.hover();
+  await expect(title).toHaveCSS("mask-image", /linear-gradient/);
+  await expect(actions).toHaveCSS("opacity", "1");
+  expect(await title.evaluate(el => el.clientWidth)).toBeLessThan(idleTitleWidth);
   expect(await viewport.evaluate(el => el.scrollWidth === el.clientWidth)).toBe(true);
   const actionBounds = await more.boundingBox();
   const viewportBounds = await viewport.boundingBox();
   expect(actionBounds.x + actionBounds.width)
     .toBeLessThanOrEqual(viewportBounds.x + viewportBounds.width);
 
+  await sidebar.getByRole("button", { name: "开始新实验" }).hover();
+  await expect(title).toHaveCSS("mask-image", "none");
+  await expect(actions).toHaveCSS("opacity", "0");
+  expect(await title.evaluate(el => el.clientWidth)).toBe(idleTitleWidth);
+
+  await select.press("Tab");
+  await expect(row.getByRole("button", { name: `置顶“${threadTitle}”` })).toBeFocused();
+  await expect(title).toHaveCSS("mask-image", /linear-gradient/);
+  await expect(actions).toHaveCSS("opacity", "1");
+  await page.keyboard.press("Tab");
+  await expect(more).toBeFocused();
   await more.press("Enter");
   await expect(menu.getByRole("menuitem")).toHaveText(["置顶", "重命名", "删除"]);
   await expect(menu.getByRole("menuitem", { name: "置顶", exact: true })).toBeFocused();
@@ -652,10 +701,12 @@ test("sidebar row actions pin, rename and delete with long titles", async ({ pag
   await expect(row.getByRole("button", { name: `取消置顶“${threadTitle}”` })).toHaveAttribute("aria-pressed", "true");
   await page.reload();
   await expect(pinned).toBeVisible();
+  await row.hover();
   await more.click();
   await menu.getByRole("menuitem", { name: "取消置顶" }).click();
   await expect(pinned).toHaveCount(0);
 
+  await row.hover();
   await more.click();
   await menu.getByRole("menuitem", { name: "重命名" }).click();
   const rename = page.getByRole("dialog", { name: "重命名研究会话" });
@@ -931,6 +982,7 @@ test("mobile research history opens separately and closes after selecting or sta
   const history = page.getByRole("dialog", { name: "研究会话" });
   await expect(history).toBeVisible();
   const more = history.getByRole("button", { name: /^更多会话操作/ });
+  await history.locator(".thread-list-row").hover();
   await more.click();
   await history.getByRole("menuitem", { name: "重命名" }).click();
   const rename = page.getByRole("dialog", { name: "重命名研究会话" });
@@ -983,11 +1035,12 @@ test("reconnect replays 1000 message chunks without losing the report or creatin
   await page.goto(`/?threadId=${THREAD_ID}&assistantId=JW`);
 
   // Check both the rendered report and successful SSE consumption. A fallback
-  // checkpoint alone cannot pass: only the SDK's successful join removes its
-  // resume marker; the #185 failure leaves it behind and logs a browser error.
+  // checkpoint alone cannot pass: the browser must consume the burst without
+  // a nested-update error and clear the marker once the run is terminal.
   await expect(
     page.getByRole("heading", { name: "离线回放报告", exact: true })
   ).toBeVisible();
+  await expect(page.getByText(ROUTER_OUTPUT, { exact: true })).toHaveCount(0);
   await expect(
     page.getByText("回放完成（1000块）", { exact: true })
   ).toBeVisible();
@@ -1042,10 +1095,33 @@ test("cleanly dropped SSE reconnects and replays the remaining run tail", async 
     .toBeNull();
   expect(backend.observed.joins).toEqual([
     { lastEventId: "-1" },
-    { lastEventId: "-1" },
+    { lastEventId: messageSseId(8) },
   ]);
   expect(backend.observed.mutations).toEqual([]);
   expect(backend.observed.errors).toEqual([]);
+});
+
+test("sending one message resumes its dropped stream without exposing the router", async ({
+  page,
+  baseURL,
+}) => {
+  const { observed } = await installBackend(page, baseURL, { submitStream: true });
+  await page.goto(`/?threadId=${THREAD_ID}&assistantId=JW`);
+  await page.getByRole("textbox", { name: "消息", exact: true }).fill(HUMAN.content);
+  await page.getByRole("button", { name: "发送消息", exact: true }).click();
+
+  await expect(page.getByText("回放完成（1000块）", { exact: true })).toBeVisible();
+  await expect(page.getByText("证".repeat(998), { exact: true })).toBeVisible();
+  await expect(page.getByText(ROUTER_OUTPUT, { exact: true })).toHaveCount(0);
+  expect(observed.joins).toEqual([{ lastEventId: messageSseId(8) }]);
+  expect(observed.mutations).toEqual([`POST /threads/${THREAD_ID}/runs/stream`]);
+  expect(observed.submissions).toHaveLength(1);
+  expect(observed.submissions[0]).toMatchObject({
+    on_disconnect: "continue",
+    stream_resumable: true,
+  });
+  expect(observed.unexpected).toEqual([]);
+  expect(observed.errors).toEqual([]);
 });
 
 test("project inputs preserve their namespace and thread binding in read-only preview and download links", async ({

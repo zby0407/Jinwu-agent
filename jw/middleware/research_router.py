@@ -37,6 +37,7 @@ from langchain.agents.middleware.types import (
 )
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, ToolMessage
+from langgraph.constants import TAG_NOSTREAM
 from langgraph.types import Command
 
 from jw.agent_harness import attach_harness_metadata
@@ -1682,7 +1683,7 @@ class ResearchRouterMiddleware(AgentMiddleware[ResearchRoutingState, Any, Any]):
             return attach_harness_metadata(_with_analysis_protocol({}, text=text))
         try:
             classifier, messages = self._classifier_request(text, context_text)
-            response = classifier.invoke(messages)
+            response = classifier.invoke(messages, config={"tags": [TAG_NOSTREAM]})
         except Exception as exc:
             logger.warning(
                 "Research route classifier failed (%s); using local scope rules",
@@ -1698,7 +1699,9 @@ class ResearchRouterMiddleware(AgentMiddleware[ResearchRoutingState, Any, Any]):
             return attach_harness_metadata(_with_analysis_protocol({}, text=text))
         try:
             classifier, messages = self._classifier_request(text, context_text)
-            response = await classifier.ainvoke(messages)
+            response = await classifier.ainvoke(
+                messages, config={"tags": [TAG_NOSTREAM]}
+            )
         except Exception as exc:
             logger.warning(
                 "Research route classifier failed (%s); using local scope rules",

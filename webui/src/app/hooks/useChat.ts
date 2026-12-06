@@ -25,6 +25,7 @@ import {
 } from "@/lib/summarization";
 import { toast } from "sonner";
 import { getConfig } from "@/lib/config";
+import { createChatStreamClient } from "@/lib/chatRunStream";
 import {
   MODEL_OVERRIDE_METADATA_KEY,
   type ModelOverride,
@@ -439,6 +440,7 @@ export function useChat({
 }) {
   const [threadId, setThreadId] = useQueryState("threadId");
   const client = useClient();
+  const chatStreamClient = useMemo(() => createChatStreamClient(client), [client]);
   const runtime = useRuntimeStatus();
   const [failure, setFailure] = useState<{ message: string; error: unknown; run: { run_id: string; thread_id: string }; recoverable: boolean } | null>(null);
   // Never hand an unverified URL id to useStream. The SDK starts hydration
@@ -615,8 +617,9 @@ export function useChat({
 
   const stream = useStream<StateType>({
     assistantId: activeAssistant?.assistant_id || "",
-    client: client ?? undefined,
-    reconnectOnMount: true,
+    client: chatStreamClient,
+    // Reconcile the persisted run before joining its stream, including on reload.
+    reconnectOnMount: false,
     threadId: runtime.agentRuntime === "codex" ? null : streamThreadId,
     onThreadId: handleStreamThreadId,
     defaultHeaders: { "x-auth-scheme": "langsmith" },
@@ -667,9 +670,18 @@ export function useChat({
     onCreated: (run) => {
       setFailure(null);
       setRunProgress({});
+      streamReconnectFailuresRef.current = 0;
       transientModelRecoveryCreatedRef.current(run);
       activeRunRef.current = run;
       setActiveRun(run);
+      try {
+        window.sessionStorage.setItem(
+          resumableRunStorageKey(run.thread_id),
+          run.run_id
+        );
+      } catch {
+        // The active run is still tracked in memory if storage is unavailable.
+      }
       if (stoppedMessagesRef.current?.threadId === run.thread_id) {
         stoppedMessagesRef.current = null;
       }
@@ -714,8 +726,7 @@ export function useChat({
   streamStopRef.current = stream.stop;
   streamJoinRef.current = stream.joinStream;
 
-  // `useStream` resumes a run from sessionStorage without firing `onCreated`,
-  // so restore the exact run identity for the reconciliation loop below.
+  // Reloads recover the exact run identity before the reconciliation loop joins.
   useEffect(() => {
     if (!threadId || activeRun) return;
     try {
@@ -847,20 +858,16 @@ export function useChat({
   const recoveryNeededRef = useRef(false);
   const recoveryThreadRef = useRef<string | null>(null);
 
-  const initialResumableRunId = useMemo(() => {
-    if (!threadId || typeof window === "undefined") return null;
-    try {
-      return window.sessionStorage.getItem(resumableRunStorageKey(threadId));
-    } catch {
-      return null;
-    }
-  }, [threadId]);
-
   // Reconcile and rejoin resumable runs after the browser SSE reader drops.
   // `joinStream` only observes the live server run; cancellation remains
   // server-side and user-initiated stops still suppress recovery.
   useEffect(() => {
-    if (stream.isLoading || !threadId || stopRequestedRef.current) return;
+    if (
+      stream.isLoading ||
+      !threadId ||
+      streamThreadId !== threadId ||
+      stopRequestedRef.current
+    ) return;
 
     let storedRunId: string | null = null;
     try {
@@ -873,7 +880,7 @@ export function useChat({
     const rememberedRunId =
       activeRunRef.current?.thread_id === threadId
         ? activeRunRef.current.run_id
-        : storedRunId ?? initialResumableRunId;
+        : storedRunId;
     const rememberedRun = rememberedRunId
       ? { run_id: rememberedRunId, thread_id: threadId }
       : null;
@@ -891,6 +898,7 @@ export function useChat({
       if (activeRunRef.current?.run_id === rememberedRun.run_id) {
         activeRunRef.current = null;
       }
+      streamReconnectFailuresRef.current = 0;
       setActiveRun((current) =>
         current?.run_id === rememberedRun.run_id ? null : current
       );
@@ -899,18 +907,10 @@ export function useChat({
     };
 
     const reconcileAndJoin = async () => {
-      if (cancelled) return;
+      if (cancelled || stopRequestedRef.current) return;
       const inFlight = streamReconnectInFlightRef.current;
       if (inFlight) {
-        // A join for the previous thread can outlive the thread switch. Do not
-        // start a competing StreamManager join, but do retry this thread after
-        // that promise settles instead of dropping recovery permanently.
-        if (
-          inFlight.threadId !== threadId ||
-          inFlight.runId !== rememberedRun.run_id
-        ) {
-          retryTimer = setTimeout(() => void reconcileAndJoin(), 1000);
-        }
+        retryTimer = setTimeout(() => void reconcileAndJoin(), 1000);
         return;
       }
       streamReconnectInFlightRef.current = {
@@ -922,7 +922,7 @@ export function useChat({
           threadId,
           rememberedRun.run_id
         );
-        if (cancelled) return;
+        if (cancelled || stopRequestedRef.current) return;
         if (!isActiveRunStatus(persistedRun.status)) {
           clearFinishedRun();
           return;
@@ -936,10 +936,10 @@ export function useChat({
         setFailure(null);
         const joinStream = streamJoinRef.current;
         if (!joinStream) throw new Error("stream join unavailable");
-        await joinStream(rememberedRun.run_id, undefined, {
-          streamMode: ["updates", "custom", "messages-tuple", "values"],
-        });
-        streamReconnectFailuresRef.current = 0;
+        // Replay the run's original event types so the cursor sees the same
+        // events on submission and reconnection, including subgraph updates.
+        await joinStream(rememberedRun.run_id);
+        streamReconnectFailuresRef.current += 1;
       } catch (error) {
         if (cancelled) return;
         if (hasHttpStatus(error, 404)) {
@@ -964,16 +964,19 @@ export function useChat({
       }
     };
 
-    retryTimer = setTimeout(() => void reconcileAndJoin(), 250);
+    const failures = streamReconnectFailuresRef.current;
+    retryTimer = setTimeout(
+      () => void reconcileAndJoin(),
+      failures > 0 ? streamReconnectDelayMs(failures - 1) : 250
+    );
     return () => {
       cancelled = true;
       if (retryTimer) clearTimeout(retryTimer);
     };
   }, [
     client,
-    initialResumableRunId,
-    recoverMissingThread,
     stream.isLoading,
+    streamThreadId,
     threadId,
   ]);
 
@@ -2052,9 +2055,7 @@ export function useChat({
       await stream.stop();
 
       if (threadId) {
-        // `useStream.stop()` fires run cancellation without awaiting it. Wait
-        // for the server-side run as well so updateState cannot race the model
-        // and so the next user turn is accepted immediately.
+        // Wait for server-side cancellation before writing the stopped state.
         let runIds: string[] = [];
         if (activeRun?.thread_id === threadId) {
           runIds = [activeRun.run_id];
@@ -2108,6 +2109,13 @@ export function useChat({
         )}`
       );
     } finally {
+      if (threadId) {
+        try {
+          window.sessionStorage.removeItem(resumableRunStorageKey(threadId));
+        } catch {
+          // Storage is optional recovery metadata.
+        }
+      }
       activeRunRef.current = null;
       setActiveRun(null);
       setRunProgress({});

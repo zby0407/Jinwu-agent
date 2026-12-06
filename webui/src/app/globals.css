@@ -468,13 +468,29 @@ body {
   display: block !important;
 }
 
+.thread-list-open {
+  padding-inline-end: 3.75rem;
+}
+
 .thread-list-title {
   mask-image: linear-gradient(to right, #000 calc(100% - 1rem), transparent);
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .thread-list-row:not(:hover, :focus-within, :has([aria-current="true"], [aria-expanded="true"])) .thread-list-actions {
-    opacity: 0;
+  .thread-list-row:not(:hover, :has(:focus-visible, [aria-expanded="true"])) {
+    & .thread-list-open {
+      padding-inline-end: 0.625rem;
+    }
+
+    & .thread-list-title {
+      mask-image: none;
+      text-overflow: ellipsis;
+    }
+
+    & .thread-list-actions {
+      opacity: 0;
+      pointer-events: none;
+    }
   }
 }
 

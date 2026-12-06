@@ -179,7 +179,7 @@ function ThreadRow({
         title={`${thread.title} · ${formatFullTime(thread.updatedAt)}`}
         aria-current={selected}
         className={cn(
-          "flex h-8 w-full min-w-0 items-center gap-2 rounded-lg pl-2.5 pr-[3.75rem] text-left text-[13px] leading-snug transition-colors duration-150",
+          "thread-list-open flex h-8 w-full min-w-0 items-center gap-2 rounded-lg pl-2.5 text-left text-[13px] leading-snug transition-colors duration-150",
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
           selected
             ? "bg-[var(--surface-active)] font-medium text-foreground"

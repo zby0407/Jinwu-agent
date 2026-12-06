@@ -11,12 +11,16 @@ from langchain.agents.middleware.types import (
     ModelResponse,
     ToolCallRequest,
 )
+from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.runnables import RunnableLambda
 from langchain_core.tools import StructuredTool
+from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 
 from jw.middleware.research_router import (
     ResearchRouterMiddleware,
+    ResearchRoutingState,
     _fallback_route,
     _latest_specialist_result,
     _passthrough_accepted_bounded_stage,
@@ -601,6 +605,50 @@ def test_router_runs_once_per_human_turn_and_persists_decision(monkeypatch) -> N
         "solar-hypothesis",
         "solar-experiment",
     ]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_router_classification_is_excluded_from_message_stream(
+    monkeypatch, asynchronous
+) -> None:
+    middleware = _middleware(monkeypatch)
+    route = _route("verified_analysis", source_mode="local")
+    classifier = FakeListChatModel(responses=[json.dumps(route)]) | RunnableLambda(
+        lambda message: json.loads(message.content)
+    )
+    middleware._model.with_structured_output.return_value = classifier
+    answer = FakeListChatModel(responses=["Evidence summary."])
+
+    def classify(state):
+        return middleware.before_agent(state, runtime=None)
+
+    async def classify_async(state):
+        return await middleware.abefore_agent(state, runtime=None)
+
+    def respond(state):
+        return {"messages": [answer.invoke(state["messages"])]}
+
+    async def respond_async(state):
+        return {"messages": [await answer.ainvoke(state["messages"])]}
+
+    builder = StateGraph(ResearchRoutingState)
+    builder.add_node("router", classify_async if asynchronous else classify)
+    builder.add_node("answer", respond_async if asynchronous else respond)
+    builder.add_edge(START, "router")
+    builder.add_edge("router", "answer")
+    builder.add_edge("answer", END)
+    graph = builder.compile()
+    state = {"messages": [HumanMessage("读取本地数据", id="turn-1")]}
+    modes = ["messages", "values"]
+    if asynchronous:
+        events = [event async for event in graph.astream(state, stream_mode=modes)]
+    else:
+        events = list(graph.stream(state, stream_mode=modes))
+
+    chunks = [data for mode, data in events if mode == "messages"]
+    assert {metadata["langgraph_node"] for _, metadata in chunks} == {"answer"}
+    assert "".join(message.content for message, _ in chunks) == "Evidence summary."
+    assert events[-1][1]["research_route"]["mode"] == "verified_analysis"
 
 
 def test_router_preserves_bounded_graph_on_explicit_continuation(monkeypatch) -> None:
