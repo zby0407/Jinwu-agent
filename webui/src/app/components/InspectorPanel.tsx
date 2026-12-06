@@ -91,7 +91,7 @@ export function InspectorPanel({ open, tab, deploymentUrl, apiKey, size, onTabCh
       <div id={panelId} className="chat-workspace-drawer" inert={!open} aria-hidden={!open}>
         {(open || keepContent) && (
           <>
-            <div role="tablist" aria-label="研究工作区" className="chat-inspector-tabs grid shrink-0 grid-cols-4 gap-1 border-b border-border bg-muted p-2">
+            <div role="tablist" aria-label="研究工作区" className="chat-inspector-tabs grid shrink-0 grid-cols-4 gap-1 border-b border-[var(--canvas-border)] bg-[var(--surface-subtle)] p-1.5">
               {tabs.map(({ id, label, Icon }, index) => (
                 <button
                   key={id}
@@ -114,9 +114,9 @@ export function InspectorPanel({ open, tab, deploymentUrl, apiKey, size, onTabCh
                     onTabChange(tabs[next].id);
                     event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>("[role=tab]")[next]?.focus();
                   }}
-                  className="platform-blue-hover flex min-h-8 items-center justify-center gap-1 whitespace-nowrap rounded-md px-1 py-1.5 text-xs font-medium text-muted-foreground aria-selected:bg-accent aria-selected:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  className="flex min-h-8 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1.5 py-1.5 text-xs font-medium text-muted-foreground transition-all hover:bg-[var(--surface-hover)] hover:text-foreground aria-selected:bg-[var(--canvas-bg)] aria-selected:text-foreground aria-selected:shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 >
-                  <Icon className="size-3.5 shrink-0 text-[var(--brand)]" aria-hidden="true" />
+                  <Icon className="size-3.5 shrink-0 opacity-75" aria-hidden="true" />
                   {label}
                 </button>
               ))}
