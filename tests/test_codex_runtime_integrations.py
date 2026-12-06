@@ -1238,22 +1238,37 @@ def test_flare_posttool_distinguishes_verified_delivery_from_failure(tmp_path):
 
     from jw.codex_runtime.hook import _posttool_result
 
+    completed_response = json.dumps(
+        {
+            "status": "ok",
+            "forecast": {"status": "completed"},
+            "delivery_markdown": "forecast",
+        }
+    )
     completed = _posttool_result(
         {
             "cwd": str(tmp_path),
             "tool_name": "mcp__jw__jw_flare_forecast_24h",
-            "tool_response": json.dumps(
-                {
-                    "status": "ok",
-                    "forecast": {"status": "completed"},
-                    "delivery_markdown": "forecast",
-                }
-            ),
+            "tool_response": {
+                "content": [{"type": "text", "text": completed_response}],
+                "isError": False,
+            },
         }
     )
     completed_text = completed["hookSpecificOutput"]["additionalContext"]
     assert "validated the receipt's artifact hashes and byte lengths" in completed_text
     assert "delivery_markdown" in completed_text
+    direct_completed = _posttool_result(
+        {
+            "cwd": str(tmp_path),
+            "tool_name": "mcp__jw__jw_flare_forecast_24h",
+            "tool_response": completed_response,
+        }
+    )
+    assert (
+        "validated the receipt's artifact hashes"
+        in direct_completed["hookSpecificOutput"]["additionalContext"]
+    )
 
     failure = _posttool_result(
         {
@@ -1279,9 +1294,17 @@ def test_flare_posttool_distinguishes_verified_delivery_from_failure(tmp_path):
         {
             "cwd": str(tmp_path),
             "tool_name": "mcp__jw__jw_flare_forecast_24h",
-            "tool_response": json.dumps(
-                {"status": "error", "error": "bridge unavailable"}
-            ),
+            "tool_response": {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": json.dumps(
+                            {"status": "error", "error": "bridge unavailable"}
+                        ),
+                    }
+                ],
+                "isError": False,
+            },
         }
     )
     assert (

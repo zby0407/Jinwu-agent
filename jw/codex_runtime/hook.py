@@ -1146,15 +1146,46 @@ def _research_routing_after_delegation(payload: dict[str, Any]) -> dict[str, Any
     }
 
 
+def _flare_forecast_response_envelope(response: Any) -> dict[str, Any]:
+    candidates: list[Any] = []
+    if isinstance(response, dict):
+        candidates.append(response.get("structuredContent"))
+        candidates.append(response.get("structured_content"))
+        content = response.get("content")
+        if isinstance(content, list):
+            candidates.extend(
+                block.get("text")
+                for block in content
+                if isinstance(block, dict) and isinstance(block.get("text"), str)
+            )
+    else:
+        content = getattr(response, "content", None)
+        if isinstance(content, list):
+            candidates.extend(
+                getattr(block, "text", None)
+                for block in content
+                if isinstance(getattr(block, "text", None), str)
+            )
+    candidates.append(response)
+    for candidate in candidates:
+        if isinstance(candidate, str):
+            try:
+                candidate = json.loads(candidate)
+            except json.JSONDecodeError:
+                continue
+        if isinstance(candidate, dict) and (
+            candidate.get("status") == "ok" or candidate.get("status") == "error"
+        ):
+            return candidate
+    return {}
+
+
 def _posttool_result(payload: dict[str, Any]) -> dict[str, Any]:
     if str(payload.get("tool_name") or "").endswith("jw_flare_forecast_24h"):
         response = payload.get("tool_response")
         if not isinstance(response, str):
             response = json.dumps(response, ensure_ascii=False, default=str)
-        try:
-            envelope = json.loads(response)
-        except (TypeError, json.JSONDecodeError):
-            envelope = {}
+        envelope = _flare_forecast_response_envelope(payload.get("tool_response"))
         forecast = envelope.get("forecast") if isinstance(envelope, dict) else None
         completed = (
             isinstance(envelope, dict)
