@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
-  ArrowRight,
   BookOpen,
   Check,
   CheckCircle2,
@@ -58,8 +57,6 @@ const categoryOrder = [
   "email",
   "office-collaboration",
 ];
-
-const COLLAPSED_COUNT = 6;
 
 function categoryIcon(category: string) {
   if (category === "papers-research") return BookOpen;
@@ -338,7 +335,6 @@ export function Connections() {
   const [testStates, setTestStates] = useState<Record<string, TestState>>({});
   const [query, setQuery] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("all");
-  const [expanded, setExpanded] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -403,7 +399,6 @@ export function Connections() {
   );
 
   const filtering = query.trim().length > 0 || categoryFilter !== "all";
-
   const groupedDirectory = useMemo(() => {
     const groups = new Map<string, { label: string; entries: McpCatalogItem[] }>();
     for (const entry of directoryEntries) {
@@ -416,19 +411,7 @@ export function Connections() {
       .map(([id, group]) => ({ id, ...group }));
   }, [directoryEntries]);
 
-  const visibleGroups = useMemo(() => {
-    if (filtering || expanded) return groupedDirectory;
-    let remaining = COLLAPSED_COUNT;
-    const result: typeof groupedDirectory = [];
-    for (const group of groupedDirectory) {
-      if (remaining <= 0) break;
-      result.push({ ...group, entries: group.entries.slice(0, remaining) });
-      remaining -= group.entries.length;
-    }
-    return result;
-  }, [groupedDirectory, filtering, expanded]);
-
-  const visibleCount = visibleGroups.reduce((total, group) => total + group.entries.length, 0);
+  const visibleCount = groupedDirectory.reduce((total, group) => total + group.entries.length, 0);
 
   const installedCount = catalog.filter((entry) => entry.installed).length + customServers.length;
   const enabledCount =
@@ -633,16 +616,6 @@ export function Connections() {
                   </h4>
                   <span className="text-xs text-muted-foreground">{directoryEntries.length} 个</span>
                 </div>
-                {!filtering && directoryEntries.length > COLLAPSED_COUNT && (
-                  <button
-                    type="button"
-                    onClick={() => setExpanded((current) => !current)}
-                    className="inline-flex items-center gap-1 text-xs font-medium text-[var(--brand)] transition-colors hover:opacity-80"
-                  >
-                    {expanded ? "收起" : "查看全部"}
-                    <ArrowRight className={`size-3 transition-transform ${expanded ? "-rotate-90" : ""}`} aria-hidden="true" />
-                  </button>
-                )}
               </div>
               {visibleCount === 0 ? (
                 <div className="rounded-xl border border-dashed border-border px-4 py-8 text-center text-xs text-muted-foreground">
@@ -650,7 +623,7 @@ export function Connections() {
                 </div>
               ) : (
                 <div className="space-y-5">
-                  {visibleGroups.map((group) => {
+                  {groupedDirectory.map((group) => {
                     const GroupIcon = categoryIcon(group.id);
                     return (
                       <section key={group.id} aria-label={group.label}>

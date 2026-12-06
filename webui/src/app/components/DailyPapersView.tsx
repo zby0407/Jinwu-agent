@@ -42,6 +42,7 @@ import { useRuntimeStatus } from "@/providers/ClientProvider";
 
 const READ_STATE_KEY = "jw:daily-papers:read:v2";
 const STAR_STATE_KEY = "jw:daily-papers:star:v2";
+const STAR_PAPERS_KEY = "jw:daily-papers:star-papers:v1";
 
 type WikiEntryType = ProposeKbEntryInput["entry_type"];
 
@@ -74,6 +75,29 @@ function saveStringSet(key: string, values: Set<string>) {
   if (typeof window === "undefined") return;
   try {
     window.localStorage.setItem(key, JSON.stringify(Array.from(values)));
+  } catch {
+    // ignore
+  }
+}
+
+function loadStarredPaperMap(): Record<string, DailyPaper> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(STAR_PAPERS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, DailyPaper>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveStarredPaperMap(map: Record<string, DailyPaper>) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(STAR_PAPERS_KEY, JSON.stringify(map));
   } catch {
     // ignore
   }
@@ -158,10 +182,14 @@ export function DailyPapersView({
   };
 
   // UI state
+  const [viewMode, setViewMode] = useState<"issue" | "favorites">("issue");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedPaperId, setSelectedPaperId] = useState<string | null>(null);
   const [readSet, setReadSet] = useState<Set<string>>(() => loadStringSet(READ_STATE_KEY));
   const [starSet, setStarSet] = useState<Set<string>>(() => loadStringSet(STAR_STATE_KEY));
+  const [starredPaperMap, setStarredPaperMap] = useState<Record<string, DailyPaper>>(() =>
+    loadStarredPaperMap(),
+  );
   const [refreshing, setRefreshing] = useState(false);
   const [showPrefs, setShowPrefs] = useState(false);
   const [topicInput, setTopicInput] = useState("");
@@ -196,18 +224,38 @@ export function DailyPapersView({
     }
   }, [preferences]);
 
+  const starredPapers = useMemo(() => {
+    const byId = new Map<string, DailyPaper>();
+    for (const issue of issues) {
+      for (const paper of issue.papers) {
+        if (starSet.has(paper.id) && !byId.has(paper.id)) {
+          byId.set(paper.id, paper);
+        }
+      }
+    }
+    for (const id of starSet) {
+      if (!byId.has(id) && starredPaperMap[id]) {
+        byId.set(id, starredPaperMap[id]);
+      }
+    }
+    return Array.from(byId.values());
+  }, [issues, starSet, starredPaperMap]);
+
   const filteredPapers = useMemo(() => {
-    const papers = activeIssue?.papers ?? [];
+    const papers =
+      viewMode === "favorites" ? starredPapers : (activeIssue?.papers ?? []);
     const q = searchQuery.trim().toLowerCase();
     if (!q) return papers;
     return papers.filter(
       p =>
         p.title.toLowerCase().includes(q) ||
+        (p.title_zh ?? "").toLowerCase().includes(q) ||
         p.authors.join(" ").toLowerCase().includes(q) ||
         p.abstract.toLowerCase().includes(q) ||
+        (p.abstract_zh ?? "").toLowerCase().includes(q) ||
         p.categories.join(" ").toLowerCase().includes(q),
     );
-  }, [activeIssue, searchQuery]);
+  }, [viewMode, starredPapers, activeIssue, searchQuery]);
 
   const activePaper = useMemo(() => {
     if (filteredPapers.length === 0) return null;
@@ -241,10 +289,23 @@ export function DailyPapersView({
 
   const toggleStar = (paper: DailyPaper) => {
     const next = new Set(starSet);
-    if (next.has(paper.id)) next.delete(paper.id);
-    else next.add(paper.id);
+    const nextMap = { ...starredPaperMap };
+    const adding = !next.has(paper.id);
+    if (adding) {
+      next.add(paper.id);
+      nextMap[paper.id] = paper;
+    } else {
+      next.delete(paper.id);
+      delete nextMap[paper.id];
+    }
     setStarSet(next);
+    setStarredPaperMap(nextMap);
     saveStringSet(STAR_STATE_KEY, next);
+    saveStarredPaperMap(nextMap);
+    setToast({
+      type: "ok",
+      text: adding ? "已加入收藏夹" : "已移出收藏夹",
+    });
   };
 
   const handleRefresh = async (overrideTopics?: string[], overrideLimit?: number) => {
@@ -502,17 +563,46 @@ export function DailyPapersView({
           </div>
           <div className="flex min-w-0 items-center gap-2">
             <h1 className="truncate text-[15px] font-semibold tracking-tight">
-              {activeIssue?.title || "每日论文"}
+              {viewMode === "favorites"
+                ? "我的收藏夹"
+                : activeIssue?.title || "每日论文"}
             </h1>
-            {activeIssue && (
+            {(viewMode === "favorites" || activeIssue) && (
               <span className="shrink-0 rounded-full bg-[var(--color-surface-muted,#f1f5f9)] px-2 py-0.5 font-mono text-[11px] text-[var(--color-text-secondary,#475569)]">
-                {activeIssue.papers.length} 篇
+                {viewMode === "favorites"
+                  ? starredPapers.length
+                  : activeIssue?.papers.length ?? 0}{" "}
+                篇
               </span>
             )}
           </div>
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() =>
+              setViewMode(m => (m === "favorites" ? "issue" : "favorites"))
+            }
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              viewMode === "favorites"
+                ? "border-amber-400 bg-amber-50 text-amber-800 dark:border-amber-500/60 dark:bg-amber-950/50 dark:text-amber-200"
+                : "border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] text-[var(--color-text-secondary,#475569)] hover:bg-[var(--color-surface-muted,#f1f5f9)]"
+            }`}
+          >
+            <Star
+              className={`size-3.5 ${
+                viewMode === "favorites" || starredPapers.length > 0
+                  ? "fill-amber-400 text-amber-400"
+                  : ""
+              }`}
+              aria-hidden="true"
+            />
+            收藏夹
+            <span className="rounded-full bg-black/5 px-1.5 py-0.2 font-mono text-[10px] dark:bg-white/10">
+              {starredPapers.length}
+            </span>
+          </button>
           {filteredPapers.length > 0 && (
             <button
               type="button"
@@ -669,7 +759,7 @@ export function DailyPapersView({
           <Loader2 className="size-4 animate-spin" />
           正在加载每日论文…
         </div>
-      ) : issues.length === 0 ? (
+      ) : issues.length === 0 && viewMode === "issue" ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
           <Newspaper className="size-10 text-[var(--color-text-secondary,#94a3b8)]" />
           <p className="text-sm font-medium">还没有拉取过每日论文</p>
@@ -688,32 +778,74 @@ export function DailyPapersView({
         </div>
       ) : (
         <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[270px_minmax(0,1fr)_340px]">
-          {/* Left Column: Issue Switcher & Paper TOC */}
+          {/* Left Column: Mode Switch, Issue Switcher & Paper TOC */}
           <aside className="flex min-h-0 flex-col border-r border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)]">
             <div className="border-b border-[var(--color-border,#e2e8f0)] p-3">
-              <div className="mb-1.5 text-[11px] font-medium text-[var(--color-text-secondary,#64748b)]">
-                历史期数 ({issues.length})
+              <div className="mb-2.5 grid grid-cols-2 gap-1 rounded-lg bg-[var(--color-surface-muted,#f1f5f9)] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setViewMode("issue")}
+                  className={`flex items-center justify-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+                    viewMode === "issue"
+                      ? "bg-[var(--color-surface,#ffffff)] text-[var(--color-text-primary,#0f172a)] shadow-xs"
+                      : "text-[var(--color-text-secondary,#64748b)] hover:text-[var(--color-text-primary,#0f172a)]"
+                  }`}
+                >
+                  <Newspaper className="size-3" aria-hidden="true" />
+                  每日期刊
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode("favorites")}
+                  className={`flex items-center justify-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+                    viewMode === "favorites"
+                      ? "bg-[var(--color-surface,#ffffff)] text-amber-700 shadow-xs dark:text-amber-300"
+                      : "text-[var(--color-text-secondary,#64748b)] hover:text-[var(--color-text-primary,#0f172a)]"
+                  }`}
+                >
+                  <Star
+                    className={`size-3 ${
+                      viewMode === "favorites" || starredPapers.length > 0
+                        ? "fill-amber-400 text-amber-400"
+                        : ""
+                    }`}
+                    aria-hidden="true"
+                  />
+                  收藏夹 ({starredPapers.length})
+                </button>
               </div>
-              <select
-                aria-label="选择每日论文期数"
-                value={activeIssue?.id ?? ""}
-                onChange={e => setSelectedIssueId(e.target.value)}
-                className="w-full rounded-lg border border-[var(--color-border,#e2e8f0)] bg-[var(--color-background,#f8fafc)] px-2.5 py-1.5 text-xs text-[var(--color-text-primary,#0f172a)] outline-none focus:border-[var(--color-primary,#1d4ed8)]"
-              >
-                {issues.map(issue => (
-                  <option key={issue.id} value={issue.id}>
-                    {issue.date} · {issue.papers.length} 篇
-                  </option>
-                ))}
-              </select>
 
-              <div className="relative mt-2.5">
+              {viewMode === "issue" && (
+                <>
+                  <div className="mb-1.5 text-[11px] font-medium text-[var(--color-text-secondary,#64748b)]">
+                    历史期数 ({issues.length})
+                  </div>
+                  <select
+                    aria-label="选择每日论文期数"
+                    value={activeIssue?.id ?? ""}
+                    onChange={e => setSelectedIssueId(e.target.value)}
+                    className="w-full rounded-lg border border-[var(--color-border,#e2e8f0)] bg-[var(--color-background,#f8fafc)] px-2.5 py-1.5 text-xs text-[var(--color-text-primary,#0f172a)] outline-none focus:border-[var(--color-primary,#1d4ed8)]"
+                  >
+                    {issues.map(issue => (
+                      <option key={issue.id} value={issue.id}>
+                        {issue.date} · {issue.papers.length} 篇
+                      </option>
+                    ))}
+                  </select>
+                </>
+              )}
+
+              <div className={`relative ${viewMode === "issue" ? "mt-2.5" : ""}`}>
                 <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--color-text-secondary,#94a3b8)]" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={e => setSearchQuery(e.target.value)}
-                  placeholder="筛选标题、作者、摘要…"
+                  placeholder={
+                    viewMode === "favorites"
+                      ? "在收藏夹中搜索…"
+                      : "筛选标题、作者、摘要…"
+                  }
                   className="w-full rounded-lg border border-[var(--color-border,#e2e8f0)] bg-[var(--color-background,#f8fafc)] py-1.5 pr-2.5 pl-8 text-xs outline-none focus:border-[var(--color-primary,#1d4ed8)]"
                 />
               </div>
@@ -721,7 +853,7 @@ export function DailyPapersView({
 
             <div className="min-h-0 flex-1 overflow-y-auto p-2">
               <div className="px-2 py-1 text-[11px] font-medium text-[var(--color-text-secondary,#64748b)]">
-                本期目录 ({filteredPapers.length})
+                {viewMode === "favorites" ? "收藏目录" : "本期目录"} ({filteredPapers.length})
               </div>
               <ul className="space-y-1">
                 {filteredPapers.map((paper, idx) => {
@@ -788,8 +920,8 @@ export function DailyPapersView({
           {/* Center Column: Structured Paper Cards */}
           <section className="min-h-0 overflow-y-auto px-6 py-6 lg:px-10">
             <div className="mx-auto max-w-[820px] space-y-4 pb-16">
-              {/* Animated Rainbow AI Brief Card */}
-              {aiBriefText && (
+              {/* Animated Rainbow AI Brief Card (Issue Mode) */}
+              {viewMode === "issue" && aiBriefText && (
                 <div className="ai-brief-rainbow-shell">
                   <div className="ai-brief-rainbow-inner">
                     <div className="mb-1.5 flex items-center justify-between gap-2">
@@ -814,6 +946,32 @@ export function DailyPapersView({
                       {aiBriefText}
                     </p>
                   </div>
+                </div>
+              )}
+
+              {/* Favorites Empty State */}
+              {viewMode === "favorites" && filteredPapers.length === 0 && (
+                <div className="flex flex-col items-center justify-center gap-2.5 rounded-2xl border border-dashed border-[var(--color-border,#cbd5e1)] bg-[var(--color-surface,#ffffff)] px-6 py-14 text-center">
+                  <Star className="size-9 text-amber-400/70" aria-hidden="true" />
+                  <p className="text-sm font-medium">
+                    {starredPapers.length === 0
+                      ? "收藏夹还是空的"
+                      : "没有匹配的收藏论文"}
+                  </p>
+                  <p className="max-w-sm text-xs text-[var(--color-text-secondary,#64748b)]">
+                    {starredPapers.length === 0
+                      ? "在每日期刊中点击论文卡片右上角的星标，即可跨期收藏到这里随时精读或沉淀。"
+                      : "换个关键词试试，或清空左侧搜索框查看全部收藏。"}
+                  </p>
+                  {starredPapers.length === 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setViewMode("issue")}
+                      className="mt-1 inline-flex items-center gap-1.5 rounded-lg bg-[var(--color-primary,#1d4ed8)] px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90"
+                    >
+                      去逛逛每日期刊
+                    </button>
+                  )}
                 </div>
               )}
 
