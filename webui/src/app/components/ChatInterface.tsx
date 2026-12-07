@@ -14,6 +14,7 @@ import {
   useAui,
   useAuiState,
 } from "@assistant-ui/react";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Button } from "@/components/ui/button";
 import { ArrowUp, Check, Circle, CircleCheck as CheckCircle, Clock, CornerDownRight, File as FileIcon, FolderOpen, GripVertical, ListX, MoreHorizontal as Ellipsis, Paperclip, Pencil, ShieldCheck, Sparkles, Square, Trash as Trash2, TriangleAlert, X } from "@/components/kubai-icons";
 import { ChatMessage } from "@/app/components/ChatMessage";
@@ -515,6 +516,10 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     queuedMessagesRef.current = queuedMessages;
     const queueIdRef = useRef(0);
     const draggedQueuedMessageIdRef = useRef<number | null>(null);
+    // Queue rows animate in/out with transform + opacity only (the reference
+    // "queued prompts" motion: arrivals rise, finished ones slide out left).
+    // With reduced motion the movement is replaced by a plain fade.
+    const queueReducedMotion = useReducedMotion() ?? false;
     // Inline file paths in agent messages are rendered as click-to-open links
     // by MarkdownContent. They dispatch a window event with the resolved
     // workspace / memory path; we open the matching modal over the chat so
@@ -2795,18 +2800,46 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
         </div>
 
         <div className="flex-shrink-0 bg-transparent">
+          <AnimatePresence initial={false}>
           {queuedMessages.length > 0 && (
-            <div
+            <motion.div
+              key="queued-messages-card"
               aria-label="排队消息"
+              initial={
+                queueReducedMotion
+                  ? { opacity: 0 }
+                  : { opacity: 0, y: 14, scale: 0.98 }
+              }
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={
+                queueReducedMotion
+                  ? { opacity: 0, transition: { duration: 0.12 } }
+                  : { opacity: 0, y: 8, scale: 0.98, transition: { duration: 0.18, ease: "easeOut" } }
+              }
+              transition={{ type: "spring", stiffness: 520, damping: 38 }}
               className="relative mx-auto -mb-4 w-[calc(100%-16px)] max-w-[960px] px-2 sm:w-[calc(100%-24px)]"
             >
               <div className="rounded-b-lg rounded-t-2xl border border-border bg-background pb-5 pt-1 shadow-sm">
+                <AnimatePresence initial={false}>
                 {queuedMessages.map((q, index) => {
                   const editBlocked =
                     input.trim().length > 0 || pendingFiles.length > 0;
                   return (
-                    <div
+                    <motion.div
                       key={q.id}
+                      layout="position"
+                      initial={
+                        queueReducedMotion
+                          ? { opacity: 0 }
+                          : { opacity: 0, y: 10, scale: 0.98 }
+                      }
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={
+                        queueReducedMotion
+                          ? { opacity: 0, transition: { duration: 0.12 } }
+                          : { opacity: 0, x: -24, scale: 0.96, transition: { duration: 0.22, ease: "easeOut" } }
+                      }
+                      transition={{ type: "spring", stiffness: 520, damping: 38 }}
                       onDragOver={(event) => event.preventDefault()}
                       onDrop={() => dropQueuedMessage(q.id)}
                       className="relative flex min-h-11 items-start gap-1.5 px-2 py-2 text-sm sm:gap-2 sm:px-3"
@@ -2948,12 +2981,14 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                           </div>
                         </details>
                       </div>
-                    </div>
+                    </motion.div>
                   );
                 })}
+                </AnimatePresence>
               </div>
-            </div>
+            </motion.div>
           )}
+          </AnimatePresence>
           <div
             className={cn(
               "relative z-10 mx-auto mb-2 flex w-[calc(100%-16px)] max-w-[960px] flex-shrink-0 flex-col overflow-visible rounded-[1.4rem] border border-white/50 bg-background/80 shadow-xl shadow-black/5 backdrop-blur-2xl transition-colors duration-200 ease-in-out dark:border-white/10 dark:shadow-black/30 sm:mb-4 sm:w-[calc(100%-24px)]",
