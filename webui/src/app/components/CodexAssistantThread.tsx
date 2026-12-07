@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useRef, useState, type PropsWithChildren } from "react";
+import React, { createContext, useContext, useEffect, useId, useRef, useState, type PropsWithChildren } from "react";
 import {
   ActionBarPrimitive,
   MessagePrimitive,
@@ -13,10 +13,14 @@ import {
   type ThreadMessage,
   type ToolCallMessagePartProps,
 } from "@assistant-ui/react";
-import { Archive, Bot, Brain, Copy, Globe, ListChecks, LoaderCircle as Loader2, MessageSquareText, Pencil, PencilLine as FilePenLine, Terminal, Undo2, Wrench } from "@/components/kubai-icons";
+import { Archive, Bot, Brain, Check, Copy, Globe, ListChecks, LoaderCircle as Loader2, MessageSquareText, Pencil, PencilLine as FilePenLine, RotateCcw, Terminal, Undo2, Wrench } from "@/components/kubai-icons";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
 import { dispatchFileLink } from "@/lib/fileLink";
 import { cn } from "@/lib/utils";
+import { copyText } from "@/lib/clipboard";
+import { AssistantForkButton } from "@/app/components/AssistantForkButton";
+import { AssistantWikiIngestButton } from "@/app/components/AssistantWikiIngestButton";
+import { toast } from "sonner";
 import {
   CardMonoBlock,
   TraceGroupShell,
@@ -40,6 +44,9 @@ type CodexThreadRenderContextValue = {
   threadId: string | null;
   onEditUserMessage?: (messageId: string, text: string) => Promise<void> | void;
   onWithdrawUserMessage?: (messageId: string, text: string) => Promise<void> | void;
+  onForkAssistantMessage?: (messageId: string) => Promise<boolean | void> | boolean | void;
+  onRegenerateAssistantMessage?: (messageId: string) => Promise<boolean | void> | boolean | void;
+  getRegenerationBlockReason?: (messageId: string) => string | null;
   messageActionsDisabled?: boolean;
 };
 
@@ -894,8 +901,6 @@ function UserMessage({ message }: { message: ThreadMessage }) {
   );
 }
 
-const GENUI_FENCE_RE = /```(?:genui|visual|interactive)\b/i;
-
 function extractAssistantText(message: ThreadMessage): string {
   return message.content
     .filter((part): part is { type: "text"; text: string } => part.type === "text")
@@ -904,123 +909,147 @@ function extractAssistantText(message: ThreadMessage): string {
     .trim();
 }
 
-function inferWikiTitle(text: string): string {
-  const genuiTitle = text.match(/<!--\s*title\s*:\s*([^-\n>][^>\n]*?)\s*-->/i);
-  if (genuiTitle?.[1]?.trim()) {
-    return genuiTitle[1].trim().slice(0, 80);
-  }
-  const heading = text.match(/^#{1,3}\s+(.+)$/m);
-  if (heading?.[1]?.trim()) {
-    return heading[1].replace(/[*_`]/g, "").trim().slice(0, 80);
-  }
-  const plain = text
-    .replace(/```[\s\S]*?```/g, "")
-    .replace(/[#>*`]/g, "")
-    .trim()
-    .split(/\n+/)[0];
-  return (plain || "概念解释沉淀").slice(0, 60);
-}
+function AssistantReplyActionBar({
+  message,
+  fullText,
+}: {
+  message: ThreadMessage;
+  fullText: string;
+}) {
+  const {
+    threadId,
+    onForkAssistantMessage,
+    onRegenerateAssistantMessage,
+    getRegenerationBlockReason,
+    messageActionsDisabled,
+  } = useContext(CodexThreadRenderContext);
+  const [copied, setCopied] = useState(false);
+  const [regenerating, setRegenerating] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const regenerateBusyRef = useRef(false);
+  const regenerateReasonId = useId();
+  const regenerateBlockReason =
+    message.id && getRegenerationBlockReason
+      ? getRegenerationBlockReason(message.id)
+      : "当前 Codex 回复不支持安全重放。";
+  const regenerateDisabledReason = messageActionsDisabled
+    ? "当前对话仍在运行。"
+    : regenerateBlockReason;
 
-function stripGenuiFences(text: string): string {
-  return text.replace(/```(?:genui|visual|interactive)\b[\s\S]*?```/gi, "").trim();
-}
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    },
+    []
+  );
 
-function LlmWikiIngestPrompt({ message }: { message: ThreadMessage }) {
-  const { threadId } = useContext(CodexThreadRenderContext);
-  const isRunning = useAuiState((state) => state.thread.isRunning);
-  const [status, setStatus] = useState<"idle" | "saving" | "saved" | "error" | "dismissed">("idle");
-  const [savedId, setSavedId] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const handleCopy = async () => {
+    if (!fullText) return;
+    if (!(await copyText(fullText))) {
+      toast.error("无法复制到剪贴板。");
+      return;
+    }
+    setCopied(true);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopied(false), 1600);
+  };
 
-  if (isRunning || status === "dismissed") return null;
-  if (message.metadata?.custom?.jwKind === "codex-update") return null;
-
-  const fullText = extractAssistantText(message);
-  const hasGenui = GENUI_FENCE_RE.test(fullText);
-  if (!hasGenui && fullText.length < 300) return null;
-
-  const title = inferWikiTitle(fullText);
-
-  const handleIngest = async () => {
-    if (status === "saving" || status === "saved") return;
-    setStatus("saving");
-    setErrorMsg(null);
+  const handleRegenerate = async () => {
+    if (
+      regenerateBusyRef.current ||
+      !message.id ||
+      !onRegenerateAssistantMessage
+    ) {
+      return;
+    }
+    regenerateBusyRef.current = true;
+    setRegenerating(true);
     try {
-      const plainSummary = stripGenuiFences(fullText);
-      const response = await fetch("/be/api/kb/entries", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title,
-          entry_type: "concept",
-          source_type: "derived",
-          source_ref: threadId ? `chat:${threadId}:${message.id}` : `chat:${message.id}`,
-          confidence: "medium",
-          content: {
-            definition: plainSummary.slice(0, 4000) || title,
-            physical_notes: fullText,
-          },
-        }),
-      });
-      const data = (await response.json().catch(() => ({}))) as {
-        entry?: { id?: string };
-        error?: string;
-      };
-      if (!response.ok) {
-        throw new Error(data.error || `HTTP ${response.status}`);
-      }
-      setSavedId(data.entry?.id ?? null);
-      setStatus("saved");
-      window.dispatchEvent(new CustomEvent("jw:kb-updated"));
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
-      setStatus("error");
+      const switched = await onRegenerateAssistantMessage(message.id);
+      toast.success(
+        switched === false
+          ? "重新生成的会话已创建；你已切换会话，页面未自动跳转。"
+          : "已从此回复重新生成并切换到新会话。"
+      );
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "重新生成回复失败。"
+      );
+    } finally {
+      regenerateBusyRef.current = false;
+      setRegenerating(false);
     }
   };
 
   return (
-    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/70 bg-muted/30 px-3.5 py-2.5 text-xs">
-      <div className="flex min-w-0 items-center gap-2 text-muted-foreground">
-        <Archive className="h-3.5 w-3.5 shrink-0 text-primary" />
-        {status === "saved" ? (
-          <span className="truncate text-foreground">
-            已汇入 LLM-Wiki 候选知识库{savedId ? `（${savedId}）` : ""}
-          </span>
-        ) : status === "error" ? (
-          <span className="truncate text-destructive">
-            汇入失败：{errorMsg || "请稍后重试"}
-          </span>
+    <div className="mt-1 flex items-center gap-1">
+      <button
+        type="button"
+        onClick={() => void handleCopy()}
+        aria-label={copied ? "已复制" : "复制消息"}
+        title={copied ? "已复制" : "复制消息"}
+        className="inline-flex items-center rounded p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        {copied ? (
+          <Check className="h-4 w-4" aria-hidden="true" />
         ) : (
-          <span className="truncate">
-            是否将本条解释沉淀到 <strong className="font-medium text-foreground">LLM-Wiki</strong>？（{title}）
-          </span>
+          <Copy className="h-4 w-4" aria-hidden="true" />
         )}
-      </div>
-      <div className="flex shrink-0 items-center gap-1.5">
-        {status !== "saved" && (
-          <button
-            type="button"
-            onClick={handleIngest}
-            disabled={status === "saving"}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-2.5 py-1 font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-60"
-          >
-            {status === "saving" && <Loader2 className="h-3 w-3 animate-spin" />}
-            {status === "saving" ? "汇入中…" : status === "error" ? "重试汇入" : "汇入 LLM-Wiki"}
-          </button>
+      </button>
+      <button
+        type="button"
+        onClick={() => void handleRegenerate()}
+        disabled={
+          messageActionsDisabled ||
+          regenerating ||
+          !onRegenerateAssistantMessage ||
+          Boolean(regenerateBlockReason)
+        }
+        aria-label={regenerating ? "正在重新生成回复" : "重新生成回答"}
+        aria-describedby={
+          regenerateDisabledReason ? regenerateReasonId : undefined
+        }
+        title={
+          regenerateDisabledReason ?? "重新生成回答"
+        }
+        className="inline-flex items-center rounded p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        {regenerating ? (
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+        ) : (
+          <RotateCcw className="h-4 w-4" aria-hidden="true" />
         )}
-        <button
-          type="button"
-          onClick={() => setStatus("dismissed")}
-          className="rounded-lg px-2 py-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-        >
-          {status === "saved" ? "关闭" : "暂不"}
-        </button>
-      </div>
+      </button>
+      {regenerateDisabledReason && (
+        <span id={regenerateReasonId} className="sr-only">
+          {regenerateDisabledReason}
+        </span>
+      )}
+      <AssistantWikiIngestButton
+        threadId={threadId}
+        messageId={message.id!}
+        text={fullText}
+      />
+      <AssistantForkButton
+        messageId={message.id!}
+        onFork={onForkAssistantMessage}
+        disabled={messageActionsDisabled || !threadId}
+        disabledReason={
+          threadId ? "当前对话仍在运行。" : "会话尚未就绪。"
+        }
+      />
     </div>
   );
 }
 
 function AssistantMessage({ message }: { message: ThreadMessage }) {
+  const { threadId } = useContext(CodexThreadRenderContext);
+  const fullText = extractAssistantText(message);
+  const isStreaming = message.status?.type === "running";
+  const isUpdate = message.metadata?.custom?.jwKind === "codex-update";
+  const showActions =
+    Boolean(fullText) && !isStreaming && !isUpdate && Boolean(message.id);
+
   return (
     <MessagePrimitive.Root className="mb-6 flex justify-start">
       <div className="min-w-0 w-full flex-1 text-foreground">
@@ -1035,7 +1064,13 @@ function AssistantMessage({ message }: { message: ThreadMessage }) {
             tools: { Fallback: CodexAnyToolPart },
           }}
         />
-        <LlmWikiIngestPrompt message={message} />
+        {showActions && message.id && (
+          <AssistantReplyActionBar
+            key={`codex-actions:${threadId ?? "new"}:${message.id}`}
+            message={message}
+            fullText={fullText}
+          />
+        )}
       </div>
     </MessagePrimitive.Root>
   );
@@ -1200,15 +1235,21 @@ export function CodexAssistantThread({
   threadId,
   onEditUserMessage,
   onWithdrawUserMessage,
+  onForkAssistantMessage,
+  onRegenerateAssistantMessage,
+  getRegenerationBlockReason,
   messageActionsDisabled,
 }: {
   threadId: string | null;
   onEditUserMessage?: (messageId: string, text: string) => Promise<void> | void;
   onWithdrawUserMessage?: (messageId: string, text: string) => Promise<void> | void;
+  onForkAssistantMessage?: (messageId: string) => Promise<boolean | void> | boolean | void;
+  onRegenerateAssistantMessage?: (messageId: string) => Promise<boolean | void> | boolean | void;
+  getRegenerationBlockReason?: (messageId: string) => string | null;
   messageActionsDisabled?: boolean;
 }) {
   return (
-    <CodexThreadRenderContext.Provider value={{ threadId, onEditUserMessage, onWithdrawUserMessage, messageActionsDisabled }}>
+    <CodexThreadRenderContext.Provider value={{ threadId, onEditUserMessage, onWithdrawUserMessage, onForkAssistantMessage, onRegenerateAssistantMessage, getRegenerationBlockReason, messageActionsDisabled }}>
       <ThreadPrimitive.Root className="contents">
         <ThreadPrimitive.Messages>
           {({ message }) => {

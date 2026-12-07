@@ -382,6 +382,20 @@ class CodexRuntimeService:
                 return
         messages.append(message)
 
+    def _turn_status(self, thread_id: str, turn_id: str) -> str | None:
+        record = self._threads.get(thread_id) or {}
+        completed = record.get("completedTurns")
+        if isinstance(completed, dict) and isinstance(completed.get(turn_id), str):
+            return completed[turn_id]
+        for event in reversed(self._events.get(thread_id, [])):
+            if (
+                event.get("type") == "turn.completed"
+                and event.get("turnId") == turn_id
+                and isinstance(event.get("status"), str)
+            ):
+                return str(event["status"])
+        return None
+
     async def ensure_thread(
         self,
         thread_id: str,
@@ -796,6 +810,269 @@ class CodexRuntimeService:
             "editedMessageId": message_id,
         }
 
+    async def _create_fork_record(
+        self,
+        source_thread_id: str,
+        last_turn_id: str | None,
+        prefix_items: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        source = self._threads.get(source_thread_id)
+        if source is None:
+            raise CodexRuntimeError("Unknown Codex thread.")
+        if source_thread_id in self._active_turns:
+            raise CodexRuntimeError("Cannot fork while this thread has an active turn.")
+
+        cwd = str(source.get("cwd") or "")
+        model = source.get("model") if isinstance(source.get("model"), str) else None
+        provider = (
+            source.get("provider") if isinstance(source.get("provider"), str) else None
+        )
+        child_thread_id = str(uuid.uuid4())
+
+        if last_turn_id:
+            client = await self._ensure_client()
+            await self.ensure_thread(source_thread_id, cwd, model, provider)
+            try:
+                response = await client.request(
+                    "thread/fork",
+                    {
+                        "threadId": str(source["codexThreadId"]),
+                        "lastTurnId": last_turn_id,
+                    },
+                    timeout=30,
+                )
+            except CodexRpcError as exc:
+                raise CodexRuntimeError(f"Unable to fork Codex thread: {exc}") from exc
+            thread = response.get("thread") if isinstance(response, dict) else None
+            codex_thread_id = thread.get("id") if isinstance(thread, dict) else None
+            if not isinstance(codex_thread_id, str) or not codex_thread_id:
+                raise CodexRuntimeError("Codex thread/fork did not return a thread id.")
+            self._loaded_codex_threads.add(codex_thread_id)
+        else:
+            record = await self.ensure_thread(child_thread_id, cwd, model, provider)
+            codex_thread_id = str(record.get("codexThreadId") or "")
+            if not codex_thread_id:
+                raise CodexRuntimeError(
+                    "Codex thread/start did not return a thread id."
+                )
+
+        child: dict[str, Any] = {
+            "threadId": child_thread_id,
+            "codexThreadId": codex_thread_id,
+            "cwd": cwd,
+            "model": model,
+            "provider": provider,
+            "createdAt": time.time(),
+        }
+        included_turn_ids = {
+            str(item["turnId"])
+            for item in prefix_items
+            if isinstance(item.get("turnId"), str)
+        }
+        completed_turns = {
+            turn_id: status
+            for turn_id in included_turn_ids
+            if (status := self._turn_status(source_thread_id, turn_id))
+        }
+        if completed_turns:
+            child["completedTurns"] = completed_turns
+        override = source.get("modelOverride")
+        if isinstance(override, dict) and isinstance(override.get("model"), str):
+            child["modelOverride"] = {
+                "model": override["model"],
+                **(
+                    {"model_provider": override["model_provider"]}
+                    if isinstance(override.get("model_provider"), str)
+                    else {}
+                ),
+            }
+
+        self._threads[child_thread_id] = child
+        self._items[child_thread_id] = [dict(item) for item in prefix_items]
+        self._messages[child_thread_id] = [
+            message
+            for item in self._items[child_thread_id]
+            if (message := _item_message(item)) is not None
+        ]
+        self._events[child_thread_id] = []
+        self._save_state()
+        return child
+
+    async def fork_thread(self, thread_id: str, message_id: str) -> dict[str, Any]:
+        if thread_id in self._active_turns:
+            raise CodexRuntimeError("Cannot fork while this thread has an active turn.")
+        if thread_id not in self._threads:
+            raise CodexRuntimeError("Unknown Codex thread.")
+
+        items = self._items.get(thread_id, [])
+        target_index = next(
+            (
+                index
+                for index, item in enumerate(items)
+                if item.get("id") == message_id and item.get("type") == "agentMessage"
+            ),
+            None,
+        )
+        if target_index is None:
+            raise CodexRuntimeError("Unknown assistant reply.")
+        target = items[target_index]
+        turn_id = target.get("turnId")
+        if not isinstance(turn_id, str) or not turn_id:
+            raise CodexRuntimeError("This reply has no safe Codex turn checkpoint.")
+        if self._turn_status(thread_id, turn_id) != "completed":
+            raise CodexRuntimeError(
+                "This reply does not have a verified successful turn checkpoint."
+            )
+        phase = target.get("phase")
+        if isinstance(phase, str) and phase.lower() not in {
+            "final_answer",
+            "final",
+        }:
+            raise CodexRuntimeError(
+                "Only a completed final assistant reply can be forked."
+            )
+        later_turn_answers = [
+            item
+            for item in items[target_index + 1 :]
+            if item.get("turnId") == turn_id and item.get("type") == "agentMessage"
+        ]
+        if later_turn_answers:
+            raise CodexRuntimeError(
+                "This Codex reply is not the last assistant answer in its turn."
+            )
+        if not str(target.get("text") or "").strip():
+            raise CodexRuntimeError("The selected assistant reply is empty.")
+
+        child = await self._create_fork_record(
+            thread_id, turn_id, items[: target_index + 1]
+        )
+        return {"threadId": child["threadId"]}
+
+    async def regenerate_message(
+        self, thread_id: str, message_id: str
+    ) -> dict[str, Any]:
+        if thread_id in self._active_turns:
+            raise CodexRuntimeError(
+                "Cannot regenerate while this thread has an active turn."
+            )
+        if thread_id not in self._threads:
+            raise CodexRuntimeError("Unknown Codex thread.")
+
+        items = self._items.get(thread_id, [])
+        target_index = next(
+            (
+                index
+                for index, item in enumerate(items)
+                if item.get("id") == message_id and item.get("type") == "agentMessage"
+            ),
+            None,
+        )
+        if target_index is None:
+            raise CodexRuntimeError("Unknown assistant reply.")
+        target = items[target_index]
+        turn_id = target.get("turnId")
+        if not isinstance(turn_id, str) or not turn_id:
+            raise CodexRuntimeError("This reply has no safe Codex turn checkpoint.")
+        if self._turn_status(thread_id, turn_id) != "completed":
+            raise CodexRuntimeError(
+                "This reply does not have a verified successful turn checkpoint."
+            )
+        phase = target.get("phase")
+        if isinstance(phase, str) and phase.lower() not in {
+            "final_answer",
+            "final",
+        }:
+            raise CodexRuntimeError(
+                "Only a completed final assistant reply can be regenerated."
+            )
+
+        turn_rows = [
+            (index, item)
+            for index, item in enumerate(items)
+            if item.get("turnId") == turn_id
+        ]
+        allowed_types = {
+            "userMessage",
+            "agentMessage",
+            "reasoning",
+            "contextCompaction",
+        }
+        if any(item.get("type") not in allowed_types for _, item in turn_rows):
+            raise CodexRuntimeError(
+                "This turn already ran a tool or action; regenerating it could repeat side effects."
+            )
+        if (
+            max(
+                (
+                    index
+                    for index, item in turn_rows
+                    if item.get("type") == "agentMessage"
+                ),
+                default=-1,
+            )
+            != target_index
+        ):
+            raise CodexRuntimeError(
+                "Only the final assistant reply in a turn can be regenerated."
+            )
+
+        user_rows = [
+            (index, item)
+            for index, item in turn_rows
+            if item.get("type") == "userMessage"
+        ]
+        if len(user_rows) != 1:
+            raise CodexRuntimeError(
+                "The original user message for this reply is unavailable."
+            )
+        user_index, user_item = user_rows[0]
+        content = user_item.get("content")
+        if (
+            not isinstance(content, list)
+            or not content
+            or any(
+                not isinstance(part, dict) or part.get("type") != "text"
+                for part in content
+            )
+        ):
+            raise CodexRuntimeError(
+                "This turn contains non-text input and cannot be safely replayed."
+            )
+        prompt = _text_from_user_content(content)
+        if not prompt.strip():
+            raise CodexRuntimeError("The original user message is empty.")
+
+        previous_turn_id = next(
+            (
+                item.get("turnId")
+                for item in reversed(items[:user_index])
+                if isinstance(item.get("turnId"), str) and item.get("turnId") != turn_id
+            ),
+            None,
+        )
+        child = await self._create_fork_record(
+            thread_id, previous_turn_id, items[:user_index]
+        )
+        override = child.get("modelOverride")
+        model = child.get("model")
+        provider = child.get("provider")
+        if isinstance(override, dict) and isinstance(override.get("model"), str):
+            model = override["model"]
+            if isinstance(override.get("model_provider"), str):
+                provider = override["model_provider"]
+        try:
+            started = await self.start_turn(
+                child["threadId"],
+                prompt,
+                child["cwd"],
+                model if isinstance(model, str) else None,
+                provider if isinstance(provider, str) else None,
+            )
+        except Exception:
+            await self.delete_thread(child["threadId"])
+            raise
+        return {"threadId": child["threadId"], **started}
+
     async def compact_thread(self, thread_id: str) -> dict[str, Any]:
         client = await self._ensure_client()
         record = self._threads.get(thread_id)
@@ -1144,6 +1421,14 @@ class CodexRuntimeService:
             for item in self._items.get(thread_id, []):
                 if isinstance(item, dict):
                     self._schedule_collab_child_hydration(thread_id, item)
+        turn_statuses = dict((record or {}).get("completedTurns") or {})
+        for event in self._events.get(thread_id, []):
+            if (
+                event.get("type") == "turn.completed"
+                and isinstance(event.get("turnId"), str)
+                and isinstance(event.get("status"), str)
+            ):
+                turn_statuses[event["turnId"]] = event["status"]
         return {
             "threadId": thread_id,
             "codexThreadId": record.get("codexThreadId") if record else None,
@@ -1155,6 +1440,7 @@ class CodexRuntimeService:
                 for event in self._events.get(thread_id, [])
                 if int(event.get("seq", 0)) > after
             ],
+            "turnStatuses": turn_statuses,
             "activeTurnId": self._active_turns.get(thread_id),
             "tokenUsage": self._token_usage.get(thread_id),
             "goal": record.get("goal") if record else None,
@@ -1830,6 +2116,13 @@ class CodexRuntimeService:
             completed_turn = str(turn.get("id") or turn_id or "")
             if self._active_turns.get(jw_thread_id) == completed_turn:
                 self._active_turns.pop(jw_thread_id, None)
+            record = self._threads.get(jw_thread_id)
+            if record is not None and completed_turn:
+                statuses = record.setdefault("completedTurns", {})
+                if isinstance(statuses, dict):
+                    statuses[completed_turn] = str(turn.get("status") or "unknown")
+                    while len(statuses) > 300:
+                        statuses.pop(next(iter(statuses)))
             self._append_event(
                 jw_thread_id,
                 {

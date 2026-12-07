@@ -116,6 +116,11 @@ import { BrandLogoSvg, modelBrandIcon } from "@/lib/providerIcons";
 import { useClient } from "@/providers/ClientProvider";
 import { getConfig } from "@/lib/config";
 import {
+  codexRegenerationBlockReason,
+  langGraphRegenerationBlockReason,
+} from "@/lib/assistantMessageActions";
+import { useThreadListRefresh } from "@/app/hooks/useThreadListRefresh";
+import {
   ChatFeedbackProvider,
   useChatFeedback,
   type ImageFeedbackDraft,
@@ -427,6 +432,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     onToggleWorkspace,
     workspaceOpen,
   }) => {
+    useThreadListRefresh();
     const [metaOpen, setMetaOpen] = useState<"tasks" | "files" | null>(null);
     const tasksContainerRef = useRef<HTMLDivElement | null>(null);
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -607,6 +613,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       sendMessage,
       editMessage,
       regenerateMessage,
+      forkMessage,
       selectBranch,
       stopStream,
       withdrawMessage,
@@ -626,6 +633,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       failure,
       recoverFailedRun,
       codexItems,
+      codexTurnStatuses,
       codexActiveTurnId,
       codexTokenUsage,
     } = useChatContext();
@@ -2774,6 +2782,15 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                     threadId={threadId}
                     onEditUserMessage={handleEditUserMessage}
                     onWithdrawUserMessage={handleWithdrawUserMessage}
+                    onForkAssistantMessage={forkMessage}
+                    onRegenerateAssistantMessage={regenerateMessage}
+                    getRegenerationBlockReason={(messageId) =>
+                      codexRegenerationBlockReason(
+                        codexItems ?? [],
+                        messageId,
+                        codexTurnStatuses
+                      )
+                    }
                     messageActionsDisabled={isLoading || isThreadLoading}
                   />
                 ) : (
@@ -2875,7 +2892,34 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                           runtime.agentRuntime !== "codex" &&
                           !isLoading &&
                           !hasPendingInterrupt &&
-                          Boolean(threadId && data.message.id)
+                          Boolean(threadId && data.message.id) &&
+                          !langGraphRegenerationBlockReason(
+                            messages,
+                            data.message.id ?? ""
+                          )
+                        }
+                        regenerateDisabledReason={
+                          !threadId
+                            ? "会话尚未就绪。"
+                            : isLoading || hasPendingInterrupt
+                              ? "当前对话仍在运行。"
+                              : langGraphRegenerationBlockReason(
+                                    messages,
+                                    data.message.id ?? ""
+                                  ) ?? undefined
+                        }
+                        onForkMessage={forkMessage}
+                        canForkMessage={
+                          Boolean(threadId && data.message.id) &&
+                          !isLoading &&
+                          !isThreadLoading
+                        }
+                        forkDisabledReason={
+                          !threadId
+                            ? "会话尚未就绪。"
+                            : isLoading || isThreadLoading
+                              ? "请等待当前对话完成后再分叉。"
+                              : undefined
                         }
                         responseVersions={
                           isAssistant

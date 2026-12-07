@@ -5,6 +5,7 @@ import React, {
   useState,
   useCallback,
   useEffect,
+  useId,
   useRef,
 } from "react";
 import { SubAgentIndicator } from "@/app/components/SubAgentIndicator";
@@ -30,6 +31,8 @@ import { cn } from "@/lib/utils";
 import { copyText } from "@/lib/clipboard";
 import { toast } from "sonner";
 import { parseResearchTerminalMessage } from "@/lib/researchReviewTerminal";
+import { AssistantForkButton } from "@/app/components/AssistantForkButton";
+import { AssistantWikiIngestButton } from "@/app/components/AssistantWikiIngestButton";
 
 interface MessageVersions {
   current: number;
@@ -57,6 +60,10 @@ interface ChatMessageProps {
   canEditMessage?: boolean;
   onRegenerate?: () => void;
   canRegenerate?: boolean;
+  regenerateDisabledReason?: string;
+  onForkMessage?: (messageId: string) => Promise<boolean | void> | boolean | void;
+  canForkMessage?: boolean;
+  forkDisabledReason?: string;
   responseVersions?: MessageVersions;
   messageVersions?: MessageVersions;
   autoApprove?: boolean;
@@ -109,6 +116,10 @@ export const ChatMessage = React.memo<ChatMessageProps>(
     canEditMessage = false,
     onRegenerate,
     canRegenerate = false,
+    regenerateDisabledReason,
+    onForkMessage,
+    canForkMessage = false,
+    forkDisabledReason,
     responseVersions,
     messageVersions,
     autoApprove,
@@ -127,6 +138,7 @@ export const ChatMessage = React.memo<ChatMessageProps>(
     );
     const [isEditing, setIsEditing] = useState(false);
     const [editValue, setEditValue] = useState(messageContent);
+    const regenerateReasonId = useId();
     const editTextareaRef = useRef<HTMLTextAreaElement | null>(null);
     const hasToolCalls = toolCalls.length > 0;
     const editSourceRef = useRef({ id: message.id, content: messageContent });
@@ -225,7 +237,8 @@ export const ChatMessage = React.memo<ChatMessageProps>(
     // MessageToolCalls now — shared with the ActionGroup execution trace.
     const [thinkingOpen, setThinkingOpen] = useState(false);
     const [copied, setCopied] = useState(false);
-    const copiedSourceRef = useRef(messageContent);
+    const copiedIdentity = `${threadId ?? ""}\u0000${message.id ?? ""}\u0000${messageContent}`;
+    const copiedSourceRef = useRef(copiedIdentity);
     const copyResetTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
       undefined
     );
@@ -236,13 +249,13 @@ export const ChatMessage = React.memo<ChatMessageProps>(
       []
     );
     useEffect(() => {
-      if (copiedSourceRef.current === messageContent) return;
-      copiedSourceRef.current = messageContent;
+      if (copiedSourceRef.current === copiedIdentity) return;
+      copiedSourceRef.current = copiedIdentity;
       // Even same-value state dispatches here can contribute to nested updates
       // while React is synchronously consuming a buffered external-store stream.
       if (copied) setCopied(false);
       if (copyResetTimer.current) clearTimeout(copyResetTimer.current);
-    }, [messageContent, copied]);
+    }, [copiedIdentity, copied]);
     const handleCopy = useCallback(async () => {
       if (!messageContent) return;
       if (await copyText(messageContent)) {
@@ -428,7 +441,7 @@ export const ChatMessage = React.memo<ChatMessageProps>(
           ) : null}
           {/* 操作按钮（复制/重新生成/版本切换）只在整轮对话结束后显示，
               避免进行中的每一步都弹出按钮、结束后又闪一次。 */}
-          {!isUser && hasContent && !isLoading && (
+          {!isUser && hasContent && !isStreaming && (
             <div className="mt-1 flex items-center gap-1">
               {responseVersions && responseVersions.total > 1 && (
                 <div
@@ -489,7 +502,16 @@ export const ChatMessage = React.memo<ChatMessageProps>(
                 onClick={onRegenerate}
                 disabled={!canRegenerate}
                 aria-label="重新生成回答"
-                title="重新生成"
+                aria-describedby={
+                  !canRegenerate && regenerateDisabledReason
+                    ? regenerateReasonId
+                    : undefined
+                }
+                title={
+                  canRegenerate
+                    ? "重新生成"
+                    : regenerateDisabledReason || "当前不能安全地重新生成。"
+                }
                 className="inline-flex items-center rounded p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <RotateCcw
@@ -497,6 +519,28 @@ export const ChatMessage = React.memo<ChatMessageProps>(
                   aria-hidden="true"
                 />
               </button>
+              {!canRegenerate && regenerateDisabledReason && (
+                <span id={regenerateReasonId} className="sr-only">
+                  {regenerateDisabledReason}
+                </span>
+              )}
+              {message.id && (
+                <>
+                  <AssistantWikiIngestButton
+                    key={`wiki:${threadId ?? "new"}:${message.id}`}
+                    threadId={threadId ?? null}
+                    messageId={message.id}
+                    text={messageContent}
+                  />
+                  <AssistantForkButton
+                    key={`fork:${threadId ?? "new"}:${message.id}`}
+                    messageId={message.id}
+                    onFork={onForkMessage}
+                    disabled={!canForkMessage}
+                    disabledReason={forkDisabledReason}
+                  />
+                </>
+              )}
             </div>
           )}
           {terminalError && terminalError.variant === "partial" && (
