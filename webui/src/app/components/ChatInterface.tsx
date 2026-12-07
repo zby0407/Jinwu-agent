@@ -16,7 +16,7 @@ import {
 } from "@assistant-ui/react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Button } from "@/components/ui/button";
-import { ArrowUp, Check, Circle, CircleCheck as CheckCircle, Clock, CornerDownRight, File as FileIcon, FolderOpen, GripVertical, ListX, MoreHorizontal as Ellipsis, Paperclip, Pencil, ShieldCheck, Sparkles, Square, Trash as Trash2, TriangleAlert, X } from "@/components/kubai-icons";
+import { ArrowUp, Check, ChevronDown, ChevronUp, Circle, CircleCheck as CheckCircle, Clock, CornerDownRight, File as FileIcon, FolderOpen, GripVertical, ListX, MoreHorizontal as Ellipsis, Paperclip, Pencil, Plus, ShieldCheck, Sparkles, Square, Trash as Trash2, TriangleAlert, X } from "@/components/kubai-icons";
 import { ChatMessage } from "@/app/components/ChatMessage";
 import {
   ActionGroup,
@@ -257,7 +257,7 @@ function ComposerSendButton({
         onClick={onSubmit}
         data-jw-composer-send="true"
         aria-label="发送消息"
-        className="inline-flex size-9 items-center justify-center rounded-full bg-blue-600 p-0 text-white shadow-sm transition-colors hover:bg-blue-500 dark:bg-blue-500 dark:hover:bg-blue-400 disabled:cursor-not-allowed disabled:opacity-50"
+        className="inline-flex size-9 items-center justify-center rounded-full bg-sky-500 p-0 text-white shadow-sm transition-all hover:bg-sky-400 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-sky-500"
       >
         <ArrowUp size={18} />
       </button>
@@ -268,7 +268,7 @@ function ComposerSendButton({
     <ComposerPrimitive.Send
       disabled={disabled}
       aria-label="发送消息"
-      className="inline-flex size-9 items-center justify-center rounded-full bg-blue-600 p-0 text-white shadow-sm transition-colors hover:bg-blue-500 dark:bg-blue-500 dark:hover:bg-blue-400 disabled:cursor-not-allowed disabled:opacity-50"
+      className="inline-flex size-9 items-center justify-center rounded-full bg-sky-500 p-0 text-white shadow-sm transition-all hover:bg-sky-400 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-sky-500"
     >
       <ArrowUp size={18} />
     </ComposerPrimitive.Send>
@@ -453,7 +453,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     const [threadId, setThreadId] = useQueryState("threadId");
 
     const [input, setInput] = useState("");
-    const [composerHeight, setComposerHeight] = useState(64);
+    const [composerHeight, setComposerHeight] = useState(44);
     const [composerCaret, setComposerCaret] = useState(0);
     const [commandMenuIndex, setCommandMenuIndex] = useState(0);
     const [commandMenuClosedToken, setCommandMenuClosedToken] = useState<string | null>(null);
@@ -520,6 +520,29 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     // "queued prompts" motion: arrivals rise, finished ones slide out left).
     // With reduced motion the movement is replaced by a plain fade.
     const queueReducedMotion = useReducedMotion() ?? false;
+    // Reference-style queue counter (1/3): totals accumulate over the batch and
+    // the cursor advances each time the head drains or a row is dropped; both
+    // reset once the queue empties.
+    const [queueBatchTotal, setQueueBatchTotal] = useState(0);
+    const [queueBatchCursor, setQueueBatchCursor] = useState(0);
+    const [queuedListExpanded, setQueuedListExpanded] = useState(true);
+    const prevQueuedCountRef = useRef(0);
+    useEffect(() => {
+      const count = queuedMessages.length;
+      const prev = prevQueuedCountRef.current;
+      prevQueuedCountRef.current = count;
+      if (count === 0) {
+        setQueueBatchTotal(0);
+        setQueueBatchCursor(0);
+        return;
+      }
+      if (count > prev) {
+        setQueueBatchTotal((total) => total + (count - prev));
+        setQueueBatchCursor((cursor) => (cursor === 0 ? 1 : cursor));
+      }
+      // Items leaving the queue do NOT advance the cursor here — only the head
+      // draining into the thread does (manual removal is not progress).
+    }, [queuedMessages.length]);
     // Inline file paths in agent messages are rendered as click-to-open links
     // by MarkdownContent. They dispatch a window event with the resolved
     // workspace / memory path; we open the matching modal over the chat so
@@ -944,6 +967,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       // change. Never let that stale queue drain into the newly selected thread.
       if (head.threadId !== threadId) return;
       autoFireInFlightRef.current = true;
+      setQueueBatchCursor((cursor) => cursor + 1);
       setQueuedMessages(rest);
       sendMessage(formatMessageWithFiles(head.text, head.files));
     }, [
@@ -1890,9 +1914,9 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       (event: React.PointerEvent<HTMLDivElement>) => {
         const resize = composerResizeRef.current;
         if (!resize || resize.pointerId !== event.pointerId) return;
-        const maxHeight = Math.max(64, window.innerHeight * 0.45);
+        const maxHeight = Math.max(44, window.innerHeight * 0.45);
         const nextHeight = resize.startHeight + resize.startY - event.clientY;
-        setComposerHeight(Math.min(maxHeight, Math.max(64, nextHeight)));
+        setComposerHeight(Math.min(maxHeight, Math.max(44, nextHeight)));
       },
       []
     );
@@ -2820,8 +2844,27 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
               className="relative mx-auto -mb-4 w-[calc(100%-16px)] max-w-[960px] px-2 sm:w-[calc(100%-24px)]"
             >
               <div className="rounded-b-lg rounded-t-2xl border border-border bg-background pb-5 pt-1 shadow-sm">
+                <button
+                  type="button"
+                  onClick={() => setQueuedListExpanded((open) => !open)}
+                  aria-expanded={queuedListExpanded}
+                  aria-label={queuedListExpanded ? "折叠排队消息" : "展开排队消息"}
+                  className="flex w-full items-center justify-between px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-3"
+                >
+                  <span className="flex items-center gap-1.5 font-medium">
+                    {queuedListExpanded ? (
+                      <ChevronDown className="size-3.5" aria-hidden="true" />
+                    ) : (
+                      <ChevronUp className="size-3.5" aria-hidden="true" />
+                    )}
+                    排队中
+                  </span>
+                  <span className="tabular-nums text-muted-foreground/80" data-testid="queue-counter">
+                    {queueBatchCursor}/{queueBatchTotal}
+                  </span>
+                </button>
                 <AnimatePresence initial={false}>
-                {queuedMessages.map((q, index) => {
+                {queuedListExpanded && queuedMessages.map((q, index) => {
                   const editBlocked =
                     input.trim().length > 0 || pendingFiles.length > 0;
                   return (
@@ -3386,7 +3429,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                     ? "输入后续消息，将在当前轮次完成后发送…"
                     : "向金乌提问……"
                 }
-                className="font-inherit max-h-[45vh] min-h-16 w-full flex-none resize-none overflow-y-auto border-0 bg-transparent px-3.5 pb-2.5 pt-3 text-sm leading-6 text-foreground outline-none placeholder:text-tertiary focus:border-transparent focus:shadow-none focus:outline-none focus:ring-0 focus:ring-offset-0 disabled:cursor-not-allowed sm:px-4"
+                className="font-inherit max-h-[45vh] min-h-11 w-full flex-none resize-none overflow-y-auto border-0 bg-transparent px-3.5 pb-2 pt-2.5 text-sm leading-6 text-foreground outline-none placeholder:text-tertiary focus:border-transparent focus:shadow-none focus:outline-none focus:ring-0 focus:ring-offset-0 disabled:cursor-not-allowed sm:px-4"
                 style={{ height: composerHeight }}
                 rows={2}
               />
@@ -3410,10 +3453,10 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                     }
                     aria-label="上传文件到工作区"
                     title="上传文件到工作区（单个文件最大 50 MB）"
-                    className="inline-flex size-8 items-center justify-center rounded-full border border-border/70 bg-background/60 text-muted-foreground shadow-sm backdrop-blur-md transition-colors hover:bg-accent/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                    className="inline-flex size-7 items-center justify-center rounded-full border border-border/70 bg-background/60 text-muted-foreground shadow-sm backdrop-blur-md transition-colors hover:bg-accent/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
                   >
-                    <Paperclip
-                      className="size-4"
+                    <Plus
+                      className="size-3.5"
                       aria-hidden="true"
                     />
                   </button>
@@ -3427,7 +3470,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                         aria-label="更改当前会话的模型"
                         aria-haspopup="dialog"
                         aria-expanded={modelPickerOpen}
-                        className="inline-flex h-8 min-w-0 max-w-[min(14rem,38vw)] items-center gap-1.5 rounded-full border border-border/70 bg-background/60 px-2.5 text-xs text-muted-foreground shadow-sm backdrop-blur-md transition-colors hover:bg-accent/80 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        className="inline-flex h-7 min-w-0 max-w-[min(14rem,38vw)] items-center gap-1.5 rounded-full border border-border/70 bg-background/60 px-2.5 text-xs text-muted-foreground shadow-sm backdrop-blur-md transition-colors hover:bg-accent/80 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         <ModelTriggerIcon model={currentModel} />
                         <span className="truncate font-medium text-foreground">
@@ -3438,6 +3481,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                             · {currentModel.provider}
                           </span>
                         )}
+                        <ChevronDown className="size-3 shrink-0 opacity-60" aria-hidden="true" />
                       </button>
                       <ModelPickerDialog
                         open={modelPickerOpen}
@@ -3602,9 +3646,9 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                     <ComposerPrimitive.Cancel
                       disabled={isStopping}
                       aria-label={isStopping ? "正在停止生成" : "停止生成"}
-                      className="inline-flex size-9 items-center justify-center rounded-full bg-destructive p-0 text-destructive-foreground shadow-sm transition-colors hover:bg-destructive/90 disabled:cursor-not-allowed disabled:opacity-50"
+                      className="inline-flex size-9 items-center justify-center rounded-full bg-foreground p-0 text-background shadow-sm transition-all hover:scale-105 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      <Square size={14} />
+                      <Square size={12} fill="currentColor" />
                     </ComposerPrimitive.Cancel>
                   ) : (
                     <ComposerSendButton
