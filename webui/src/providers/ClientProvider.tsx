@@ -37,28 +37,74 @@ export function ClientProvider({
     let timer: ReturnType<typeof setTimeout>;
     let controller: AbortController;
     const started = Date.now();
+    let lastHealthy: RuntimeStatus | null = null;
+    let consecutiveFailures = 0;
+    const MAX_TRANSIENT_FAILURES = 3;
+    const POLL_TIMEOUT_MS = 10_000;
+
     setRuntime(initialRuntime);
     const poll = async () => {
-      let next = { ...initialRuntime, elapsedMs: Date.now() - started };
+      let next: RuntimeStatus | null = null;
       controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 3000);
+      const timeout = setTimeout(() => controller.abort(), POLL_TIMEOUT_MS);
       try {
         const base = deploymentUrl.replace(/\/+$/, "");
         const headers = { "X-Api-Key": apiKey };
-        const response = await fetch(`${base}/api/runtime-status`, { headers, signal: controller.signal, cache: "no-store" });
-        if (response.ok) next = await response.json();
-        else if (response.status === 404) {
-          const legacy = await fetch(`${base}/info`, { headers, signal: controller.signal, cache: "no-store" });
-          next = { ...next, backendReady: legacy.ok, canSend: legacy.ok, agentRuntime: "deepagents" };
+        const response = await fetch(`${base}/api/runtime-status`, {
+          headers,
+          signal: controller.signal,
+          cache: "no-store",
+        });
+        if (response.ok) {
+          next = await response.json();
+        } else if (response.status === 404) {
+          const legacy = await fetch(`${base}/info`, {
+            headers,
+            signal: controller.signal,
+            cache: "no-store",
+          });
+          if (legacy.ok) {
+            next = {
+              ...initialRuntime,
+              elapsedMs: Date.now() - started,
+              backendReady: true,
+              canSend: true,
+              agentRuntime: "deepagents",
+            };
+          }
         }
-      } catch { /* Local readiness is separate from external model connectivity. */ }
-      finally { clearTimeout(timeout); }
+      } catch {
+        /* Local readiness is separate from external model connectivity. */
+      } finally {
+        clearTimeout(timeout);
+      }
       if (cancelled) return;
-      setRuntime(next);
-      timer = setTimeout(poll, next.canSend ? 3000 : 1000);
+
+      if (next) {
+        consecutiveFailures = 0;
+        if (next.backendReady) lastHealthy = next;
+        setRuntime(next);
+        timer = setTimeout(poll, next.canSend ? 5000 : 1500);
+        return;
+      }
+
+      consecutiveFailures += 1;
+      // Avoid flashing "backend disconnected" on a single slow poll while a turn is running.
+      if (lastHealthy && consecutiveFailures < MAX_TRANSIENT_FAILURES) {
+        timer = setTimeout(poll, 2000);
+        return;
+      }
+
+      lastHealthy = null;
+      setRuntime({ ...initialRuntime, elapsedMs: Date.now() - started });
+      timer = setTimeout(poll, 1500);
     };
     void poll();
-    return () => { cancelled = true; clearTimeout(timer); controller?.abort(); };
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      controller?.abort();
+    };
   }, [deploymentUrl, apiKey]);
   const client = useMemo(() => {
     return new Client({

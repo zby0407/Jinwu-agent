@@ -54,8 +54,8 @@ class CodexAppServerClient:
             ws = await websockets.connect(
                 self.url,
                 additional_headers={"Authorization": f"Bearer {self.token}"},
-                ping_interval=20,
-                ping_timeout=20,
+                ping_interval=30,
+                ping_timeout=120,
                 max_size=32 * 1024 * 1024,
             )
             self._ws = ws
@@ -128,10 +128,16 @@ class CodexAppServerClient:
                 elif "method" in message:
                     if self._notification_handler is not None:
                         params = message.get("params")
-                        await self._notification_handler(
-                            message["method"],
-                            params if isinstance(params, dict) else {},
-                        )
+                        try:
+                            await self._notification_handler(
+                                message["method"],
+                                params if isinstance(params, dict) else {},
+                            )
+                        except Exception:
+                            logger.exception(
+                                "failed to handle Codex notification %s",
+                                message.get("method"),
+                            )
                 elif "id" in message and isinstance(message.get("id"), int):
                     future = self._pending.get(message["id"])
                     if future is not None and not future.done():

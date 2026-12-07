@@ -12,9 +12,6 @@ const nextConfig: NextConfig = {
   turbopack: {
     root: ".",
   },
-  // dsh-genui's embed entry ships raw TypeScript + CSS modules; without this
-  // Turbopack reports "Unknown module type" on its .ts/.module.css files.
-  transpilePackages: ["@changfenhuang/dsh-genui"],
 };
 
 export default nextConfig;

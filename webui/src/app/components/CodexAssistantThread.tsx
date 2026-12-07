@@ -894,7 +894,133 @@ function UserMessage({ message }: { message: ThreadMessage }) {
   );
 }
 
-function AssistantMessage() {
+const GENUI_FENCE_RE = /```(?:genui|visual|interactive)\b/i;
+
+function extractAssistantText(message: ThreadMessage): string {
+  return message.content
+    .filter((part): part is { type: "text"; text: string } => part.type === "text")
+    .map((part) => part.text)
+    .join("\n\n")
+    .trim();
+}
+
+function inferWikiTitle(text: string): string {
+  const genuiTitle = text.match(/<!--\s*title\s*:\s*([^-\n>][^>\n]*?)\s*-->/i);
+  if (genuiTitle?.[1]?.trim()) {
+    return genuiTitle[1].trim().slice(0, 80);
+  }
+  const heading = text.match(/^#{1,3}\s+(.+)$/m);
+  if (heading?.[1]?.trim()) {
+    return heading[1].replace(/[*_`]/g, "").trim().slice(0, 80);
+  }
+  const plain = text
+    .replace(/```[\s\S]*?```/g, "")
+    .replace(/[#>*`]/g, "")
+    .trim()
+    .split(/\n+/)[0];
+  return (plain || "概念解释沉淀").slice(0, 60);
+}
+
+function stripGenuiFences(text: string): string {
+  return text.replace(/```(?:genui|visual|interactive)\b[\s\S]*?```/gi, "").trim();
+}
+
+function LlmWikiIngestPrompt({ message }: { message: ThreadMessage }) {
+  const { threadId } = useContext(CodexThreadRenderContext);
+  const isRunning = useAuiState((state) => state.thread.isRunning);
+  const [status, setStatus] = useState<"idle" | "saving" | "saved" | "error" | "dismissed">("idle");
+  const [savedId, setSavedId] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  if (isRunning || status === "dismissed") return null;
+  if (message.metadata?.custom?.jwKind === "codex-update") return null;
+
+  const fullText = extractAssistantText(message);
+  const hasGenui = GENUI_FENCE_RE.test(fullText);
+  if (!hasGenui && fullText.length < 300) return null;
+
+  const title = inferWikiTitle(fullText);
+
+  const handleIngest = async () => {
+    if (status === "saving" || status === "saved") return;
+    setStatus("saving");
+    setErrorMsg(null);
+    try {
+      const plainSummary = stripGenuiFences(fullText);
+      const response = await fetch("/be/api/kb/entries", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title,
+          entry_type: "concept",
+          source_type: "derived",
+          source_ref: threadId ? `chat:${threadId}:${message.id}` : `chat:${message.id}`,
+          confidence: "medium",
+          content: {
+            definition: plainSummary.slice(0, 4000) || title,
+            physical_notes: fullText,
+          },
+        }),
+      });
+      const data = (await response.json().catch(() => ({}))) as {
+        entry?: { id?: string };
+        error?: string;
+      };
+      if (!response.ok) {
+        throw new Error(data.error || `HTTP ${response.status}`);
+      }
+      setSavedId(data.entry?.id ?? null);
+      setStatus("saved");
+      window.dispatchEvent(new CustomEvent("jw:kb-updated"));
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setStatus("error");
+    }
+  };
+
+  return (
+    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/70 bg-muted/30 px-3.5 py-2.5 text-xs">
+      <div className="flex min-w-0 items-center gap-2 text-muted-foreground">
+        <Archive className="h-3.5 w-3.5 shrink-0 text-primary" />
+        {status === "saved" ? (
+          <span className="truncate text-foreground">
+            已汇入 LLM-Wiki 候选知识库{savedId ? `（${savedId}）` : ""}
+          </span>
+        ) : status === "error" ? (
+          <span className="truncate text-destructive">
+            汇入失败：{errorMsg || "请稍后重试"}
+          </span>
+        ) : (
+          <span className="truncate">
+            是否将本条解释沉淀到 <strong className="font-medium text-foreground">LLM-Wiki</strong>？（{title}）
+          </span>
+        )}
+      </div>
+      <div className="flex shrink-0 items-center gap-1.5">
+        {status !== "saved" && (
+          <button
+            type="button"
+            onClick={handleIngest}
+            disabled={status === "saving"}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-2.5 py-1 font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-60"
+          >
+            {status === "saving" && <Loader2 className="h-3 w-3 animate-spin" />}
+            {status === "saving" ? "汇入中…" : status === "error" ? "重试汇入" : "汇入 LLM-Wiki"}
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => setStatus("dismissed")}
+          className="rounded-lg px-2 py-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        >
+          {status === "saved" ? "关闭" : "暂不"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function AssistantMessage({ message }: { message: ThreadMessage }) {
   return (
     <MessagePrimitive.Root className="mb-6 flex justify-start">
       <div className="min-w-0 w-full flex-1 text-foreground">
@@ -909,6 +1035,7 @@ function AssistantMessage() {
             tools: { Fallback: CodexAnyToolPart },
           }}
         />
+        <LlmWikiIngestPrompt message={message} />
       </div>
     </MessagePrimitive.Root>
   );
@@ -1086,7 +1213,7 @@ export function CodexAssistantThread({
         <ThreadPrimitive.Messages>
           {({ message }) => {
             if (message.role === "user") return <UserMessage message={message} />;
-            return message.metadata.custom.jwKind === "codex-trace" ? <TraceMessage message={message} /> : <AssistantMessage />;
+            return message.metadata.custom.jwKind === "codex-trace" ? <TraceMessage message={message} /> : <AssistantMessage message={message} />;
           }}
         </ThreadPrimitive.Messages>
       </ThreadPrimitive.Root>

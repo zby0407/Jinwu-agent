@@ -1790,6 +1790,64 @@ async def create_entry(request: Request) -> JSONResponse:
     return _json(result)
 
 
+def _adjudicate_candidate_entry(
+    entry_id: str, decision: str, reason: str
+) -> dict[str, Any]:
+    with KnowledgeStore() as store:
+        entry = store.get_entry(entry_id)
+        if entry is None:
+            raise ValueError(f"entry not found: {entry_id!r}")
+        if entry.get("status") != "candidate":
+            raise ValueError(
+                f"only candidate entries can be adjudicated (current: {entry.get('status')})"
+            )
+        if decision == "approve":
+            from datetime import datetime, timezone
+
+            now = datetime.now(timezone.utc).isoformat()
+            updated = dict(entry)
+            updated["status"] = "canonical"
+            updated["version"] = int(entry.get("version") or 1) + 1
+            updated["updated_at"] = now
+            store.update_entry(
+                updated,
+                changed_by="webui:adjudicate",
+                reason=reason or "人工裁决通过并合并为正式词条",
+            )
+            return {"status": "canonical", "entry": updated}
+        if decision == "reject":
+            return kb_service.deprecate(
+                store,
+                entry_id,
+                reason=reason or "人工裁决驳回候选词条",
+                agent="webui",
+            )
+        raise ValueError("decision must be 'approve' or 'reject'")
+
+
+async def adjudicate_candidate_entry(request: Request) -> JSONResponse:
+    """Approve (promote to canonical) or reject (deprecate) a candidate entry."""
+
+    entry_id = request.path_params.get("entry_id", "").strip()
+    if not entry_id:
+        return _json({"error": "entry_id is required"}, status_code=400)
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, ValueError):
+        return _json({"error": "request body must be JSON"}, status_code=400)
+    decision = str(body.get("decision") or "").strip().lower()
+    reason = str(body.get("reason") or "").strip()
+    if kb_service is None or KnowledgeStore is None:
+        return _json({"error": "knowledge_base unavailable"}, status_code=503)
+    try:
+        result = await asyncio.to_thread(
+            _adjudicate_candidate_entry, entry_id, decision, reason
+        )
+    except Exception as exc:
+        return _json({"error": str(exc)}, status_code=400)
+    return _json(result)
+
+
 _UPLOAD_SUPPORTED_EXTS = {".md", ".markdown", ".txt", ".docx", ".pdf"}
 _UPLOAD_MAX_ARCHIVE_FILES = 60
 
@@ -2011,6 +2069,11 @@ KB_ROUTES = [
     Route("/api/kb/overview", get_overview, methods=["GET"]),
     Route("/api/kb/entries", list_entries, methods=["GET"]),
     Route("/api/kb/entries", create_entry, methods=["POST"]),
+    Route(
+        "/api/kb/entries/{entry_id}/adjudicate",
+        adjudicate_candidate_entry,
+        methods=["POST"],
+    ),
     Route("/api/kb/entries/{entry_id}", get_entry, methods=["GET"]),
     Route("/api/kb/literature/feeds", list_literature_feeds, methods=["GET"]),
     Route("/api/kb/literature/feeds", create_literature_feed, methods=["POST"]),

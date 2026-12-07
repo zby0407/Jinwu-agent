@@ -10,7 +10,7 @@ import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import { cn } from "@/lib/utils";
 import { CodeBlock } from "./CodeBlock";
 import { MermaidDiagram } from "./MermaidDiagram";
-import { GenuiFence, isDshUiLanguageTag } from "./GenuiFence";
+import { GenuiFence, isGenuiLanguageTag } from "./GenuiFence";
 import {
   detectFileLink,
   resolveWorkspaceLink,
@@ -187,7 +187,7 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
               // react-markdown v9 dropped the `inline` prop. Block code carries
               // a `language-*` className from the fenced ```lang form; inline
               // code does not. Treat absence of a language match as inline.
-              if (isBlock && match && isDshUiLanguageTag(match[1])) {
+              if (isBlock && match && isGenuiLanguageTag(match[1])) {
                 return (
                   <GenuiFence
                     raw={code}

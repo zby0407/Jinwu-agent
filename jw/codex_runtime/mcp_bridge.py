@@ -73,14 +73,46 @@ def _enum_or_none(enum_type: type[Any], value: str) -> Any | None:
 
 
 def _invoke_tool(
-    tool: Any, arguments: dict[str, Any], config: dict[str, Any] | None = None
+    tool: Any,
+    arguments: dict[str, Any],
+    config: dict[str, Any] | None = None,
+    *,
+    timeout_seconds: float | None = None,
 ) -> str:
-    try:
-        result = (
+    def _run() -> Any:
+        return (
             tool.invoke(arguments, config=config)
             if config is not None
             else tool.invoke(arguments)
         )
+
+    try:
+        if timeout_seconds is not None and timeout_seconds > 0:
+            from concurrent.futures import (
+                ThreadPoolExecutor,
+                TimeoutError as FutureTimeout,
+            )
+
+            executor = ThreadPoolExecutor(max_workers=1)
+            future = executor.submit(_run)
+            try:
+                result = future.result(timeout=timeout_seconds)
+            except FutureTimeout:
+                future.cancel()
+                executor.shutdown(wait=False, cancel_futures=True)
+                return _dump(
+                    {
+                        "status": "timeout",
+                        "error": (
+                            f"Tool timed out after {timeout_seconds:.0f}s. "
+                            "Proceed with available evidence or retry with a narrower source."
+                        ),
+                    }
+                )
+            else:
+                executor.shutdown(wait=False)
+        else:
+            result = _run()
     except Exception as exc:
         return _dump({"status": "error", "error": f"{type(exc).__name__}: {exc}"})
     return result if isinstance(result, str) else _dump(result)
@@ -303,6 +335,7 @@ def jw_lit_search(
             "to_year": to_year,
             "sort": sort,
         },
+        timeout_seconds=25.0,
     )
 
 
@@ -313,7 +346,10 @@ def jw_lit_fetch(source_id: str, workspace: str = "") -> str:
     from jw.tools.knowledge_base import lit_fetch
 
     return _invoke_tool(
-        lit_fetch, {"source_id": source_id}, config=_workspace_config(workspace)
+        lit_fetch,
+        {"source_id": source_id},
+        config=_workspace_config(workspace),
+        timeout_seconds=25.0,
     )
 
 

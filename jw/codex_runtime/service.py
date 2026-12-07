@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import threading
 import time
 import uuid
 from datetime import datetime
@@ -148,6 +149,9 @@ class CodexRuntimeService:
         self._collab_hydrated_terminal: set[tuple[str, str]] = set()
         self._workspace_git_checkpoint_tasks: set[asyncio.Task[None]] = set()
         self._last_save = 0.0
+        self._save_dirty = False
+        self._save_task: asyncio.Task[None] | None = None
+        self._save_lock = threading.Lock()
         self._seq = 0
         self._load_state()
 
@@ -174,19 +178,61 @@ class CodexRuntimeService:
                 if isinstance(message, dict):
                     message.pop("withdrawn", None)
 
-    def _save_state(self) -> None:
-        self.state_dir.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "threads": self._threads,
-            "events": {k: v[-300:] for k, v in self._events.items()},
-            "messages": self._messages,
-            "items": self._items,
-            "token_usage": self._token_usage,
+    def _build_state_payload(self) -> dict[str, Any]:
+        return {
+            "threads": dict(self._threads),
+            "events": {k: list(v[-300:]) for k, v in self._events.items()},
+            "messages": {k: list(v) for k, v in self._messages.items()},
+            "items": {k: list(v) for k, v in self._items.items()},
+            "token_usage": dict(self._token_usage),
             "seq": self._seq,
         }
-        tmp = self.state_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(self.state_path)
+
+    def _write_state_payload(self, payload: dict[str, Any]) -> None:
+        with self._save_lock:
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            serialized = json.dumps(payload, ensure_ascii=False)
+            tmp = self.state_path.with_name(
+                f".runtime-state.{os.getpid()}.{time.monotonic_ns()}.tmp"
+            )
+            try:
+                tmp.write_text(serialized, encoding="utf-8")
+                tmp.replace(self.state_path)
+            finally:
+                if tmp.exists():
+                    try:
+                        tmp.unlink()
+                    except OSError:
+                        pass
+
+    async def _flush_state_loop(self) -> None:
+        try:
+            while self._save_dirty:
+                self._save_dirty = False
+                await asyncio.sleep(2.0)
+                payload = self._build_state_payload()
+                await asyncio.to_thread(self._write_state_payload, payload)
+                self._last_save = time.time()
+        except asyncio.CancelledError:
+            raise
+        finally:
+            self._save_task = None
+            if self._save_dirty:
+                try:
+                    self._save_task = asyncio.create_task(self._flush_state_loop())
+                except RuntimeError:
+                    pass
+
+    def _save_state(self) -> None:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            self._write_state_payload(self._build_state_payload())
+            self._last_save = time.time()
+            return
+        self._save_dirty = True
+        if self._save_task is None or self._save_task.done():
+            self._save_task = asyncio.create_task(self._flush_state_loop())
 
     async def ensure_ready(self) -> bool:
         try:
@@ -289,7 +335,17 @@ class CodexRuntimeService:
         if jw_thread_id in self._threads:
             self._threads[jw_thread_id]["updatedAt"] = event["time"]
         for queue in list(self._subscribers.get(jw_thread_id, set())):
-            queue.put_nowait(event)
+            try:
+                queue.put_nowait(event)
+            except asyncio.QueueFull:
+                try:
+                    queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+                try:
+                    queue.put_nowait(event)
+                except asyncio.QueueFull:
+                    pass
         now = time.time()
         if (
             not str(event.get("type") or "").endswith(".delta")
@@ -1045,7 +1101,7 @@ class CodexRuntimeService:
     async def events(self, thread_id: str, after: int = 0):
         for event in self.snapshot(thread_id, after)["events"]:
             yield event
-        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=1000)
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=10000)
         self._subscribers.setdefault(thread_id, set()).add(queue)
         try:
             while True:
