@@ -62,6 +62,7 @@ from jw.langgraph_dev.scientific_data_interfaces_api import (
 )
 from jw.langgraph_dev.solar_activity_api import SOLAR_ACTIVITY_ROUTES
 from jw.langgraph_dev.solar_live_api import SOLAR_LIVE_ROUTES
+from jw.langgraph_dev.thread_title_api import THREAD_TITLE_ROUTES
 from jw.langgraph_dev.workspace_git_api import WORKSPACE_GIT_ROUTES
 from jw.runtime_api import RuntimeService
 from jw.update_center import (
@@ -506,6 +507,7 @@ app = Starlette(
         *SOLAR_ACTIVITY_ROUTES,
         # Live NOAA/NASA observations for the solar dashboard (solar_live.py).
         *SOLAR_LIVE_ROUTES,
+        *THREAD_TITLE_ROUTES,
         # Read-only git graph & commit diff for task workspaces.
         *WORKSPACE_GIT_ROUTES,
     ],

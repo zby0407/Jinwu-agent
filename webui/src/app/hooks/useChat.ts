@@ -1669,6 +1669,7 @@ export function useChat({
               metadata: {
                 project_id: "default",
                 title: content.trim().slice(0, 80),
+                title_source: "preview",
               },
               ifExists: "do_nothing",
             });
@@ -1707,6 +1708,7 @@ export function useChat({
                 ? {
                     project_id: "default",
                     title: content.trim().slice(0, 80),
+                    title_source: "preview",
                   }
                 : undefined,
             streamSubgraphs: true,

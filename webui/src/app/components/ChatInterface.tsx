@@ -80,6 +80,7 @@ import {
 } from "@/lib/asyncAgents";
 import { useAsyncAgents } from "@/app/hooks/useAsyncAgents";
 import { useAutoNotify } from "@/app/hooks/useAutoNotify";
+import { generateAutomaticThreadTitle } from "@/app/hooks/useThreads";
 import {
   getThreadAutoNotifyReportedKeys,
   initializeThreadAutoNotifyReports,
@@ -583,6 +584,12 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     const autoApprovedRef = useRef<unknown>(null);
     const previousThreadIdRef = useRef(threadId);
     const migrateAutoApproveForCreatedThreadRef = useRef(false);
+    const pendingAutoTitleRef = useRef<{
+      context: string;
+      runtime: string;
+      modelOverride: ModelOverride | null;
+    } | null>(null);
+    const observedTitleThreadRef = useRef(threadId);
     const { scrollRef, contentRef, scrollToBottom, isAtBottom } =
       useStickToBottom();
 
@@ -998,6 +1005,27 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       }
       if (prev !== threadId) setQueuedMessages([]);
     }, [threadId]);
+
+    useEffect(() => {
+      const previousThreadId = observedTitleThreadRef.current;
+      observedTitleThreadRef.current = threadId;
+      if (
+        pendingAutoTitleRef.current &&
+        previousThreadId !== null &&
+        previousThreadId !== threadId
+      ) {
+        pendingAutoTitleRef.current = null;
+      }
+      const pending = pendingAutoTitleRef.current;
+      if (!threadId || !isLoading || !pending) return;
+      pendingAutoTitleRef.current = null;
+      void generateAutomaticThreadTitle(
+        threadId,
+        pending.context,
+        pending.runtime,
+        pending.modelOverride
+      ).catch(() => {});
+    }, [isLoading, threadId]);
 
     const enableAutoApprove = useCallback(() => {
       setAutoApproveState(true);
@@ -1454,6 +1482,13 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
         }
         migrateAutoApproveForCreatedThreadRef.current =
           threadId === null && autoApprove;
+        if (threadId === null && !pendingAutoTitleRef.current) {
+          pendingAutoTitleRef.current = {
+            context: messageText,
+            runtime: runtime.agentRuntime ?? "deepagents",
+            modelOverride,
+          };
+        }
         sendMessage(formatMessageWithFiles(messageText, pendingFiles));
         setComposerText("");
         setPendingFiles([]);
@@ -1472,6 +1507,8 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
         isThreadLoading,
         isUploadingFiles,
         pendingFiles,
+        modelOverride,
+        runtime.agentRuntime,
         sendMessage,
         setComposerText,
         threadId,

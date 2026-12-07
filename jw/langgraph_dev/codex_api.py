@@ -101,6 +101,16 @@ async def get_codex_thread(request: Request) -> JSONResponse:
     )
 
 
+async def get_codex_thread_metadata(request: Request) -> JSONResponse:
+    try:
+        metadata = codex_runtime_service().thread_title_metadata(
+            request.path_params["thread_id"]
+        )
+        return JSONResponse(metadata, headers={"Cache-Control": "no-store"})
+    except Exception as exc:
+        return _error(exc, 404)
+
+
 async def post_codex_turn(request: Request) -> JSONResponse:
     body = await _json_body(request)
     if isinstance(body, JSONResponse):
@@ -266,11 +276,49 @@ async def patch_codex_thread_metadata(request: Request) -> JSONResponse:
     body = await _json_body(request)
     if isinstance(body, JSONResponse):
         return body
+    title_limits = {
+        "title": 100,
+        "titleOperationId": 128,
+        "expectedTitleOperationId": 128,
+    }
+    for field, limit in title_limits.items():
+        if field not in body:
+            continue
+        value = body[field]
+        if value is None and field in {"title", "titleOperationId"}:
+            continue
+        if not isinstance(value, str) or len(value) > limit:
+            return JSONResponse(
+                {"error": f"{field} must be a string of at most {limit} characters."},
+                status_code=400,
+            )
+    allowed_title_sources = {"preview", "user", "generated"}
+    if "titleSource" in body and body["titleSource"] not in allowed_title_sources:
+        return JSONResponse({"error": "titleSource is invalid."}, status_code=400)
+    allowed_title_statuses = {"pending", "generated", "failed", "idle"}
+    if (
+        "titleGenerationStatus" in body
+        and body["titleGenerationStatus"] not in allowed_title_statuses
+    ):
+        return JSONResponse(
+            {"error": "titleGenerationStatus is invalid."}, status_code=400
+        )
+    for field in (
+        "claimTitleGeneration",
+        "protectUserTitle",
+    ):
+        if field in body and not isinstance(body[field], bool):
+            return JSONResponse(
+                {"error": f"{field} must be a boolean."}, status_code=400
+            )
     try:
-        record = codex_runtime_service().update_thread_metadata(
+        record, applied = codex_runtime_service().update_thread_metadata_with_result(
             request.path_params["thread_id"], body
         )
-        return JSONResponse({"thread": record}, headers={"Cache-Control": "no-store"})
+        return JSONResponse(
+            {"thread": record, "applied": applied},
+            headers={"Cache-Control": "no-store"},
+        )
     except Exception as exc:
         return _error(exc)
 
@@ -290,6 +338,11 @@ CODEX_ROUTES = [
     Route("/api/codex/threads", post_codex_thread, methods=["POST"]),
     Route("/api/codex/threads/list", get_codex_thread_list, methods=["GET"]),
     Route("/api/codex/threads/{thread_id}", get_codex_thread, methods=["GET"]),
+    Route(
+        "/api/codex/threads/{thread_id}/metadata",
+        get_codex_thread_metadata,
+        methods=["GET"],
+    ),
     Route("/api/codex/threads/{thread_id}/events", get_codex_events, methods=["GET"]),
     Route("/api/codex/turns", post_codex_turn, methods=["POST"]),
     Route("/api/codex/interrupt", post_codex_interrupt, methods=["POST"]),
