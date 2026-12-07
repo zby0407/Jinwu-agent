@@ -50,10 +50,8 @@ import { ResearchDashboard } from "@/app/components/ResearchDashboard";
 import { ResearchReviewPanel } from "@/app/components/ResearchReviewPanel";
 import { isSummarizationMessage } from "@/lib/summarization";
 import { useCollapseAgentActions } from "@/lib/uiSettings";
-import {
-  AskUserInterrupt,
-  type AskUserQuestion,
-} from "@/app/components/AskUserInterrupt";
+import type { AskUserQuestion } from "@/app/components/AskUserInterrupt";
+import { QuestionCard } from "@/app/components/QuestionCard";
 import type {
   TodoItem,
   ToolCall,
@@ -2799,16 +2797,6 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                     summarizedCount={summarizationEvent.cutoffIndex}
                   />
                 )}
-                {askUserQuestions && (
-                  <div className="mt-4">
-                    <AskUserInterrupt
-                      questions={askUserQuestions}
-                      onSubmit={handleAskUserSubmit}
-                      onCancel={handleAskUserCancel}
-                      isLoading={isLoading}
-                    />
-                  </div>
-                )}
                 {runtime.agentRuntime === "codex" && actionRequests.length > 0 && (
                   <CodexApprovalCard
                     requests={actionRequests}
@@ -2824,6 +2812,16 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
         </div>
 
         <div className="flex-shrink-0 bg-transparent">
+          {askUserQuestions && (
+            <div className="relative z-20 mx-auto mb-2 w-[calc(100%-16px)] max-w-[960px] px-2 sm:w-[calc(100%-24px)]">
+              <QuestionCard
+                questions={askUserQuestions}
+                onSubmit={handleAskUserSubmit}
+                onCancel={handleAskUserCancel}
+                isLoading={isLoading}
+              />
+            </div>
+          )}
           <AnimatePresence initial={false}>
           {queuedMessages.length > 0 && (
             <motion.div
