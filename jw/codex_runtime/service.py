@@ -1060,7 +1060,12 @@ class CodexRuntimeService:
         finally:
             self._subscribers.get(thread_id, set()).discard(queue)
 
-    async def decide_approval(self, approval_id: str, decision: str) -> dict[str, Any]:
+    async def decide_approval(
+        self,
+        approval_id: str,
+        decision: str,
+        answers: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         waiter = self._approval_waiters.get(approval_id)
         approval = self._pending_approvals.get(approval_id)
         if waiter is None or approval is None:
@@ -1068,7 +1073,7 @@ class CodexRuntimeService:
         if decision not in {"accept", "decline", "cancel"}:
             raise CodexRuntimeError("decision must be accept, decline, or cancel.")
         if not waiter.done():
-            waiter.set_result({"decision": decision})
+            waiter.set_result({"decision": decision, "answers": answers or {}})
         return {"approvalId": approval_id, "decision": decision}
 
     @staticmethod
@@ -1778,6 +1783,12 @@ class CodexRuntimeService:
                 )
                 if method in {"execCommandApproval", "applyPatchApproval"}:
                     return {"decision": "approved" if decision == "accept" else "abort"}
+                if method == "item/tool/requestUserInput":
+                    # the CLI expects the answers map verbatim; decline/cancel
+                    # or a failed UI round-trip degrades to an empty map, which
+                    # core reads as "every question skipped".
+                    answers = result.get("answers")
+                    return {"answers": answers if isinstance(answers, dict) else {}}
                 return {"decision": decision}
             finally:
                 self._pending_approvals.pop(approval_id, None)

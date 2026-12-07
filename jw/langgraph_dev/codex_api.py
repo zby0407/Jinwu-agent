@@ -139,9 +139,11 @@ async def post_codex_approval(request: Request) -> JSONResponse:
     if isinstance(body, JSONResponse):
         return body
     try:
+        raw_answers = body.get("answers")
         result = await codex_runtime_service().decide_approval(
             approval_id=_string(body, "approvalId") or "",
             decision=_string(body, "decision") or "",
+            answers=raw_answers if isinstance(raw_answers, dict) else None,
         )
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
     except Exception as exc:

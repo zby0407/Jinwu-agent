@@ -1972,16 +1972,76 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       return null;
     }, [interrupt]);
 
+    // Codex runtime: the native request_user_input tool surfaces through the
+    // approval channel as `item/tool/requestUserInput`, whose params carry
+    // { questions: [{ id, header, question, isOther, options: [{label,…}] }] }.
+    // We adapt it into the same QuestionCard data shape; the extra free-text
+    // "Other" row in the card covers `isOther` (the CLI always forces it on).
+    const codexUserInput = useMemo(() => {
+      const raw = interrupt?.value && (interrupt.value as any)["action_requests"];
+      if (!Array.isArray(raw)) return null;
+      const hit = raw.find((r: any) => r?.name === "item/tool/requestUserInput");
+      const questions = hit?.args?.questions;
+      if (!hit || !Array.isArray(questions) || questions.length === 0) return null;
+      return {
+        approvalId: typeof hit.id === "string" ? hit.id : "",
+        questions: questions as Array<{
+          id?: string;
+          question?: string;
+          header?: string;
+          options?: Array<{ label?: string; description?: string }> | null;
+        }>,
+      };
+    }, [interrupt]);
+
+    const codexAskUserQuestions = useMemo<AskUserQuestion[] | null>(() => {
+      if (!codexUserInput) return null;
+      return codexUserInput.questions.map((q) => ({
+        question: String(q.question ?? q.header ?? ""),
+        type: "multiple_choice" as const,
+        choices: (Array.isArray(q.options) ? q.options : []).map((o) => ({
+          value: String(o.label ?? ""),
+        })),
+      }));
+    }, [codexUserInput]);
+
     const handleAskUserSubmit = useCallback(
       (answers: string[]) => {
+        if (codexUserInput) {
+          // answers arrive in question order; the wire shape keys them by the
+          // question id, each a list of picked labels (or free text). Skipped
+          // questions get an empty list, which core treats as unanswered.
+          const payload: Record<string, { answers: string[] }> = {};
+          codexUserInput.questions.forEach((q, i) => {
+            const id = typeof q.id === "string" && q.id ? q.id : `q${i}`;
+            const text = (answers[i] ?? "").trim();
+            payload[id] = { answers: text ? [text] : [] };
+          });
+          resumeInterrupt({
+            approvalId: codexUserInput.approvalId,
+            decision: "accept",
+            answers: payload,
+          });
+          return;
+        }
         resumeInterrupt({ status: "answered", answers });
       },
-      [resumeInterrupt]
+      [codexUserInput, resumeInterrupt]
     );
 
     const handleAskUserCancel = useCallback(() => {
+      if (codexUserInput) {
+        resumeInterrupt({
+          approvalId: codexUserInput.approvalId,
+          decision: "cancel",
+          answers: {},
+        });
+        return;
+      }
       resumeInterrupt({ status: "cancelled" });
-    }, [resumeInterrupt]);
+    }, [codexUserInput, resumeInterrupt]);
+
+    const questionCardQuestions = askUserQuestions ?? codexAskUserQuestions;
 
     // Ordered list of pending tool-approval requests from the interrupt. We hand
     // ChatMessage the ORDER (not a name-keyed map) so two calls to the same tool
@@ -1992,7 +2052,13 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     const actionRequests: ActionRequest[] = useMemo(() => {
       const raw =
         interrupt?.value && (interrupt.value as any)["action_requests"];
-      return Array.isArray(raw) ? (raw as ActionRequest[]) : [];
+      if (!Array.isArray(raw)) return [];
+      // request_user_input is rendered as the animated question card above
+      // the composer — showing it again here as an approve/decline row would
+      // duplicate (and contradict) that UI.
+      return (raw as ActionRequest[]).filter(
+        (r) => r?.name !== "item/tool/requestUserInput"
+      );
     }, [interrupt]);
 
     // TODO: can we make this part of the hook?
@@ -2812,13 +2878,16 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
         </div>
 
         <div className="flex-shrink-0 bg-transparent">
-          {askUserQuestions && (
+          {questionCardQuestions && (
             <div className="relative z-20 mx-auto mb-2 w-[calc(100%-16px)] max-w-[960px] px-2 sm:w-[calc(100%-24px)]">
               <QuestionCard
-                questions={askUserQuestions}
+                questions={questionCardQuestions}
                 onSubmit={handleAskUserSubmit}
                 onCancel={handleAskUserCancel}
-                isLoading={isLoading}
+                // the turn stays "loading" while the agent WAITS for these very
+                // answers — gating the options on isLoading would deadlock the
+                // card. submission state is already handled inside QuestionCard.
+                isLoading={false}
               />
             </div>
           )}

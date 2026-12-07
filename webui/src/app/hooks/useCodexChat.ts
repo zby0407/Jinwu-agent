@@ -381,11 +381,12 @@ export function useCodexChat({
     const explicitDecision = typeof payload?.decision === "string" ? payload.decision : null;
     const batchDecision = payload?.decisions?.[0]?.type === "reject" ? "decline" : "accept";
     const decision = explicitDecision || (payload?.status === "cancelled" ? "cancel" : batchDecision);
+    const answers = payload?.answers && typeof payload.answers === "object" ? payload.answers : undefined;
     for (const approval of approvals) {
       if (explicitId && approval.approvalId !== explicitId) continue;
       void fetch(`${apiBase()}/api/codex/approvals`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ approvalId: approval.approvalId, decision }),
+        body: JSON.stringify({ approvalId: approval.approvalId, decision, answers }),
       });
     }
     setApprovals((current) => explicitId ? current.filter((approval) => approval.approvalId !== explicitId) : []);
