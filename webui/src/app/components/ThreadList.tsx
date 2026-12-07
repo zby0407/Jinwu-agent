@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState, useRef, useCallback } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import { Ellipsis, LoaderCircle as Loader2, MessageSquare, Pencil, Pin, PinOff, Search, Telescope, Trash as Trash2, X } from "@/components/kubai-icons";
+import { Ellipsis, LoaderCircle as Loader2, MessageSquare, Pencil, Pin, PinOff, RefreshCw, Search, Telescope, Trash as Trash2, X } from "@/components/kubai-icons";
 import { useQueryState } from "nuqs";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -25,7 +25,10 @@ import {
   deleteThread,
   renameThread,
   pinThread,
+  regenerateThreadTitle,
+  THREAD_TITLE_UPDATED_EVENT,
 } from "@/app/hooks/useThreads";
+import { EmptyThreadTitleContextError } from "@/lib/threadTitleOperations";
 import { getThreadAutoApprove } from "@/lib/autoApprove";
 import {
   Dialog,
@@ -139,7 +142,9 @@ function ThreadRow({
   onSelect,
   onPin,
   onRename,
+  onRegenerateTitle,
   onDelete,
+  titleBusy,
 }: {
   thread: ThreadItem;
   selected: boolean;
@@ -148,12 +153,17 @@ function ThreadRow({
   onSelect: () => void;
   onPin: () => void;
   onRename: (trigger: HTMLButtonElement | null) => void;
+  onRegenerateTitle: () => void;
   onDelete: (trigger: HTMLButtonElement | null) => void;
+  titleBusy: boolean;
 }) {
   const moreRef = useRef<HTMLButtonElement>(null);
   const openingDialog = useRef(false);
   const pinLabel = thread.pinned ? "取消置顶" : "置顶";
   const PinMenuIcon = thread.pinned ? PinOff : Pin;
+  const titleGenerating =
+    titleBusy || thread.titleGenerationStatus === "pending";
+  const cannotRegenerateTitle = thread.status === "busy" || titleBusy;
 
   function openDialog(onOpen: typeof onRename) {
     openingDialog.current = true;
@@ -239,6 +249,28 @@ function ThreadRow({
               </DropdownMenu.Item>
               <DropdownMenu.Item
                 className={menuItemClass}
+                onSelect={onRegenerateTitle}
+                disabled={pinBusy || cannotRegenerateTitle}
+                title={
+                  thread.status === "busy"
+                    ? "会话运行中，暂时无法重新生成标题。"
+                    : thread.titleGenerationStatus === "pending" && !titleBusy
+                      ? "标题正在生成；仍可手动重新生成。"
+                    : undefined
+                }
+              >
+                {titleGenerating ? (
+                  <Loader2
+                    className="size-3.5 animate-spin"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <RefreshCw className="size-3.5" aria-hidden="true" />
+                )}
+                重新生成标题
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                className={menuItemClass}
                 onSelect={() => openDialog(onRename)}
                 disabled={pinBusy}
               >
@@ -256,10 +288,13 @@ function ThreadRow({
                 <Trash2 className="size-3.5" aria-hidden="true" />
                 删除
               </DropdownMenu.Item>
-            </DropdownMenu.Content>
-          </DropdownMenu.Portal>
+          </DropdownMenu.Content>
+        </DropdownMenu.Portal>
         </DropdownMenu.Root>
       </div>
+      <span className="sr-only" role="status" aria-live="polite">
+        {titleGenerating ? "正在生成标题。" : ""}
+      </span>
     </div>
   );
 }
@@ -290,6 +325,7 @@ export function ThreadList({
   const [actionBusy, setActionBusy] = useState(false);
   const [now, setNow] = useState(() => new Date());
   const [pinBusyIds, setPinBusyIds] = useState<Set<string>>(() => new Set());
+  const [titleBusyIds, setTitleBusyIds] = useState<Set<string>>(() => new Set());
   const [menuContainer, setMenuContainer] = useState<HTMLDivElement | null>(null);
 
   const threads = useThreads({
@@ -419,6 +455,15 @@ export function ThreadList({
     mutateRef.current = threads.mutate;
   }, [threads.mutate]);
 
+  useEffect(() => {
+    const refreshTitles = () => {
+      void mutateRef.current();
+    };
+    window.addEventListener(THREAD_TITLE_UPDATED_EVENT, refreshTitles);
+    return () =>
+      window.removeEventListener(THREAD_TITLE_UPDATED_EVENT, refreshTitles);
+  }, []);
+
   const mutateFn = useCallback(() => {
     mutateRef.current();
   }, []);
@@ -437,6 +482,7 @@ export function ThreadList({
   // so a fast second Enter could fire a mutation twice. The ref guards instantly.
   const actionBusyRef = useRef(false);
   const pinBusyIdsRef = useRef<Set<string>>(new Set());
+  const titleBusyIdsRef = useRef<Set<string>>(new Set());
 
   const newChatRef = useRef<HTMLButtonElement>(null);
   const dialogTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -464,7 +510,11 @@ export function ThreadList({
     actionBusyRef.current = true;
     setActionBusy(true);
     try {
-      await renameThread(renameTarget.id, title);
+      await renameThread(
+        renameTarget.id,
+        title,
+        agentRuntime ?? "deepagents"
+      );
       setRenameTarget(null);
       mutateFn();
     } catch {
@@ -528,15 +578,52 @@ export function ThreadList({
     }
   };
 
+  const regenerateTitle = async (thread: ThreadItem) => {
+    if (
+      titleBusyIdsRef.current.has(thread.id) ||
+      thread.status === "busy"
+    ) {
+      return;
+    }
+    titleBusyIdsRef.current.add(thread.id);
+    setTitleBusyIds((current) => new Set(current).add(thread.id));
+    try {
+      const updated = await regenerateThreadTitle(
+        thread.id,
+        agentRuntime ?? "deepagents"
+      );
+      if (updated) {
+        toast.success("标题已重新生成。");
+      } else {
+        toast.info("标题没有变化，当前标题已保留。");
+      }
+    } catch (error) {
+      if (error instanceof EmptyThreadTitleContextError) {
+        toast.info(error.message);
+      } else {
+        toast.error("标题重新生成失败，原标题已保留。");
+      }
+    } finally {
+      titleBusyIdsRef.current.delete(thread.id);
+      setTitleBusyIds((current) => {
+        const next = new Set(current);
+        next.delete(thread.id);
+        return next;
+      });
+    }
+  };
+
   const renderThreadCard = (thread: ThreadItem) => (
     <ThreadRow
       key={thread.id}
       thread={thread}
       selected={currentThreadId === thread.id}
       pinBusy={pinBusyIds.has(thread.id)}
+      titleBusy={titleBusyIds.has(thread.id)}
       menuContainer={menuContainer}
       onSelect={() => onThreadSelect(thread.id)}
       onPin={() => togglePin(thread)}
+      onRegenerateTitle={() => void regenerateTitle(thread)}
       onRename={(trigger) => {
         dialogTriggerRef.current = trigger;
         setRenameTarget(thread);

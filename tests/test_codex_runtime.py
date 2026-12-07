@@ -70,6 +70,136 @@ def test_thread_list_derives_sidebar_fields(tmp_path):
     assert row["status"] == "idle"
 
 
+def test_codex_title_claim_is_idempotent_and_custom_rename_invalidates_old_result(
+    tmp_path,
+):
+    service = CodexRuntimeService(state_dir=tmp_path)
+    service._threads["jw-title"] = {
+        "threadId": "jw-title",
+        "codexThreadId": "codex-title",
+        "cwd": "/tmp/work",
+        "createdAt": 1,
+    }
+
+    claimed, applied = service.update_thread_metadata_with_result(
+        "jw-title",
+        {
+            "claimTitleGeneration": True,
+            "titleGenerationStatus": "pending",
+            "titleOperationId": "automatic-1",
+        },
+    )
+    duplicate, duplicate_applied = service.update_thread_metadata_with_result(
+        "jw-title",
+        {
+            "claimTitleGeneration": True,
+            "titleGenerationStatus": "pending",
+            "titleOperationId": "automatic-2",
+        },
+    )
+    assert applied is True
+    assert claimed["titleOperationId"] == "automatic-1"
+    assert duplicate_applied is False
+    assert duplicate["titleOperationId"] == "automatic-1"
+
+    service.update_thread_metadata_with_result(
+        "jw-title",
+        {
+            "title": "用户自定义标题",
+            "titleSource": "user",
+            "titleGenerationStatus": "idle",
+            "titleOperationId": "rename-1",
+        },
+    )
+    stale, stale_applied = service.update_thread_metadata_with_result(
+        "jw-title",
+        {
+            "title": "过期自动标题",
+            "titleSource": "generated",
+            "titleGenerationStatus": "generated",
+            "expectedTitleOperationId": "automatic-1",
+            "protectUserTitle": True,
+        },
+    )
+
+    assert stale_applied is False
+    assert stale["title"] == "用户自定义标题"
+    assert stale["titleSource"] == "user"
+    assert service.thread_title_metadata("jw-title")["titleOperationId"] == "rename-1"
+
+
+def test_codex_title_metadata_persists_and_is_returned_in_sidebar(tmp_path):
+    service = CodexRuntimeService(state_dir=tmp_path)
+    service._threads["jw-title"] = {
+        "threadId": "jw-title",
+        "codexThreadId": "codex-title",
+        "cwd": "/tmp/work",
+        "createdAt": 1,
+    }
+    service._messages["jw-title"] = [
+        {"type": "human", "id": "h1", "content": "用户问题"},
+    ]
+    service.update_thread_metadata(
+        "jw-title",
+        {
+            "title": "耀斑样本整理",
+            "titleSource": "generated",
+            "titleGenerationStatus": "generated",
+            "titleOperationId": "operation-1",
+        },
+    )
+
+    reloaded = CodexRuntimeService(state_dir=tmp_path)
+    row = reloaded.list_threads()[0]
+    metadata = reloaded.thread_title_metadata("jw-title")
+
+    assert row["title"] == "耀斑样本整理"
+    assert row["titleSource"] == "generated"
+    assert row["titleGenerationStatus"] == "generated"
+    assert metadata["titleOperationId"] == "operation-1"
+
+
+def test_codex_title_metadata_api_validates_patch_and_scopes_to_one_thread(
+    monkeypatch, tmp_path
+):
+    from starlette.testclient import TestClient
+
+    import jw.langgraph_dev.codex_api as codex_api
+    from jw.langgraph_dev.http import app
+
+    service = CodexRuntimeService(state_dir=tmp_path)
+    service._threads["known-thread"] = {
+        "threadId": "known-thread",
+        "codexThreadId": "codex-thread",
+        "cwd": "/tmp/work",
+        "createdAt": 1,
+    }
+    monkeypatch.setattr(codex_api, "codex_runtime_service", lambda: service)
+    client = TestClient(app)
+
+    invalid = client.patch(
+        "/api/codex/threads/known-thread/metadata",
+        json={"titleGenerationStatus": "running"},
+    )
+    saved = client.patch(
+        "/api/codex/threads/known-thread/metadata",
+        json={
+            "title": "新标题",
+            "titleSource": "generated",
+            "titleGenerationStatus": "generated",
+            "titleOperationId": "operation-1",
+        },
+    )
+    unknown = client.get("/api/codex/threads/not-this-thread/metadata")
+
+    assert invalid.status_code == 400
+    assert saved.status_code == 200
+    assert saved.json()["applied"] is True
+    assert saved.json()["thread"]["title"] == "新标题"
+    assert unknown.status_code == 404
+    assert service.thread_title_metadata("known-thread")["title"] == "新标题"
+
+
 @pytest.mark.asyncio
 async def test_approval_decision_requires_known_request(tmp_path):
     service = CodexRuntimeService(state_dir=tmp_path)

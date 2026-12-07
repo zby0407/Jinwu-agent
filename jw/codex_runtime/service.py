@@ -604,6 +604,8 @@ class CodexRuntimeService:
                     "description": str((first_ai or {}).get("content") or "")[:160],
                     "pinned": record.get("pinned") is True,
                     "needsUserInput": False,
+                    "titleSource": record.get("titleSource"),
+                    "titleGenerationStatus": record.get("titleGenerationStatus"),
                     "modelOverride": record.get("modelOverride"),
                     "cwd": record.get("cwd"),
                 }
@@ -616,15 +618,70 @@ class CodexRuntimeService:
     def update_thread_metadata(
         self, thread_id: str, patch: dict[str, Any]
     ) -> dict[str, Any]:
+        record, _ = self.update_thread_metadata_with_result(thread_id, patch)
+        return record
+
+    def update_thread_metadata_with_result(
+        self, thread_id: str, patch: dict[str, Any]
+    ) -> tuple[dict[str, Any], bool]:
         record = self._threads.get(thread_id)
         if record is None:
             raise CodexRuntimeError("Unknown Codex thread.")
-        for key in ("title", "pinned", "modelOverride", "kind"):
+        expected_operation_id = patch.get("expectedTitleOperationId")
+        protect_user_title = patch.get("protectUserTitle") is True
+        if expected_operation_id is not None and (
+            record.get("titleOperationId") != expected_operation_id
+            or (protect_user_title and record.get("titleSource") == "user")
+        ):
+            return dict(record), False
+        if patch.get("claimTitleGeneration") is True:
+            source = record.get("titleSource")
+            title = record.get("title")
+            status = record.get("titleGenerationStatus")
+            if (
+                source == "user"
+                or (
+                    isinstance(title, str)
+                    and title.strip()
+                    and source not in {"preview", "generated"}
+                )
+                or status in {"pending", "generated", "failed"}
+            ):
+                return dict(record), False
+
+        for key in (
+            "title",
+            "pinned",
+            "modelOverride",
+            "kind",
+            "titleSource",
+            "titleGenerationStatus",
+            "titleOperationId",
+        ):
             if key in patch:
                 record[key] = patch[key]
         record["updatedAt"] = time.time()
         self._save_state()
-        return dict(record)
+        return dict(record), True
+
+    def thread_title_metadata(self, thread_id: str) -> dict[str, Any]:
+        record = self._threads.get(thread_id)
+        if record is None:
+            raise CodexRuntimeError("Unknown Codex thread.")
+        return {
+            key: record[key]
+            for key in (
+                "title",
+                "titleSource",
+                "titleGenerationStatus",
+                "titleOperationId",
+                "pinned",
+                "modelOverride",
+                "model",
+                "provider",
+            )
+            if key in record
+        }
 
     async def revert_message(self, thread_id: str, message_id: str) -> dict[str, Any]:
         """Revert durable conversation history to just before the user message's turn.
