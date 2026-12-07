@@ -14,8 +14,9 @@ import {
   useAui,
   useAuiState,
 } from "@assistant-ui/react";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Button } from "@/components/ui/button";
-import { ArrowUp, Check, Circle, CircleCheck as CheckCircle, Clock, CornerDownRight, File as FileIcon, FolderOpen, GripVertical, ListX, MoreHorizontal as Ellipsis, Paperclip, Pencil, ShieldCheck, Sparkles, Square, Trash as Trash2, TriangleAlert, X } from "@/components/kubai-icons";
+import { ArrowUp, Check, ChevronDown, ChevronUp, Circle, CircleCheck as CheckCircle, Clock, CornerDownRight, File as FileIcon, FolderOpen, GripVertical, ListX, MoreHorizontal as Ellipsis, Paperclip, Pencil, Plus, ShieldCheck, Sparkles, Square, Trash as Trash2, TriangleAlert, X } from "@/components/kubai-icons";
 import { ChatMessage } from "@/app/components/ChatMessage";
 import {
   ActionGroup,
@@ -49,10 +50,8 @@ import { ResearchDashboard } from "@/app/components/ResearchDashboard";
 import { ResearchReviewPanel } from "@/app/components/ResearchReviewPanel";
 import { isSummarizationMessage } from "@/lib/summarization";
 import { useCollapseAgentActions } from "@/lib/uiSettings";
-import {
-  AskUserInterrupt,
-  type AskUserQuestion,
-} from "@/app/components/AskUserInterrupt";
+import type { AskUserQuestion } from "@/app/components/AskUserInterrupt";
+import { QuestionCard } from "@/app/components/QuestionCard";
 import type {
   TodoItem,
   ToolCall,
@@ -81,6 +80,7 @@ import {
 } from "@/lib/asyncAgents";
 import { useAsyncAgents } from "@/app/hooks/useAsyncAgents";
 import { useAutoNotify } from "@/app/hooks/useAutoNotify";
+import { generateAutomaticThreadTitle } from "@/app/hooks/useThreads";
 import {
   getThreadAutoNotifyReportedKeys,
   initializeThreadAutoNotifyReports,
@@ -115,6 +115,11 @@ import { ModelPickerDialog, type ManagedModelOption } from "@/app/components/Mod
 import { BrandLogoSvg, modelBrandIcon } from "@/lib/providerIcons";
 import { useClient } from "@/providers/ClientProvider";
 import { getConfig } from "@/lib/config";
+import {
+  codexRegenerationBlockReason,
+  langGraphRegenerationBlockReason,
+} from "@/lib/assistantMessageActions";
+import { useThreadListRefresh } from "@/app/hooks/useThreadListRefresh";
 import {
   ChatFeedbackProvider,
   useChatFeedback,
@@ -256,7 +261,7 @@ function ComposerSendButton({
         onClick={onSubmit}
         data-jw-composer-send="true"
         aria-label="发送消息"
-        className="inline-flex size-9 items-center justify-center rounded-full bg-blue-600 p-0 text-white shadow-sm transition-colors hover:bg-blue-500 dark:bg-blue-500 dark:hover:bg-blue-400 disabled:cursor-not-allowed disabled:opacity-50"
+        className="inline-flex size-9 items-center justify-center rounded-full bg-sky-500 p-0 text-white shadow-sm transition-all hover:bg-sky-400 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-sky-500"
       >
         <ArrowUp size={18} />
       </button>
@@ -267,7 +272,7 @@ function ComposerSendButton({
     <ComposerPrimitive.Send
       disabled={disabled}
       aria-label="发送消息"
-      className="inline-flex size-9 items-center justify-center rounded-full bg-blue-600 p-0 text-white shadow-sm transition-colors hover:bg-blue-500 dark:bg-blue-500 dark:hover:bg-blue-400 disabled:cursor-not-allowed disabled:opacity-50"
+      className="inline-flex size-9 items-center justify-center rounded-full bg-sky-500 p-0 text-white shadow-sm transition-all hover:bg-sky-400 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-sky-500"
     >
       <ArrowUp size={18} />
     </ComposerPrimitive.Send>
@@ -427,6 +432,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     onToggleWorkspace,
     workspaceOpen,
   }) => {
+    useThreadListRefresh();
     const [metaOpen, setMetaOpen] = useState<"tasks" | "files" | null>(null);
     const tasksContainerRef = useRef<HTMLDivElement | null>(null);
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -452,7 +458,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     const [threadId, setThreadId] = useQueryState("threadId");
 
     const [input, setInput] = useState("");
-    const [composerHeight, setComposerHeight] = useState(64);
+    const [composerHeight, setComposerHeight] = useState(44);
     const [composerCaret, setComposerCaret] = useState(0);
     const [commandMenuIndex, setCommandMenuIndex] = useState(0);
     const [commandMenuClosedToken, setCommandMenuClosedToken] = useState<string | null>(null);
@@ -515,6 +521,33 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     queuedMessagesRef.current = queuedMessages;
     const queueIdRef = useRef(0);
     const draggedQueuedMessageIdRef = useRef<number | null>(null);
+    // Queue rows animate in/out with transform + opacity only (the reference
+    // "queued prompts" motion: arrivals rise, finished ones slide out left).
+    // With reduced motion the movement is replaced by a plain fade.
+    const queueReducedMotion = useReducedMotion() ?? false;
+    // Reference-style queue counter (1/3): totals accumulate over the batch and
+    // the cursor advances each time the head drains or a row is dropped; both
+    // reset once the queue empties.
+    const [queueBatchTotal, setQueueBatchTotal] = useState(0);
+    const [queueBatchCursor, setQueueBatchCursor] = useState(0);
+    const [queuedListExpanded, setQueuedListExpanded] = useState(true);
+    const prevQueuedCountRef = useRef(0);
+    useEffect(() => {
+      const count = queuedMessages.length;
+      const prev = prevQueuedCountRef.current;
+      prevQueuedCountRef.current = count;
+      if (count === 0) {
+        setQueueBatchTotal(0);
+        setQueueBatchCursor(0);
+        return;
+      }
+      if (count > prev) {
+        setQueueBatchTotal((total) => total + (count - prev));
+        setQueueBatchCursor((cursor) => (cursor === 0 ? 1 : cursor));
+      }
+      // Items leaving the queue do NOT advance the cursor here — only the head
+      // draining into the thread does (manual removal is not progress).
+    }, [queuedMessages.length]);
     // Inline file paths in agent messages are rendered as click-to-open links
     // by MarkdownContent. They dispatch a window event with the resolved
     // workspace / memory path; we open the matching modal over the chat so
@@ -557,6 +590,12 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     const autoApprovedRef = useRef<unknown>(null);
     const previousThreadIdRef = useRef(threadId);
     const migrateAutoApproveForCreatedThreadRef = useRef(false);
+    const pendingAutoTitleRef = useRef<{
+      context: string;
+      runtime: string;
+      modelOverride: ModelOverride | null;
+    } | null>(null);
+    const observedTitleThreadRef = useRef(threadId);
     const { scrollRef, contentRef, scrollToBottom, isAtBottom } =
       useStickToBottom();
 
@@ -574,6 +613,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       sendMessage,
       editMessage,
       regenerateMessage,
+      forkMessage,
       selectBranch,
       stopStream,
       withdrawMessage,
@@ -593,6 +633,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       failure,
       recoverFailedRun,
       codexItems,
+      codexTurnStatuses,
       codexActiveTurnId,
       codexTokenUsage,
     } = useChatContext();
@@ -939,6 +980,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       // change. Never let that stale queue drain into the newly selected thread.
       if (head.threadId !== threadId) return;
       autoFireInFlightRef.current = true;
+      setQueueBatchCursor((cursor) => cursor + 1);
       setQueuedMessages(rest);
       sendMessage(formatMessageWithFiles(head.text, head.files));
     }, [
@@ -971,6 +1013,27 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       }
       if (prev !== threadId) setQueuedMessages([]);
     }, [threadId]);
+
+    useEffect(() => {
+      const previousThreadId = observedTitleThreadRef.current;
+      observedTitleThreadRef.current = threadId;
+      if (
+        pendingAutoTitleRef.current &&
+        previousThreadId !== null &&
+        previousThreadId !== threadId
+      ) {
+        pendingAutoTitleRef.current = null;
+      }
+      const pending = pendingAutoTitleRef.current;
+      if (!threadId || !isLoading || !pending) return;
+      pendingAutoTitleRef.current = null;
+      void generateAutomaticThreadTitle(
+        threadId,
+        pending.context,
+        pending.runtime,
+        pending.modelOverride
+      ).catch(() => {});
+    }, [isLoading, threadId]);
 
     const enableAutoApprove = useCallback(() => {
       setAutoApproveState(true);
@@ -1427,6 +1490,13 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
         }
         migrateAutoApproveForCreatedThreadRef.current =
           threadId === null && autoApprove;
+        if (threadId === null && !pendingAutoTitleRef.current) {
+          pendingAutoTitleRef.current = {
+            context: messageText,
+            runtime: runtime.agentRuntime ?? "deepagents",
+            modelOverride,
+          };
+        }
         sendMessage(formatMessageWithFiles(messageText, pendingFiles));
         setComposerText("");
         setPendingFiles([]);
@@ -1445,6 +1515,8 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
         isThreadLoading,
         isUploadingFiles,
         pendingFiles,
+        modelOverride,
+        runtime.agentRuntime,
         sendMessage,
         setComposerText,
         threadId,
@@ -1885,9 +1957,9 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       (event: React.PointerEvent<HTMLDivElement>) => {
         const resize = composerResizeRef.current;
         if (!resize || resize.pointerId !== event.pointerId) return;
-        const maxHeight = Math.max(64, window.innerHeight * 0.45);
+        const maxHeight = Math.max(44, window.innerHeight * 0.45);
         const nextHeight = resize.startHeight + resize.startY - event.clientY;
-        setComposerHeight(Math.min(maxHeight, Math.max(64, nextHeight)));
+        setComposerHeight(Math.min(maxHeight, Math.max(44, nextHeight)));
       },
       []
     );
@@ -1945,16 +2017,76 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       return null;
     }, [interrupt]);
 
+    // Codex runtime: the native request_user_input tool surfaces through the
+    // approval channel as `item/tool/requestUserInput`, whose params carry
+    // { questions: [{ id, header, question, isOther, options: [{label,…}] }] }.
+    // We adapt it into the same QuestionCard data shape; the extra free-text
+    // "Other" row in the card covers `isOther` (the CLI always forces it on).
+    const codexUserInput = useMemo(() => {
+      const raw = interrupt?.value && (interrupt.value as any)["action_requests"];
+      if (!Array.isArray(raw)) return null;
+      const hit = raw.find((r: any) => r?.name === "item/tool/requestUserInput");
+      const questions = hit?.args?.questions;
+      if (!hit || !Array.isArray(questions) || questions.length === 0) return null;
+      return {
+        approvalId: typeof hit.id === "string" ? hit.id : "",
+        questions: questions as Array<{
+          id?: string;
+          question?: string;
+          header?: string;
+          options?: Array<{ label?: string; description?: string }> | null;
+        }>,
+      };
+    }, [interrupt]);
+
+    const codexAskUserQuestions = useMemo<AskUserQuestion[] | null>(() => {
+      if (!codexUserInput) return null;
+      return codexUserInput.questions.map((q) => ({
+        question: String(q.question ?? q.header ?? ""),
+        type: "multiple_choice" as const,
+        choices: (Array.isArray(q.options) ? q.options : []).map((o) => ({
+          value: String(o.label ?? ""),
+        })),
+      }));
+    }, [codexUserInput]);
+
     const handleAskUserSubmit = useCallback(
       (answers: string[]) => {
+        if (codexUserInput) {
+          // answers arrive in question order; the wire shape keys them by the
+          // question id, each a list of picked labels (or free text). Skipped
+          // questions get an empty list, which core treats as unanswered.
+          const payload: Record<string, { answers: string[] }> = {};
+          codexUserInput.questions.forEach((q, i) => {
+            const id = typeof q.id === "string" && q.id ? q.id : `q${i}`;
+            const text = (answers[i] ?? "").trim();
+            payload[id] = { answers: text ? [text] : [] };
+          });
+          resumeInterrupt({
+            approvalId: codexUserInput.approvalId,
+            decision: "accept",
+            answers: payload,
+          });
+          return;
+        }
         resumeInterrupt({ status: "answered", answers });
       },
-      [resumeInterrupt]
+      [codexUserInput, resumeInterrupt]
     );
 
     const handleAskUserCancel = useCallback(() => {
+      if (codexUserInput) {
+        resumeInterrupt({
+          approvalId: codexUserInput.approvalId,
+          decision: "cancel",
+          answers: {},
+        });
+        return;
+      }
       resumeInterrupt({ status: "cancelled" });
-    }, [resumeInterrupt]);
+    }, [codexUserInput, resumeInterrupt]);
+
+    const questionCardQuestions = askUserQuestions ?? codexAskUserQuestions;
 
     // Ordered list of pending tool-approval requests from the interrupt. We hand
     // ChatMessage the ORDER (not a name-keyed map) so two calls to the same tool
@@ -1965,7 +2097,13 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     const actionRequests: ActionRequest[] = useMemo(() => {
       const raw =
         interrupt?.value && (interrupt.value as any)["action_requests"];
-      return Array.isArray(raw) ? (raw as ActionRequest[]) : [];
+      if (!Array.isArray(raw)) return [];
+      // request_user_input is rendered as the animated question card above
+      // the composer — showing it again here as an approve/decline row would
+      // duplicate (and contradict) that UI.
+      return (raw as ActionRequest[]).filter(
+        (r) => r?.name !== "item/tool/requestUserInput"
+      );
     }, [interrupt]);
 
     // TODO: can we make this part of the hook?
@@ -2644,6 +2782,15 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                     threadId={threadId}
                     onEditUserMessage={handleEditUserMessage}
                     onWithdrawUserMessage={handleWithdrawUserMessage}
+                    onForkAssistantMessage={forkMessage}
+                    onRegenerateAssistantMessage={regenerateMessage}
+                    getRegenerationBlockReason={(messageId) =>
+                      codexRegenerationBlockReason(
+                        codexItems ?? [],
+                        messageId,
+                        codexTurnStatuses
+                      )
+                    }
                     messageActionsDisabled={isLoading || isThreadLoading}
                   />
                 ) : (
@@ -2745,7 +2892,34 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                           runtime.agentRuntime !== "codex" &&
                           !isLoading &&
                           !hasPendingInterrupt &&
-                          Boolean(threadId && data.message.id)
+                          Boolean(threadId && data.message.id) &&
+                          !langGraphRegenerationBlockReason(
+                            messages,
+                            data.message.id ?? ""
+                          )
+                        }
+                        regenerateDisabledReason={
+                          !threadId
+                            ? "会话尚未就绪。"
+                            : isLoading || hasPendingInterrupt
+                              ? "当前对话仍在运行。"
+                              : langGraphRegenerationBlockReason(
+                                    messages,
+                                    data.message.id ?? ""
+                                  ) ?? undefined
+                        }
+                        onForkMessage={forkMessage}
+                        canForkMessage={
+                          Boolean(threadId && data.message.id) &&
+                          !isLoading &&
+                          !isThreadLoading
+                        }
+                        forkDisabledReason={
+                          !threadId
+                            ? "会话尚未就绪。"
+                            : isLoading || isThreadLoading
+                              ? "请等待当前对话完成后再分叉。"
+                              : undefined
                         }
                         responseVersions={
                           isAssistant
@@ -2770,16 +2944,6 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                     summarizedCount={summarizationEvent.cutoffIndex}
                   />
                 )}
-                {askUserQuestions && (
-                  <div className="mt-4">
-                    <AskUserInterrupt
-                      questions={askUserQuestions}
-                      onSubmit={handleAskUserSubmit}
-                      onCancel={handleAskUserCancel}
-                      isLoading={isLoading}
-                    />
-                  </div>
-                )}
                 {runtime.agentRuntime === "codex" && actionRequests.length > 0 && (
                   <CodexApprovalCard
                     requests={actionRequests}
@@ -2795,18 +2959,78 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
         </div>
 
         <div className="flex-shrink-0 bg-transparent">
+          {questionCardQuestions && (
+            <div className="relative z-20 mx-auto mb-2 w-[calc(100%-16px)] max-w-[960px] px-2 sm:w-[calc(100%-24px)]">
+              <QuestionCard
+                questions={questionCardQuestions}
+                onSubmit={handleAskUserSubmit}
+                onCancel={handleAskUserCancel}
+                // the turn stays "loading" while the agent WAITS for these very
+                // answers — gating the options on isLoading would deadlock the
+                // card. submission state is already handled inside QuestionCard.
+                isLoading={false}
+              />
+            </div>
+          )}
+          <AnimatePresence initial={false}>
           {queuedMessages.length > 0 && (
-            <div
+            <motion.div
+              key="queued-messages-card"
               aria-label="排队消息"
+              initial={
+                queueReducedMotion
+                  ? { opacity: 0 }
+                  : { opacity: 0, y: 14, scale: 0.98 }
+              }
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={
+                queueReducedMotion
+                  ? { opacity: 0, transition: { duration: 0.12 } }
+                  : { opacity: 0, y: 8, scale: 0.98, transition: { duration: 0.18, ease: "easeOut" } }
+              }
+              transition={{ type: "spring", stiffness: 520, damping: 38 }}
               className="relative mx-auto -mb-4 w-[calc(100%-16px)] max-w-[960px] px-2 sm:w-[calc(100%-24px)]"
             >
               <div className="rounded-b-lg rounded-t-2xl border border-border bg-background pb-5 pt-1 shadow-sm">
-                {queuedMessages.map((q, index) => {
+                <button
+                  type="button"
+                  onClick={() => setQueuedListExpanded((open) => !open)}
+                  aria-expanded={queuedListExpanded}
+                  aria-label={queuedListExpanded ? "折叠排队消息" : "展开排队消息"}
+                  className="flex w-full items-center justify-between px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-3"
+                >
+                  <span className="flex items-center gap-1.5 font-medium">
+                    {queuedListExpanded ? (
+                      <ChevronDown className="size-3.5" aria-hidden="true" />
+                    ) : (
+                      <ChevronUp className="size-3.5" aria-hidden="true" />
+                    )}
+                    排队中
+                  </span>
+                  <span className="tabular-nums text-muted-foreground/80" data-testid="queue-counter">
+                    {queueBatchCursor}/{queueBatchTotal}
+                  </span>
+                </button>
+                <AnimatePresence initial={false}>
+                {queuedListExpanded && queuedMessages.map((q, index) => {
                   const editBlocked =
                     input.trim().length > 0 || pendingFiles.length > 0;
                   return (
-                    <div
+                    <motion.div
                       key={q.id}
+                      layout="position"
+                      initial={
+                        queueReducedMotion
+                          ? { opacity: 0 }
+                          : { opacity: 0, y: 10, scale: 0.98 }
+                      }
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={
+                        queueReducedMotion
+                          ? { opacity: 0, transition: { duration: 0.12 } }
+                          : { opacity: 0, x: -24, scale: 0.96, transition: { duration: 0.22, ease: "easeOut" } }
+                      }
+                      transition={{ type: "spring", stiffness: 520, damping: 38 }}
                       onDragOver={(event) => event.preventDefault()}
                       onDrop={() => dropQueuedMessage(q.id)}
                       className="relative flex min-h-11 items-start gap-1.5 px-2 py-2 text-sm sm:gap-2 sm:px-3"
@@ -2948,12 +3172,14 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                           </div>
                         </details>
                       </div>
-                    </div>
+                    </motion.div>
                   );
                 })}
+                </AnimatePresence>
               </div>
-            </div>
+            </motion.div>
           )}
+          </AnimatePresence>
           <div
             className={cn(
               "relative z-10 mx-auto mb-2 flex w-[calc(100%-16px)] max-w-[960px] flex-shrink-0 flex-col overflow-visible rounded-[1.4rem] border border-white/50 bg-background/80 shadow-xl shadow-black/5 backdrop-blur-2xl transition-colors duration-200 ease-in-out dark:border-white/10 dark:shadow-black/30 sm:mb-4 sm:w-[calc(100%-24px)]",
@@ -3351,7 +3577,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                     ? "输入后续消息，将在当前轮次完成后发送…"
                     : "向金乌提问……"
                 }
-                className="font-inherit max-h-[45vh] min-h-16 w-full flex-none resize-none overflow-y-auto border-0 bg-transparent px-3.5 pb-2.5 pt-3 text-sm leading-6 text-foreground outline-none placeholder:text-tertiary focus:border-transparent focus:shadow-none focus:outline-none focus:ring-0 focus:ring-offset-0 disabled:cursor-not-allowed sm:px-4"
+                className="font-inherit max-h-[45vh] min-h-11 w-full flex-none resize-none overflow-y-auto border-0 bg-transparent px-3.5 pb-2 pt-2.5 text-sm leading-6 text-foreground outline-none placeholder:text-tertiary focus:border-transparent focus:shadow-none focus:outline-none focus:ring-0 focus:ring-offset-0 disabled:cursor-not-allowed sm:px-4"
                 style={{ height: composerHeight }}
                 rows={2}
               />
@@ -3375,10 +3601,10 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                     }
                     aria-label="上传文件到工作区"
                     title="上传文件到工作区（单个文件最大 50 MB）"
-                    className="inline-flex size-8 items-center justify-center rounded-full border border-border/70 bg-background/60 text-muted-foreground shadow-sm backdrop-blur-md transition-colors hover:bg-accent/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                    className="inline-flex size-7 items-center justify-center rounded-full border border-border/70 bg-background/60 text-muted-foreground shadow-sm backdrop-blur-md transition-colors hover:bg-accent/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
                   >
-                    <Paperclip
-                      className="size-4"
+                    <Plus
+                      className="size-3.5"
                       aria-hidden="true"
                     />
                   </button>
@@ -3392,7 +3618,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                         aria-label="更改当前会话的模型"
                         aria-haspopup="dialog"
                         aria-expanded={modelPickerOpen}
-                        className="inline-flex h-8 min-w-0 max-w-[min(14rem,38vw)] items-center gap-1.5 rounded-full border border-border/70 bg-background/60 px-2.5 text-xs text-muted-foreground shadow-sm backdrop-blur-md transition-colors hover:bg-accent/80 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        className="inline-flex h-7 min-w-0 max-w-[min(14rem,38vw)] items-center gap-1.5 rounded-full border border-border/70 bg-background/60 px-2.5 text-xs text-muted-foreground shadow-sm backdrop-blur-md transition-colors hover:bg-accent/80 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         <ModelTriggerIcon model={currentModel} />
                         <span className="truncate font-medium text-foreground">
@@ -3403,6 +3629,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                             · {currentModel.provider}
                           </span>
                         )}
+                        <ChevronDown className="size-3 shrink-0 opacity-60" aria-hidden="true" />
                       </button>
                       <ModelPickerDialog
                         open={modelPickerOpen}
@@ -3567,9 +3794,9 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                     <ComposerPrimitive.Cancel
                       disabled={isStopping}
                       aria-label={isStopping ? "正在停止生成" : "停止生成"}
-                      className="inline-flex size-9 items-center justify-center rounded-full bg-destructive p-0 text-destructive-foreground shadow-sm transition-colors hover:bg-destructive/90 disabled:cursor-not-allowed disabled:opacity-50"
+                      className="inline-flex size-9 items-center justify-center rounded-full bg-foreground p-0 text-background shadow-sm transition-all hover:scale-105 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      <Square size={14} />
+                      <Square size={12} fill="currentColor" />
                     </ComposerPrimitive.Cancel>
                   ) : (
                     <ComposerSendButton

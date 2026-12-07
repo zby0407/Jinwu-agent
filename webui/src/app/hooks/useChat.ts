@@ -50,8 +50,13 @@ import {
   writeRecoveryLedger,
 } from "@/lib/runRecovery.js";
 import { setThreadModelOverride } from "@/app/hooks/useThreads";
+import { notifyThreadListUpdated } from "@/lib/threadListEvents";
 import { useCodexChat } from "@/app/hooks/useCodexChat";
 import { bindThreadWorkspace } from "@/lib/workspaceBinding.js";
+import {
+  findAssistantForkSnapshot,
+  langGraphRegenerationBlockReason,
+} from "@/lib/assistantMessageActions";
 import { mergeStoppedMessages } from "@/lib/stoppedMessages.js";
 import { continuedTaskTurn } from "@/lib/taskTurn.js";
 import {
@@ -439,6 +444,15 @@ export function useChat({
   thread?: UseStreamThread<StateType>;
 }) {
   const [threadId, setThreadId] = useQueryState("threadId");
+  const currentThreadIdRef = useRef(threadId);
+  currentThreadIdRef.current = threadId;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const client = useClient();
   const chatStreamClient = useMemo(() => createChatStreamClient(client), [client]);
   const runtime = useRuntimeStatus();
@@ -1669,6 +1683,7 @@ export function useChat({
               metadata: {
                 project_id: "default",
                 title: content.trim().slice(0, 80),
+                title_source: "preview",
               },
               ifExists: "do_nothing",
             });
@@ -1707,6 +1722,7 @@ export function useChat({
                 ? {
                     project_id: "default",
                     title: content.trim().slice(0, 80),
+                    title_source: "preview",
                   }
                 : undefined,
             streamSubgraphs: true,
@@ -1735,7 +1751,21 @@ export function useChat({
 
   const regenerateMessage = useCallback(
     (messageId: string) => {
-      if (!runtime.canSend || !threadId || stream.isLoading || serverPending) return;
+      const sourceThreadId = threadId;
+      if (
+        !runtime.canSend ||
+        !sourceThreadId ||
+        stream.isLoading ||
+        serverPending
+      ) return;
+      const blockReason = langGraphRegenerationBlockReason(
+        messages,
+        messageId
+      );
+      if (blockReason) {
+        toast.error(blockReason);
+        return;
+      }
       setFetchedInterrupt(undefined);
       setFetchedMessages(null);
       setFetchedMessagesScope(null);
@@ -1782,9 +1812,13 @@ export function useChat({
         // workspace artifacts are being removed before the replacement run.
         setRegenerationPreview(optimisticMessages);
 
-        const history = await client.threads.getHistory<StateType>(threadId, {
+        const history = await client.threads.getHistory<StateType>(sourceThreadId, {
           limit: 100,
         });
+        if (
+          !mountedRef.current ||
+          currentThreadIdRef.current !== sourceThreadId
+        ) return;
         const firstSeenState = [...history]
           .reverse()
           .find((state) =>
@@ -1800,8 +1834,12 @@ export function useChat({
         const resetResponse = await fetch("/api/regenerate", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ threadId }),
+          body: JSON.stringify({ threadId: sourceThreadId }),
         });
+        if (
+          !mountedRef.current ||
+          currentThreadIdRef.current !== sourceThreadId
+        ) return;
         if (!resetResponse.ok) {
           const payload = (await resetResponse.json().catch(() => null)) as {
             error?: unknown;
@@ -1829,8 +1867,15 @@ export function useChat({
           onDisconnect: "continue",
         });
       })().catch((error) => {
-        setRegenerationPreview(null);
-        setServerPending(false);
+        if (
+          mountedRef.current &&
+          currentThreadIdRef.current === sourceThreadId
+        ) {
+          setRegenerationPreview(null);
+          setServerPending(false);
+        } else {
+          return;
+        }
         toast.error(
           error instanceof Error
             ? `Couldn't regenerate response: ${error.message}`
@@ -1848,6 +1893,120 @@ export function useChat({
       buildRunConfig,
       onHistoryRevalidate,
       runtime.canSend,
+      currentThreadIdRef,
+    ]
+  );
+
+  const forkMessage = useCallback(
+    async (messageId: string): Promise<boolean> => {
+      const sourceThreadId = threadId;
+      if (!sourceThreadId || !activeAssistant?.graph_id) {
+        throw new Error("当前会话尚未就绪，无法分叉。");
+      }
+      if (
+        stream.isLoading ||
+        stream.isThreadLoading ||
+        serverPending ||
+        (threadId !== null && streamThreadId !== threadId)
+      ) {
+        throw new Error("请等待当前回复完成后再分叉。");
+      }
+
+      const history = await client.threads.getHistory<StateType>(
+        sourceThreadId,
+        { limit: 1000 }
+      );
+      const selectedState = findAssistantForkSnapshot(
+        history,
+        messageId
+      );
+      if (!selectedState?.values) {
+        throw new Error(
+          "找不到该回复对应的安全检查点；此回复暂不支持分叉。"
+        );
+      }
+      if (
+        !mountedRef.current ||
+        currentThreadIdRef.current !== sourceThreadId
+      ) {
+        throw new Error("会话已切换，未创建分叉。");
+      }
+
+      const runConfig = buildRunConfig();
+      const configurable =
+        (runConfig as { configurable?: Record<string, unknown> })
+          .configurable ?? {};
+      const configuredProjectId =
+        typeof configurable.project_id === "string"
+          ? configurable.project_id.trim()
+          : "";
+      const projectId = /^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$/.test(
+        configuredProjectId
+      )
+        ? configuredProjectId
+        : "default";
+      const metadata: Record<string, unknown> = { project_id: projectId };
+      if (modelOverride?.model) {
+        metadata[MODEL_OVERRIDE_METADATA_KEY] = {
+          model: modelOverride.model,
+          ...(modelOverride.model_provider
+            ? { model_provider: modelOverride.model_provider }
+            : {}),
+        };
+      }
+
+      const fork = await client.threads.create({
+        graphId: activeAssistant.graph_id,
+        metadata,
+      });
+      const forkThreadId = fork.thread_id;
+      if (
+        !mountedRef.current ||
+        currentThreadIdRef.current !== sourceThreadId
+      ) {
+        await client.threads.delete(forkThreadId).catch(() => undefined);
+        throw new Error("会话已切换，已取消分叉。");
+      }
+      try {
+        await client.threads.updateState(forkThreadId, {
+          values: selectedState.values,
+        });
+      } catch (error) {
+        await client.threads.delete(forkThreadId).catch(() => undefined);
+        throw error;
+      }
+      if (currentThreadIdRef.current !== sourceThreadId) {
+        await client.threads.delete(forkThreadId).catch(() => undefined);
+        throw new Error("会话已切换，已取消分叉。");
+      }
+      try {
+        await bindThreadWorkspace(forkThreadId, undefined, projectId);
+      } catch (error) {
+        await client.threads.delete(forkThreadId).catch(() => undefined);
+        throw error;
+      }
+
+      notifyThreadListUpdated();
+      onHistoryRevalidate?.();
+      if (
+        !mountedRef.current ||
+        currentThreadIdRef.current !== sourceThreadId
+      ) return false;
+      await setThreadId(forkThreadId);
+      return true;
+    },
+    [
+      activeAssistant?.graph_id,
+      buildRunConfig,
+      client,
+      modelOverride,
+      onHistoryRevalidate,
+      serverPending,
+      setThreadId,
+      stream.isThreadLoading,
+      stream.isLoading,
+      streamThreadId,
+      threadId,
     ]
   );
 
@@ -2171,6 +2330,7 @@ export function useChat({
     sendMessage,
     editMessage,
     regenerateMessage,
+    forkMessage,
     selectBranch,
     stopStream,
     resumeInterrupt,
@@ -2191,6 +2351,7 @@ export function useChat({
     readCodexInfo: undefined,
     codexGoal: undefined,
     codexItems: undefined,
+    codexTurnStatuses: undefined,
     codexActiveTurnId: undefined,
     codexTokenUsage: undefined,
   };

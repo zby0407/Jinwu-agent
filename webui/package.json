@@ -41,7 +41,6 @@
   },
   "scripts": {
     "dev": "next dev --turbopack --port 4716",
-    "prebuild": "node scripts/sync-genui-assets.mjs",
     "build": "next build && node scripts/assemble-standalone.mjs",
     "start": "next start --port 4716",
     "start:dist": "node dist/server.js",
@@ -57,7 +56,6 @@
   },
   "dependencies": {
     "@assistant-ui/react": "0.15.38",
-    "@changfenhuang/dsh-genui": "^0.15.0",
     "@deepseek-ai/dsh-client-store": "^0.2.2-alpha.2",
     "@deepseek-ai/dsh-client-ui-primitives": "^0.2.2-alpha.2",
     "@deepseek-ai/dsh-util-code-language": "^0.2.2-alpha.2",

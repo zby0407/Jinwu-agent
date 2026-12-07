@@ -94,6 +94,7 @@ import {
   MessageSquarePlus as MessageSquarePlusRaw,
   MessageSquareText as MessageSquareTextRaw,
   MessagesSquare as MessagesSquareRaw,
+  Mic as MicRaw,
   Minimize as MinimizeRaw,
   Monitor as MonitorRaw,
   MoreHorizontal as MoreHorizontalRaw,
@@ -267,6 +268,7 @@ export const MessageSquare = wrap(MessageSquareRaw, "MessageSquare");
 export const MessageSquarePlus = wrap(MessageSquarePlusRaw, "MessageSquarePlus");
 export const MessageSquareText = wrap(MessageSquareTextRaw, "MessageSquareText");
 export const MessagesSquare = wrap(MessagesSquareRaw, "MessagesSquare");
+export const Mic = wrap(MicRaw, "Mic");
 export const Minimize = wrap(MinimizeRaw, "Minimize");
 export const Monitor = wrap(MonitorRaw, "Monitor");
 export const MoreHorizontal = wrap(MoreHorizontalRaw, "MoreHorizontal");

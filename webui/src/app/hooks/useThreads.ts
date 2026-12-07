@@ -3,6 +3,12 @@ import type { Thread } from "@langchain/langgraph-sdk";
 import { Client } from "@langchain/langgraph-sdk";
 import { getConfig } from "@/lib/config";
 import { useRuntimeStatus } from "@/providers/ClientProvider";
+import {
+  createThreadTitleManager,
+  type ThreadTitlePatch,
+  type ThreadTitleRuntime,
+  type ThreadTitleSnapshot,
+} from "@/lib/threadTitleOperations";
 
 export interface ThreadItem {
   id: string;
@@ -12,6 +18,8 @@ export interface ThreadItem {
   description: string;
   assistantId?: string;
   pinned: boolean;
+  titleSource?: string;
+  titleGenerationStatus?: string;
   /** True when any of the thread's pending interrupts is an `ask_user` —
    *  i.e. the agent is asking the user a question that auto-approve can't
    *  resolve. Used by the sidebar to keep these threads in "Requiring
@@ -99,6 +107,11 @@ export function useThreads(props: {
           description: String(row.description || ""),
           assistantId,
           pinned: row.pinned === true,
+          titleSource: typeof row.titleSource === "string" ? row.titleSource : undefined,
+          titleGenerationStatus:
+            typeof row.titleGenerationStatus === "string"
+              ? row.titleGenerationStatus
+              : undefined,
           needsUserInput: row.needsUserInput === true,
         }));
       }
@@ -205,10 +218,13 @@ export function useThreads(props: {
         )?.title;
         if (typeof customTitle === "string" && customTitle.trim()) {
           title = customTitle.trim();
-    } else if (title === "未命名研究会话") {
-      title = `任务 ${thread.thread_id.slice(0, 8)}`;
+        } else if (title === "未命名研究会话") {
+          title = `任务 ${thread.thread_id.slice(0, 8)}`;
         }
 
+        const metadata = thread.metadata as
+          | Record<string, unknown>
+          | undefined;
         // Pinned state is stored in thread metadata (like the custom title),
         // so it persists across reloads/devices via the backend store.
         const pinned =
@@ -245,6 +261,14 @@ export function useThreads(props: {
           description,
           assistantId,
           pinned,
+          titleSource:
+            typeof metadata?.title_source === "string"
+              ? metadata.title_source
+              : undefined,
+          titleGenerationStatus:
+            typeof metadata?.title_generation_status === "string"
+              ? metadata.title_generation_status
+              : undefined,
           needsUserInput,
         };
       });
@@ -312,7 +336,21 @@ async function updateThreadMetadata(
   id: string,
   patch: Record<string, unknown>
 ): Promise<void> {
-  const thread = await client.threads.get(id);
+  const config = getConfig();
+  if (!config) throw new Error("尚未配置金乌部署。");
+  const assistantId = config.assistantId;
+  const isUUID =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      assistantId
+    );
+  const matches = await client.threads.search({
+    ids: [id],
+    limit: 1,
+    metadata: isUUID ? { assistant_id: assistantId } : { graph_id: assistantId },
+    select: ["thread_id", "metadata"],
+  });
+  const thread = matches.find((match) => match.thread_id === id);
+  if (!thread) throw new Error("找不到当前 Agent 的会话。");
   const metadata = {
     ...((thread.metadata as Record<string, unknown> | undefined) ?? {}),
     ...patch,
@@ -320,16 +358,297 @@ async function updateThreadMetadata(
   await client.threads.update(id, { metadata });
 }
 
+function titleRuntimeName(runtime: string): ThreadTitleRuntime {
+  return runtime === "codex" ? "codex" : "deepagents";
+}
+
+function langGraphThreadFilter(assistantId: string) {
+  const isUUID =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      assistantId
+    );
+  return isUUID ? { assistant_id: assistantId } : { graph_id: assistantId };
+}
+
+async function readLangGraphThread(
+  id: string,
+  includeMessages: boolean
+): Promise<{ metadata: Record<string, unknown>; messages: unknown[] }> {
+  const config = getConfig();
+  const client = makeThreadsClient();
+  if (!config || !client) throw new Error("尚未配置金乌部署。");
+  const matches = await client.threads.search({
+    ids: [id],
+    limit: 1,
+    metadata: langGraphThreadFilter(config.assistantId),
+    select: includeMessages
+      ? ["thread_id", "metadata", "values"]
+      : ["thread_id", "metadata"],
+  });
+  const thread = matches.find((match) => match.thread_id === id);
+  if (!thread) throw new Error("找不到当前 Agent 的会话。");
+  const values = (thread as { values?: { messages?: unknown[] } }).values;
+  return {
+    metadata:
+      (thread.metadata as Record<string, unknown> | undefined) ?? {},
+    messages: Array.isArray(values?.messages) ? values.messages : [],
+  };
+}
+
+function titleModelOverride(
+  metadata: Record<string, unknown>,
+  runtime: ThreadTitleRuntime
+): ThreadTitleSnapshot["modelOverride"] {
+  const raw =
+    runtime === "codex" ? metadata.modelOverride : metadata.model_override;
+  if (raw && typeof raw === "object") {
+    const override = raw as { model?: unknown; model_provider?: unknown };
+    if (typeof override.model === "string") {
+      return {
+        model: override.model,
+        model_provider:
+          typeof override.model_provider === "string"
+            ? override.model_provider
+            : undefined,
+      };
+    }
+  }
+  if (runtime === "codex" && typeof metadata.model === "string") {
+    return {
+      model: metadata.model,
+      model_provider:
+        typeof metadata.provider === "string" ? metadata.provider : undefined,
+    };
+  }
+  return null;
+}
+
+function mapTitleMetadata(
+  raw: Record<string, unknown>,
+  runtime: ThreadTitleRuntime
+): ThreadTitleSnapshot {
+  if (runtime === "codex") {
+    return {
+      title: typeof raw.title === "string" ? raw.title : undefined,
+      source: typeof raw.titleSource === "string" ? raw.titleSource : undefined,
+      status:
+        typeof raw.titleGenerationStatus === "string"
+          ? raw.titleGenerationStatus
+          : undefined,
+      operationId:
+        typeof raw.titleOperationId === "string"
+          ? raw.titleOperationId
+          : undefined,
+      modelOverride: titleModelOverride(raw, runtime),
+    };
+  }
+  return {
+    title: typeof raw.title === "string" ? raw.title : undefined,
+    source:
+      typeof raw.title_source === "string" ? raw.title_source : undefined,
+    status:
+      typeof raw.title_generation_status === "string"
+        ? raw.title_generation_status
+        : undefined,
+    operationId:
+      typeof raw.title_operation_id === "string"
+        ? raw.title_operation_id
+        : undefined,
+    modelOverride: titleModelOverride(raw, runtime),
+  };
+}
+
+function mapTitlePatch(
+  patch: ThreadTitlePatch,
+  runtime: ThreadTitleRuntime
+): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  if ("title" in patch) result.title = patch.title;
+  if ("source" in patch) {
+    result[runtime === "codex" ? "titleSource" : "title_source"] =
+      patch.source;
+  }
+  if ("status" in patch) {
+    result[
+      runtime === "codex" ? "titleGenerationStatus" : "title_generation_status"
+    ] = patch.status;
+  }
+  if ("operationId" in patch) {
+    result[runtime === "codex" ? "titleOperationId" : "title_operation_id"] =
+      patch.operationId;
+  }
+  return result;
+}
+
+async function codexTitleMetadata(id: string) {
+  const response = await fetch(
+    `/be/api/codex/threads/${encodeURIComponent(id)}/metadata`,
+    { cache: "no-store" }
+  );
+  const payload = (await response.json().catch(() => null)) as
+    | Record<string, unknown>
+    | null;
+  if (!response.ok || !payload) {
+    throw new Error(
+      typeof payload?.error === "string" ? payload.error : "无法读取 Codex 会话。"
+    );
+  }
+  return payload;
+}
+
+const threadTitleManager = createThreadTitleManager({
+  requireCrossContextLock: true,
+  async readMetadata(id, runtime) {
+    const raw =
+      runtime === "codex"
+        ? await codexTitleMetadata(id)
+        : (await readLangGraphThread(id, false)).metadata;
+    return mapTitleMetadata(raw, runtime);
+  },
+  async readMessages(id, runtime) {
+    if (runtime === "codex") {
+      const response = await fetch(
+        `/be/api/codex/threads/${encodeURIComponent(id)}`,
+        { cache: "no-store" }
+      );
+      const payload = (await response.json().catch(() => null)) as
+        | { messages?: unknown[]; error?: string }
+        | null;
+      if (!response.ok || !payload) {
+        throw new Error(payload?.error || "无法读取 Codex 会话消息。");
+      }
+      return Array.isArray(payload.messages) ? payload.messages : [];
+    }
+    return (await readLangGraphThread(id, true)).messages;
+  },
+  async update(id, runtime, patch, options) {
+    const mapped = mapTitlePatch(patch, runtime);
+    if (runtime === "codex") {
+      const body = {
+        ...mapped,
+        ...(options?.claim ? { claimTitleGeneration: true } : {}),
+        ...(options?.expectedOperationId
+          ? { expectedTitleOperationId: options.expectedOperationId }
+          : {}),
+        ...(options?.protectUserTitle ? { protectUserTitle: true } : {}),
+      };
+      const response = await fetch(
+        `/be/api/codex/threads/${encodeURIComponent(id)}/metadata`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        }
+      );
+      const payload = (await response.json().catch(() => null)) as
+        | { applied?: boolean; error?: string }
+        | null;
+      if (!response.ok || !payload) {
+        throw new Error(payload?.error || "无法保存 Codex 会话标题。");
+      }
+      const applied = payload.applied !== false;
+      if (applied && "status" in patch) notifyThreadTitleUpdated();
+      return applied;
+    }
+
+    const latest = mapTitleMetadata(
+      (await readLangGraphThread(id, false)).metadata,
+      runtime
+    );
+    if (
+      (options?.claim &&
+        (latest.source === "user" ||
+          (Boolean(latest.title?.trim()) &&
+            latest.source !== "preview" &&
+            latest.source !== "generated") ||
+          ["pending", "generated", "failed"].includes(latest.status ?? ""))) ||
+      (options?.expectedOperationId &&
+        (latest.operationId !== options.expectedOperationId ||
+          (options.protectUserTitle && latest.source === "user")))
+    ) {
+      return false;
+    }
+    const client = makeThreadsClient();
+    if (!client) throw new Error("尚未配置金乌部署。");
+    await updateThreadMetadata(client, id, mapped);
+    if ("status" in patch) notifyThreadTitleUpdated();
+    return true;
+  },
+  async generate(context, runtime, modelOverride) {
+    const response = await fetch("/be/api/thread-titles/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        context,
+        runtime,
+        ...(modelOverride?.model ? { model: modelOverride.model } : {}),
+        ...(modelOverride?.model_provider
+          ? { provider: modelOverride.model_provider }
+          : {}),
+      }),
+      cache: "no-store",
+      signal: AbortSignal.timeout(35_000),
+    });
+    const payload = (await response.json().catch(() => null)) as
+      | { title?: string; error?: string }
+      | null;
+    if (!response.ok || !payload || typeof payload.title !== "string") {
+      throw new Error(payload?.error || "标题生成暂时不可用。");
+    }
+    return payload.title;
+  },
+});
+
+export const THREAD_TITLE_UPDATED_EVENT = "jw:thread-title-updated";
+
+function notifyThreadTitleUpdated() {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(THREAD_TITLE_UPDATED_EVENT));
+  }
+}
+
+export async function generateAutomaticThreadTitle(
+  id: string,
+  context: string,
+  runtime: string,
+  modelOverride?: ThreadTitleSnapshot["modelOverride"]
+): Promise<boolean> {
+  const updated = await threadTitleManager.automatic(
+    id,
+    context,
+    titleRuntimeName(runtime),
+    modelOverride
+  );
+  return updated;
+}
+
+export async function regenerateThreadTitle(
+  id: string,
+  runtime: string
+): Promise<boolean> {
+  const updated = await threadTitleManager.regenerate(
+    id,
+    titleRuntimeName(runtime)
+  );
+  return updated;
+}
+
 /**
  * Rename a thread by storing a custom title in its metadata. The LangGraph
  * thread PATCH replaces metadata, so read + merge first to preserve graph_id /
  * assistant_id filter keys.
  */
-export async function renameThread(id: string, title: string): Promise<void> {
-  if (await patchCodexThread(id, { title })) return;
-  const client = makeThreadsClient();
-  if (!client) throw new Error("尚未配置金乌部署。" );
-  await updateThreadMetadata(client, id, { title });
+export async function renameThread(
+  id: string,
+  title: string,
+  runtime = "deepagents"
+): Promise<void> {
+  const updated = await threadTitleManager.rename(
+    id,
+    titleRuntimeName(runtime),
+    title
+  );
+  if (!updated) throw new Error("会话标题已发生变化，请重新尝试。");
 }
 
 /**

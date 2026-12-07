@@ -107,6 +107,25 @@ const CODEX_ITEMS = [
     completedAtMs: 4,
   },
 ];
+const CODEX_REGENERATION_ITEMS = [
+  {
+    type: "userMessage",
+    id: "codex-regeneration-user",
+    turnId: "codex-regeneration-turn",
+    content: [{ type: "text", text: "原始用户问题" }],
+    status: "completed",
+    completedAtMs: 1,
+  },
+  {
+    type: "agentMessage",
+    id: "codex-regeneration-answer",
+    turnId: "codex-regeneration-turn",
+    phase: "final_answer",
+    text: "可安全重生成的最终回答。",
+    status: "completed",
+    completedAtMs: 2,
+  },
+];
 const observations = new WeakMap();
 
 test.afterEach(async ({ page }, testInfo) => {
@@ -154,10 +173,14 @@ async function installBackend(
     activityTurn = false,
     codex = false,
     codexTokenUsage = null,
+    regenerationFlow = false,
+    holdRegeneration = false,
+    failRegenerationCleanup = false,
     empty = false,
     extraThreads = 0,
     threadTitle = "隔离回放测试",
     threadActions = false,
+    threadStatus = "idle",
     managedModels = null,
     dropFirstJoin = false,
     submitStream = false,
@@ -172,6 +195,11 @@ async function installBackend(
     errors: [],
     projectReads: [],
     submissions: [],
+  };
+  const regeneration = {
+    starts: [],
+    cleanup: [],
+    release: null,
   };
   observations.set(page, observed);
   let persisted = false;
@@ -218,7 +246,7 @@ async function installBackend(
     thread_id: THREAD_ID,
     created_at: "2026-01-01T00:00:00.000Z",
     updated_at: "2026-01-01T00:00:00.000Z",
-    status: "idle",
+    status: threadStatus,
     metadata: threadMetadata,
     values: current().values,
     interrupts: {},
@@ -271,7 +299,7 @@ async function installBackend(
     const url = new URL(request.url());
     const path = url.pathname;
     const method = request.method();
-    const json = (body) => route.fulfill({ status: 200, json: body });
+      const json = (body) => route.fulfill({ status: 200, json: body });
 
     if (url.origin !== origin) {
       observed.unexpected.push(`${method} ${request.url()}`);
@@ -279,6 +307,40 @@ async function installBackend(
     }
     if (path.startsWith(backendPrefix)) {
       const apiPath = path.slice(backendPrefix.length);
+      if (
+        regenerationFlow &&
+        method === "POST" &&
+        apiPath === "/api/codex/messages/regenerate"
+      ) {
+        regeneration.starts.push(request.postDataJSON());
+        if (holdRegeneration) {
+          await new Promise((resolve) => {
+            regeneration.release = resolve;
+          });
+        }
+        return json({ threadId: "codex-regeneration-child", turnId: "regeneration-turn" });
+      }
+      if (
+        regenerationFlow &&
+        method === "POST" &&
+        apiPath === "/api/codex/threads/codex-regeneration-child/regeneration-cleanup"
+      ) {
+        regeneration.cleanup.push(request.postDataJSON());
+        if (failRegenerationCleanup) {
+          return json({
+            cleanupConfirmed: false,
+            error:
+              "Regeneration cancellation was not confirmed; its temporary thread may still be running.",
+          });
+        }
+        return json({
+          threadId: "codex-regeneration-child",
+          turnId: "regeneration-turn",
+          interrupted: true,
+          deleted: true,
+          cleanupConfirmed: true,
+        });
+      }
       if (method === "GET" && apiPath === `/api/codex/threads/${THREAD_ID}/events`) {
         return route.fulfill({
           status: 200,
@@ -290,7 +352,11 @@ async function installBackend(
       if (method === "GET" && apiPath === `/api/codex/threads/${THREAD_ID}`) {
         return json({
           messages: [],
-          items: CODEX_ITEMS,
+          items: regenerationFlow ? CODEX_REGENERATION_ITEMS : CODEX_ITEMS,
+          turnStatuses: {
+            "codex-turn-1": "completed",
+            "codex-regeneration-turn": "completed",
+          },
           activeTurnId: null,
           tokenUsage: codexTokenUsage,
           pendingApprovals: [],
@@ -312,6 +378,12 @@ async function installBackend(
             },
           ],
         });
+      }
+      if (method === "POST" && apiPath === "/api/thread-titles/generate") {
+        observed.mutations.push(`${method} ${apiPath}`);
+        observed.titleContexts ??= [];
+        observed.titleContexts.push(request.postDataJSON());
+        return json({ title: "自动生成测试标题" });
       }
       if (method === "POST" && apiPath === "/assistants/search")
         return json([assistant]);
@@ -498,7 +570,7 @@ async function installBackend(
     }
   );
 
-  return { observed };
+  return { observed, regeneration };
 }
 
 test("workbench filters recent sessions and opens the selected conversation", async ({ page, baseURL }) => {
@@ -688,8 +760,14 @@ test("sidebar row actions reveal on hover or keyboard focus and work with long t
   await expect(actions).toHaveCSS("opacity", "1");
   await page.keyboard.press("Tab");
   await expect(more).toBeFocused();
+  await expect(more).toHaveCSS("box-shadow", /37, 99, 235/);
   await more.press("Enter");
-  await expect(menu.getByRole("menuitem")).toHaveText(["置顶", "重命名", "删除"]);
+  await expect(menu.getByRole("menuitem")).toHaveText([
+    "置顶",
+    "重新生成标题",
+    "重命名",
+    "删除",
+  ]);
   await expect(menu.getByRole("menuitem", { name: "置顶", exact: true })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(menu).toBeHidden();
@@ -735,6 +813,81 @@ test("sidebar row actions reveal on hover or keyboard focus and work with long t
     `PATCH /threads/${THREAD_ID}`,
     `DELETE /threads/${THREAD_ID}`,
   ]);
+});
+
+test("thread menu regenerates and persists a title from real user messages", async ({
+  page,
+  baseURL,
+}) => {
+  const { observed } = await installBackend(page, baseURL, {
+    threadActions: true,
+    threadTitle: "原标题",
+  });
+  await page.goto(`/?threadId=${THREAD_ID}`);
+
+  const sidebar = page.getByRole("complementary", { name: "研究会话" });
+  const row = sidebar.locator(".thread-list-row").filter({ hasText: "原标题" });
+  const more = sidebar.getByRole("button", { name: "更多会话操作“原标题”" });
+  await row.hover();
+  await more.click();
+  const menu = page.getByRole("menu");
+  const regenerate = menu.getByRole("menuitem", {
+    name: "重新生成标题",
+    exact: true,
+  });
+  await expect(regenerate).toBeEnabled();
+  await regenerate.click();
+
+  await expect(
+    sidebar.getByRole("button", {
+      name: "自动生成测试标题",
+      exact: true,
+    })
+  ).toBeVisible();
+  const updatedMore = sidebar.getByRole("button", {
+    name: "更多会话操作“自动生成测试标题”",
+  });
+  const pointerFocusShadow = await updatedMore.evaluate(
+    (element) => getComputedStyle(element).boxShadow
+  );
+  expect(pointerFocusShadow).not.toContain("17, 24, 39");
+  await expect(page.getByText("标题已重新生成。")).toBeVisible();
+  if (process.env.CAPY_E2E_SCREENSHOT) {
+    await page.screenshot({ path: process.env.CAPY_E2E_SCREENSHOT });
+  }
+  expect(observed.submissions).toEqual([]);
+  expect(observed.titleContexts).toHaveLength(1);
+  expect(observed.titleContexts[0].context).toContain(HUMAN.content);
+  expect(observed.titleContexts[0]).toMatchObject({ runtime: "deepagents" });
+  expect(observed.mutations).toEqual([
+    "PATCH /threads/" + THREAD_ID,
+    "POST /api/thread-titles/generate",
+    "PATCH /threads/" + THREAD_ID,
+  ]);
+  expect(observed.unexpected).toEqual([]);
+});
+
+test("thread menu disables title regeneration while the session is busy", async ({
+  page,
+  baseURL,
+}) => {
+  await installBackend(page, baseURL, {
+    threadStatus: "busy",
+    threadTitle: "运行中的会话",
+  });
+  await page.goto(`/?threadId=${THREAD_ID}`);
+
+  const sidebar = page.getByRole("complementary", { name: "研究会话" });
+  const row = sidebar
+    .locator(".thread-list-row")
+    .filter({ hasText: "运行中的会话" });
+  await row.hover();
+  await sidebar
+    .getByRole("button", { name: "更多会话操作“运行中的会话”" })
+    .click();
+  await expect(
+    page.getByRole("menuitem", { name: "重新生成标题", exact: true })
+  ).toBeDisabled();
 });
 
 test("research workspace slides both ways and stays in the current conversation", async ({ page, baseURL }) => {
@@ -1340,4 +1493,52 @@ test("context usage indicator shows real Codex token usage and warning at >=80%"
   await expect(dialog.getByText(/上限 200k tokens/)).toBeVisible();
   await expect(dialog.getByText(/上下文占用已达高水位/)).toBeVisible();
 });
+for (const failCleanup of [false, true]) {
+  test(
+    failCleanup
+      ? "stale Codex regeneration reports an unconfirmed cleanup"
+      : "stale Codex regeneration confirms cleanup after switching sessions",
+    async ({ page, baseURL }) => {
+      const backend = await installBackend(page, baseURL, {
+        codex: true,
+        regenerationFlow: true,
+        holdRegeneration: true,
+        failRegenerationCleanup: failCleanup,
+        threadTitle: "Codex regeneration fixture",
+      });
+      await page.goto(`/?threadId=${THREAD_ID}`);
 
+      await expect(
+        page.getByText("可安全重生成的最终回答。", { exact: true })
+      ).toBeVisible();
+      const regenerate = page.getByRole("button", {
+        name: "重新生成回答",
+        exact: true,
+      });
+      await expect(regenerate).toBeEnabled();
+      await regenerate.click();
+      await expect.poll(() => backend.regeneration.starts.length).toBe(1);
+
+      const history = page.getByRole("complementary", { name: "研究会话" });
+      await history.getByRole("button", { name: "开始新实验" }).click();
+      await expect(page).not.toHaveURL(/threadId=/);
+      backend.regeneration.release();
+
+      await expect.poll(() => backend.regeneration.cleanup.length).toBe(1);
+      expect(backend.regeneration.cleanup[0]).toEqual({
+        turnId: "regeneration-turn",
+      });
+      if (failCleanup) {
+        await expect(
+          page.getByText(/Regeneration cancellation was not confirmed/)
+        ).toBeVisible();
+      } else {
+        await expect(
+          page.getByText("会话已切换；本次重生成已停止并清理临时会话。")
+        ).toBeVisible();
+      }
+      expect(backend.observed.unexpected).toEqual([]);
+      expect(backend.observed.errors).toEqual([]);
+    }
+  );
+}

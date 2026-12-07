@@ -688,3 +688,15 @@ export async function proposeKbEntry(
 }> {
   return kbSend("/api/kb/entries", "POST", input);
 }
+
+export async function adjudicateKbCandidateEntry(
+  entryId: string,
+  decision: "approve" | "reject",
+  reason?: string,
+): Promise<{ status: string; entry?: KbEntrySummary }> {
+  return kbSend(
+    `/api/kb/entries/${encodeURIComponent(entryId)}/adjudicate`,
+    "POST",
+    { decision, reason: reason ?? "" },
+  );
+}

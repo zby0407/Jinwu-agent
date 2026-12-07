@@ -7,6 +7,7 @@ import type { TodoItem } from "@/app/types/types";
 import { bindThreadWorkspace } from "@/lib/workspaceBinding.js";
 import { getThreadAutoApprove } from "@/lib/autoApprove";
 import { getConfig } from "@/lib/config";
+import { notifyThreadListUpdated } from "@/lib/threadListEvents";
 import type { ModelOverride } from "@/lib/modelCommand";
 import type { SubAgentStep } from "@/lib/subAgentActivity";
 import type { ActiveRunProgress } from "@/lib/runProgress.js";
@@ -80,13 +81,25 @@ export function useCodexChat({
   const [items, setItems] = useState<any[]>([]);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
   const [tokenUsage, setTokenUsage] = useState<any | null>(null);
+  const [turnStatuses, setTurnStatuses] = useState<Record<string, string>>({});
   const [approvals, setApprovals] = useState<any[]>([]);
   const [goal, setGoal] = useState<any | null>(null);
   const [threadLoading, setThreadLoading] = useState(false);
+  const currentThreadIdRef = useRef(threadId);
+  currentThreadIdRef.current = threadId;
+  const mountedRef = useRef(true);
+  const snapshotRequestSeqRef = useRef(0);
   const lastSeqRef = useRef(0);
   const sourceRef = useRef<EventSource | null>(null);
   const threadLoadSeqRef = useRef(0);
   const historyRevalidateRef = useRef(onHistoryRevalidate);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     historyRevalidateRef.current = onHistoryRevalidate;
@@ -97,18 +110,32 @@ export function useCodexChat({
     setItems(snapshot.items || []);
     setActiveTurnId(snapshot.activeTurnId || null);
     setTokenUsage(snapshot.tokenUsage || null);
+    setTurnStatuses(snapshot.turnStatuses || {});
     setApprovals(snapshot.pendingApprovals || []);
     setGoal(snapshot.goal || null);
     for (const event of snapshot.events || []) lastSeqRef.current = Math.max(lastSeqRef.current, Number(event.seq || 0));
   }, []);
 
   const refreshSnapshot = useCallback(async (id: string, showError = true) => {
+    const requestSeq = ++snapshotRequestSeqRef.current;
     try {
       const response = await fetch(`${apiBase()}/api/codex/threads/${encodeURIComponent(id)}`, { cache: "no-store" });
       if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || `HTTP ${response.status}`);
-      applySnapshot(await response.json());
+      const snapshot = await response.json();
+      if (
+        currentThreadIdRef.current === id &&
+        snapshotRequestSeqRef.current === requestSeq
+      ) {
+        applySnapshot(snapshot);
+      }
     } catch (error) {
-      if (showError) toast.error(error instanceof Error ? error.message : "无法加载 Codex 会话。");
+      if (
+        showError &&
+        currentThreadIdRef.current === id &&
+        snapshotRequestSeqRef.current === requestSeq
+      ) {
+        toast.error(error instanceof Error ? error.message : "无法加载 Codex 会话。");
+      }
     }
   }, [applySnapshot]);
 
@@ -123,6 +150,7 @@ export function useCodexChat({
       setGoal(null);
       setActiveTurnId(null);
       setTokenUsage(null);
+      setTurnStatuses({});
       setThreadLoading(false);
       return;
     }
@@ -134,6 +162,7 @@ export function useCodexChat({
     setGoal(null);
     setActiveTurnId(null);
     setTokenUsage(null);
+    setTurnStatuses({});
     setThreadLoading(true);
     void refreshSnapshot(threadId).finally(() => {
       if (!cancelled && threadLoadSeqRef.current === loadSeq) setThreadLoading(false);
@@ -232,6 +261,15 @@ export function useCodexChat({
           } else if (event.type === "turn.started") {
             setActiveTurnId(event.turnId || null);
           } else if (event.type === "turn.completed") {
+            if (
+              typeof event.turnId === "string" &&
+              typeof event.status === "string"
+            ) {
+              setTurnStatuses((current) => ({
+                ...current,
+                [event.turnId]: event.status,
+              }));
+            }
             setActiveTurnId(null);
             if (event.error) toast.error(`Codex 轮次失败：${typeof event.error === "string" ? event.error : event.error?.message || "未知错误"}`);
             void refreshSnapshot(threadId, false);
@@ -381,11 +419,12 @@ export function useCodexChat({
     const explicitDecision = typeof payload?.decision === "string" ? payload.decision : null;
     const batchDecision = payload?.decisions?.[0]?.type === "reject" ? "decline" : "accept";
     const decision = explicitDecision || (payload?.status === "cancelled" ? "cancel" : batchDecision);
+    const answers = payload?.answers && typeof payload.answers === "object" ? payload.answers : undefined;
     for (const approval of approvals) {
       if (explicitId && approval.approvalId !== explicitId) continue;
       void fetch(`${apiBase()}/api/codex/approvals`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ approvalId: approval.approvalId, decision }),
+        body: JSON.stringify({ approvalId: approval.approvalId, decision, answers }),
       });
     }
     setApprovals((current) => explicitId ? current.filter((approval) => approval.approvalId !== explicitId) : []);
@@ -422,6 +461,133 @@ export function useCodexChat({
     },
     [editUserMessage]
   );
+  const forkMessage = useCallback(
+    async (messageId: string): Promise<boolean> => {
+      const sourceThreadId = threadId;
+      if (!sourceThreadId) throw new Error("当前会话尚未就绪，无法分叉。");
+      if (activeTurnId || threadLoading) {
+        throw new Error("请等待当前回复完成后再分叉。");
+      }
+      const response = await fetch(
+        `/be/api/codex/threads/${encodeURIComponent(sourceThreadId)}/fork`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ messageId }),
+        }
+      );
+      const payload = (await response.json().catch(() => null)) as {
+        threadId?: unknown;
+        error?: unknown;
+      } | null;
+      if (!response.ok || typeof payload?.threadId !== "string") {
+        throw new Error(
+          typeof payload?.error === "string"
+            ? payload.error
+            : "分叉 Codex 会话失败。"
+        );
+      }
+      if (
+        !mountedRef.current ||
+        currentThreadIdRef.current !== sourceThreadId
+      ) {
+        await fetch(
+          `/be/api/codex/threads/${encodeURIComponent(payload.threadId)}/delete`,
+          { method: "POST" }
+        ).catch(() => undefined);
+        notifyThreadListUpdated();
+        historyRevalidateRef.current?.();
+        throw new Error("会话已切换，已取消分叉。");
+      }
+      notifyThreadListUpdated();
+      historyRevalidateRef.current?.();
+      await setThreadId(payload.threadId);
+      return true;
+    },
+    [activeTurnId, setThreadId, threadId, threadLoading]
+  );
+  const regenerateCodexMessage = useCallback(
+    async (messageId: string): Promise<boolean> => {
+      const sourceThreadId = threadId;
+      if (!sourceThreadId) {
+        throw new Error("当前会话尚未就绪，无法重新生成。");
+      }
+      const sourceItems = items;
+      if (activeTurnId || threadLoading) {
+        throw new Error("请等待当前回复完成后再重新生成。");
+      }
+      if (
+        !sourceItems.some(
+          (item) => item?.id === messageId && item?.type === "agentMessage"
+        )
+      ) {
+        throw new Error("此回复已不在当前 Codex 会话中。");
+      }
+      const response = await fetch("/be/api/codex/messages/regenerate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ threadId: sourceThreadId, messageId }),
+      });
+      const payload = (await response.json().catch(() => null)) as {
+        threadId?: unknown;
+        turnId?: unknown;
+        error?: unknown;
+      } | null;
+      if (!response.ok || typeof payload?.threadId !== "string") {
+        throw new Error(
+          typeof payload?.error === "string"
+            ? payload.error
+            : "重新生成 Codex 回复失败。"
+        );
+      }
+      notifyThreadListUpdated();
+      historyRevalidateRef.current?.();
+      if (!mountedRef.current || currentThreadIdRef.current !== sourceThreadId) {
+        let cleanupResponse: Response;
+        try {
+          cleanupResponse = await fetch(
+            `/be/api/codex/threads/${encodeURIComponent(payload.threadId)}/regeneration-cleanup`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(
+                typeof payload.turnId === "string"
+                  ? { turnId: payload.turnId }
+                  : {}
+              ),
+            }
+          );
+        } catch {
+          notifyThreadListUpdated();
+          historyRevalidateRef.current?.();
+          throw new Error(
+            "会话已切换，但清理请求未获确认；临时 Codex 会话可能仍在运行，请重新打开并手动停止。"
+          );
+        }
+        const cleanup = (await cleanupResponse.json().catch(() => null)) as {
+          cleanupConfirmed?: unknown;
+          error?: unknown;
+        } | null;
+        notifyThreadListUpdated();
+        historyRevalidateRef.current?.();
+        if (!cleanupResponse.ok || cleanup?.cleanupConfirmed !== true) {
+          const detail =
+            typeof cleanup?.error === "string"
+              ? cleanup.error
+              : "服务器未确认停止并删除临时会话。";
+          throw new Error(
+            `会话已切换，但 Codex regeneration cleanup 未完成：${detail}。临时会话可能仍在运行，请重新打开并手动检查。`
+          );
+        }
+        return false;
+      }
+      notifyThreadListUpdated();
+      historyRevalidateRef.current?.();
+      await setThreadId(payload.threadId);
+      return true;
+    },
+    [activeTurnId, items, setThreadId, threadId, threadLoading]
+  );
   const setFiles = useCallback(
     async (_files: Record<string, string>) => undefined,
     []
@@ -438,6 +604,7 @@ export function useCodexChat({
     setFiles,
     messages,
     codexItems: items,
+    codexTurnStatuses: turnStatuses,
     isLoading: Boolean(activeTurnId),
     isStopping: false,
     isThreadLoading: threadLoading,
@@ -445,7 +612,8 @@ export function useCodexChat({
     sendMessage,
     editMessage,
     editUserMessage,
-    regenerateMessage: async () => { throw new Error("Codex runtime 暂不支持重新生成。"); },
+    regenerateMessage: regenerateCodexMessage,
+    forkMessage,
     selectBranch: async () => { throw new Error("Codex runtime 暂不支持分支切换。"); },
     stopStream,
     withdrawMessage,

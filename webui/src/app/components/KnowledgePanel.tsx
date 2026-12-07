@@ -14,9 +14,11 @@ import {
 import { MarkdownContent } from "@/app/components/MarkdownContent";
 import { cn } from "@/lib/utils";
 import {
+  adjudicateKbCandidateEntry,
   adjudicateKbConflict,
   fetchKbBuiltInWiki,
   fetchKbConflicts,
+  fetchKbEntries,
   fetchKbEntry,
   fetchKbGraph,
   fetchKbGrowth,
@@ -28,6 +30,7 @@ import {
   type KbBuiltInWiki,
   type KbConflictRow,
   type KbEntryDetail,
+  type KbEntrySummary,
   type KbGraph,
   type KbGrowthDashboard,
   type KbSourceSummary,
@@ -35,6 +38,7 @@ import {
 } from "@/lib/knowledgeBase";
 
 const MODULE_LABELS: Record<string, string> = {
+  chat_synthesis: "对话沉淀",
   solar_cycle: "太阳活动周",
   dynamo_and_polar_field: "发电机与极区场",
   indicators_and_features: "观测指标与特征",
@@ -47,6 +51,7 @@ const MODULE_LABELS: Record<string, string> = {
 };
 
 const MODULE_ORDER = [
+  "chat_synthesis",
   "solar_cycle",
   "dynamo_and_polar_field",
   "indicators_and_features",
@@ -144,6 +149,15 @@ export function KnowledgePanel({
   const [growth, setGrowth] = useState<KbGrowthDashboard | null>(null);
   const [conflicts, setConflicts] = useState<KbConflictRow[]>([]);
   const [patches, setPatches] = useState<KbWikiCandidatePatch[]>([]);
+  const [candidateEntries, setCandidateEntries] = useState<KbEntrySummary[]>([]);
+  const [canonicalEntries, setCanonicalEntries] = useState<KbEntrySummary[]>([]);
+  const [previewCandidateId, setPreviewCandidateId] = useState<string | null>(null);
+  const [previewCandidateDetail, setPreviewCandidateDetail] = useState<KbEntryDetail | null>(null);
+  const [previewCandidateLoading, setPreviewCandidateLoading] = useState(false);
+  const [adjudicatingCandidateId, setAdjudicatingCandidateId] = useState<string | null>(null);
+  const [openCandidateMenuId, setOpenCandidateMenuId] = useState<string | null>(null);
+  const [supplementCandidate, setSupplementCandidate] = useState<KbEntrySummary | null>(null);
+  const [supplementNote, setSupplementNote] = useState("");
 
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
   const [entryDetail, setEntryDetail] = useState<KbEntryDetail | null>(null);
@@ -173,6 +187,8 @@ export function KnowledgePanel({
       fetchKbGrowth(),
       fetchKbConflicts(50),
       fetchKbWikiPatches({ status: "pending", limit: 50 }),
+      fetchKbEntries({ status: "candidate", limit: 50 }),
+      fetchKbEntries({ status: "canonical", limit: 200 }),
     ])
       .then((results) => {
         if (cancelled) return;
@@ -183,6 +199,8 @@ export function KnowledgePanel({
           growthRes,
           conflictsRes,
           patchesRes,
+          candidateRes,
+          canonicalRes,
         ] = results;
 
         if (wikiRes.status === "fulfilled") {
@@ -204,6 +222,8 @@ export function KnowledgePanel({
         if (conflictsRes.status === "fulfilled")
           setConflicts(conflictsRes.value.conflicts);
         if (patchesRes.status === "fulfilled") setPatches(patchesRes.value);
+        if (candidateRes.status === "fulfilled") setCandidateEntries(candidateRes.value);
+        if (canonicalRes.status === "fulfilled") setCanonicalEntries(canonicalRes.value);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -212,6 +232,67 @@ export function KnowledgePanel({
       cancelled = true;
     };
   }, [refreshKey, refreshSignal]);
+
+  useEffect(() => {
+    if (!previewCandidateId) {
+      setPreviewCandidateDetail(null);
+      return;
+    }
+    let cancelled = false;
+    setPreviewCandidateLoading(true);
+    fetchKbEntry(previewCandidateId)
+      .then((data) => {
+        if (!cancelled) setPreviewCandidateDetail(data);
+      })
+      .catch(() => {
+        if (!cancelled) setPreviewCandidateDetail(null);
+      })
+      .finally(() => {
+        if (!cancelled) setPreviewCandidateLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [previewCandidateId]);
+
+  const handleAdjudicateCandidate = async (
+    entry: KbEntrySummary,
+    decision: "approve" | "reject",
+    reason?: string,
+  ) => {
+    setAdjudicatingCandidateId(entry.id);
+    setOpenCandidateMenuId(null);
+    setNotice(null);
+    try {
+      await adjudicateKbCandidateEntry(entry.id, decision, reason);
+      setNotice(
+        decision === "approve"
+          ? `已同意并合并为正式词条：${entry.title}`
+          : `已拒绝候选词条：${entry.title}`,
+      );
+      if (previewCandidateId === entry.id) {
+        setPreviewCandidateId(null);
+        setPreviewCandidateDetail(null);
+      }
+      if (supplementCandidate?.id === entry.id) {
+        setSupplementCandidate(null);
+        setSupplementNote("");
+      }
+      setRefreshKey((k) => k + 1);
+    } catch (err) {
+      setNotice(
+        `裁决失败：${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
+      setAdjudicatingCandidateId(null);
+    }
+  };
+
+  useEffect(() => {
+    const onKbUpdated = () => setRefreshKey((k) => k + 1);
+    window.addEventListener("jw:kb-updated", onKbUpdated);
+    return () => window.removeEventListener("jw:kb-updated", onKbUpdated);
+  }, []);
 
   useEffect(() => {
     if (!selectedEntryId) {
@@ -235,10 +316,24 @@ export function KnowledgePanel({
     };
   }, [selectedEntryId, refreshKey]);
 
-  const allLiveEntries = useMemo(
-    () => wiki?.catalog_entries.filter((e) => e.live !== null) ?? [],
-    [wiki]
-  );
+  const allLiveEntries = useMemo(() => {
+    const builtin = wiki?.catalog_entries.filter((e) => e.live !== null) ?? [];
+    const seen = new Set(builtin.map((e) => e.id));
+    const extras: KbBuiltInCatalogEntry[] = canonicalEntries
+      .filter((e) => !seen.has(e.id))
+      .map((e) => ({
+        id: e.id,
+        type: e.type,
+        module: "chat_synthesis",
+        title_zh: e.title,
+        seeded: false,
+        state: "live",
+        priority: "P0",
+        path: "",
+        live: e,
+      }));
+    return [...extras, ...builtin];
+  }, [wiki, canonicalEntries]);
 
   const entryById = useMemo(
     () => new Map(allLiveEntries.map((e) => [e.id, e])),
@@ -989,6 +1084,276 @@ export function KnowledgePanel({
                 </div>
               ))}
             </div>
+
+            <section className="space-y-3 rounded-2xl border border-border/60 bg-background p-5 shadow-2xs">
+              <h3 className="flex items-center gap-2 text-sm font-semibold">
+                <Sparkles className="size-4 text-[var(--brand-solid)]" />
+                候选沉淀词条 ({candidateEntries.length})
+              </h3>
+              {candidateEntries.length === 0 ? (
+                <p className="py-6 text-center text-xs text-muted-foreground">
+                  暂无候选沉淀词条。在对话解释结束后点击“汇入 LLM-Wiki”即可沉淀到此处。
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  <div className="grid gap-2.5 sm:grid-cols-2">
+                    {candidateEntries.map((entry) => {
+                      const isPreviewing = previewCandidateId === entry.id;
+                      const isBusy = adjudicatingCandidateId === entry.id;
+                      const isMenuOpen = openCandidateMenuId === entry.id;
+                      return (
+                        <div
+                          key={entry.id}
+                          onClick={() =>
+                            setPreviewCandidateId(isPreviewing ? null : entry.id)
+                          }
+                          className={cn(
+                            "group relative cursor-pointer rounded-xl border p-3.5 text-xs transition-all hover:bg-accent/40",
+                            isPreviewing
+                              ? "border-[var(--brand-solid)] bg-accent/40"
+                              : "border-border/60 bg-muted/15",
+                          )}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2">
+                                <span className="truncate font-medium text-foreground">
+                                  {entry.title}
+                                </span>
+                                <span className="shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
+                                  {entry.type}
+                                </span>
+                              </div>
+                              <div className="mt-1 flex items-center gap-2 text-[11px] text-muted-foreground">
+                                <span className="truncate">{entry.id}</span>
+                                {entry.source_ref?.startsWith("chat:") && (
+                                  <span className="shrink-0 text-emerald-600 dark:text-emerald-400">
+                                    · 来自对话沉淀
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            <div
+                              className="relative shrink-0"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                title="裁决选项"
+                                aria-label="裁决选项"
+                                onClick={() =>
+                                  setOpenCandidateMenuId(isMenuOpen ? null : entry.id)
+                                }
+                                className={cn(
+                                  "flex size-7 items-center justify-center rounded-lg text-sm font-bold leading-none text-muted-foreground transition-all hover:bg-accent hover:text-foreground",
+                                  isMenuOpen
+                                    ? "opacity-100 bg-accent text-foreground"
+                                    : "opacity-0 group-hover:opacity-100 focus:opacity-100",
+                                )}
+                              >
+                                {isBusy ? (
+                                  <Loader2 className="size-3.5 animate-spin" />
+                                ) : (
+                                  "⋯"
+                                )}
+                              </button>
+
+                              {isMenuOpen && (
+                                <div className="absolute right-0 top-8 z-30 w-32 rounded-xl border border-border bg-popover p-1 text-xs shadow-lg">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleAdjudicateCandidate(entry, "approve")
+                                    }
+                                    className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left font-medium text-emerald-600 transition-colors hover:bg-accent dark:text-emerald-400"
+                                  >
+                                    同意合并
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSupplementCandidate(entry);
+                                      setSupplementNote("");
+                                      setOpenCandidateMenuId(null);
+                                    }}
+                                    className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-accent"
+                                  >
+                                    补充说明
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleAdjudicateCandidate(entry, "reject")
+                                    }
+                                    className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-rose-600 transition-colors hover:bg-accent dark:text-rose-400"
+                                  >
+                                    拒绝驳回
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {supplementCandidate && (
+                    <div className="rounded-xl border border-border/70 bg-muted/15 p-3.5 text-xs">
+                      <div className="mb-2 flex items-center justify-between gap-2">
+                        <span className="font-medium text-foreground">
+                          补充裁决说明：{supplementCandidate.title}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSupplementCandidate(null);
+                            setSupplementNote("");
+                          }}
+                          className="text-muted-foreground hover:text-foreground"
+                        >
+                          取消
+                        </button>
+                      </div>
+                      <textarea
+                        rows={2}
+                        value={supplementNote}
+                        onChange={(e) => setSupplementNote(e.target.value)}
+                        placeholder="输入补充说明、适用边界或驳回理由…"
+                        className="w-full rounded-lg border border-border/70 bg-background px-2.5 py-1.5 text-xs text-foreground outline-none focus:border-[var(--brand-solid)]"
+                      />
+                      <div className="mt-2 flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          disabled={adjudicatingCandidateId === supplementCandidate.id}
+                          onClick={() =>
+                            handleAdjudicateCandidate(
+                              supplementCandidate,
+                              "approve",
+                              supplementNote.trim() || undefined,
+                            )
+                          }
+                          className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                        >
+                          带说明同意合并
+                        </button>
+                        <button
+                          type="button"
+                          disabled={adjudicatingCandidateId === supplementCandidate.id}
+                          onClick={() =>
+                            handleAdjudicateCandidate(
+                              supplementCandidate,
+                              "reject",
+                              supplementNote.trim() || undefined,
+                            )
+                          }
+                          className="rounded-lg border border-rose-500/40 px-2.5 py-1 text-[11px] font-medium text-rose-600 transition-colors hover:bg-rose-500/10 disabled:opacity-50 dark:text-rose-400"
+                        >
+                          带说明拒绝
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {previewCandidateId && (
+                    <div
+                      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+                      onClick={() => setPreviewCandidateId(null)}
+                    >
+                      <div
+                        className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-border bg-background shadow-2xl"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="flex items-center justify-between gap-3 border-b border-border/60 px-5 py-3.5">
+                          <div className="min-w-0">
+                            <div className="truncate text-sm font-semibold text-foreground">
+                              {previewCandidateDetail?.title ||
+                                candidateEntries.find((e) => e.id === previewCandidateId)?.title ||
+                                "候选词条预览"}
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-muted-foreground">
+                              {previewCandidateId}
+                              {previewCandidateDetail?.type ? ` · ${previewCandidateDetail.type}` : ""}
+                              {previewCandidateDetail?.status ? ` · ${previewCandidateDetail.status}` : ""}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setPreviewCandidateId(null)}
+                            className="rounded-lg px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                          >
+                            关闭
+                          </button>
+                        </div>
+
+                        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+                          {previewCandidateLoading ? (
+                            <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted-foreground">
+                              <Loader2 className="size-4 animate-spin" />
+                              正在加载候选词条内容…
+                            </div>
+                          ) : previewCandidateDetail ? (
+                            typeof previewCandidateDetail.content?.physical_notes === "string" &&
+                            previewCandidateDetail.content.physical_notes.trim() ? (
+                              <MarkdownContent
+                                content={previewCandidateDetail.content.physical_notes}
+                                className="prose-sm max-w-none text-sm leading-6"
+                              />
+                            ) : typeof previewCandidateDetail.content?.definition === "string" ? (
+                              <MarkdownContent
+                                content={previewCandidateDetail.content.definition}
+                                className="prose-sm max-w-none text-sm leading-6"
+                              />
+                            ) : (
+                              <pre className="overflow-x-auto whitespace-pre-wrap rounded-lg bg-muted/30 p-3 text-xs text-foreground">
+                                {JSON.stringify(previewCandidateDetail.content, null, 2)}
+                              </pre>
+                            )
+                          ) : (
+                            <div className="py-12 text-center text-xs text-muted-foreground">
+                              无法加载该词条内容。
+                            </div>
+                          )}
+                        </div>
+
+                        {previewCandidateDetail && (
+                          <div className="flex items-center justify-end gap-2 border-t border-border/60 bg-muted/15 px-5 py-3">
+                            <button
+                              type="button"
+                              disabled={adjudicatingCandidateId === previewCandidateDetail.id}
+                              onClick={() => {
+                                const target = candidateEntries.find(
+                                  (e) => e.id === previewCandidateDetail.id,
+                                );
+                                if (target) handleAdjudicateCandidate(target, "reject");
+                              }}
+                              className="rounded-lg border border-rose-500/40 px-3 py-1.5 text-xs font-medium text-rose-600 transition-colors hover:bg-rose-500/10 disabled:opacity-50 dark:text-rose-400"
+                            >
+                              拒绝驳回
+                            </button>
+                            <button
+                              type="button"
+                              disabled={adjudicatingCandidateId === previewCandidateDetail.id}
+                              onClick={() => {
+                                const target = candidateEntries.find(
+                                  (e) => e.id === previewCandidateDetail.id,
+                                );
+                                if (target) handleAdjudicateCandidate(target, "approve");
+                              }}
+                              className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                            >
+                              同意合并
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
 
             <div className="grid gap-6 lg:grid-cols-2">
               <section className="space-y-3 rounded-2xl border border-border/60 bg-background p-5 shadow-2xs">

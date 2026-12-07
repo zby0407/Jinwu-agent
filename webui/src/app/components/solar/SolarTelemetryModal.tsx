@@ -1,0 +1,1019 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import useSWR from "swr";
+import {
+  Activity,
+  BookOpen,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  ExternalLink,
+  FileText,
+  MessageSquareText,
+  Search,
+  X,
+} from "@/components/kubai-icons";
+import {
+  MIN_SM_DATE,
+  SWPC_EVENT_TYPE_ZH,
+  fetchSolarMonitorEvents,
+  fetchSolarMonitorTelemetry,
+  formatChineseDate,
+  formatTimestampMs,
+  plotImageSrc,
+  safeExternalUrl,
+  shiftYmd,
+  type SolarTelemetryResponse,
+  type SolarTimeZone,
+  type TelemetryInstrument,
+} from "@/lib/solarMonitor";
+
+const TELEMETRY_GROUPS: {
+  group: string;
+  items: { id: TelemetryInstrument; label: string }[];
+}[] = [
+  {
+    group: "GOES",
+    items: [
+      { id: "goes-xray", label: "X 射线" },
+      { id: "goes-proton", label: "质子" },
+      { id: "goes-electron", label: "电子" },
+    ],
+  },
+  {
+    group: "ACE",
+    items: [
+      { id: "ace-plasma", label: "等离子体" },
+      { id: "ace-mag", label: "行星际磁场" },
+    ],
+  },
+  {
+    group: "SDO/EVE",
+    items: [
+      { id: "eve-3day", label: "3 日光变" },
+      { id: "eve-6hr", label: "6 小时" },
+    ],
+  },
+];
+
+function InteractiveTelemetryChart({
+  data,
+  zone,
+}: {
+  data: NonNullable<SolarTelemetryResponse["live"]>;
+  zone: SolarTimeZone;
+}) {
+  const [cursor, setCursor] = useState<number | null>(null);
+  const isLog = data.scale === "log";
+  const primarySeries = data.series.filter((s) => s.axis !== "secondary");
+  const secondarySeries = data.series.filter((s) => s.axis === "secondary");
+
+  const bounds = useMemo(() => {
+    const allTimes: number[] = [];
+    const primaryVals: number[] = [];
+    const secondaryVals: number[] = [];
+    for (const s of data.series) {
+      for (const [t, v] of s.points) {
+        allTimes.push(t);
+        if (v !== null && Number.isFinite(v)) {
+          if (s.axis === "secondary") secondaryVals.push(v);
+          else primaryVals.push(isLog ? Math.log10(v) : v);
+        }
+      }
+    }
+    if (allTimes.length < 2 || primaryVals.length === 0) return null;
+    const start = Math.min(...allTimes);
+    const end = Math.max(...allTimes);
+    let pMin = Math.min(...primaryVals);
+    let pMax = Math.max(...primaryVals);
+    if (isLog) {
+      pMin = Math.floor(pMin);
+      pMax = Math.max(pMin + 2, Math.ceil(pMax));
+    } else {
+      const pad = Math.max(1, (pMax - pMin) * 0.12);
+      pMin = Math.floor(pMin - pad);
+      pMax = Math.ceil(pMax + pad);
+    }
+    let sMin = 0;
+    let sMax = 10;
+    if (secondaryVals.length > 0) {
+      sMin = 0;
+      sMax = Math.max(5, Math.ceil(Math.max(...secondaryVals) * 1.15));
+    }
+    return { start, end, pMin, pMax, sMin, sMax };
+  }, [data.series, isLog]);
+
+  if (!bounds) {
+    return (
+      <p className="rounded-lg bg-muted/50 px-4 py-8 text-center text-xs text-muted-foreground">
+        实时遥测数据点不足，请切换查看归档曲线图。
+      </p>
+    );
+  }
+
+  const [left, right, top, bottom] = [56, secondarySeries.length ? 654 : 684, 14, 244];
+  const x = (t: number) =>
+    left + ((t - bounds.start) / Math.max(1, bounds.end - bounds.start)) * (right - left);
+  const yPrimary = (v: number) => {
+    const val = isLog ? Math.log10(v) : v;
+    const clamped = Math.min(bounds.pMax, Math.max(bounds.pMin, val));
+    return bottom - ((clamped - bounds.pMin) / Math.max(0.1, bounds.pMax - bounds.pMin)) * (bottom - top);
+  };
+  const ySecondary = (v: number) => {
+    const clamped = Math.min(bounds.sMax, Math.max(bounds.sMin, v));
+    return bottom - ((clamped - bounds.sMin) / Math.max(0.1, bounds.sMax - bounds.sMin)) * (bottom - top);
+  };
+
+  const buildPath = (points: [number, number | null][], mapY: (v: number) => number) => {
+    let d = "";
+    let prevT: number | null = null;
+    for (const [t, v] of points) {
+      if (v === null) {
+        prevT = null;
+        continue;
+      }
+      const cmd = prevT !== null && t - prevT <= 3 * 3_600_000 ? "L" : "M";
+      d += `${cmd}${x(t).toFixed(1)} ${mapY(v).toFixed(1)} `;
+      prevT = t;
+    }
+    return d.trim();
+  };
+
+  const yTicks = useMemo(() => {
+    if (isLog) {
+      const count = Math.min(8, Math.round(bounds.pMax - bounds.pMin) + 1);
+      return Array.from({ length: count }, (_, i) => bounds.pMin + i);
+    }
+    const step = (bounds.pMax - bounds.pMin) / 4;
+    return Array.from({ length: 5 }, (_, i) => bounds.pMin + i * step);
+  }, [bounds.pMax, bounds.pMin, isLog]);
+
+  const xTicks = useMemo(() => {
+    const count = 5;
+    return Array.from(
+      { length: count },
+      (_, i) => bounds.start + ((bounds.end - bounds.start) * i) / (count - 1)
+    );
+  }, [bounds.end, bounds.start]);
+
+  const nearestReadout = useMemo(() => {
+    if (cursor === null) return null;
+    return data.series.map((s) => {
+      let best: [number, number] | null = null;
+      for (const [t, v] of s.points) {
+        if (v === null) continue;
+        if (!best || Math.abs(t - cursor) < Math.abs(best[0] - cursor)) {
+          best = [t, v];
+        }
+      }
+      return { series: s, point: best };
+    });
+  }, [cursor, data.series]);
+
+  const formatYLabel = (val: number) => {
+    if (isLog) {
+      if (val >= -8 && val <= -4 && data.unit === "W/m²") {
+        return "ABCMX"[val + 8] ?? `1e${val}`;
+      }
+      return val >= 0 && val <= 3 ? String(Math.pow(10, val)) : `1e${val}`;
+    }
+    return String(Math.round(val));
+  };
+
+  return (
+    <div className="sm-well p-3">
+      <div className="mb-1.5 flex min-h-5 flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-3">
+          {data.series.map((s) => (
+            <span key={s.id} className="inline-flex items-center gap-1.5 text-foreground">
+              <span className="h-0.5 w-3.5 rounded" style={{ background: s.color }} />
+              <span>{s.label}</span>
+            </span>
+          ))}
+        </div>
+        {nearestReadout && cursor !== null ? (
+          <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-muted-foreground">
+            <span>{formatTimestampMs(cursor, zone)}</span>
+            {nearestReadout.map(({ series, point }) => (
+              <span key={series.id} style={{ color: series.color }} className="font-semibold">
+                {point
+                  ? isLog
+                    ? point[1].toExponential(2)
+                    : point[1].toFixed(1)
+                  : "—"}
+              </span>
+            ))}
+          </div>
+        ) : (
+          <span className="text-[11px] text-muted-foreground">
+            移动鼠标查看精确时刻读数（单位：{data.unit}）
+          </span>
+        )}
+      </div>
+
+      <svg
+        viewBox="0 0 720 272"
+        className="block w-full select-none text-muted-foreground"
+        role="img"
+        aria-label="空间天气交互式实时监测曲线"
+        onMouseMove={(ev) => {
+          const rect = ev.currentTarget.getBoundingClientRect();
+          const svgX = ((ev.clientX - rect.left) / rect.width) * 720;
+          if (svgX < left || svgX > right) {
+            setCursor(null);
+          } else {
+            setCursor(bounds.start + ((svgX - left) / (right - left)) * (bounds.end - bounds.start));
+          }
+        }}
+        onMouseLeave={() => setCursor(null)}
+      >
+        {yTicks.map((tick) => {
+          const yy = bottom - ((tick - bounds.pMin) / Math.max(0.1, bounds.pMax - bounds.pMin)) * (bottom - top);
+          return (
+            <g key={tick}>
+              <line x1={left} x2={right} y1={yy} y2={yy} stroke="var(--color-border)" strokeDasharray="2 3" />
+              <text x={left - 8} y={yy + 4} textAnchor="end" fontSize="11" fill="currentColor" fontFamily="monospace">
+                {formatYLabel(tick)}
+              </text>
+            </g>
+          );
+        })}
+
+        {!isLog && bounds.pMin < 0 && bounds.pMax > 0 && (
+          <line
+            x1={left}
+            x2={right}
+            y1={yPrimary(0)}
+            y2={yPrimary(0)}
+            stroke="var(--color-text-tertiary)"
+            strokeOpacity="0.45"
+          />
+        )}
+
+        {secondarySeries.length > 0 && (
+          <g>
+            {[0, 0.5, 1].map((frac) => {
+              const v = bounds.sMin + (bounds.sMax - bounds.sMin) * frac;
+              const yy = ySecondary(v);
+              return (
+                <text
+                  key={frac}
+                  x={right + 8}
+                  y={yy + 4}
+                  textAnchor="start"
+                  fontSize="10.5"
+                  fill={secondarySeries[0].color}
+                  fontFamily="monospace"
+                >
+                  {Math.round(v)}
+                </text>
+              );
+            })}
+          </g>
+        )}
+
+        {xTicks.map((t, idx) => (
+          <g key={t}>
+            <line x1={x(t)} x2={x(t)} y1={bottom} y2={bottom + 4} stroke="var(--color-text-tertiary)" />
+            <text
+              x={x(t)}
+              y={bottom + 18}
+              textAnchor={idx === 0 ? "start" : idx === xTicks.length - 1 ? "end" : "middle"}
+              fontSize="10.5"
+              fill="currentColor"
+              fontFamily="monospace"
+            >
+              {formatTimestampMs(t, zone)}
+            </text>
+          </g>
+        ))}
+
+        <line x1={left} x2={right} y1={bottom} y2={bottom} stroke="var(--color-text-tertiary)" />
+
+        {primarySeries.map((s) => (
+          <path
+            key={s.id}
+            d={buildPath(s.points, yPrimary)}
+            fill="none"
+            stroke={s.color}
+            strokeWidth="1.8"
+            strokeLinejoin="round"
+            strokeLinecap="round"
+          />
+        ))}
+        {secondarySeries.map((s) => (
+          <path
+            key={s.id}
+            d={buildPath(s.points, ySecondary)}
+            fill="none"
+            stroke={s.color}
+            strokeWidth="1.5"
+            strokeDasharray="4 2"
+            strokeLinejoin="round"
+          />
+        ))}
+
+        {cursor !== null && (
+          <line
+            x1={x(cursor)}
+            x2={x(cursor)}
+            y1={top}
+            y2={bottom}
+            stroke="var(--color-text-primary)"
+            strokeOpacity="0.4"
+            strokeDasharray="3 3"
+          />
+        )}
+      </svg>
+    </div>
+  );
+}
+
+export function TelemetryModal({
+  instrument,
+  date,
+  today,
+  zone,
+  onChangeInstrument,
+  onDateChange,
+  onClose,
+}: {
+  instrument: TelemetryInstrument;
+  date: string;
+  today: string;
+  zone: SolarTimeZone;
+  onChangeInstrument: (next: TelemetryInstrument) => void;
+  onDateChange: (ymd: string) => void;
+  onClose: () => void;
+}) {
+  const { data, isLoading, error } = useSWR(
+    `sm-telemetry:${instrument}:${date}`,
+    () => fetchSolarMonitorTelemetry(instrument, date),
+    { revalidateOnFocus: false, shouldRetryOnError: false }
+  );
+
+  const [preferArchive, setPreferArchive] = useState(false);
+  const [plotFailed, setPlotFailed] = useState<string | null>(null);
+
+  useEffect(() => {
+    setPlotFailed(null);
+  }, [instrument, date]);
+
+  const hasLive = Boolean(data?.live && data.live.series.some((s) => s.points.length > 1));
+  const showInteractive = hasLive && !preferArchive;
+  const archiveUrl = plotImageSrc(instrument, date);
+  const isPlotBroken = plotFailed === archiveUrl;
+
+  return (
+    <div
+      className="sm-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="空间天气光变曲线监测"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="sm-chassis sm-modal">
+        <div className="flex items-center justify-between gap-3 border-b border-border/70 px-4 py-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <Activity className="size-4 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+            <h3 className="truncate text-sm font-bold text-foreground">
+              {data?.label ?? "空间天气光变曲线"}
+            </h3>
+            <span className="font-mono text-xs text-muted-foreground">
+              {formatChineseDate(date)}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <div className="sm-well sm-stepper-group">
+              <button
+                type="button"
+                disabled={shiftYmd(date, -1) < MIN_SM_DATE}
+                onClick={() => onDateChange(shiftYmd(date, -1))}
+                className="sm-stepper-btn px-2"
+                title="前一日"
+              >
+                <ChevronLeft className="size-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onDateChange(today)}
+                className="sm-stepper-btn px-2"
+              >
+                今日
+              </button>
+              <button
+                type="button"
+                disabled={shiftYmd(date, 1) > today}
+                onClick={() => onDateChange(shiftYmd(date, 1))}
+                className="sm-stepper-btn px-2"
+                title="后一日"
+              >
+                <ChevronRight className="size-3.5" />
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="关闭窗口"
+              className="sm-key px-2"
+            >
+              <X className="size-4" />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-muted/25 px-4 py-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {TELEMETRY_GROUPS.map((grp) => (
+              <div key={grp.group} className="flex items-center gap-1">
+                <span className="font-mono text-[10.5px] font-semibold text-muted-foreground">
+                  {grp.group}
+                </span>
+                <div className="sm-well sm-segmented">
+                  {grp.items.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      aria-selected={instrument === item.id}
+                      onClick={() => onChangeInstrument(item.id)}
+                      className="sm-segmented-btn px-2 text-[11px]"
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {hasLive && (
+            <div className="sm-well sm-segmented" role="group" aria-label="曲线显示来源">
+              <button
+                type="button"
+                aria-selected={!preferArchive}
+                onClick={() => setPreferArchive(false)}
+                className="sm-segmented-btn px-2 text-[11px]"
+              >
+                交互式实时曲线
+              </button>
+              <button
+                type="button"
+                aria-selected={preferArchive}
+                onClick={() => setPreferArchive(true)}
+                className="sm-segmented-btn px-2 text-[11px]"
+              >
+                SolarMonitor 归档图
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-4">
+          {isLoading ? (
+            <p className="py-12 text-center text-xs text-muted-foreground">
+              正在读取 {date} 空间天气光变数据…
+            </p>
+          ) : error ? (
+            <p className="py-10 text-center text-xs text-red-600 dark:text-red-400">
+              读取失败：{error instanceof Error ? error.message : "上游暂不可用"}
+            </p>
+          ) : showInteractive && data?.live ? (
+            <InteractiveTelemetryChart data={data.live} zone={zone} />
+          ) : (
+            <div className="sm-well flex flex-col items-center justify-center p-4">
+              {!isPlotBroken ? (
+                <img
+                  src={archiveUrl}
+                  alt={`${data?.label ?? instrument} ${date}`}
+                  onError={() => setPlotFailed(archiveUrl)}
+                  className="max-h-[460px] w-auto rounded-lg bg-white object-contain shadow-sm"
+                />
+              ) : (
+                <div className="py-10 text-center text-xs text-muted-foreground">
+                  <p className="font-medium text-foreground">
+                    SolarMonitor 在 {date} 未存档该通道的静态曲线图
+                  </p>
+                  <p className="mt-1">
+                    {data?.is_recent
+                      ? "您可以直接打开 NOAA SWPC / LASP 官方实时页面查看该通道。"
+                      : "部分历史日期未归档 GOES 质子/电子或 SDO/EVE 曲线图，可尝试切换相近日期。"}
+                  </p>
+                </div>
+              )}
+              {data?.caption && (
+                <p className="mt-2 text-[11px] text-muted-foreground">{data.caption}</p>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 px-4 py-2.5 text-[11.5px] text-muted-foreground">
+          <span>
+            {showInteractive
+              ? "实时交互数据来自 NOAA SWPC JSON 接口"
+              : "历史归档曲线来自 SolarMonitor.org 数据仓库"}
+          </span>
+          <div className="flex items-center gap-3">
+            {data?.archive_source_url && (
+              <a
+                href={data.archive_source_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-sky-700 hover:underline dark:text-sky-300"
+              >
+                原站归档图 <ExternalLink className="size-3" />
+              </a>
+            )}
+            {data?.external_live_url && (
+              <a
+                href={data.external_live_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-sky-700 hover:underline dark:text-sky-300"
+              >
+                官方实时源 <ExternalLink className="size-3" />
+              </a>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function SwpcEventsModal({
+  date,
+  today,
+  onDateChange,
+  onSelectRegion,
+  onClose,
+}: {
+  date: string;
+  today: string;
+  onDateChange: (ymd: string) => void;
+  onSelectRegion: (regionNumber: string) => void;
+  onClose: () => void;
+}) {
+  const { data, isLoading, error } = useSWR(
+    `sm-events:${date}`,
+    () => fetchSolarMonitorEvents(date),
+    { revalidateOnFocus: false, shouldRetryOnError: false }
+  );
+  const [filter, setFilter] = useState("");
+  const [typeFilter, setTypeFilter] = useState("ALL");
+  const [rawView, setRawView] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  const eventTypes = useMemo(() => {
+    const set = new Set((data?.events ?? []).map((e) => e.type));
+    return ["ALL", ...Array.from(set)];
+  }, [data?.events]);
+
+  const filtered = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    return (data?.events ?? []).filter((row) => {
+      if (typeFilter !== "ALL" && row.type !== typeFilter) return false;
+      if (!q) return true;
+      return (
+        row.type.toLowerCase().includes(q) ||
+        row.particulars.toLowerCase().includes(q) ||
+        row.loc_frq.toLowerCase().includes(q) ||
+        (row.region ?? "").includes(q) ||
+        row.obs.toLowerCase().includes(q)
+      );
+    });
+  }, [data?.events, filter, typeFilter]);
+
+  const copyRaw = async () => {
+    if (!data?.raw) return;
+    try {
+      await navigator.clipboard.writeText(data.raw);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // ignore
+    }
+  };
+
+  return (
+    <div
+      className="sm-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="NOAA SWPC 当日太阳爆发事件表"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="sm-chassis sm-modal">
+        <div className="flex items-center justify-between gap-3 border-b border-border/70 px-4 py-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <FileText className="size-4 text-amber-500" aria-hidden="true" />
+            <h3 className="truncate text-sm font-bold text-foreground">
+              NOAA SWPC 太阳爆发事件表
+            </h3>
+            <span className="font-mono text-xs text-muted-foreground">
+              {formatChineseDate(date)}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <div className="sm-well sm-stepper-group">
+              <button
+                type="button"
+                disabled={shiftYmd(date, -1) < MIN_SM_DATE}
+                onClick={() => onDateChange(shiftYmd(date, -1))}
+                className="sm-stepper-btn px-2"
+              >
+                <ChevronLeft className="size-3.5" />
+              </button>
+              <button type="button" onClick={() => onDateChange(today)} className="sm-stepper-btn px-2">
+                今日
+              </button>
+              <button
+                type="button"
+                disabled={shiftYmd(date, 1) > today}
+                onClick={() => onDateChange(shiftYmd(date, 1))}
+                className="sm-stepper-btn px-2"
+              >
+                <ChevronRight className="size-3.5" />
+              </button>
+            </div>
+            <button type="button" onClick={onClose} aria-label="关闭窗口" className="sm-key px-2">
+              <X className="size-4" />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-muted/25 px-4 py-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <input
+                type="text"
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+                placeholder="筛选级别、位置、活动区…"
+                className="sm-input w-48 pl-8 pr-2.5"
+              />
+            </div>
+            <div className="sm-well sm-segmented flex-wrap">
+              {eventTypes.slice(0, 7).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  aria-selected={typeFilter === t}
+                  onClick={() => setTypeFilter(t)}
+                  className="sm-segmented-btn px-2 text-[11px]"
+                >
+                  {t === "ALL" ? "全部" : `${t} ${SWPC_EVENT_TYPE_ZH[t] ? `· ${SWPC_EVENT_TYPE_ZH[t]}` : ""}`}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              aria-pressed={rawView}
+              onClick={() => setRawView((v) => !v)}
+              className="sm-key text-xs"
+            >
+              {rawView ? "结构化表格" : "原始报文"}
+            </button>
+            {data?.raw && (
+              <button type="button" onClick={copyRaw} className="sm-key text-xs">
+                {copied ? <Check className="size-3.5 text-emerald-600" /> : <Copy className="size-3.5" />}
+                <span>{copied ? "已复制" : "复制报文"}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-4">
+          {isLoading ? (
+            <p className="py-10 text-center text-xs text-muted-foreground">正在读取 SWPC 事件报文…</p>
+          ) : error ? (
+            <p className="py-10 text-center text-xs text-red-600 dark:text-red-400">
+              读取失败：{error instanceof Error ? error.message : "未知错误"}
+            </p>
+          ) : !data?.available ? (
+            <p className="py-10 text-center text-xs text-muted-foreground">
+              当日暂无 SWPC 事件报文归档（noaa_events_raw_{date}.txt）。
+            </p>
+          ) : rawView ? (
+            <pre className="sm-well overflow-x-auto p-3.5 font-mono text-[11.5px] leading-5 text-foreground">
+              {data.raw}
+            </pre>
+          ) : (
+            <div className="sm-chassis sm-table-wrap">
+              <div className="overflow-x-auto">
+                <table className="sm-table">
+                  <thead>
+                    <tr>
+                      <th>编号</th>
+                      <th>开始 / 峰值 / 结束 (UT)</th>
+                      <th>站台</th>
+                      <th>类型</th>
+                      <th>位置 / 频段</th>
+                      <th>特征参数</th>
+                      <th>活动区</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filtered.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="py-6 text-center text-xs text-muted-foreground">
+                          没有符合筛选条件的爆发事件。
+                        </td>
+                      </tr>
+                    ) : (
+                      filtered.map((ev, i) => (
+                        <tr key={`${ev.event_id}-${ev.begin}-${i}`}>
+                          <td className="font-mono text-xs">
+                            {ev.event_id}
+                            {ev.marker && <span className="ml-0.5 text-amber-600">{ev.marker}</span>}
+                          </td>
+                          <td className="font-mono text-xs">
+                            {ev.begin} / <strong className="text-foreground">{ev.max}</strong> / {ev.end}
+                          </td>
+                          <td className="font-mono text-xs text-muted-foreground">{ev.obs}</td>
+                          <td>
+                            <span className="font-mono text-xs font-semibold">{ev.type}</span>
+                            {SWPC_EVENT_TYPE_ZH[ev.type] && (
+                              <span className="ml-1.5 text-[11px] text-muted-foreground">
+                                {SWPC_EVENT_TYPE_ZH[ev.type]}
+                              </span>
+                            )}
+                          </td>
+                          <td className="font-mono text-xs">{ev.loc_frq || "—"}</td>
+                          <td className="font-mono text-xs font-medium">{ev.particulars || "—"}</td>
+                          <td>
+                            {ev.region ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onSelectRegion(ev.region as string);
+                                  onClose();
+                                }}
+                                className="sm-ar-pill"
+                              >
+                                {ev.region}
+                              </button>
+                            ) : (
+                              <span className="text-muted-foreground">—</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 px-4 py-2.5 text-[11.5px] text-muted-foreground">
+          <span>{data?.created ? `报文生成时刻：${data.created}` : "NOAA SWPC Edited Events"}</span>
+          {data?.source_url && (
+            <a
+              href={data.source_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 text-sky-700 hover:underline dark:text-sky-300"
+            >
+              查看原站文本 <ExternalLink className="size-3" />
+            </a>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function LinkedBulletinText({ text }: { text: string }) {
+  const lines = text.split("\n");
+  return (
+    <div className="space-y-1.5 whitespace-pre-wrap font-mono text-xs leading-6 text-foreground">
+      {lines.map((line, i) => {
+        const parts: React.ReactNode[] = [];
+        const re = /https?:\/\/[A-Za-z0-9._~:/?#@!$&;=%+,*()\-]+/g;
+        let last = 0;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(line)) !== null) {
+          if (m.index > last) parts.push(line.slice(last, m.index));
+          const safe = safeExternalUrl(m[0]);
+          if (safe) {
+            parts.push(
+              <a
+                key={`${i}-${m.index}`}
+                href={safe}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-sky-700 underline dark:text-sky-300"
+              >
+                {m[0]}
+              </a>
+            );
+          } else {
+            parts.push(m[0]);
+          }
+          last = m.index + m[0].length;
+        }
+        if (last < line.length) parts.push(line.slice(last));
+        return <p key={i}>{parts.length ? parts : "\u00A0"}</p>;
+      })}
+    </div>
+  );
+}
+
+export function MotdModal({
+  date,
+  today,
+  motd,
+  onDateChange,
+  onClose,
+}: {
+  date: string;
+  today: string;
+  motd: string | null;
+  onDateChange: (ymd: string) => void;
+  onClose: () => void;
+}) {
+  const hasContent = Boolean(motd && motd.trim());
+  return (
+    <div
+      className="sm-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Max Millennium 每日观测简报"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="sm-chassis sm-modal max-w-[700px]">
+        <div className="flex items-center justify-between gap-3 border-b border-border/70 px-4 py-3">
+          <div className="flex items-center gap-2">
+            <MessageSquareText className="size-4 text-emerald-600 dark:text-emerald-400" />
+            <h3 className="text-sm font-bold text-foreground">
+              Max Millennium 每日简报（MM MotD）
+            </h3>
+            <span className="font-mono text-xs text-muted-foreground">{formatChineseDate(date)}</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <div className="sm-well sm-stepper-group">
+              <button
+                type="button"
+                disabled={shiftYmd(date, -1) < MIN_SM_DATE}
+                onClick={() => onDateChange(shiftYmd(date, -1))}
+                className="sm-stepper-btn px-2"
+              >
+                <ChevronLeft className="size-3.5" />
+              </button>
+              <button type="button" onClick={() => onDateChange(today)} className="sm-stepper-btn px-2">
+                今日
+              </button>
+              <button
+                type="button"
+                disabled={shiftYmd(date, 1) > today}
+                onClick={() => onDateChange(shiftYmd(date, 1))}
+                className="sm-stepper-btn px-2"
+              >
+                <ChevronRight className="size-3.5" />
+              </button>
+            </div>
+            <button type="button" onClick={onClose} aria-label="关闭窗口" className="sm-key px-2">
+              <X className="size-4" />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-5">
+          {hasContent && motd ? (
+            <div className="sm-well p-4">
+              <LinkedBulletinText text={motd} />
+            </div>
+          ) : (
+            <div className="sm-well py-10 text-center text-xs text-muted-foreground">
+              <p className="font-medium text-foreground">
+                {formatChineseDate(date)} 暂无 Max Millennium 每日简报（No Message of the Day）
+              </p>
+              <p className="mt-1.5">
+                Max Millennium 协调观测中心（MMCO）通常在出现强耀斑活动区（如 Major Flare Watch，例 2024-05-10）时发布每日目标区观测通报。
+              </p>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function SolarHelpModal({ onClose }: { onClose: () => void }) {
+  return (
+    <div
+      className="sm-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="太阳活动监测使用说明与专业术语"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="sm-chassis sm-modal max-w-[740px]">
+        <div className="flex items-center justify-between border-b border-border/70 px-4 py-3">
+          <div className="flex items-center gap-2">
+            <BookOpen className="size-4 text-sky-600 dark:text-sky-400" />
+            <h3 className="text-sm font-bold text-foreground">
+              太阳活动监测 · 使用说明与太阳物理术语速查
+            </h3>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭窗口" className="sm-key px-2">
+            <X className="size-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs leading-6 text-muted-foreground">
+          <section className="sm-well space-y-1.5 p-3.5">
+            <h4 className="font-bold text-foreground">快捷键与交互技巧</h4>
+            <ul className="grid gap-1 sm:grid-cols-2">
+              <li><code className="font-mono font-semibold text-foreground">,</code>：向前切换 1 天</li>
+              <li><code className="font-mono font-semibold text-foreground">.</code>：向后切换 1 天</li>
+              <li><code className="font-mono font-semibold text-foreground">Z</code>：在全日面 / 特写页切换光学放大镜</li>
+              <li><code className="font-mono font-semibold text-foreground">Esc</code>：关闭当前弹窗</li>
+            </ul>
+            <p className="pt-1">
+              顶部「自转周（±27 天）」对应一个太阳卡林顿会合自转周期，便于追踪长寿命活动区与重现性冕洞的跨周演化。
+            </p>
+          </section>
+
+          <section className="space-y-1.5">
+            <h4 className="font-bold text-foreground">Hale（威尔逊山）磁场分类</h4>
+            <p>
+              <strong className="text-emerald-600 dark:text-emerald-400">α（Alpha）</strong>：单极黑子群，耀斑活动通常较弱；
+              <strong className="ml-2 text-sky-600 dark:text-sky-400">β（Beta）</strong>：明显正负极分离的双极黑子群；
+              <strong className="ml-2 text-amber-600 dark:text-amber-400">βγ（Beta-Gamma）</strong>：双极分布复杂，难以划出单一磁中性线；
+              <strong className="ml-2 text-red-600 dark:text-red-400">βγδ（Beta-Gamma-Delta）</strong>：同一半影内存在异极本影（δ 结构），磁剪切极强，是 M/X 级大耀斑的主要产区。
+            </p>
+          </section>
+
+          <section className="space-y-1.5">
+            <h4 className="font-bold text-foreground">McIntosh 黑子群分类（Z-p-c）与面积单位</h4>
+            <p>
+              首位字母 <code className="font-mono text-foreground">Z</code> 表示改进型 Zurich 演化类别（A–H）；次位{" "}
+              <code className="font-mono text-foreground">p</code> 表示最大黑子半影形态（x/r/s/a/h/k）；末位{" "}
+              <code className="font-mono text-foreground">c</code> 表示群内黑子分布致密程度（x/o/i/c）。
+              黑子面积单位 <code className="font-mono text-foreground">μHem</code> 为百万分之一太阳可见半球面积（1 μHem ≈ 3.04×10⁶ km²）。
+            </p>
+          </section>
+
+          <section className="space-y-1.5">
+            <h4 className="font-bold text-foreground">数据来源与学术致谢</h4>
+            <p>
+              本页面功能完整对接国际太阳物理通用监测站{" "}
+              <a
+                href="https://solarmonitor.org/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-medium text-sky-700 underline dark:text-sky-300"
+              >
+                SolarMonitor.org
+              </a>
+              （由诺森比亚大学、都柏林圣三一学院与都柏林高等研究院联合维护），整合 NASA SDO（HMI/AIA/EVE）、SOHO、PROBA2/SWAP、Hinode/XRT、GONG+、STEREO 与 NOAA SWPC 空间天气业务数据。
+            </p>
+            <div className="flex flex-wrap gap-3 pt-1">
+              <a
+                href="https://solarmonitor.org/generated/rss.xml"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-medium text-sky-700 hover:underline dark:text-sky-300"
+              >
+                SolarMonitor RSS 订阅 <ExternalLink className="size-3" />
+              </a>
+              <a
+                href="https://solarmonitor.org/about.html"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-medium text-sky-700 hover:underline dark:text-sky-300"
+              >
+                关于 SolarMonitor <ExternalLink className="size-3" />
+              </a>
+              <a
+                href="https://solarmonitor.org/news.html"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-medium text-sky-700 hover:underline dark:text-sky-300"
+              >
+                站点更新日志 <ExternalLink className="size-3" />
+              </a>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+}
