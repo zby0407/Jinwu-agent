@@ -140,6 +140,7 @@ class CodexRuntimeService:
         self._items: dict[str, list[dict[str, Any]]] = {}
         self._subscribers: dict[str, set[asyncio.Queue[dict[str, Any]]]] = {}
         self._active_turns: dict[str, str] = {}
+        self._turn_completion_waiters: dict[tuple[str, str], asyncio.Event] = {}
         self._token_usage: dict[str, dict[str, Any]] = {}
         self._pending_approvals: dict[str, dict[str, Any]] = {}
         self._approval_waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
@@ -815,6 +816,7 @@ class CodexRuntimeService:
         source_thread_id: str,
         last_turn_id: str | None,
         prefix_items: list[dict[str, Any]],
+        regeneration: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         source = self._threads.get(source_thread_id)
         if source is None:
@@ -876,6 +878,8 @@ class CodexRuntimeService:
         }
         if completed_turns:
             child["completedTurns"] = completed_turns
+        if regeneration is not None:
+            child["regeneration"] = dict(regeneration)
         override = source.get("modelOverride")
         if isinstance(override, dict) and isinstance(override.get("model"), str):
             child["modelOverride"] = {
@@ -1051,7 +1055,14 @@ class CodexRuntimeService:
             None,
         )
         child = await self._create_fork_record(
-            thread_id, previous_turn_id, items[:user_index]
+            thread_id,
+            previous_turn_id,
+            items[:user_index],
+            regeneration={
+                "sourceThreadId": thread_id,
+                "messageId": message_id,
+                "sourceTurnId": turn_id,
+            },
         )
         override = child.get("modelOverride")
         model = child.get("model")
@@ -1071,7 +1082,121 @@ class CodexRuntimeService:
         except Exception:
             await self.delete_thread(child["threadId"])
             raise
+        regeneration_record = child.get("regeneration")
+        if isinstance(regeneration_record, dict):
+            regeneration_record["turnId"] = started["turnId"]
+            self._save_state()
         return {"threadId": child["threadId"], **started}
+
+    async def cleanup_regenerated_thread(
+        self, thread_id: str, turn_id: str | None = None
+    ) -> dict[str, Any]:
+        record = self._threads.get(thread_id)
+        if record is None:
+            raise CodexRuntimeError(
+                "Regeneration cleanup could not find its temporary thread."
+            )
+        regeneration = record.get("regeneration")
+        if not isinstance(regeneration, dict):
+            raise CodexRuntimeError(
+                "Refusing to delete a thread that is not this regeneration."
+            )
+        stored_turn_id = regeneration.get("turnId")
+        if not isinstance(stored_turn_id, str) or not stored_turn_id:
+            raise CodexRuntimeError(
+                "The regenerated turn identity is missing; cleanup is incomplete."
+            )
+        if turn_id and stored_turn_id != turn_id:
+            raise CodexRuntimeError(
+                "The regeneration turn identity did not match; cleanup was not attempted."
+            )
+        turn_id = stored_turn_id
+
+        active_turn = self._active_turns.get(thread_id)
+        interrupted = active_turn == turn_id
+        if active_turn and active_turn != turn_id:
+            raise CodexRuntimeError(
+                "A different Codex turn is active; regeneration cleanup was not attempted."
+            )
+
+        if interrupted:
+            try:
+                await self.interrupt_turn(thread_id, turn_id)
+            except Exception as exc:
+                raise CodexRuntimeError(
+                    "Regeneration cancellation was not confirmed; its temporary "
+                    "thread may still be running."
+                ) from exc
+
+        if interrupted or self._turn_status(thread_id, turn_id) is None:
+            key = (thread_id, turn_id)
+            waiter = asyncio.Event()
+            self._turn_completion_waiters[key] = waiter
+            status = self._turn_status(thread_id, turn_id)
+            if status is None:
+                try:
+                    await asyncio.wait_for(waiter.wait(), timeout=30)
+                except TimeoutError as exc:
+                    raise CodexRuntimeError(
+                        "Regeneration cancellation was acknowledged, but the "
+                        "turn did not reach a confirmed terminal state; its "
+                        "temporary thread may still be running."
+                    ) from exc
+                finally:
+                    if self._turn_completion_waiters.get(key) is waiter:
+                        self._turn_completion_waiters.pop(key, None)
+            status = self._turn_status(thread_id, turn_id)
+        else:
+            status = self._turn_status(thread_id, turn_id)
+
+        if status not in {"completed", "failed", "interrupted", "cancelled"}:
+            raise CodexRuntimeError(
+                "The regeneration turn has no confirmed terminal state; its "
+                "temporary thread may still be running."
+            )
+        if self._active_turns.get(thread_id) == turn_id:
+            raise CodexRuntimeError(
+                "The regeneration turn is still active; cleanup was not attempted."
+            )
+
+        client = await self._ensure_client()
+        codex_thread_id = str(record.get("codexThreadId") or "")
+        if not codex_thread_id:
+            raise CodexRuntimeError(
+                "The temporary Codex thread has no server identity; cleanup is incomplete."
+            )
+        try:
+            await client.request(
+                "thread/delete", {"threadId": codex_thread_id}, timeout=20
+            )
+        except Exception as exc:
+            raise CodexRuntimeError(
+                "The regeneration turn stopped, but Codex thread deletion was "
+                "not confirmed; an orphan conversation remains."
+            ) from exc
+
+        self._threads.pop(thread_id, None)
+        self._messages.pop(thread_id, None)
+        self._items.pop(thread_id, None)
+        self._events.pop(thread_id, None)
+        self._active_turns.pop(thread_id, None)
+        self._token_usage.pop(thread_id, None)
+        self._loaded_codex_threads.discard(codex_thread_id)
+        for approval_id, approval in list(self._pending_approvals.items()):
+            if approval.get("jwThreadId") != thread_id:
+                continue
+            self._pending_approvals.pop(approval_id, None)
+            approval_waiter = self._approval_waiters.pop(approval_id, None)
+            if approval_waiter and not approval_waiter.done():
+                approval_waiter.set_result({"decision": "cancel", "answers": {}})
+        self._save_state()
+        return {
+            "threadId": thread_id,
+            "turnId": turn_id,
+            "interrupted": interrupted,
+            "deleted": True,
+            "cleanupConfirmed": True,
+        }
 
     async def compact_thread(self, thread_id: str) -> dict[str, Any]:
         client = await self._ensure_client()
@@ -2132,6 +2257,11 @@ class CodexRuntimeService:
                     "error": turn.get("error"),
                 },
             )
+            completion_waiter = self._turn_completion_waiters.get(
+                (jw_thread_id, completed_turn)
+            )
+            if completion_waiter is not None:
+                completion_waiter.set()
             self._schedule_workspace_git_checkpoint(
                 jw_thread_id,
                 completed_turn,

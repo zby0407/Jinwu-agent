@@ -640,6 +640,148 @@ async def test_regenerate_message_replays_only_target_prompt_on_child(
     assert [item["id"] for item in service._items[child_id]] == ["u1", "a1"]
     assert service._items["jw-1"] == original_items
     assert service._threads[child_id]["model"] == "model-a"
+    assert service._threads[child_id]["regeneration"]["turnId"] == "turn-new"
+
+
+def _active_regeneration_service(tmp_path):
+    service = CodexRuntimeService(state_dir=tmp_path)
+    service._threads["regen-child"] = {
+        "threadId": "regen-child",
+        "codexThreadId": "codex-child",
+        "cwd": "/tmp/work",
+        "regeneration": {
+            "sourceThreadId": "jw-1",
+            "messageId": "a1",
+            "sourceTurnId": "source-turn",
+            "turnId": "regen-turn",
+        },
+    }
+    service._active_turns["regen-child"] = "regen-turn"
+    service._loaded_codex_threads.add("codex-child")
+    service._schedule_workspace_git_checkpoint = lambda *_args, **_kwargs: None
+    return service
+
+
+@pytest.mark.asyncio
+async def test_stale_regeneration_cleanup_interrupts_then_deletes(
+    tmp_path, monkeypatch
+):
+    service = _active_regeneration_service(tmp_path)
+    calls = []
+
+    class FakeClient:
+        async def request(self, method, params, timeout=0):
+            calls.append((method, params))
+            if method == "turn/interrupt":
+
+                async def complete_interrupted_turn():
+                    await asyncio.sleep(0)
+                    await service._handle_notification(
+                        "turn/completed",
+                        {
+                            "threadId": "codex-child",
+                            "turn": {
+                                "id": "regen-turn",
+                                "status": "interrupted",
+                            },
+                        },
+                    )
+
+                asyncio.create_task(complete_interrupted_turn())
+                return {}
+            if method == "thread/delete":
+                assert "regen-child" in service._threads
+                assert "regen-child" not in service._active_turns
+                return {}
+            raise AssertionError(method)
+
+    async def ensure_client():
+        return FakeClient()
+
+    monkeypatch.setattr(service, "_ensure_client", ensure_client)
+
+    result = await service.cleanup_regenerated_thread("regen-child", "regen-turn")
+
+    assert [method for method, _ in calls] == ["turn/interrupt", "thread/delete"]
+    assert result == {
+        "threadId": "regen-child",
+        "turnId": "regen-turn",
+        "interrupted": True,
+        "deleted": True,
+        "cleanupConfirmed": True,
+    }
+    assert "regen-child" not in service._threads
+    assert "codex-child" not in service._loaded_codex_threads
+
+
+@pytest.mark.asyncio
+async def test_stale_regeneration_cleanup_failure_keeps_live_thread(
+    tmp_path, monkeypatch
+):
+    from jw.codex_runtime.client import CodexRpcError
+
+    service = _active_regeneration_service(tmp_path)
+    calls = []
+
+    class FakeClient:
+        async def request(self, method, params, timeout=0):
+            calls.append(method)
+            raise CodexRpcError({"message": "interrupt rejected"})
+
+    async def ensure_client():
+        return FakeClient()
+
+    monkeypatch.setattr(service, "_ensure_client", ensure_client)
+
+    with pytest.raises(CodexRuntimeError, match="may still be running"):
+        await service.cleanup_regenerated_thread("regen-child", "regen-turn")
+
+    assert calls == ["turn/interrupt"]
+    assert "regen-child" in service._threads
+    assert service._active_turns["regen-child"] == "regen-turn"
+    assert service._items.get("regen-child", []) == []
+
+
+@pytest.mark.asyncio
+async def test_stale_regeneration_delete_failure_is_not_reported_as_clean(
+    tmp_path, monkeypatch
+):
+    service = _active_regeneration_service(tmp_path)
+    calls = []
+
+    class FakeClient:
+        async def request(self, method, params, timeout=0):
+            calls.append(method)
+            if method == "turn/interrupt":
+                asyncio.create_task(
+                    service._handle_notification(
+                        "turn/completed",
+                        {
+                            "threadId": "codex-child",
+                            "turn": {
+                                "id": "regen-turn",
+                                "status": "interrupted",
+                            },
+                        },
+                    )
+                )
+                return {}
+            if method == "thread/delete":
+                raise RuntimeError("thread delete failed")
+            raise AssertionError(method)
+
+    async def ensure_client():
+        return FakeClient()
+
+    monkeypatch.setattr(service, "_ensure_client", ensure_client)
+
+    with pytest.raises(CodexRuntimeError, match="orphan conversation remains"):
+        await service.cleanup_regenerated_thread("regen-child")
+
+    assert calls == ["turn/interrupt", "thread/delete"]
+    assert "regen-child" in service._threads
+    assert "regen-child" not in service._active_turns
+    assert service._turn_status("regen-child", "regen-turn") == "interrupted"
 
 
 @pytest.mark.asyncio

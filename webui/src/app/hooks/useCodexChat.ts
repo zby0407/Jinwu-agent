@@ -530,6 +530,7 @@ export function useCodexChat({
       });
       const payload = (await response.json().catch(() => null)) as {
         threadId?: unknown;
+        turnId?: unknown;
         error?: unknown;
       } | null;
       if (!response.ok || typeof payload?.threadId !== "string") {
@@ -541,10 +542,47 @@ export function useCodexChat({
       }
       notifyThreadListUpdated();
       historyRevalidateRef.current?.();
-      if (
-        !mountedRef.current ||
-        currentThreadIdRef.current !== sourceThreadId
-      ) return false;
+      if (!mountedRef.current || currentThreadIdRef.current !== sourceThreadId) {
+        let cleanupResponse: Response;
+        try {
+          cleanupResponse = await fetch(
+            `/be/api/codex/threads/${encodeURIComponent(payload.threadId)}/regeneration-cleanup`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(
+                typeof payload.turnId === "string"
+                  ? { turnId: payload.turnId }
+                  : {}
+              ),
+            }
+          );
+        } catch {
+          notifyThreadListUpdated();
+          historyRevalidateRef.current?.();
+          throw new Error(
+            "会话已切换，但清理请求未获确认；临时 Codex 会话可能仍在运行，请重新打开并手动停止。"
+          );
+        }
+        const cleanup = (await cleanupResponse.json().catch(() => null)) as {
+          cleanupConfirmed?: unknown;
+          error?: unknown;
+        } | null;
+        notifyThreadListUpdated();
+        historyRevalidateRef.current?.();
+        if (!cleanupResponse.ok || cleanup?.cleanupConfirmed !== true) {
+          const detail =
+            typeof cleanup?.error === "string"
+              ? cleanup.error
+              : "服务器未确认停止并删除临时会话。";
+          throw new Error(
+            `会话已切换，但 Codex regeneration cleanup 未完成：${detail}。临时会话可能仍在运行，请重新打开并手动检查。`
+          );
+        }
+        return false;
+      }
+      notifyThreadListUpdated();
+      historyRevalidateRef.current?.();
       await setThreadId(payload.threadId);
       return true;
     },

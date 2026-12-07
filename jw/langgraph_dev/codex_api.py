@@ -222,6 +222,20 @@ async def post_codex_message_regenerate(request: Request) -> JSONResponse:
         return _error(exc)
 
 
+async def post_codex_regeneration_cleanup(request: Request) -> JSONResponse:
+    body = await _json_body(request)
+    if isinstance(body, JSONResponse):
+        return body
+    try:
+        result = await codex_runtime_service().cleanup_regenerated_thread(
+            thread_id=request.path_params["thread_id"],
+            turn_id=_string(body, "turnId", required=False),
+        )
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    except Exception as exc:
+        return _error(exc)
+
+
 async def post_codex_info(request: Request) -> JSONResponse:
     body = await _json_body(request)
     if isinstance(body, JSONResponse):
@@ -375,6 +389,11 @@ CODEX_ROUTES = [
     Route(
         "/api/codex/threads/{thread_id}/fork",
         post_codex_thread_fork,
+        methods=["POST"],
+    ),
+    Route(
+        "/api/codex/threads/{thread_id}/regeneration-cleanup",
+        post_codex_regeneration_cleanup,
         methods=["POST"],
     ),
     Route("/api/codex/turns", post_codex_turn, methods=["POST"]),

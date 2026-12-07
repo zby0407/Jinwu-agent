@@ -927,6 +927,7 @@ function AssistantReplyActionBar({
   const [regenerating, setRegenerating] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const regenerateBusyRef = useRef(false);
+  const mountedRef = useRef(true);
   const regenerateReasonId = useId();
   const regenerateBlockReason =
     message.id && getRegenerationBlockReason
@@ -937,8 +938,12 @@ function AssistantReplyActionBar({
     : regenerateBlockReason;
 
   useEffect(
-    () => () => {
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    () => {
+      mountedRef.current = true;
+      return () => {
+        mountedRef.current = false;
+        if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      };
     },
     []
   );
@@ -949,6 +954,7 @@ function AssistantReplyActionBar({
       toast.error("无法复制到剪贴板。");
       return;
     }
+    if (!mountedRef.current) return;
     setCopied(true);
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     copyTimerRef.current = setTimeout(() => setCopied(false), 1600);
@@ -968,7 +974,7 @@ function AssistantReplyActionBar({
       const switched = await onRegenerateAssistantMessage(message.id);
       toast.success(
         switched === false
-          ? "重新生成的会话已创建；你已切换会话，页面未自动跳转。"
+          ? "会话已切换；本次重生成已停止并清理临时会话。"
           : "已从此回复重新生成并切换到新会话。"
       );
     } catch (error) {
@@ -977,7 +983,7 @@ function AssistantReplyActionBar({
       );
     } finally {
       regenerateBusyRef.current = false;
-      setRegenerating(false);
+      if (mountedRef.current) setRegenerating(false);
     }
   };
 
