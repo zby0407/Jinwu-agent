@@ -779,6 +779,13 @@ test("thread menu regenerates and persists a title from real user messages", asy
       exact: true,
     })
   ).toBeVisible();
+  const updatedMore = sidebar.getByRole("button", {
+    name: "更多会话操作“自动生成测试标题”",
+  });
+  const pointerFocusShadow = await updatedMore.evaluate(
+    (element) => getComputedStyle(element).boxShadow
+  );
+  expect(pointerFocusShadow).not.toContain("17, 24, 39");
   await expect(page.getByText("标题已重新生成。")).toBeVisible();
   if (process.env.CAPY_E2E_SCREENSHOT) {
     await page.screenshot({ path: process.env.CAPY_E2E_SCREENSHOT });
