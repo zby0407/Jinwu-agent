@@ -5,6 +5,7 @@ import {
   buildThreadTitleContext,
   createThreadTitleManager,
   EmptyThreadTitleContextError,
+  ThreadTitleCoordinationUnavailableError,
 } from "../src/lib/threadTitleOperations.ts";
 
 function fakeAdapter(overrides = {}) {
@@ -132,6 +133,109 @@ test("a rename queued behind an in-flight title generation remains authoritative
   await Promise.all([automatic, rename]);
   assert.equal(fixture.state.title, "稍后手动标题");
   assert.equal(fixture.state.source, "user");
+});
+
+test("cross-tab rename waits for automatic title generation and remains authoritative", async () => {
+  const originalNavigator = globalThis.navigator;
+  const lockQueues = new Map();
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      locks: {
+        request(name, _options, callback) {
+          const previous = lockQueues.get(name) ?? Promise.resolve();
+          let release;
+          const current = new Promise((resolve) => {
+            release = resolve;
+          });
+          lockQueues.set(name, current);
+          return previous
+            .catch(() => {})
+            .then(callback)
+            .finally(() => {
+              release();
+              if (lockQueues.get(name) === current) lockQueues.delete(name);
+            });
+        },
+      },
+    },
+  });
+
+  try {
+    let finishGeneration;
+    let generationStarted;
+    const started = new Promise((resolve) => {
+      generationStarted = resolve;
+    });
+    const generation = new Promise((resolve) => {
+      finishGeneration = resolve;
+    });
+    const fixture = fakeAdapter({
+      async generate() {
+        generationStarted();
+        await generation;
+        return "自动生成标题";
+      },
+    });
+    const managerOne = createThreadTitleManager(fixture.adapter);
+    const moduleInSecondTab = await import(
+      `../src/lib/threadTitleOperations.ts?tab=${Date.now()}`
+    );
+    const managerTwo = moduleInSecondTab.createThreadTitleManager(
+      fixture.adapter
+    );
+
+    const automatic = managerOne.automatic(
+      "thread-cross-tab",
+      "首条用户请求",
+      "deepagents"
+    );
+    await started;
+    const rename = managerTwo.rename(
+      "thread-cross-tab",
+      "deepagents",
+      "第二标签页手动标题"
+    );
+    finishGeneration();
+    await Promise.all([automatic, rename]);
+
+    assert.equal(fixture.state.title, "第二标签页手动标题");
+    assert.equal(fixture.state.source, "user");
+  } finally {
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: originalNavigator,
+    });
+  }
+});
+
+test("unsupported browsers skip automatic generation and reject manual regeneration safely", async () => {
+  const originalNavigator = globalThis.navigator;
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: { locks: undefined },
+  });
+  try {
+    const fixture = fakeAdapter({ requireCrossContextLock: true });
+    const manager = createThreadTitleManager(fixture.adapter);
+
+    assert.equal(
+      await manager.automatic("thread-no-locks", "首条用户请求", "deepagents"),
+      false
+    );
+    await assert.rejects(
+      manager.regenerate("thread-no-locks", "deepagents"),
+      ThreadTitleCoordinationUnavailableError
+    );
+    assert.equal(fixture.generateCalls, 0);
+    assert.equal(fixture.state.title, "用户请求预览");
+    assert.equal(fixture.state.operationId, undefined);
+  } finally {
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: originalNavigator,
+    });
+  }
 });
 
 test("failed manual generation preserves the prior title and can be retried", async () => {

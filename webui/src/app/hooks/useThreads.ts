@@ -497,6 +497,7 @@ async function codexTitleMetadata(id: string) {
 }
 
 const threadTitleManager = createThreadTitleManager({
+  requireCrossContextLock: true,
   async readMetadata(id, runtime) {
     const raw =
       runtime === "codex"

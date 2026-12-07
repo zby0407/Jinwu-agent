@@ -17,6 +17,7 @@ export interface ThreadTitlePatch {
 }
 
 export interface ThreadTitleAdapter {
+  requireCrossContextLock?: boolean;
   readMetadata(
     threadId: string,
     runtime: ThreadTitleRuntime
@@ -50,9 +51,23 @@ export class EmptyThreadTitleContextError extends Error {
   }
 }
 
+export class ThreadTitleCoordinationUnavailableError extends Error {
+  constructor() {
+    super("当前浏览器不支持安全的跨标签页标题操作。请改用支持 Web Locks 的浏览器。");
+    this.name = "ThreadTitleCoordinationUnavailableError";
+  }
+}
+
 const MAX_CONTEXT_CHARS = 8_000;
 const MAX_TITLE_LENGTH = 32;
 const threadLocks = new Map<string, Promise<void>>();
+
+export function supportsThreadTitleCoordination() {
+  return (
+    typeof navigator !== "undefined" &&
+    Boolean(navigator.locks && typeof navigator.locks.request === "function")
+  );
+}
 
 function withThreadLock<T>(threadId: string, operation: () => Promise<T>) {
   const previous = threadLocks.get(threadId) ?? Promise.resolve();
@@ -62,9 +77,24 @@ function withThreadLock<T>(threadId: string, operation: () => Promise<T>) {
   });
   threadLocks.set(threadId, current);
 
+  const runWithBrowserLock = async (): Promise<T> => {
+    if (
+      typeof navigator !== "undefined" &&
+      navigator.locks &&
+      typeof navigator.locks.request === "function"
+    ) {
+      return await navigator.locks.request(
+        `jw-thread-title:${threadId}`,
+        { mode: "exclusive" },
+        operation
+      );
+    }
+    return await operation();
+  };
+
   return previous
     .catch(() => {})
-    .then(operation)
+    .then(runWithBrowserLock)
     .finally(() => {
       release();
       if (threadLocks.get(threadId) === current) threadLocks.delete(threadId);
@@ -140,6 +170,14 @@ export function buildThreadTitleContext(messages: unknown[]) {
 export function createThreadTitleManager(adapter: ThreadTitleAdapter) {
   const manualInFlight = new Set<string>();
   const operationId = () => adapter.newOperationId?.() ?? defaultOperationId();
+  const requireCrossContextLock = () => {
+    if (
+      adapter.requireCrossContextLock &&
+      !supportsThreadTitleCoordination()
+    ) {
+      throw new ThreadTitleCoordinationUnavailableError();
+    }
+  };
 
   async function markFailed(
     threadId: string,
@@ -210,6 +248,12 @@ export function createThreadTitleManager(adapter: ThreadTitleAdapter) {
       runtime: ThreadTitleRuntime,
       modelOverride?: ThreadTitleSnapshot["modelOverride"]
     ) {
+      if (
+        adapter.requireCrossContextLock &&
+        !supportsThreadTitleCoordination()
+      ) {
+        return false;
+      }
       if (!context.trim()) return false;
       return withThreadLock(threadId, async () => {
         const current = await adapter.readMetadata(threadId, runtime);
@@ -250,6 +294,7 @@ export function createThreadTitleManager(adapter: ThreadTitleAdapter) {
     },
 
     async regenerate(threadId: string, runtime: ThreadTitleRuntime) {
+      requireCrossContextLock();
       if (manualInFlight.has(threadId)) return false;
       manualInFlight.add(threadId);
       try {

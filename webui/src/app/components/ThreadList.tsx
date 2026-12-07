@@ -28,7 +28,11 @@ import {
   regenerateThreadTitle,
   THREAD_TITLE_UPDATED_EVENT,
 } from "@/app/hooks/useThreads";
-import { EmptyThreadTitleContextError } from "@/lib/threadTitleOperations";
+import {
+  EmptyThreadTitleContextError,
+  supportsThreadTitleCoordination,
+  ThreadTitleCoordinationUnavailableError,
+} from "@/lib/threadTitleOperations";
 import { getThreadAutoApprove } from "@/lib/autoApprove";
 import {
   Dialog,
@@ -163,7 +167,10 @@ function ThreadRow({
   const PinMenuIcon = thread.pinned ? PinOff : Pin;
   const titleGenerating =
     titleBusy || thread.titleGenerationStatus === "pending";
-  const cannotRegenerateTitle = thread.status === "busy" || titleBusy;
+  const cannotRegenerateTitle =
+    thread.status === "busy" ||
+    titleBusy ||
+    !supportsThreadTitleCoordination();
 
   function openDialog(onOpen: typeof onRename) {
     openingDialog.current = true;
@@ -254,6 +261,8 @@ function ThreadRow({
                 title={
                   thread.status === "busy"
                     ? "会话运行中，暂时无法重新生成标题。"
+                    : !supportsThreadTitleCoordination()
+                      ? "当前浏览器不支持安全的跨标签页标题操作。"
                     : thread.titleGenerationStatus === "pending" && !titleBusy
                       ? "标题正在生成；仍可手动重新生成。"
                     : undefined
@@ -600,6 +609,8 @@ export function ThreadList({
     } catch (error) {
       if (error instanceof EmptyThreadTitleContextError) {
         toast.info(error.message);
+      } else if (error instanceof ThreadTitleCoordinationUnavailableError) {
+        toast.error(error.message);
       } else {
         toast.error("标题重新生成失败，原标题已保留。");
       }
