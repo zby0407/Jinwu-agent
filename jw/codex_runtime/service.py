@@ -230,6 +230,16 @@ class CodexRuntimeService:
             self._write_state_payload(self._build_state_payload())
             self._last_save = time.time()
             return
+        try:
+            large_state = (
+                self.state_path.exists() and self.state_path.stat().st_size > 512 * 1024
+            )
+        except OSError:
+            large_state = False
+        if not large_state:
+            self._write_state_payload(self._build_state_payload())
+            self._last_save = time.time()
+            return
         self._save_dirty = True
         if self._save_task is None or self._save_task.done():
             self._save_task = asyncio.create_task(self._flush_state_loop())
