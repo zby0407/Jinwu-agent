@@ -69,17 +69,15 @@ test("workbench navigation preserves research entry points", async ({ page }) =>
   await page.getByRole("navigation", { name: "平台导航" }).getByRole("button", { name: "工作台" }).click();
   await page.getByRole("navigation", { name: "平台导航" }).getByRole("button", { name: "太阳活动" }).click();
   await expect(page).toHaveURL(/view=solar/);
-  const live = page.getByRole("tab", { name: "实时观测" });
-  const cycle = page.getByRole("tab", { name: "太阳活动周" });
-  await expect(live).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByRole("tab", { name: "今日太阳" })).toHaveCount(0);
-  await live.press("ArrowRight");
-  await expect(cycle).toBeFocused();
-  await expect(cycle).toHaveAttribute("aria-selected", "true");
-  await expect(page).toHaveURL(/solarTab=cycle/);
+  await expect(page.getByRole("heading", { name: "太阳活动监测", level: 2 })).toBeVisible();
+  const overviewTab = page.getByRole("tab", { name: "多波段总览" });
+  const forecastTab = page.getByRole("tab", { name: "耀斑预报" });
+  await expect(overviewTab).toHaveAttribute("aria-selected", "true");
+  await forecastTab.click();
+  await expect(forecastTab).toHaveAttribute("aria-selected", "true");
   await page.getByRole("navigation", { name: "平台导航" }).getByRole("button", { name: "工作台" }).click();
   await page.getByRole("navigation", { name: "平台导航" }).getByRole("button", { name: "太阳活动" }).click();
-  await expect(live).toHaveAttribute("aria-selected", "true");
+  await expect(overviewTab).toHaveAttribute("aria-selected", "true");
   await page.getByRole("navigation", { name: "平台导航" }).getByRole("button", { name: "观测设施" }).click();
   await expect(page.getByRole("heading", { name: "观测设施" })).toBeVisible();
   await expect(page.getByText("仪器实时遥测与设施控制尚未接入。")).toBeVisible();
@@ -650,136 +648,7 @@ test("knowledge base hosts literature subscription management", async ({ page })
 });
 
 
-test("solar activity tab renders authoritative monthly tables", async ({ page }) => {
-  const overview = {
-    status: "ok",
-    generated_at: "2026-11-01T00:00:00+00:00",
-    summary: {
-      latest_sunspot: { month: "2026-10", value: 45.7 },
-      latest_smoothed_sunspot: { month: "2026-04", value: 88.6 },
-      latest_f107: { month: "2026-10", value: 108.47 },
-      current_cycle: {
-        cycle: 25,
-        minimum: { year: 2019, month: 12, label: "2019-12", sunspot_number: 1.8 },
-        maximum: null,
-        duration: null,
-        completed: false,
-      },
-      coverage_start: "1749-01",
-      coverage_end: "2026-10",
-    },
-    monthly_rows: [
-      {
-        month: "2026-09",
-        sunspot_number: 60.3,
-        sunspot_stddev: 13.0,
-        sunspot_observations: 1117,
-        sunspot_provisional: true,
-        smoothed_sunspot_number: null,
-        smoothed_definitive: false,
-        f107: 119.1,
-        provisional: true,
-      },
-      {
-        month: "2026-10",
-        sunspot_number: 45.7,
-        sunspot_stddev: 10.2,
-        sunspot_observations: 1126,
-        sunspot_provisional: true,
-        smoothed_sunspot_number: null,
-        smoothed_definitive: false,
-        f107: 108.47,
-        provisional: true,
-      },
-    ],
-    cycles: [
-      {
-        cycle: 24,
-        minimum: { year: 2008, month: 12, label: "2008-12", sunspot_number: 2.2 },
-        maximum: { year: 2014, month: 4, label: "2014-04", sunspot_number: 116.4 },
-        duration: { years: 11, months: 0, label: "11 年 0 个月" },
-        completed: true,
-      },
-      {
-        cycle: 25,
-        minimum: { year: 2019, month: 12, label: "2019-12", sunspot_number: 1.8 },
-        maximum: null,
-        duration: null,
-        completed: false,
-      },
-    ],
-    sources: [
-      {
-        id: "silso-monthly-total-v2",
-        title_zh: "SILSO 月度总黑子数 V2.0",
-        provider: "SILSO / Royal Observatory of Belgium",
-        authority_url: "https://www.sidc.be/SILSO/DATA/SN_m_tot_V2.0.txt",
-        fetched_at: "2026-11-01T00:00:00+00:00",
-        cache_state: "fresh",
-        stale: false,
-        license: "CC BY-NC 4.0",
-      },
-    ],
-    capabilities: [
-      { feature: "月度黑子数与 F10.7 表", state: "available", note: "已支持" },
-      { feature: "蝴蝶图", state: "missing", note: "尚未接入黑子群纬度数据库" },
-    ],
-  };
-  let overviewRequests = 0;
-  await page.route(`${config.deploymentUrl}/api/solar-activity/overview*`, route => {
-    overviewRequests++;
-    return route.fulfill({ json: overview });
-  });
-
-  await page.goto("/?view=solar");
-  await expect(page.getByRole("heading", { name: "太阳活动", level: 2 })).toBeVisible();
-  await expect(page.getByText("实时太阳活动指标尚未接入")).toHaveCount(0);
-  await page.getByRole("tab", { name: "太阳活动周" }).click();
-  await expect(page.getByText("查询权威数据表", { exact: true })).toBeVisible();
-  expect(overviewRequests).toBe(0);
-  await page.getByText("查询权威数据表", { exact: true }).click();
-  await expect(page.getByRole("heading", { name: "月度太阳活动观测表" })).toBeVisible();
-  await expect(page.getByText("最新月度黑子数")).toBeVisible();
-  const october = page.getByRole("row", { name: /2026-10/ });
-  await expect(october).toContainText("45.7");
-  await expect(october).toContainText("108.5");
-  await expect(october).toContainText("暂定值");
-  await expect(page.getByRole("heading", { name: "太阳活动周极值" })).toBeVisible();
-  await expect(page.getByRole("row", { name: /第 25 周/ })).toContainText("进行中");
-  await expect(page.getByText("此表的数据覆盖")).toBeVisible();
-  await expect(page.getByText("尚未接入黑子群纬度数据库")).toBeVisible();
-  await expect(page.getByRole("link", { name: /www.sidc.be/ })).toBeVisible();
-});
-
-test("the international sunspot chart supports bounded wheel zoom", async ({ page }) => {
-  const rows = Array.from({ length: 60 }, (_, index) => [
-    new Date(Date.UTC(2000, index)).toISOString().slice(0, 7),
-    50 + index,
-  ]);
-  await page.route("**/api/solar-cycle", route => route.fulfill({
-    json: { version: 1, frozenAt: "2005-01-01T00:00:00Z", monthly: rows, smoothed: rows, f107: [], cycles: [] },
-  }));
-  await page.goto("/?view=solar&solarTab=cycle");
-  const section = page.getByRole("region", { name: "国际太阳黑子数" });
-  const plot = section.getByRole("img");
-  const range = section.getByRole("status");
-  await expect(range).toHaveText("滚轮缩放时间轴");
-  await plot.hover();
-  await page.mouse.wheel(0, -480);
-  await expect(range).toHaveText(/\d{4}-\d{2} — \d{4}-\d{2}/);
-  const firstRange = await range.textContent();
-  await page.mouse.wheel(0, -480);
-  const zoomIn = section.getByRole("button", { name: "放大", exact: true });
-  await expect(zoomIn).toBeDisabled();
-  await expect(range).not.toHaveText(firstRange);
-  await page.mouse.wheel(0, 480);
-  await expect(zoomIn).toBeEnabled();
-  await page.mouse.wheel(0, 480);
-  await expect(range).toHaveText("滚轮缩放时间轴");
-  await expect(section.getByRole("button", { name: "缩小", exact: true })).toBeDisabled();
-});
-
-test("workbench brief and live solar observations render NOAA and SDO data", async ({ page }) => {
+test("workbench brief links directly into the SolarMonitor observatory", async ({ page }) => {
   const end = Date.parse("2026-11-28T05:00:00Z");
   const minute = 60_000;
   const xrayPoints = Array.from({ length: 121 }, (_, index) => {
@@ -817,12 +686,70 @@ test("workbench brief and live solar observations render NOAA and SDO data", asy
       ccor1: image("CCOR-1", "GOES-19/CCOR-1"), ccor2: image("CCOR-2", "SOLAR-1/CCOR-2"), lasco: { status: "error", error: "down" },
     },
   };
+  const smManifest = {
+    status: "ok",
+    date: "20261128",
+    utc_today: "20261128",
+    has_data: true,
+    warning: null,
+    source_url: "https://solarmonitor.org/generated/2026/11/28/manifest.json",
+    ar_summary: [
+      { number: "14583", pos: ["N05E33", "(-480\",80\")"], hale: ["β", "α"], mcintosh: ["Cao", "Hsx"], area: ["0030", "0020"], nspots: ["05", "02"], events: "-" },
+    ],
+    na_events: "none",
+    ch_summary: null,
+    forecast: [{ region: "14583", mcintosh: "Cao", c: ["14", "17", "20"], m: ["1", "3", "1"], x: ["0", "0", "1"] }],
+    ar_titles: { "14583": "NOAA 14583 - N05E33 - Beta" },
+    motd: "",
+    issue_time: ["28-Nov-2026 00:30 UT", "28-Nov-2026 05:00 UT"],
+    imagemaps: { shmi_maglc: [[240, 310, "14583"]] },
+    thmb: ["shmi_maglc_thumb.png"],
+    fd: { shmi_maglc: "shmi_maglc_fd_20261128_045830.png" },
+    fits: { shmi_maglc: "shmi_maglc_fd_20261128_045830.fts.gz" },
+    ch: {},
+    pr: {},
+    fd_panels: {
+      "1": [{ type: "shmi_maglc", state: "img", inst: "shmi", file: "shmi_maglc_fd_20261128_045830.png", caption: "HMI Mag 20261128 04:58" }],
+    },
+    regions: {
+      "14583": {
+        ar: { shmi_maglc: "shmi_maglc_ar_14583_20261128_045830.png" },
+        ar_small: { shmi_maglc: "shmi_maglc_ar_14583_20261128_045830_small60.jpg" },
+        panels: {
+          "1": [{ type: "shmi_maglc", state: "img", inst: "shmi", file: "shmi_maglc_ar_14583_20261128_045830.png", caption: "HMI Mag 20261128 04:58" }],
+        },
+      },
+    },
+    smart_count: null,
+    charm_count: null,
+  };
   const jpeg = Buffer.from("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q==", "base64");
-  const imageRequests = [];
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+
   await page.route(`${config.deploymentUrl}/api/solar-live/overview`, route => route.fulfill({ json: overview }));
-  await page.route(`${config.deploymentUrl}/api/solar-live/image/**`, route => {
-    imageRequests.push(new URL(route.request().url()).pathname.replace(/^\/be/, ""));
-    return route.fulfill({ body: jpeg, contentType: "image/jpeg" });
+  await page.route(`${config.deploymentUrl}/api/solar-live/image/**`, route => route.fulfill({ body: jpeg, contentType: "image/jpeg" }));
+  await page.route(`${config.deploymentUrl}/api/solarmonitor/manifest*`, route => route.fulfill({ json: smManifest }));
+  await page.route(`${config.deploymentUrl}/api/solarmonitor/asset/**`, route => route.fulfill({ body: png, contentType: "image/png" }));
+  await page.route(`${config.deploymentUrl}/api/solarmonitor/regions/lookup*`, route => route.fulfill({
+    json: { status: "ok", query: "4583", exact: { region: "14583", last_date: "20261128" }, matches: [{ region: "14583", last_date: "20261128" }], total: 1 },
+  }));
+  await page.route(`${config.deploymentUrl}/api/solarmonitor/telemetry/**`, route => {
+    const inst = new URL(route.request().url()).pathname.split("/").pop();
+    return route.fulfill({
+      json: {
+        status: "ok",
+        instrument: inst,
+        label: inst === "goes-proton" ? "GOES 高能质子通量" : "GOES 软 X 射线通量",
+        date: "20261128",
+        is_recent: true,
+        live: { scale: "log", unit: inst === "goes-proton" ? "pfu" : "W/m²", series: [{ id: "main", label: "主通道", color: "#dc2626", points: xrayPoints }], source_url: "https://services.swpc.noaa.gov/" },
+        live_error: null,
+        archive_plot_path: `/api/solarmonitor/plot/${inst}/20261128`,
+        archive_source_url: "https://solarmonitor.org/",
+        external_live_url: "https://services.swpc.noaa.gov/",
+        caption: null,
+      },
+    });
   });
 
   await page.route(`${config.deploymentUrl}/api/runtime-status`, route => route.fulfill({ json: { backendReady: true, canSend: true } }));
@@ -832,151 +759,33 @@ test("workbench brief and live solar observations render NOAA and SDO data", asy
   await expect(brief.getByText("11/28 04:59 UTC", { exact: true })).toBeVisible();
   await expect(brief.getByText("GOES X 射线通量（24h）")).toBeVisible();
   await expect(brief.locator("dd")).toHaveText(["B7.5", "C3.9", "1个", "150pfu"]);
-  const workbenchFit = await page.evaluate(() => {
-    const main = document.querySelector("main.research-page");
-    const foot = document.querySelector(".workbench-obs-foot")?.getBoundingClientRect();
-    return {
-      overflow: main ? main.scrollHeight - main.clientHeight : null,
-      footBottom: foot?.bottom ?? null,
-      viewportHeight: window.innerHeight,
-    };
-  });
-  expect(workbenchFit.overflow).toBe(0);
-  expect(workbenchFit.footBottom).toBeLessThanOrEqual(workbenchFit.viewportHeight);
   await expect(brief.getByText("AR 4583", { exact: true })).toBeVisible();
-  await expect(brief.getByRole("link", { name: "活动区报告" })).toHaveAttribute("href", overview.regions.source_url);
+
   await brief.getByRole("link", { name: "查看完整监测" }).click();
   await expect(page).toHaveURL(/view=solar/);
-  const rail = page.getByRole("tablist", { name: "实时观测" });
-  await expect(rail.getByRole("tab", { name: "太阳黑子区域" })).toHaveAttribute("aria-selected", "true");
-  const sunspots = page.getByRole("region", { name: "太阳黑子区域" });
-  await expect(sunspots).toBeVisible();
-  await expect(page.getByRole("region", { name: "日冕洞" })).toHaveCount(0);
-  await expect(sunspots.getByRole("row", { name: /4583/ })).toContainText("β");
-  await expect(sunspots.getByRole("row", { name: /4579/ })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "活动区编号" })).toHaveAttribute("aria-pressed", "true");
-  await page.getByRole("button", { name: "日面经纬网" }).click();
-  await expect(page.getByRole("button", { name: "日面经纬网" })).toHaveAttribute("aria-pressed", "true");
-
-  await rail.getByRole("tab", { name: "太阳耀斑" }).click();
-  const flares = page.getByRole("region", { name: "太阳耀斑" });
-  await expect(flares.getByRole("img", { name: "过去两小时的太阳活动" })).toBeVisible();
-  await expect(flares.getByText("B7.5", { exact: true })).toBeVisible();
-  await expect(flares.getByText("C3.9", { exact: true })).toBeVisible();
-  await expect(page.getByRole("region", { name: "太阳黑子区域" })).toHaveCount(0);
-
-  await rail.getByRole("tab", { name: "日冕洞" }).click();
-  await expect(page.getByRole("region", { name: "日冕洞" }).getByRole("img", { name: /193/ })).toBeVisible();
-
-  await rail.getByRole("tab", { name: "高能太阳质子" }).click();
-  await expect(page.getByRole("region", { name: "高能太阳质子" })).toContainText("太阳辐射风暴 S2");
-
-  await rail.getByRole("tab", { name: "日冕物质抛射" }).click();
-  const cme = page.getByRole("region", { name: "日冕物质抛射" });
-  await expect(cme.getByRole("tab", { name: "LASCO C2" })).toBeDisabled();
-  await cme.getByRole("tab", { name: "CCOR-2" }).click();
-  await expect(cme.getByRole("img", { name: /CCOR-2/ })).toBeVisible();
-  await expect.poll(() => imageRequests).toContain("/api/solar-live/image/ccor2");
-
-  await rail.getByRole("tab", { name: "太阳黑子区域" }).press("ArrowDown");
-  await expect(rail.getByRole("tab", { name: "日冕洞" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("heading", { name: "太阳活动监测", level: 2 })).toBeVisible();
+  await expect(page.getByRole("region", { name: "今日与昨日 NOAA 活动区总表" })).toContainText("14583");
 
   const openWorkbench = () => page.getByRole("navigation", { name: "平台导航" }).getByRole("button", { name: "工作台" }).click();
   await openWorkbench();
   await brief.getByRole("link", { name: "当前 X 射线" }).click();
-  await expect(flares.getByRole("img", { name: "过去两小时的太阳活动" })).toBeVisible();
-  await openWorkbench();
-  await brief.getByRole("link", { name: /GOES X 射线通量/ }).click();
-  await expect(flares.getByRole("img", { name: "过去24小时的太阳活动" })).toBeVisible();
-  await expect(page).toHaveURL(/solarRange=24h/);
+  const telModal = page.getByRole("dialog", { name: "空间天气光变曲线监测" });
+  await expect(telModal).toContainText("GOES 软 X 射线通量");
+  await telModal.getByRole("button", { name: "关闭窗口" }).click();
+
   await openWorkbench();
   await brief.getByRole("link", { name: "≥10 MeV 质子" }).click();
-  await expect(rail.getByRole("tab", { name: "高能太阳质子" })).toHaveAttribute("aria-selected", "true");
+  await expect(telModal).toContainText("GOES 高能质子通量");
+  await telModal.getByRole("button", { name: "关闭窗口" }).click();
+
   await openWorkbench();
   await brief.getByRole("link", { name: /AR 4583/ }).click();
-  await expect(sunspots.getByRole("row", { name: /4583/ })).toHaveAttribute("aria-current", "true");
+  await expect(page.getByRole("button", { name: "返回全日面", exact: true })).toBeVisible();
+
   await openWorkbench();
   await brief.getByRole("button", { name: "193 Å" }).click();
-  await expect(brief.getByRole("button", { name: "193 Å" })).toHaveAttribute("aria-pressed", "true");
   await brief.getByRole("link", { name: /193 Å太阳全日面观测/ }).click();
-  await expect(rail.getByRole("tab", { name: "日冕洞" })).toHaveAttribute("aria-selected", "true");
-});
-
-test("solar history mode rewrites every observation panel to a past moment", async ({ page }) => {
-  const end = Date.parse("2026-11-28T05:00:00Z");
-  const xrayPoints = Array.from({ length: 121 }, (_, index) => [end - (120 - index) * 60_000, 7.5e-7]);
-  const image = (label, instrument) => ({
-    status: "ok", label, instrument, description: label, credit: "NASA/SDO",
-    source_url: `https://example.test/${label}.jpg`, observed_at: "2026-11-28T04:59:00+00:00", fetched_at: "2026-11-28T05:00:00+00:00",
-  });
-  const overview = {
-    status: "ok", generated_at: "2026-11-28T05:00:30+00:00",
-    xray: { status: "ok", points: xrayPoints, latest_at: "2026-11-28T05:00:00+00:00",
-      current: { flux: 7.5e-7, class: "B7.5" }, max_2h: { flux: 7.5e-7, class: "B7.5" }, max_24h: { flux: 7.5e-7, class: "B7.5" },
-      source_url: "https://services.swpc.noaa.gov/json/goes/primary/xrays-1-day.json" },
-    flares: { status: "ok", events: [], source_url: "https://services.swpc.noaa.gov/json/goes/primary/xray-flares-7-day.json" },
-    protons: { status: "ok", series: { gte10: [], gte50: [], gte100: [] }, latest_gte10: null, s_scale: 0, source_url: "https://services.swpc.noaa.gov/json/goes/primary/integral-protons-3-day.json" },
-    regions: { status: "ok", report_date: "2026-11-27", reference_at: "2026-11-28T00:00:00+00:00", projected_at: "2026-11-28T04:59:00+00:00", b0_deg: 1.3,
-      rows: [{ number: 4583, location: "N05E33", latitude: 5, longitude_west: -30.2, spots: 5, area: 30, spot_class: "Cao", mag_class: "B", c_probability: 20, m_probability: 1, x_probability: 1, first_date: null, disk: { x: -0.5, y: 0.07, visible: true } }],
-      source_url: "https://services.swpc.noaa.gov/json/solar_regions.json" },
-    images: { hmi: image("HMI 连续谱", "SDO/HMI"), aia193: image("AIA 193 Å", "SDO/AIA"), aia131: image("AIA 131 Å", "SDO/AIA"),
-      ccor1: image("CCOR-1", "GOES-19/CCOR-1"), ccor2: image("CCOR-2", "SOLAR-1/CCOR-2"), lasco: { status: "error", error: "down" } },
-  };
-  const times = (step, count) => Array.from({ length: count }, (_, index) => {
-    const total = index * step;
-    return `${String(Math.floor(total / 60)).padStart(2, "0")}${String(total % 60).padStart(2, "0")}00`;
-  });
-  const channel = (label, entries) => ({ label, instrument: "SDO", times: entries, count: entries.length });
-  const listing = {
-    status: "ok", date: "2024-05-10", source_url: "https://sdo.gsfc.nasa.gov/assets/img/browse/",
-    channels: { hmi: channel("HMI 连续谱", times(15, 96)), hmimag: channel("HMI 彩色磁图", times(15, 96)), aia193: channel("AIA 193 Å", times(10, 144)), aia131: channel("AIA 131 Å", times(10, 144)) },
-  };
-  const jpeg = Buffer.from("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q==", "base64");
-  const imageRequests = [];
-  await page.route(`${config.deploymentUrl}/api/solar-live/overview`, route => route.fulfill({ json: overview }));
-  await page.route(/\/api\/solar-live\/history\/\d{4}-\d{2}-\d{2}$/, route => route.fulfill({ json: { ...listing, date: new URL(route.request().url()).pathname.split("/").pop() } }));
-  await page.route(/\/api\/solar-live\/history\/image\//, route => {
-    imageRequests.push(new URL(route.request().url()).pathname.replace(/^\/be/, ""));
-    return route.fulfill({ body: jpeg, contentType: "image/jpeg" });
-  });
-  await page.route(/\/api\/solar-live\/image\//, route => route.fulfill({ body: jpeg, contentType: "image/jpeg" }));
-
-  await page.goto("/?view=solar");
-  await expect(page.getByRole("region", { name: "太阳黑子区域" })).toBeVisible();
-
-  // 进入历史模式：默认昨天正午，时间选择展开。
-  await page.getByRole("button", { name: "查看历史观测" }).click();
-  await expect(page.getByText(/历史模式 ·/)).toBeVisible();
-  await expect(page.getByRole("grid", { name: "选择 UTC 日期" })).toBeVisible();
-  await expect.poll(() => imageRequests.length).toBeGreaterThan(0);
-  expect(imageRequests[0]).toContain("/api/solar-live/history/image/hmi/");
-  expect(imageRequests[0]).toContain("120000");
-
-  // 黑子面板：实时活动区表格隐藏，换成档案说明；叠加开关也不再出现。
-  const sunspots = page.getByRole("region", { name: "太阳黑子区域" });
-  await expect(sunspots.getByText(/历史活动区报告/)).toBeVisible();
-  await expect(page.getByRole("button", { name: "活动区编号" })).toHaveCount(0);
-
-  // 每个图像面板都请求各自通道的历史图像。
-  await page.getByRole("tablist", { name: "实时观测" }).getByRole("tab", { name: "日冕洞" }).click();
-  await expect.poll(() => imageRequests.at(-1)).toContain("/image/aia193/");
-  await page.getByRole("tablist", { name: "实时观测" }).getByRole("tab", { name: "太阳耀斑" }).click();
-  await expect.poll(() => imageRequests.at(-1)).toContain("/image/aia131/");
-  await expect(page.getByRole("region", { name: "太阳耀斑" }).getByText(/历史 X 射线流量曲线/)).toBeVisible();
-  await page.getByRole("tablist", { name: "实时观测" }).getByRole("tab", { name: "高能太阳质子" }).click();
-  await expect(page.getByRole("region", { name: "高能太阳质子" }).getByText(/历史质子通量曲线/)).toBeVisible();
-  await page.getByRole("tablist", { name: "实时观测" }).getByRole("tab", { name: "日冕物质抛射" }).click();
-  await expect(page.getByRole("region", { name: "日冕物质抛射" }).getByText(/LASCO 历史日冕仪图像接入中/)).toBeVisible();
-
-  // 滑块步进改变请求的时刻；返回实时后恢复实时面板。
-  await page.getByRole("slider", { name: "选择时刻" }).fill("0");
-  await expect(page.getByText("00:00 UTC", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "下一帧" }).click();
-  await expect(page.getByText("00:10 UTC", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "返回实时观测" }).click();
-  await expect(page.getByText(/历史模式 ·/)).toHaveCount(0);
-  await page.getByRole("tablist", { name: "实时观测" }).getByRole("tab", { name: "太阳黑子区域" }).click();
-  await expect(page.getByRole("button", { name: "活动区编号" })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "日冕洞分割" })).toHaveAttribute("aria-selected", "true");
 });
 
 test("mobile platform navigation opens and closes", async ({ page }) => {
