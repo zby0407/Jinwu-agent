@@ -203,7 +203,7 @@ export function QuestionCard({
     () =>
       questions.every((question, i) => {
         const optional = question.type === "text" && question.required === false;
-        return optional || answers[i].trim() !== "";
+        return optional || (answers[i] ?? "").trim() !== "";
       }),
     [answers, questions]
   );
@@ -394,7 +394,7 @@ export function QuestionCard({
                             className="px-2.5 pb-1 pt-1.5"
                           >
                             <textarea
-                              value={answers[step]}
+                              value={answers[step] ?? ""}
                               onChange={(event) => setAnswer(step, event.target.value)}
                               placeholder="请输入回答…"
                               rows={2}
@@ -407,7 +407,7 @@ export function QuestionCard({
                   ) : (
                     <div className="mt-2 px-0.5">
                       <textarea
-                        value={answers[step]}
+                        value={answers[step] ?? ""}
                         onChange={(event) => setAnswer(step, event.target.value)}
                         placeholder={
                           q?.required === false ? "请输入回答…（选填）" : "请输入回答…"
@@ -425,7 +425,7 @@ export function QuestionCard({
                       问题 {step + 1} / {total}
                     </span>
                     <div className="flex items-center gap-2">
-                      {isChoice && picked[step] === OTHER && answers[step].trim() !== "" && !isLast && (
+                      {isChoice && picked[step] === OTHER && (answers[step] ?? "").trim() !== "" && !isLast && (
                         <button
                           type="button"
                           onClick={advance}
@@ -438,7 +438,7 @@ export function QuestionCard({
                         <button
                           type="button"
                           onClick={advance}
-                          disabled={q?.required !== false && answers[step].trim() === ""}
+                          disabled={q?.required !== false && (answers[step] ?? "").trim() === ""}
                           className="inline-flex h-7 items-center rounded-full border border-sky-500 px-3 text-xs font-medium text-sky-600 transition-colors hover:bg-sky-500/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 disabled:cursor-not-allowed disabled:opacity-40 dark:text-sky-400"
                         >
                           下一题
