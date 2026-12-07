@@ -695,6 +695,7 @@ test("sidebar row actions reveal on hover or keyboard focus and work with long t
   await expect(actions).toHaveCSS("opacity", "1");
   await page.keyboard.press("Tab");
   await expect(more).toBeFocused();
+  await expect(more).toHaveCSS("box-shadow", /37, 99, 235/);
   await more.press("Enter");
   await expect(menu.getByRole("menuitem")).toHaveText([
     "置顶",

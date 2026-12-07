@@ -229,6 +229,7 @@ function ThreadRow({
             title="更多"
             className={cn(
               rowActionClass,
+              "focus-visible:[--tw-ring-color:#2563eb]",
               "data-[state=open]:bg-[var(--surface-active)] data-[state=open]:text-foreground"
             )}
           >
