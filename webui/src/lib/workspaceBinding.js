@@ -1,11 +1,12 @@
 export async function bindThreadWorkspace(
   threadId,
-  fetchImpl = globalThis.fetch
+  fetchImpl = globalThis.fetch,
+  projectId = "default"
 ) {
   const response = await fetchImpl("/api/workspace/bind", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ threadId, projectId: "default" }),
+    body: JSON.stringify({ threadId, projectId }),
   });
   const payload = await response.json().catch(() => null);
   if (!response.ok) {

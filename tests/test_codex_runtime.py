@@ -391,6 +391,428 @@ async def test_revert_message_truncates_turn_and_later_history(tmp_path, monkeyp
 
 
 @pytest.mark.asyncio
+async def test_fork_message_uses_selected_turn_and_preserves_source(
+    tmp_path, monkeypatch
+):
+    service = CodexRuntimeService(state_dir=tmp_path)
+    service._threads["jw-1"] = {
+        "threadId": "jw-1",
+        "codexThreadId": "codex-1",
+        "cwd": "/tmp/work",
+        "model": "m",
+        "provider": "custom-openai",
+        "modelOverride": {
+            "model": "override-model",
+            "model_provider": "custom-openai",
+            "api_key": "must-not-copy",
+        },
+        "title": "Do not copy this title",
+    }
+    service._items["jw-1"] = [
+        {
+            "type": "userMessage",
+            "id": "u1",
+            "turnId": "turn-1",
+            "content": [{"type": "text", "text": "first"}],
+        },
+        {
+            "type": "agentMessage",
+            "id": "a1",
+            "turnId": "turn-1",
+            "phase": "final_answer",
+            "text": "first answer",
+        },
+        {
+            "type": "userMessage",
+            "id": "u2",
+            "turnId": "turn-2",
+            "content": [{"type": "text", "text": "second"}],
+        },
+        {
+            "type": "agentMessage",
+            "id": "a2",
+            "turnId": "turn-2",
+            "phase": "final_answer",
+            "text": "selected answer",
+        },
+        {
+            "type": "userMessage",
+            "id": "u3",
+            "turnId": "turn-3",
+            "content": [{"type": "text", "text": "later"}],
+        },
+    ]
+    service._append_event(
+        "jw-1",
+        {
+            "type": "turn.completed",
+            "turnId": "turn-2",
+            "status": "completed",
+        },
+    )
+    original_items = [dict(item) for item in service._items["jw-1"]]
+    calls = []
+
+    class FakeClient:
+        async def request(self, method, params, timeout=0):
+            calls.append((method, params))
+            return {"thread": {"id": "codex-fork"}}
+
+    async def ensure_client():
+        return FakeClient()
+
+    async def ensure_thread(thread_id, *args, **kwargs):
+        return service._threads[thread_id]
+
+    monkeypatch.setattr(service, "_ensure_client", ensure_client)
+    monkeypatch.setattr(service, "ensure_thread", ensure_thread)
+
+    result = await service.fork_thread("jw-1", "a2")
+
+    child_id = result["threadId"]
+    assert calls == [
+        (
+            "thread/fork",
+            {"threadId": "codex-1", "lastTurnId": "turn-2"},
+        )
+    ]
+    assert child_id != "jw-1"
+    assert [item["id"] for item in service._items[child_id]] == [
+        "u1",
+        "a1",
+        "u2",
+        "a2",
+    ]
+    assert service._items["jw-1"] == original_items
+    assert service._threads[child_id]["modelOverride"] == {
+        "model": "override-model",
+        "model_provider": "custom-openai",
+    }
+    assert "title" not in service._threads[child_id]
+
+
+@pytest.mark.asyncio
+async def test_regenerate_message_rejects_turns_with_tool_side_effects(tmp_path):
+    service = CodexRuntimeService(state_dir=tmp_path)
+    service._threads["jw-1"] = {
+        "threadId": "jw-1",
+        "codexThreadId": "codex-1",
+        "cwd": "/tmp/work",
+    }
+    service._items["jw-1"] = [
+        {
+            "type": "userMessage",
+            "id": "u1",
+            "turnId": "turn-1",
+            "content": [{"type": "text", "text": "write a file"}],
+        },
+        {"type": "commandExecution", "id": "cmd1", "turnId": "turn-1"},
+        {
+            "type": "agentMessage",
+            "id": "a1",
+            "turnId": "turn-1",
+            "phase": "final_answer",
+            "text": "file written",
+        },
+    ]
+    service._append_event(
+        "jw-1",
+        {
+            "type": "turn.completed",
+            "turnId": "turn-1",
+            "status": "completed",
+        },
+    )
+
+    with pytest.raises(CodexRuntimeError, match="repeat side effects"):
+        await service.regenerate_message("jw-1", "a1")
+
+
+@pytest.mark.asyncio
+async def test_regenerate_message_replays_only_target_prompt_on_child(
+    tmp_path, monkeypatch
+):
+    service = CodexRuntimeService(state_dir=tmp_path)
+    service._threads["jw-1"] = {
+        "threadId": "jw-1",
+        "codexThreadId": "codex-1",
+        "cwd": "/tmp/work",
+        "model": "model-a",
+        "provider": "openai",
+    }
+    service._items["jw-1"] = [
+        {
+            "type": "userMessage",
+            "id": "u1",
+            "turnId": "turn-1",
+            "content": [{"type": "text", "text": "first prompt"}],
+        },
+        {
+            "type": "agentMessage",
+            "id": "a1",
+            "turnId": "turn-1",
+            "phase": "final_answer",
+            "text": "first answer",
+        },
+        {
+            "type": "userMessage",
+            "id": "u2",
+            "turnId": "turn-2",
+            "content": [{"type": "text", "text": "redo this answer"}],
+        },
+        {
+            "type": "agentMessage",
+            "id": "a2",
+            "turnId": "turn-2",
+            "phase": "final_answer",
+            "text": "old answer",
+        },
+        {
+            "type": "userMessage",
+            "id": "u3",
+            "turnId": "turn-3",
+            "content": [{"type": "text", "text": "later turn"}],
+        },
+    ]
+    service._append_event(
+        "jw-1",
+        {
+            "type": "turn.completed",
+            "turnId": "turn-1",
+            "status": "completed",
+        },
+    )
+    service._append_event(
+        "jw-1",
+        {
+            "type": "turn.completed",
+            "turnId": "turn-2",
+            "status": "completed",
+        },
+    )
+    original_items = [dict(item) for item in service._items["jw-1"]]
+    calls = []
+
+    class FakeClient:
+        async def request(self, method, params, timeout=0):
+            calls.append((method, params))
+            if method == "thread/fork":
+                return {"thread": {"id": "codex-child"}}
+            if method == "turn/start":
+                return {"turn": {"id": "turn-new"}}
+            raise AssertionError(method)
+
+    async def ensure_client():
+        return FakeClient()
+
+    async def ensure_thread(thread_id, cwd, model, provider, approval_mode="manual"):
+        if thread_id not in service._threads:
+            service._threads[thread_id] = {
+                "threadId": thread_id,
+                "codexThreadId": "codex-1",
+                "cwd": cwd,
+                "model": model,
+                "provider": provider,
+            }
+        return service._threads[thread_id]
+
+    monkeypatch.setattr(service, "_ensure_client", ensure_client)
+    monkeypatch.setattr(service, "ensure_thread", ensure_thread)
+    monkeypatch.setattr(
+        "jw.codex_runtime.service.resolve_file_mentions",
+        lambda text, cwd: (text, text, []),
+    )
+    monkeypatch.setattr(
+        "jw.codex_runtime.service._update_research_question",
+        lambda *_args, **_kwargs: None,
+    )
+
+    result = await service.regenerate_message("jw-1", "a2")
+
+    child_id = result["threadId"]
+    assert result["turnId"] == "turn-new"
+    assert calls[0] == (
+        "thread/fork",
+        {"threadId": "codex-1", "lastTurnId": "turn-1"},
+    )
+    turn_start = next(params for method, params in calls if method == "turn/start")
+    assert turn_start["input"] == [{"type": "text", "text": "redo this answer"}]
+    assert [item["id"] for item in service._items[child_id]] == ["u1", "a1"]
+    assert service._items["jw-1"] == original_items
+    assert service._threads[child_id]["model"] == "model-a"
+    assert service._threads[child_id]["regeneration"]["turnId"] == "turn-new"
+
+
+def _active_regeneration_service(tmp_path):
+    service = CodexRuntimeService(state_dir=tmp_path)
+    service._threads["regen-child"] = {
+        "threadId": "regen-child",
+        "codexThreadId": "codex-child",
+        "cwd": "/tmp/work",
+        "regeneration": {
+            "sourceThreadId": "jw-1",
+            "messageId": "a1",
+            "sourceTurnId": "source-turn",
+            "turnId": "regen-turn",
+        },
+    }
+    service._active_turns["regen-child"] = "regen-turn"
+    service._loaded_codex_threads.add("codex-child")
+    service._schedule_workspace_git_checkpoint = lambda *_args, **_kwargs: None
+    return service
+
+
+@pytest.mark.asyncio
+async def test_stale_regeneration_cleanup_interrupts_then_deletes(
+    tmp_path, monkeypatch
+):
+    service = _active_regeneration_service(tmp_path)
+    calls = []
+
+    class FakeClient:
+        async def request(self, method, params, timeout=0):
+            calls.append((method, params))
+            if method == "turn/interrupt":
+
+                async def complete_interrupted_turn():
+                    await asyncio.sleep(0)
+                    await service._handle_notification(
+                        "turn/completed",
+                        {
+                            "threadId": "codex-child",
+                            "turn": {
+                                "id": "regen-turn",
+                                "status": "interrupted",
+                            },
+                        },
+                    )
+
+                asyncio.create_task(complete_interrupted_turn())
+                return {}
+            if method == "thread/delete":
+                assert "regen-child" in service._threads
+                assert "regen-child" not in service._active_turns
+                return {}
+            raise AssertionError(method)
+
+    async def ensure_client():
+        return FakeClient()
+
+    monkeypatch.setattr(service, "_ensure_client", ensure_client)
+
+    result = await service.cleanup_regenerated_thread("regen-child", "regen-turn")
+
+    assert [method for method, _ in calls] == ["turn/interrupt", "thread/delete"]
+    assert result == {
+        "threadId": "regen-child",
+        "turnId": "regen-turn",
+        "interrupted": True,
+        "deleted": True,
+        "cleanupConfirmed": True,
+    }
+    assert "regen-child" not in service._threads
+    assert "codex-child" not in service._loaded_codex_threads
+
+
+@pytest.mark.asyncio
+async def test_stale_regeneration_cleanup_failure_keeps_live_thread(
+    tmp_path, monkeypatch
+):
+    from jw.codex_runtime.client import CodexRpcError
+
+    service = _active_regeneration_service(tmp_path)
+    calls = []
+
+    class FakeClient:
+        async def request(self, method, params, timeout=0):
+            calls.append(method)
+            raise CodexRpcError({"message": "interrupt rejected"})
+
+    async def ensure_client():
+        return FakeClient()
+
+    monkeypatch.setattr(service, "_ensure_client", ensure_client)
+
+    with pytest.raises(CodexRuntimeError, match="may still be running"):
+        await service.cleanup_regenerated_thread("regen-child", "regen-turn")
+
+    assert calls == ["turn/interrupt"]
+    assert "regen-child" in service._threads
+    assert service._active_turns["regen-child"] == "regen-turn"
+    assert service._items.get("regen-child", []) == []
+
+
+@pytest.mark.asyncio
+async def test_stale_regeneration_delete_failure_is_not_reported_as_clean(
+    tmp_path, monkeypatch
+):
+    service = _active_regeneration_service(tmp_path)
+    calls = []
+
+    class FakeClient:
+        async def request(self, method, params, timeout=0):
+            calls.append(method)
+            if method == "turn/interrupt":
+                asyncio.create_task(
+                    service._handle_notification(
+                        "turn/completed",
+                        {
+                            "threadId": "codex-child",
+                            "turn": {
+                                "id": "regen-turn",
+                                "status": "interrupted",
+                            },
+                        },
+                    )
+                )
+                return {}
+            if method == "thread/delete":
+                raise RuntimeError("thread delete failed")
+            raise AssertionError(method)
+
+    async def ensure_client():
+        return FakeClient()
+
+    monkeypatch.setattr(service, "_ensure_client", ensure_client)
+
+    with pytest.raises(CodexRuntimeError, match="orphan conversation remains"):
+        await service.cleanup_regenerated_thread("regen-child")
+
+    assert calls == ["turn/interrupt", "thread/delete"]
+    assert "regen-child" in service._threads
+    assert "regen-child" not in service._active_turns
+    assert service._turn_status("regen-child", "regen-turn") == "interrupted"
+
+
+@pytest.mark.asyncio
+async def test_regenerate_message_rejects_unverified_turn_completion(tmp_path):
+    service = CodexRuntimeService(state_dir=tmp_path)
+    service._threads["jw-1"] = {
+        "threadId": "jw-1",
+        "codexThreadId": "codex-1",
+        "cwd": "/tmp/work",
+    }
+    service._items["jw-1"] = [
+        {
+            "type": "userMessage",
+            "id": "u1",
+            "turnId": "turn-1",
+            "content": [{"type": "text", "text": "summarize"}],
+        },
+        {
+            "type": "agentMessage",
+            "id": "a1",
+            "turnId": "turn-1",
+            "phase": "final_answer",
+            "text": "summary",
+        },
+    ]
+
+    with pytest.raises(CodexRuntimeError, match="verified successful"):
+        await service.regenerate_message("jw-1", "a1")
+
+
+@pytest.mark.asyncio
 async def test_withdraw_message_rejects_unknown_message(tmp_path):
     service = CodexRuntimeService(state_dir=tmp_path)
     with pytest.raises(CodexRuntimeError):

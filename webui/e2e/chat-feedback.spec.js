@@ -50,12 +50,25 @@ const AI_MSG = {
   ].join("\n"),
 };
 
-async function installMockBackend(page, baseURL, { canSend = true } = {}) {
+async function installMockBackend(
+  page,
+  baseURL,
+  { canSend = true, withLaterTurn = false } = {}
+) {
   const origin = new URL(baseURL).origin;
   const captured = {
     sentMessages: [],
     uploadedFiles: [],
     errors: [],
+    wikiCandidates: [],
+    forkState: null,
+    forkThreadId: null,
+    forkCreateBody: null,
+    forkCreateCalls: 0,
+    forkDeleteCalls: 0,
+    holdForkCreate: false,
+    onForkCreateStarted: null,
+    releaseForkCreate: null,
   };
   page.on("pageerror", (err) => captured.errors.push(err.message));
 
@@ -71,7 +84,21 @@ async function installMockBackend(page, baseURL, { canSend = true } = {}) {
     updated_at: "2026-01-01T00:00:00.000Z",
   };
 
-  let messages = [HUMAN_MSG, AI_MSG];
+  const laterHuman = {
+    id: "msg-human-2",
+    type: "human",
+    content: "后续问题：给出简短结论。",
+  };
+  const laterAssistant = {
+    id: "msg-ai-2",
+    type: "ai",
+    content: "## 后续回复\n\n这是后续回复，不能进入前一条回复的 Wiki 候选或分叉。",
+  };
+  let messages = withLaterTurn
+    ? [HUMAN_MSG, AI_MSG, laterHuman, laterAssistant]
+    : [HUMAN_MSG, AI_MSG];
+  captured.originalMessages = messages.map((message) => ({ ...message }));
+  captured.laterAssistant = laterAssistant;
 
   const makeSnapshot = () => ({
     values: { messages, todos: [], files: {}, async_tasks: {} },
@@ -106,6 +133,20 @@ async function installMockBackend(page, baseURL, { canSend = true } = {}) {
       const apiPath = path.slice(3);
       if (method === "POST" && apiPath === "/assistants/search") return json([assistant]);
       if (method === "POST" && apiPath === "/threads/search") {
+        const body = request.postDataJSON();
+        if (captured.forkThreadId && body?.ids?.includes(captured.forkThreadId)) {
+          return json([
+            {
+              thread_id: captured.forkThreadId,
+              created_at: "2026-01-01T00:00:00.000Z",
+              updated_at: "2026-01-02T00:00:00.000Z",
+              status: "idle",
+              metadata: { graph_id: "JW", project_id: "default" },
+              values: captured.forkState ?? {},
+              interrupts: {},
+            },
+          ]);
+        }
         return json([
           {
             thread_id: THREAD_ID,
@@ -118,6 +159,63 @@ async function installMockBackend(page, baseURL, { canSend = true } = {}) {
           },
         ]);
       }
+      if (method === "POST" && apiPath === "/threads") {
+        captured.forkCreateCalls += 1;
+        captured.forkCreateBody = request.postDataJSON();
+        captured.forkThreadId = "00000000-0000-4000-8000-000000000052";
+        if (captured.holdForkCreate) {
+          captured.onForkCreateStarted?.();
+          await new Promise((resolve) => {
+            captured.releaseForkCreate = resolve;
+          });
+        }
+        return json({
+          thread_id: captured.forkThreadId,
+          metadata: captured.forkCreateBody?.metadata ?? {},
+        });
+      }
+      if (
+        method === "DELETE" &&
+        captured.forkThreadId &&
+        apiPath === `/threads/${captured.forkThreadId}`
+      ) {
+        captured.forkDeleteCalls += 1;
+        return json({});
+      }
+      if (
+        method === "POST" &&
+        captured.forkThreadId &&
+        apiPath === `/threads/${captured.forkThreadId}/state`
+      ) {
+        const body = request.postDataJSON();
+        captured.forkState = body?.values ?? body;
+        return json({
+          checkpoint: {
+            thread_id: captured.forkThreadId,
+            checkpoint_id: "fork-cp-1",
+          },
+        });
+      }
+      if (
+        method === "GET" &&
+        captured.forkThreadId &&
+        apiPath === `/threads/${captured.forkThreadId}/state`
+      ) {
+        return json({ values: captured.forkState, checkpoint: { checkpoint_id: "fork-cp-1" } });
+      }
+      if (
+        method === "GET" &&
+        captured.forkThreadId &&
+        apiPath === `/threads/${captured.forkThreadId}`
+      ) {
+        return json({
+          thread_id: captured.forkThreadId,
+          status: "idle",
+          metadata: { graph_id: "JW", project_id: "default" },
+          values: captured.forkState,
+          interrupts: {},
+        });
+      }
       if (method === "GET" && apiPath === `/threads/${THREAD_ID}/state`) return json(makeSnapshot());
       if (method === "GET" && apiPath === `/threads/${THREAD_ID}`) {
         return json({
@@ -129,7 +227,23 @@ async function installMockBackend(page, baseURL, { canSend = true } = {}) {
         });
       }
       if (method === "GET" && apiPath === `/threads/${THREAD_ID}/runs`) return json([]);
-      if (method === "POST" && apiPath === `/threads/${THREAD_ID}/history`) return json([makeSnapshot()]);
+      if (method === "POST" && apiPath === `/threads/${THREAD_ID}/history`) {
+        const firstReplySnapshot = {
+          ...makeSnapshot(),
+          values: {
+            messages: [HUMAN_MSG, AI_MSG],
+            todos: [],
+            files: {},
+            async_tasks: {},
+          },
+          checkpoint: {
+            thread_id: THREAD_ID,
+            checkpoint_ns: "",
+            checkpoint_id: "cp-after-first-reply",
+          },
+        };
+        return json([makeSnapshot(), firstReplySnapshot]);
+      }
       if (method === "POST" && apiPath === `/threads/${THREAD_ID}/runs/stream`) {
         const body = request.postDataJSON();
         const incoming = body?.input?.messages?.[0]?.content ?? "";
@@ -161,6 +275,10 @@ async function installMockBackend(page, baseURL, { canSend = true } = {}) {
           elapsedMs: 0,
           agentRuntime: "deepagents",
         });
+      }
+      if (method === "POST" && apiPath === "/api/kb/entries") {
+        captured.wikiCandidates.push(request.postDataJSON());
+        return json({ entry: { id: `candidate-${captured.wikiCandidates.length}` } });
       }
       if (apiPath === "/api/solar-live/overview") {
         const unavailable = { status: "error", error: "fixture" };
@@ -396,6 +514,151 @@ test("text selection popover (copy / quote / multi-annotation send) & image ligh
   expect(secondSent).toContain("坐标轴字体太小，请放大到 14pt 并加粗");
   expect(secondSent).toContain("图例偏右上且略遮挡曲线，请移到左上角空白区");
   expect(secondSent).toContain("Workspace files uploaded for this request:");
+  expect(captured.errors).toEqual([]);
+});
+
+test("each assistant reply has scoped Wiki and copy actions", async ({
+  page,
+  baseURL,
+}) => {
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  const captured = await installMockBackend(page, baseURL, {
+    withLaterTurn: true,
+  });
+  await page.goto(`/?threadId=${THREAD_ID}`);
+  await expect(page.getByRole("heading", { name: "后续回复" })).toBeVisible();
+
+  const firstReply = page.locator(`[data-message-id="msg-ai-1"]`);
+  await expect(
+    firstReply.getByRole("button", { name: "复制消息" })
+  ).toBeVisible();
+  await expect(
+    firstReply.getByRole("button", { name: "沉淀到 LLM Wiki" })
+  ).toBeVisible();
+  await expect(
+    firstReply.getByRole("button", { name: "从此回复分叉对话" })
+  ).toBeVisible();
+  await expect(
+    page.getByText(/是否将本条解释沉淀/)
+  ).toHaveCount(0);
+
+  await firstReply.getByRole("button", { name: "复制消息" }).click();
+  await expect(
+    firstReply.getByRole("button", { name: "已复制" })
+  ).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+    AI_MSG.content
+  );
+  await firstReply
+    .getByRole("button", { name: "沉淀到 LLM Wiki" })
+    .evaluate((button) => {
+      button.click();
+      button.click();
+    });
+  await expect.poll(() => captured.wikiCandidates.length).toBe(1);
+  const candidate = captured.wikiCandidates[0];
+  expect(candidate.source_ref).toBe(`chat:${THREAD_ID}:msg-ai-1`);
+  expect(candidate.content.physical_notes).toBe(AI_MSG.content);
+  expect(candidate.content.physical_notes).not.toContain("后续回复");
+  const secondReply = page.locator(`[data-message-id="msg-ai-2"]`);
+  await secondReply.getByRole("button", { name: "沉淀到 LLM Wiki" }).click();
+  await expect.poll(() => captured.wikiCandidates.length).toBe(2);
+  expect(captured.wikiCandidates[1].source_ref).toBe(
+    `chat:${THREAD_ID}:msg-ai-2`
+  );
+  expect(captured.wikiCandidates[1].content.physical_notes).toBe(
+    captured.laterAssistant.content
+  );
+
+  if (RENDER_DIR) {
+    const actionRow = firstReply.locator("div.mt-1.flex.items-center.gap-1");
+    await actionRow.evaluate((element) =>
+      element.scrollIntoView({ block: "center" })
+    );
+    const bounds = await actionRow.boundingBox();
+    const viewport = page.viewportSize();
+    if (bounds && viewport) {
+      const x = Math.max(0, bounds.x - 14);
+      const y = Math.max(0, bounds.y - 48);
+      await page.screenshot({
+        path: `${RENDER_DIR}/assistant-message-actions.png`,
+        clip: {
+          x,
+          y,
+          width: Math.min(bounds.width + 28, viewport.width - x),
+          height: Math.min(bounds.height + 62, viewport.height - y),
+        },
+      });
+    }
+  }
+  expect(captured.errors).toEqual([]);
+});
+
+test("fork uses the selected assistant checkpoint and switches threads", async ({
+  page,
+  baseURL,
+}) => {
+  const captured = await installMockBackend(page, baseURL, {
+    withLaterTurn: true,
+  });
+  await page.goto(`/?threadId=${THREAD_ID}`);
+  await expect(page.getByRole("heading", { name: "后续回复" })).toBeVisible();
+
+  const firstReply = page.locator(`[data-message-id="msg-ai-1"]`);
+  await firstReply
+    .getByRole("button", { name: "从此回复分叉对话" })
+    .click();
+  await expect.poll(() => captured.forkState).not.toBeNull();
+  await expect(page).toHaveURL(/threadId=00000000-0000-4000-8000-000000000052/);
+
+  expect(captured.forkState.messages.map((message) => message.id)).toEqual([
+    "msg-human-1",
+    "msg-ai-1",
+  ]);
+  expect(captured.forkCreateBody.metadata).toMatchObject({
+    graph_id: "JW",
+    project_id: "default",
+  });
+  expect(captured.forkCreateCalls).toBe(1);
+  expect(JSON.stringify(captured.forkCreateBody.metadata)).not.toContain("secret");
+  expect(captured.originalMessages.map((message) => message.id)).toEqual([
+    "msg-human-1",
+    "msg-ai-1",
+    "msg-human-2",
+    "msg-ai-2",
+  ]);
+  await expect(page.getByText(/这是后续回复/)).toHaveCount(0);
+  expect(captured.errors).toEqual([]);
+});
+
+test("a late fork result is discarded after switching sessions", async ({
+  page,
+  baseURL,
+}) => {
+  const captured = await installMockBackend(page, baseURL, {
+    withLaterTurn: true,
+  });
+  await page.goto(`/?threadId=${THREAD_ID}`);
+  await expect(page.getByRole("heading", { name: "后续回复" })).toBeVisible();
+
+  captured.holdForkCreate = true;
+  const forkCreateStarted = new Promise((resolve) => {
+    captured.onForkCreateStarted = resolve;
+  });
+  await page
+    .locator(`[data-message-id="msg-ai-1"]`)
+    .getByRole("button", { name: "从此回复分叉对话" })
+    .evaluate((button) => button.click());
+  await forkCreateStarted;
+
+  await page
+    .getByRole("complementary", { name: "研究会话" })
+    .getByRole("button", { name: "开始新实验" })
+    .click();
+  await expect(page).not.toHaveURL(/threadId=/);
+  captured.releaseForkCreate?.();
+  await expect.poll(() => captured.forkDeleteCalls).toBe(1);
+  await expect(page).not.toHaveURL(/threadId=/);
   expect(captured.errors).toEqual([]);
 });
 

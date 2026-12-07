@@ -194,6 +194,48 @@ async def post_codex_message_edit(request: Request) -> JSONResponse:
         return _error(exc)
 
 
+async def post_codex_thread_fork(request: Request) -> JSONResponse:
+    body = await _json_body(request)
+    if isinstance(body, JSONResponse):
+        return body
+    try:
+        result = await codex_runtime_service().fork_thread(
+            thread_id=request.path_params["thread_id"],
+            message_id=_string(body, "messageId") or "",
+        )
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    except Exception as exc:
+        return _error(exc)
+
+
+async def post_codex_message_regenerate(request: Request) -> JSONResponse:
+    body = await _json_body(request)
+    if isinstance(body, JSONResponse):
+        return body
+    try:
+        result = await codex_runtime_service().regenerate_message(
+            thread_id=_string(body, "threadId") or "",
+            message_id=_string(body, "messageId") or "",
+        )
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    except Exception as exc:
+        return _error(exc)
+
+
+async def post_codex_regeneration_cleanup(request: Request) -> JSONResponse:
+    body = await _json_body(request)
+    if isinstance(body, JSONResponse):
+        return body
+    try:
+        result = await codex_runtime_service().cleanup_regenerated_thread(
+            thread_id=request.path_params["thread_id"],
+            turn_id=_string(body, "turnId", required=False),
+        )
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    except Exception as exc:
+        return _error(exc)
+
+
 async def post_codex_info(request: Request) -> JSONResponse:
     body = await _json_body(request)
     if isinstance(body, JSONResponse):
@@ -344,12 +386,27 @@ CODEX_ROUTES = [
         methods=["GET"],
     ),
     Route("/api/codex/threads/{thread_id}/events", get_codex_events, methods=["GET"]),
+    Route(
+        "/api/codex/threads/{thread_id}/fork",
+        post_codex_thread_fork,
+        methods=["POST"],
+    ),
+    Route(
+        "/api/codex/threads/{thread_id}/regeneration-cleanup",
+        post_codex_regeneration_cleanup,
+        methods=["POST"],
+    ),
     Route("/api/codex/turns", post_codex_turn, methods=["POST"]),
     Route("/api/codex/interrupt", post_codex_interrupt, methods=["POST"]),
     Route(
         "/api/codex/messages/withdraw", post_codex_message_withdraw, methods=["POST"]
     ),
     Route("/api/codex/messages/edit", post_codex_message_edit, methods=["POST"]),
+    Route(
+        "/api/codex/messages/regenerate",
+        post_codex_message_regenerate,
+        methods=["POST"],
+    ),
     Route("/api/codex/compact", post_codex_compact, methods=["POST"]),
     Route("/api/codex/goal", post_codex_goal, methods=["POST"]),
     Route("/api/codex/info", post_codex_info, methods=["POST"]),

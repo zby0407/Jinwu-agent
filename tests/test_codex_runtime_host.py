@@ -6,7 +6,9 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from starlette.applications import Starlette
 
+from jw.langgraph_dev import codex_api as codex_api_module
 from jw.codex_runtime import process as process_module
 from jw.codex_runtime import server as server_module
 from jw.codex_runtime.host import _write_workspace_sidecar, runtime_host_paths
@@ -274,3 +276,43 @@ async def test_standalone_http_host_disables_legacy_deepagents_turns(monkeypatch
 
     assert response.status_code == 410
     assert response.json()["error"] == "legacy_deepagents_runtime_disabled"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cleanup_error", [None, "turn is still active"])
+async def test_regeneration_cleanup_http_endpoint_reports_confirmation(
+    cleanup_error, monkeypatch
+):
+    class FakeRuntime:
+        async def cleanup_regenerated_thread(self, thread_id, turn_id):
+            assert thread_id == "temporary-thread"
+            assert turn_id == "temporary-turn"
+            if cleanup_error:
+                raise RuntimeError(cleanup_error)
+            return {
+                "threadId": thread_id,
+                "turnId": turn_id,
+                "interrupted": True,
+                "deleted": True,
+                "cleanupConfirmed": True,
+            }
+
+    monkeypatch.setattr(
+        codex_api_module, "codex_runtime_service", lambda: FakeRuntime()
+    )
+    app = Starlette(routes=codex_api_module.CODEX_ROUTES)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://testserver"
+    ) as client:
+        response = await client.post(
+            "/api/codex/threads/temporary-thread/regeneration-cleanup",
+            json={"turnId": "temporary-turn"},
+        )
+
+    if cleanup_error:
+        assert response.status_code == 400
+        assert response.json()["error"] == cleanup_error
+    else:
+        assert response.status_code == 200
+        assert response.json()["cleanupConfirmed"] is True
