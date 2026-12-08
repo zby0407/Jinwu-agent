@@ -2728,6 +2728,30 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
         <SelectionActionMenu containerRef={scrollRef} />
         <ImageLightbox />
         <RunProgressOverlay />
+        {onToggleWorkspace && (
+          <div className="relative z-10 flex shrink-0 justify-end px-4 pt-2 sm:px-5">
+            <button
+              id="workspace-sidebar-toggle"
+              type="button"
+              onClick={onToggleWorkspace}
+              title={workspaceDir ? `${workspaceOpen ? "关闭" : "打开"}工作区：${workspaceDir}` : undefined}
+              aria-label={workspaceOpen ? "关闭工作区侧栏" : "打开工作区侧栏"}
+              aria-controls="chat-workspace-drawer"
+              aria-expanded={Boolean(workspaceOpen)}
+              aria-pressed={Boolean(workspaceOpen)}
+              data-testid="workspace-sidebar-toggle"
+              className={cn(
+                "inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium shadow-sm backdrop-blur-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                workspaceOpen
+                  ? "border-[var(--brand)]/35 bg-[var(--brand)]/10 text-[var(--brand)]"
+                  : "border-border/70 bg-background/80 text-muted-foreground hover:bg-accent/80 hover:text-foreground"
+              )}
+            >
+              <FolderOpen className="size-3.5 shrink-0" aria-hidden="true" />
+              工作区
+            </button>
+          </div>
+        )}
         <div
           className="flex-1 overflow-y-auto overflow-x-hidden overscroll-contain"
           data-jw-chat-scroll-root="true"
@@ -3744,29 +3768,6 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                       </div>
                     )}
                   </div>
-                  {onToggleWorkspace && workspaceDir && (
-                    <button
-                      type="button"
-                      onClick={onToggleWorkspace}
-                      title={`${
-                        workspaceOpen ? "关闭" : "打开"
-                      }工作区：${workspaceDir}`}
-                      aria-label={`${
-                        workspaceOpen ? "关闭" : "打开"
-                      }工作区：${workspaceDir}`}
-                      aria-pressed={Boolean(workspaceOpen)}
-                      className="inline-flex h-8 min-w-0 items-center gap-1.5 rounded-full border border-border/70 bg-background/60 px-2.5 text-xs font-medium text-muted-foreground shadow-sm backdrop-blur-md transition-colors hover:bg-accent/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-                    >
-                      <FolderOpen
-                        className="size-3.5 flex-shrink-0"
-                        aria-hidden="true"
-                      />
-                      <span className="hidden max-w-[140px] truncate font-mono sm:inline lg:max-w-[220px]">
-                        {workspaceDir.split("/").filter(Boolean).pop() ||
-                          workspaceDir}
-                      </span>
-                    </button>
-                  )}
                 </div>
                 <div className="flex items-center justify-end gap-1.5">
                   <ContextUsageIndicator

@@ -1,12 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { ChartBar as BarChart3, Clipboard, Code as Code2, Database, Download, ExternalLink, FileArchive, FileText, FolderSearch, GitBranch, LoaderCircle as Loader2, Package as PackageOpen, RotateCw as RefreshCw } from "@/components/kubai-icons";
 import { useQueryState } from "nuqs";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import type { ArtifactCandidate, ArtifactCategory } from "@/lib/artifacts";
 import { useResearchRunActive } from "@/lib/researchRunStatus";
+import { usePreviewReturnFocus } from "@/app/hooks/usePreviewReturnFocus";
 import { GitGraphPanel } from "@/app/components/GitGraphPanel";
 import {
   WorkspaceFileDialog,
@@ -52,6 +54,7 @@ export function ArtifactsPanel({
   const subView: ArtifactsSubView =
     artifactsViewParam === "git-graph" ? "git-graph" : "files";
   const isRunning = useResearchRunActive();
+  const reduceMotion = useReducedMotion();
   const wasRunning = useRef(isRunning);
   const requestId = useRef(0);
   const activeRequest = useRef<AbortController | null>(null);
@@ -60,6 +63,7 @@ export function ArtifactsPanel({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [truncated, setTruncated] = useState(false);
+  usePreviewReturnFocus(selected?.path ?? null, "data-artifact-path");
 
   const load = useCallback(
     async (showSpinner = false) => {
@@ -222,7 +226,33 @@ export function ArtifactsPanel({
           />
         </div>
       ) : (
-      <div className="min-h-0 flex-1 overflow-y-auto p-3">
+      <div className={cn("min-h-0 flex-1 p-3", selected ? "overflow-hidden" : "overflow-y-auto")}>
+      <AnimatePresence initial={false} mode="wait">
+        {selected ? (
+          <motion.div
+            key={selected.path}
+            initial={reduceMotion ? { opacity: 0 } : { opacity: 0, x: 12 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={reduceMotion ? { opacity: 0 } : { opacity: 0, x: -8 }}
+            transition={{ duration: reduceMotion ? 0.12 : 0.2, ease: "easeOut" }}
+            className="h-full min-h-0"
+          >
+            <WorkspaceFileDialog
+              inline
+              path={selected.path}
+              size={selected.size}
+              readOnly
+              onClose={() => setSelected(null)}
+            />
+          </motion.div>
+        ) : (
+          <motion.div
+            key="artifact-file-list"
+            initial={reduceMotion ? { opacity: 0 } : { opacity: 0, x: -8 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={reduceMotion ? { opacity: 0 } : { opacity: 0, x: 8 }}
+            transition={{ duration: reduceMotion ? 0.12 : 0.18, ease: "easeOut" }}
+          >
         {loading && artifacts.length === 0 ? (
           <div className="flex items-center justify-center py-12">
             <Loader2 className="size-5 animate-spin text-[var(--brand)]" />
@@ -280,6 +310,7 @@ export function ArtifactsPanel({
                         >
                           <button
                             type="button"
+                            data-artifact-path={artifact.path}
                             onClick={() => setSelected(artifact)}
                             className="w-full text-left"
                             title={`预览 ${artifact.path}`}
@@ -344,15 +375,11 @@ export function ArtifactsPanel({
             })}
           </div>
         )}
+          </motion.div>
+        )}
+      </AnimatePresence>
       </div>
       )}
-
-      <WorkspaceFileDialog
-        path={selected?.path ?? null}
-        size={selected?.size}
-        readOnly
-        onClose={() => setSelected(null)}
-      />
     </div>
   );
 }

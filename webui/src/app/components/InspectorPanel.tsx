@@ -1,9 +1,9 @@
 "use client";
 
 import { useEffect, useState, type CSSProperties } from "react";
-import { FolderOpen, Gauge, Package as PackageOpen, Zap } from "@/components/kubai-icons";
+import { useReducedMotion } from "framer-motion";
+import { ChevronRight, FolderOpen, Gauge, Package as PackageOpen, Zap } from "@/components/kubai-icons";
 import { ArtifactsPanel } from "@/app/components/ArtifactsPanel";
-import { PanelEdgeToggle } from "@/app/components/PanelEdgeToggle";
 import { RealtimeActivityPanel } from "@/app/components/RealtimeActivityPanel";
 import { ResourceMonitorPanel } from "@/app/components/ResourceMonitorPanel";
 import { SidebarResizeHandle, type SidebarSize } from "@/app/components/SidebarResizeHandle";
@@ -17,8 +17,6 @@ const tabs = [
 ] as const;
 
 const panelId = "chat-workspace-drawer";
-const slideDuration = 240;
-
 export type InspectorTab = (typeof tabs)[number]["id"];
 
 interface InspectorPanelProps {
@@ -32,6 +30,8 @@ interface InspectorPanelProps {
 }
 
 export function InspectorPanel({ open, tab, deploymentUrl, apiKey, size, onTabChange, onToggle }: InspectorPanelProps) {
+  const reduceMotion = useReducedMotion();
+  const slideDuration = reduceMotion ? 0 : 240;
   const [keepContent, setKeepContent] = useState(open);
   const [dragging, setDragging] = useState(false);
   const canResize = open && !!size;
@@ -44,7 +44,7 @@ export function InspectorPanel({ open, tab, deploymentUrl, apiKey, size, onTabCh
     // Keep the selected tab visible while the drawer slides out.
     const timer = window.setTimeout(() => setKeepContent(false), slideDuration);
     return () => window.clearTimeout(timer);
-  }, [open]);
+  }, [open, slideDuration]);
 
   useEffect(() => {
     if (!canResize) setDragging(false);
@@ -52,8 +52,13 @@ export function InspectorPanel({ open, tab, deploymentUrl, apiKey, size, onTabCh
 
   const dockStyle = {
     "--workspace-drawer-width": size ? `${size.width}px` : undefined,
-    transitionDuration: canResize && dragging ? "0ms" : `${slideDuration}ms`,
+      transitionDuration: canResize && dragging ? "0ms" : `${slideDuration}ms`,
   } as CSSProperties;
+
+  const close = () => {
+    document.getElementById("workspace-sidebar-toggle")?.focus();
+    onToggle();
+  };
 
   return (
     <aside
@@ -67,18 +72,9 @@ export function InspectorPanel({ open, tab, deploymentUrl, apiKey, size, onTabCh
           !event.currentTarget.contains(event.target as Node)
         ) return;
         event.preventDefault();
-        event.currentTarget.querySelector("button")?.focus();
-        onToggle();
+        close();
       }}
     >
-      <PanelEdgeToggle
-        side="right"
-        open={open}
-        controls={panelId}
-        onClick={onToggle}
-        label={open ? "收起右侧工作区" : "展开右侧工作区"}
-        className="chat-workspace-toggle"
-      />
       {open && size && (
         <SidebarResizeHandle
           side="right"
@@ -91,38 +87,50 @@ export function InspectorPanel({ open, tab, deploymentUrl, apiKey, size, onTabCh
       <div id={panelId} className="chat-workspace-drawer" inert={!open} aria-hidden={!open}>
         {(open || keepContent) && (
           <>
-            <div role="tablist" aria-label="研究工作区" className="chat-inspector-tabs grid shrink-0 grid-cols-4 gap-1 border-b border-[var(--canvas-border)] bg-[var(--surface-subtle)] p-1.5">
-              {tabs.map(({ id, label, Icon }, index) => (
-                <button
-                  key={id}
-                  id={`${panelId}-${id}`}
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === id}
-                  aria-controls={`${panelId}-content`}
-                  tabIndex={tab === id ? 0 : -1}
-                  onClick={() => onTabChange(id)}
-                  onKeyDown={event => {
-                    const next = ({
-                      ArrowLeft: (index + tabs.length - 1) % tabs.length,
-                      ArrowRight: (index + 1) % tabs.length,
-                      Home: 0,
-                      End: tabs.length - 1,
-                    } as Record<string, number>)[event.key];
-                    if (typeof next !== "number") return;
-                    event.preventDefault();
-                    onTabChange(tabs[next].id);
-                    event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>("[role=tab]")[next]?.focus();
-                  }}
-                  className="flex min-h-8 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1.5 py-1.5 text-xs font-medium text-muted-foreground transition-all hover:bg-[var(--surface-hover)] hover:text-foreground aria-selected:bg-[var(--canvas-bg)] aria-selected:text-foreground aria-selected:shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                >
-                  <Icon className="size-3.5 shrink-0 opacity-75" aria-hidden="true" />
-                  {label}
-                </button>
-              ))}
+            <div className="flex shrink-0 items-center gap-1 border-b border-[var(--canvas-border)] bg-[var(--surface-subtle)] p-1.5">
+              <div role="tablist" aria-label="研究工作区" className="chat-inspector-tabs grid min-w-0 flex-1 grid-cols-4 gap-1">
+                {tabs.map(({ id, label, Icon }, index) => (
+                  <button
+                    key={id}
+                    id={`${panelId}-${id}`}
+                    type="button"
+                    role="tab"
+                    aria-selected={tab === id}
+                    aria-controls={`${panelId}-content`}
+                    tabIndex={tab === id ? 0 : -1}
+                    onClick={() => onTabChange(id)}
+                    onKeyDown={event => {
+                      const next = ({
+                        ArrowLeft: (index + tabs.length - 1) % tabs.length,
+                        ArrowRight: (index + 1) % tabs.length,
+                        Home: 0,
+                        End: tabs.length - 1,
+                      } as Record<string, number>)[event.key];
+                      if (typeof next !== "number") return;
+                      event.preventDefault();
+                      onTabChange(tabs[next].id);
+                      event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>("[role=tab]")[next]?.focus();
+                    }}
+                    className="flex min-h-8 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1.5 py-1.5 text-xs font-medium text-muted-foreground transition-all hover:bg-[var(--surface-hover)] hover:text-foreground aria-selected:bg-[var(--canvas-bg)] aria-selected:text-foreground aria-selected:shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  >
+                    <Icon className="size-3.5 shrink-0 opacity-75" aria-hidden="true" />
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={close}
+                aria-label="收起右侧工作区"
+                aria-controls={panelId}
+                title="收起右侧工作区"
+                className="flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-[var(--surface-hover)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <ChevronRight className="size-4" aria-hidden="true" />
+              </button>
             </div>
             <div id={`${panelId}-content`} role="tabpanel" aria-labelledby={`${panelId}-${tab}`} className="min-h-0 flex-1 overflow-hidden">
-              {tab === "workspace" && <div className="h-full overflow-y-auto p-3"><WorkspacePanel /></div>}
+              {tab === "workspace" && <div className="h-full min-h-0 p-3"><WorkspacePanel /></div>}
               {tab === "artifacts" && <ArtifactsPanel deploymentUrl={deploymentUrl} apiKey={apiKey} />}
               {tab === "activity" && <RealtimeActivityPanel />}
               {tab === "resources" && (

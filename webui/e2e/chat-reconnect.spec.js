@@ -893,8 +893,8 @@ test("thread menu disables title regeneration while the session is busy", async 
 test("research workspace slides both ways and stays in the current conversation", async ({ page, baseURL }) => {
   await installBackend(page, baseURL, { projectPreview: true });
   await page.goto(`/?threadId=${THREAD_ID}`);
-  const open = page.getByRole("button", { name: "展开右侧工作区" });
-  const close = page.getByRole("button", { name: "收起右侧工作区" });
+  const open = page.getByRole("button", { name: "打开工作区侧栏" });
+  const close = page.getByRole("button", { name: "关闭工作区侧栏" });
   const tabs = page.getByRole("tablist", { name: "研究工作区" });
   const drawer = page.locator(".chat-workspace-dock");
   await expect(open).toHaveAttribute("aria-expanded", "false");
@@ -925,9 +925,12 @@ test("research workspace slides both ways and stays in the current conversation"
   await expect(drawer).toHaveAttribute("data-last-slide", "in");
   await expect(drawer).toHaveCSS("width", "0px");
   await expect(tabs).toBeHidden();
-  const composerWorkspace = page.getByRole("button", { name: /^打开工作区：/ });
-  await composerWorkspace.click();
-  await expect(page.getByRole("tabpanel", { name: "工作区" })).toBeVisible();
+  const conversationWorkspace = page.getByRole("button", { name: "打开工作区侧栏" });
+  await expect(conversationWorkspace).toBeVisible();
+  await conversationWorkspace.click();
+  await expect(tabs).toBeVisible();
+  // The conversation toggle reopens on the tab the user last had selected.
+  await expect(page.getByRole("tabpanel", { name: "实时活动" })).toBeVisible();
   await expect(page).not.toHaveURL(/view=workspace/);
 });
 
@@ -977,8 +980,10 @@ test("mobile keeps the workspace arrow reachable and can open an old artifacts l
   await expect(page.getByRole("tabpanel", { name: "产物" })).toBeVisible();
   await expect(page.getByRole("separator", { name: "调整右侧工作区宽度" })).toBeHidden();
   await expect(page).not.toHaveURL(/view=artifacts/);
+  // On phones the drawer covers the conversation, so it carries its own close
+  // control; the top-right toggle is the way back in.
   await page.getByRole("button", { name: "收起右侧工作区" }).click();
-  const open = page.getByRole("button", { name: "展开右侧工作区" });
+  const open = page.getByRole("button", { name: "打开工作区侧栏" });
   await expect(open).toBeInViewport();
   const background = page.locator(".chat-workspace-background");
   const backgroundBefore = await background.boundingBox();
@@ -994,8 +999,8 @@ test("desktop sidebar widths follow the mouse and keep room for the conversation
   await page.setViewportSize({ width: 1280, height: 800 });
   await installBackend(page, baseURL, { projectPreview: true });
   await page.goto(`/?threadId=${THREAD_ID}`);
-  const open = page.getByRole("button", { name: "展开右侧工作区" });
-  const close = page.getByRole("button", { name: "收起右侧工作区" });
+  const open = page.getByRole("button", { name: "打开工作区侧栏" });
+  const close = page.getByRole("button", { name: "关闭工作区侧栏" });
   const history = page.getByRole("complementary", { name: "研究会话" });
   const historyGrip = page.getByRole("separator", { name: "调整左侧会话栏宽度" });
   const workspaceGrip = page.getByRole("separator", { name: "调整右侧工作区宽度" });
@@ -1101,9 +1106,9 @@ test.describe("platform daylight theme", () => {
     await page.getByRole("button", { name: "返回工作台" }).click();
     await expect(page.locator(".research-page")).toHaveCSS("background-color", "rgb(23, 29, 39)");
     await page.getByRole("button", { name: "金乌科研助手" }).click();
-    await page.getByRole("button", { name: "展开右侧工作区" }).click();
+    await page.getByRole("button", { name: "打开工作区侧栏" }).click();
     await expect(page.locator(".chat-workspace-drawer")).toHaveCSS("background-color", "rgb(29, 37, 50)");
-    await page.getByRole("button", { name: "收起右侧工作区" }).click();
+    await page.getByRole("button", { name: "关闭工作区侧栏" }).click();
 
     await page.clock.setSystemTime(new Date("2026-11-30T08:00:00+08:00"));
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
