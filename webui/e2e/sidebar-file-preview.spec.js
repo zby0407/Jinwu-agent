@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 
 const THREAD_ID = "00000000-0000-4000-8000-000000000061";
 const CONFIG = { deploymentUrl: "/be", assistantId: "JW" };
-const SHOTS = process.env.SW011_SCREENSHOTS;
+const SHOTS = process.env.SW015_SCREENSHOTS || process.env.SW011_SCREENSHOTS;
 
 const MARKDOWN = [
   "# 太阳周期 25 峰值报告",
@@ -67,7 +67,7 @@ const FILE_BODIES = {
 };
 
 async function mockBackend(page) {
-  const requests = { files: [] };
+  const requests = { files: [], sentMessages: [], runtime: "deepagents" };
   const json = (route, body, status = 200) =>
     route.fulfill({ status, json: body });
 
@@ -76,6 +76,9 @@ async function mockBackend(page) {
   );
   await page.route("**/api/workspace**", (route) => {
     const url = new URL(route.request().url());
+    if (url.pathname === "/api/workspace/bind") {
+      return json(route, { binding: { workspace: "/fixture/task" } });
+    }
     if (route.request().method() !== "GET") {
       return route.fulfill({ status: 405, json: { error: "read-only fixture" } });
     }
@@ -140,11 +143,32 @@ async function mockBackend(page) {
     const path = url.pathname.replace(/^\/be/, "");
     if (path === "/api/runtime-status") {
       return route.fulfill({
-        json: { backendReady: true, canSend: true, agentRuntime: "deepagents", elapsedMs: 0 },
+        json: { backendReady: true, canSend: true, agentRuntime: requests.runtime, elapsedMs: 0 },
       });
     }
     if (path === "/info") return route.fulfill({ json: { version: "test" } });
     if (path === "/ok") return route.fulfill({ json: { ok: true } });
+    if (path === "/api/codex/threads/list") {
+      return json(route, { threads: [{ id: THREAD_ID, status: "idle", title: "太阳周期 25 峰值实验" }] });
+    }
+    if (path === `/api/codex/threads/${THREAD_ID}`) {
+      return json(route, { messages: [], items: [], pendingApprovals: [], turnStatuses: {}, activeTurnId: null });
+    }
+    if (path === `/api/codex/threads/${THREAD_ID}/events`) {
+      return route.fulfill({ contentType: "text/event-stream", body: "retry: 60000\n\n" });
+    }
+    if (path === "/api/codex/turns") {
+      requests.sentMessages.push(route.request().postDataJSON().text);
+      return json(route, { threadId: THREAD_ID, turnId: "fixture-turn" });
+    }
+    if (path === `/threads/${THREAD_ID}/runs/stream`) {
+      const incoming = route.request().postDataJSON().input.messages[0].content;
+      requests.sentMessages.push(incoming);
+      return route.fulfill({
+        contentType: "text/event-stream",
+        body: `event: values\ndata: ${JSON.stringify({ messages: [{ id: "fixture-user", type: "human", content: incoming }] })}\n\n`,
+      });
+    }
     if (path === "/api/models") {
       return route.fulfill({
         json: {
@@ -225,9 +249,11 @@ async function mockBackend(page) {
 }
 
 const drawer = (page) => page.locator(".chat-workspace-dock");
+let backend;
 
 test.beforeEach(async ({ page }) => {
-  await mockBackend(page);
+  await page.clock.setFixedTime(new Date("2026-12-08T12:00:00+08:00"));
+  backend = await mockBackend(page);
 });
 
 test("workspace files preview inside the sidebar and return to the list", async ({ page }) => {
@@ -252,6 +278,7 @@ test("workspace files preview inside the sidebar and return to the list", async 
   await expect(close).toHaveAttribute("aria-expanded", "true");
 
   const tree = page.getByRole("tabpanel", { name: "工作区" });
+  await expect(tree.getByRole("button", { name: "目录树", exact: true })).toBeVisible();
   await expect(tree.getByText("目录树")).toBeVisible();
 
   await tree.getByRole("button", { name: "analysis.py" }).click();
@@ -272,7 +299,7 @@ test("workspace files preview inside the sidebar and return to the list", async 
   expect(scrollRootTop).toBeGreaterThanOrEqual(toggleBox.y + toggleBox.height);
 
   if (SHOTS) {
-    await page.screenshot({ path: `${SHOTS}/workspace-preview-light.png` });
+    await page.screenshot({ path: `${SHOTS}/workspace-preview-light.png`, animations: "disabled" });
   }
 
   await preview.getByRole("button", { name: "返回文件列表" }).click();
@@ -293,7 +320,7 @@ test("workspace files preview inside the sidebar and return to the list", async 
     await page.evaluate(() => document.documentElement.classList.add("dark"));
     await tree.getByRole("button", { name: "report.md" }).click();
     await expect(report).toBeVisible();
-    await page.screenshot({ path: `${SHOTS}/workspace-preview-dark.png` });
+    await page.screenshot({ path: `${SHOTS}/workspace-preview-dark.png`, animations: "disabled" });
     await page.evaluate(() => document.documentElement.classList.remove("dark"));
     await report.getByRole("button", { name: "返回文件列表" }).click();
   }
@@ -309,24 +336,6 @@ test("workspace files preview inside the sidebar and return to the list", async 
 
   await close.click();
   await expect(drawer(page)).toHaveCSS("width", "0px");
-});
-
-test("artifacts preview inside the artifacts tab", async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 860 });
-  await page.goto(`/?threadId=${THREAD_ID}&inspector=1&inspectorTab=artifacts`);
-
-  const artifacts = page.getByRole("tabpanel", { name: "产物" });
-  await artifacts.getByRole("button", { name: /report\.md/ }).first().click();
-
-  const preview = page.getByRole("region", { name: "文件预览 deliverables/report.md" });
-  await expect(preview).toBeVisible();
-  await expect(page.getByRole("dialog")).toHaveCount(0);
-  // Artifact previews stay read-only and keep their download action.
-  await expect(preview.getByRole("button", { name: "编辑文件" })).toHaveCount(0);
-  await expect(preview.getByRole("link", { name: "下载" })).toBeVisible();
-
-  await preview.getByRole("button", { name: "返回文件列表" }).click();
-  await expect(artifacts.getByRole("button", { name: /report\.md/ }).first()).toBeFocused();
 });
 
 test("mobile sidebar keeps the preview inside the drawer", async ({ page }) => {
@@ -345,7 +354,7 @@ test("mobile sidebar keeps the preview inside the drawer", async ({ page }) => {
   expect(previewBox.x + previewBox.width).toBeLessThanOrEqual(drawerBox.x + drawerBox.width + 1);
 
   if (SHOTS) {
-    await page.screenshot({ path: `${SHOTS}/workspace-preview-mobile.png` });
+    await page.screenshot({ path: `${SHOTS}/workspace-preview-mobile.png`, animations: "disabled" });
   }
 
   await preview.getByRole("button", { name: "返回文件列表" }).click();
@@ -364,4 +373,307 @@ test("sidebar motion respects the reduced-motion preference", async ({ page }) =
   const tree = page.getByRole("tabpanel", { name: "工作区" });
   await tree.getByRole("button", { name: "analysis.py" }).click();
   await expect(page.getByRole("region", { name: "文件预览 analysis.py" })).toBeVisible();
+});
+
+async function openMarkdown(page) {
+  await expect(page.locator("#workspace-sidebar-toggle")).toBeVisible();
+  const open = page.getByRole("button", { name: "打开工作区侧栏" });
+  if (await open.isVisible()) await open.click();
+  const tree = page.getByRole("tabpanel", { name: "工作区" });
+  await expect(tree.getByRole("button", { name: "目录树", exact: true })).toBeVisible();
+  if (!(await tree.getByRole("button", { name: "report.md", exact: true }).isVisible())) {
+    await tree.getByRole("button", { name: "deliverables", exact: true }).click();
+  }
+  await tree.getByRole("button", { name: "report.md", exact: true }).click();
+  return page.getByRole("region", { name: "文件预览 deliverables/report.md" });
+}
+
+async function selectFileText(page, text) {
+  await page.locator("[data-jw-file-selectable='true']").evaluate((scope, target) => {
+    const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      const start = node.textContent.indexOf(target);
+      if (start < 0) continue;
+      node.parentElement.scrollIntoView({ block: "nearest" });
+      const range = document.createRange();
+      range.setStart(node, start);
+      range.setEnd(node, start + target.length);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      return;
+    }
+    throw new Error(`Missing file excerpt ${target}`);
+  }, text);
+  await expect(page.getByRole("dialog", { name: "选中文本操作" })).toBeVisible();
+}
+
+async function annotate(page, text, comment) {
+  await selectFileText(page, text);
+  await page.locator("[data-jw-selection-action='annotate']").click();
+  const dialog = page.getByRole("dialog", { name: "添加文本批注" });
+  await expect(dialog.getByRole("textbox", { name: "批注内容" })).toBeFocused();
+  await dialog.getByRole("textbox", { name: "批注内容" }).fill(comment);
+  return dialog;
+}
+
+for (const runtime of ["deepagents", "codex"]) {
+  for (const send of ["button", "Enter"]) {
+    test(`${runtime} stages editable Markdown annotations and sends them once using ${send}`, async ({ page }) => {
+      backend.runtime = runtime;
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto(`/?threadId=${THREAD_ID}`);
+      const composer = page.locator("textarea").first();
+      const draft = send === "button" ? "请保留我的原有草稿。" : "";
+      await composer.fill(draft);
+      const preview = await openMarkdown(page);
+      const firstQuote = "太阳周期 25 峰值报告";
+      const firstComment = "请在标题注明观测截止日期。";
+      const firstDialog = await annotate(page, firstQuote, firstComment);
+      if (SHOTS && runtime === "deepagents" && send === "button") {
+        await page.screenshot({ path: `${SHOTS}/markdown-annotation-light.png`, animations: "disabled" });
+      }
+      await firstDialog.getByRole("button", { name: "放入输入框" }).click();
+      await expect(composer).toBeFocused();
+      expect(backend.sentMessages).toEqual([]);
+      await expect(composer).toHaveValue(new RegExp(firstComment));
+      expect(await composer.inputValue()).toContain(draft);
+      if (SHOTS && runtime === "deepagents" && send === "button") {
+        await composer.evaluate(node => { node.scrollTop = 0; });
+        await page.screenshot({ path: `${SHOTS}/markdown-composer-light.png`, animations: "disabled" });
+      }
+
+      await preview.getByRole("button", { name: "返回文件列表" }).click();
+      await openMarkdown(page);
+      const secondQuote = "梯度提升树 + 残差校正";
+      const secondComment = "请补充交叉验证方法。";
+      const secondDialog = await annotate(page, secondQuote, secondComment);
+      await secondDialog.getByRole("textbox", { name: "批注内容" }).press("Enter");
+      await expect(composer).toHaveValue(new RegExp(secondComment));
+      const staged = await composer.inputValue();
+      expect(staged).toContain("deliverables/report.md");
+      expect(staged).toContain(firstQuote);
+      expect(staged).toContain(firstComment);
+      expect(staged).toContain(secondQuote);
+      expect(staged).toContain(secondComment);
+      expect(staged.startsWith(draft)).toBe(true);
+      expect(backend.sentMessages).toEqual([]);
+      await composer.fill(`${staged}\n我已核对原文。`);
+      if (SHOTS && runtime === "deepagents" && send === "button") {
+        await page.evaluate(() => document.documentElement.classList.add("dark"));
+        await composer.evaluate(node => { node.scrollTop = 0; });
+        await page.screenshot({ path: `${SHOTS}/markdown-composer-dark.png`, animations: "disabled" });
+      }
+      const expected = await composer.inputValue();
+      if (send === "button") {
+        await page.getByRole("button", { name: "发送消息", exact: true }).click();
+      } else {
+        await composer.press("Enter");
+      }
+      await expect.poll(() => backend.sentMessages.length).toBe(1);
+      expect(backend.sentMessages[0]).toBe(expected);
+      for (const text of [firstQuote, firstComment, secondQuote, secondComment]) {
+        expect(backend.sentMessages[0].split(text).length - 1).toBe(1);
+      }
+      await expect(composer).toHaveValue("");
+    });
+  }
+}
+
+for (const width of [1440, 900, 390]) {
+  for (const reducedMotion of ["no-preference", "reduce"]) {
+    test(`closed drawer has no visible or interactive remainder at ${width}px with ${reducedMotion}`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await page.emulateMedia({ reducedMotion });
+      await page.goto(`/?threadId=${THREAD_ID}`);
+      const dock = drawer(page);
+      const surface = page.locator("#chat-workspace-drawer");
+      const chat = page.locator("[data-panel-id='chat']");
+      const fullWidth = (await chat.boundingBox()).width;
+      for (let iteration = 0; iteration < 3; iteration++) {
+        await page.getByRole("button", { name: "打开工作区侧栏" }).click();
+        await expect(surface).toBeVisible();
+        if (width >= 768) {
+          const handle = page.getByRole("separator", { name: "调整右侧工作区宽度" });
+          await handle.focus();
+          await handle.press("ArrowLeft");
+        }
+        await page.getByRole("button", { name: "收起右侧工作区" }).click();
+        await expect(dock).toHaveCSS("width", "0px");
+        await expect(dock).toHaveCSS("visibility", "hidden");
+        await expect(surface).toBeHidden();
+        await expect(surface).toHaveAttribute("inert", "");
+        await expect(page.getByRole("separator", { name: "调整右侧工作区宽度" })).toHaveCount(0);
+        const visibleAtRightEdge = await page.evaluate(() =>
+          document.elementsFromPoint(innerWidth - 12, innerHeight / 2)
+            .some(element => element.closest(".chat-workspace-dock"))
+        );
+        expect(visibleAtRightEdge).toBe(false);
+        expect(Math.abs((await chat.boundingBox()).width - fullWidth)).toBeLessThanOrEqual(1);
+      }
+      if (SHOTS && reducedMotion === "no-preference") {
+        await page.screenshot({ path: `${SHOTS}/closed-sidebar-${width}-light.png`, animations: "disabled" });
+        await page.evaluate(() => document.documentElement.classList.add("dark"));
+        await page.screenshot({ path: `${SHOTS}/closed-sidebar-${width}-dark.png`, animations: "disabled" });
+      }
+    });
+  }
+}
+
+test("mobile Markdown annotation returns to the composer and keeps the editable prompt", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto(`/?threadId=${THREAD_ID}`);
+  await openMarkdown(page);
+  const dialog = await annotate(page, "太阳周期 25 峰值报告", "请补充时间范围。");
+  const bounds = await dialog.boundingBox();
+  expect(bounds.x).toBeGreaterThanOrEqual(0);
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual(390);
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/markdown-annotation-mobile.png`, animations: "disabled" });
+  await dialog.getByRole("button", { name: "放入输入框" }).click();
+  await expect(drawer(page)).toBeHidden();
+  const composer = page.locator("textarea").first();
+  await expect(composer).toBeFocused();
+  await expect(composer).toHaveValue(/请补充时间范围。/);
+  await expect(page.getByRole("button", { name: "发送消息", exact: true })).toBeInViewport();
+  if (SHOTS) {
+    await composer.evaluate(node => { node.scrollTop = 0; });
+    await page.screenshot({ path: `${SHOTS}/markdown-composer-mobile.png`, animations: "disabled" });
+  }
+  expect(backend.sentMessages).toEqual([]);
+});
+
+test("interrupted drawer transitions finish fully hidden and reopen cleanly", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/?threadId=${THREAD_ID}`);
+  const dock = drawer(page);
+  const toggle = page.locator("#workspace-sidebar-toggle");
+  for (let attempt = 0; attempt < 4; attempt++) {
+    await toggle.dispatchEvent("click");
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await toggle.dispatchEvent("click");
+  }
+  await expect(dock).toHaveCSS("width", "0px");
+  await expect(dock).toHaveCSS("visibility", "hidden");
+  await toggle.click();
+  await expect(dock).toHaveCSS("visibility", "visible");
+  await expect(page.getByRole("tabpanel", { name: "工作区" })).toBeVisible();
+  await page.getByRole("button", { name: "收起右侧工作区" }).click();
+  await expect(dock).toHaveCSS("visibility", "hidden");
+});
+
+test("file selection cancels cleanly and rejects feedback from another conversation", async ({ page }) => {
+  await page.goto(`/?threadId=${THREAD_ID}`);
+  const preview = await openMarkdown(page);
+  const dialog = await annotate(page, "太阳周期 25 峰值报告", "尚未添加的批注");
+  await dialog.getByRole("textbox", { name: "批注内容" }).press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(preview).toBeVisible();
+  await preview.getByRole("button", { name: "返回文件列表" }).click();
+  await expect(page.getByRole("dialog", { name: "选中文本操作" })).toHaveCount(0);
+  const composer = page.locator("textarea").first();
+  await expect(composer).toHaveValue("");
+  const accepted = await page.evaluate(() => !window.dispatchEvent(new CustomEvent("jw:stage-file-feedback", {
+    cancelable: true,
+    detail: { threadId: "other-thread", path: "other.md", quote: "不可串入", comment: "其他会话" },
+  })));
+  expect(accepted).toBe(false);
+  await expect(composer).toHaveValue("");
+});
+
+test("file selection follows sidebar scrolling, preview navigation, and annotation keyboard focus", async ({ page }) => {
+  await page.route("**/api/workspace/file?**", route => route.fulfill({
+    contentType: "text/plain; charset=utf-8",
+    body: `${MARKDOWN}\n\n${Array.from({ length: 50 }, (_, index) => `段落 ${index}，用于检查侧栏预览滚动。`).join("\n\n")}`,
+  }));
+  await page.goto(`/?threadId=${THREAD_ID}`);
+  const preview = await openMarkdown(page);
+  await selectFileText(page, "太阳周期 25 峰值报告");
+  const viewport = preview.locator("[data-slot='scroll-area-viewport']");
+  await viewport.hover();
+  await page.mouse.wheel(0, 300);
+  await expect.poll(() => viewport.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
+  await expect(page.getByRole("dialog", { name: "选中文本操作" })).toHaveCount(0);
+  await viewport.evaluate(node => new Promise(resolve => {
+    node.addEventListener("scroll", resolve, { once: true });
+    node.scrollTop = 0;
+  }));
+  const dialog = await annotate(page, "太阳周期 25 峰值报告", "保留尚未提交的意见。");
+  await page.setViewportSize({ width: 900, height: 720 });
+  await expect(dialog.getByRole("textbox", { name: "批注内容" })).toHaveValue("保留尚未提交的意见。");
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  await selectFileText(page, "太阳周期 25 峰值报告");
+  await page.getByRole("tab", { name: "git", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "选中文本操作" })).toHaveCount(0);
+  await expect(page.locator("textarea").first()).toHaveValue("");
+});
+
+test("URL history navigation clears staged file annotations before entering another conversation", async ({ page }) => {
+  await page.goto(`/?threadId=${THREAD_ID}`);
+  await openMarkdown(page);
+  const dialog = await annotate(page, "太阳周期 25 峰值报告", "仅用于当前会话。");
+  await dialog.getByRole("button", { name: "放入输入框" }).click();
+  const composer = page.locator("textarea").first();
+  await expect(composer).toHaveValue(/仅用于当前会话。/);
+  const otherThread = "00000000-0000-4000-8000-000000000062";
+  await page.evaluate(id => {
+    const url = new URL(location.href);
+    url.searchParams.set("threadId", id);
+    history.pushState(null, "", url);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  }, otherThread);
+  await expect(page).toHaveURL(new RegExp(otherThread));
+  await expect(composer).toHaveValue("");
+  expect(backend.sentMessages).toEqual([]);
+});
+
+for (const width of [1440, 390]) {
+  test(`chat-linked Markdown modal keeps annotation controls visible and supports Escape at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(`/?threadId=${THREAD_ID}`);
+    await page.getByTitle("打开 deliverables/report.md", { exact: true }).click();
+    const preview = page.getByRole("dialog").filter({ has: page.getByRole("heading", { name: "太阳周期 25 峰值报告" }) });
+    await expect(preview).toBeVisible();
+    const editor = await annotate(page, "太阳周期 25 峰值报告", "从聊天文件链接添加的批注。");
+    const box = await editor.boundingBox();
+    const previewBox = await preview.boundingBox();
+    expect(box.x).toBeGreaterThanOrEqual(previewBox.x);
+    expect(box.y).toBeGreaterThanOrEqual(previewBox.y);
+    expect(box.x + box.width).toBeLessThanOrEqual(previewBox.x + previewBox.width);
+    expect(box.y + box.height).toBeLessThanOrEqual(previewBox.y + previewBox.height);
+    await editor.getByRole("textbox", { name: "批注内容" }).press("Escape");
+    await expect(editor).toHaveCount(0);
+    await expect(preview).toBeVisible();
+    const reopened = await annotate(page, "太阳周期 25 峰值报告", "从聊天文件链接添加的批注。");
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/markdown-modal-${width}.png`, animations: "disabled" });
+    await reopened.getByRole("button", { name: "放入输入框" }).click();
+    await expect(preview).toHaveCount(0);
+    await expect(page.locator("textarea").first()).toHaveValue(/从聊天文件链接添加的批注。/);
+    await expect(page.locator("textarea").first()).toBeFocused();
+    expect(backend.sentMessages).toEqual([]);
+  });
+}
+
+test("narrow desktop Markdown preview keeps every selection action reachable", async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 900 });
+  await page.goto(`/?threadId=${THREAD_ID}`);
+  await openMarkdown(page);
+  await selectFileText(page, "太阳周期 25 峰值报告");
+  const menu = page.getByRole("dialog", { name: "选中文本操作" });
+  for (const name of ["复制", "引用", "批注"]) {
+    const action = menu.getByRole("button", { name, exact: true });
+    const reachable = await action.evaluate(button => {
+      const rect = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+    });
+    expect(reachable).toBe(true);
+  }
+  await menu.getByRole("button", { name: "批注", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "添加文本批注" });
+  await editor.getByRole("textbox", { name: "批注内容" }).fill("窄屏批注。");
+  await editor.getByRole("button", { name: "放入输入框" }).click();
+  await expect(page.locator("textarea").first()).toHaveValue(/窄屏批注。/);
+  expect(backend.sentMessages).toEqual([]);
 });

@@ -2,8 +2,9 @@
 
 import { useEffect, useState, type CSSProperties } from "react";
 import { useReducedMotion } from "framer-motion";
-import { ChevronRight, FolderOpen, Gauge, Package as PackageOpen, Zap } from "@/components/kubai-icons";
-import { ArtifactsPanel } from "@/app/components/ArtifactsPanel";
+import { ChevronRight, FolderOpen, Gauge, GitBranch, Zap } from "@/components/kubai-icons";
+import { GitGraphPanel } from "@/app/components/GitGraphPanel";
+import { useQueryState } from "nuqs";
 import { RealtimeActivityPanel } from "@/app/components/RealtimeActivityPanel";
 import { ResourceMonitorPanel } from "@/app/components/ResourceMonitorPanel";
 import { SidebarResizeHandle, type SidebarSize } from "@/app/components/SidebarResizeHandle";
@@ -11,7 +12,7 @@ import { WorkspacePanel } from "@/app/components/WorkspacePanel";
 
 const tabs = [
   { id: "workspace", label: "工作区", Icon: FolderOpen },
-  { id: "artifacts", label: "产物", Icon: PackageOpen },
+  { id: "git", label: "git", Icon: GitBranch },
   { id: "activity", label: "实时活动", Icon: Zap },
   { id: "resources", label: "资源监控", Icon: Gauge },
 ] as const;
@@ -30,6 +31,7 @@ interface InspectorPanelProps {
 }
 
 export function InspectorPanel({ open, tab, deploymentUrl, apiKey, size, onTabChange, onToggle }: InspectorPanelProps) {
+  const [threadId] = useQueryState("threadId");
   const reduceMotion = useReducedMotion();
   const slideDuration = reduceMotion ? 0 : 240;
   const [keepContent, setKeepContent] = useState(open);
@@ -52,7 +54,7 @@ export function InspectorPanel({ open, tab, deploymentUrl, apiKey, size, onTabCh
 
   const dockStyle = {
     "--workspace-drawer-width": size ? `${size.width}px` : undefined,
-      transitionDuration: canResize && dragging ? "0ms" : `${slideDuration}ms`,
+    "--workspace-slide-duration": canResize && dragging ? "0ms" : `${slideDuration}ms`,
   } as CSSProperties;
 
   const close = () => {
@@ -131,7 +133,7 @@ export function InspectorPanel({ open, tab, deploymentUrl, apiKey, size, onTabCh
             </div>
             <div id={`${panelId}-content`} role="tabpanel" aria-labelledby={`${panelId}-${tab}`} className="min-h-0 flex-1 overflow-hidden">
               {tab === "workspace" && <div className="h-full min-h-0 p-3"><WorkspacePanel /></div>}
-              {tab === "artifacts" && <ArtifactsPanel deploymentUrl={deploymentUrl} apiKey={apiKey} />}
+              {tab === "git" && <GitGraphPanel threadId={threadId} deploymentUrl={deploymentUrl} apiKey={apiKey} />}
               {tab === "activity" && <RealtimeActivityPanel />}
               {tab === "resources" && (
                 <ResourceMonitorPanel key={deploymentUrl} active={open} deploymentUrl={deploymentUrl} apiKey={apiKey} />
