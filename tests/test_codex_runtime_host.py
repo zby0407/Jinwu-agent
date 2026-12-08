@@ -8,6 +8,7 @@ import httpx
 import pytest
 from starlette.applications import Starlette
 
+from jw.config import JWConfig
 from jw.langgraph_dev import codex_api as codex_api_module
 from jw.codex_runtime import process as process_module
 from jw.codex_runtime import server as server_module
@@ -32,6 +33,26 @@ def test_codex_version_check_accepts_supported_version(monkeypatch):
 
     monkeypatch.setattr(process_module.subprocess, "run", fake_run)
     assert check_codex_cli_version() == "codex-cli 0.172.0"
+
+
+def test_standalone_server_applies_effective_provider_config(monkeypatch):
+    monkeypatch.setattr(
+        "jw.config.get_effective_config",
+        lambda: JWConfig(
+            custom_openai_base_url="https://models.example/v1",
+            custom_openai_api_key="test-key",
+        ),
+    )
+    monkeypatch.setattr(server_module.uvicorn, "run", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(sys, "argv", ["jw-codex-runtime", "--port", "6174"])
+    monkeypatch.delenv("JW_WORKSPACE_DIR", raising=False)
+    monkeypatch.delenv("CUSTOM_OPENAI_BASE_URL", raising=False)
+    monkeypatch.delenv("CUSTOM_OPENAI_API_KEY", raising=False)
+
+    server_module.main()
+
+    assert os.environ["CUSTOM_OPENAI_BASE_URL"] == "https://models.example/v1"
+    assert os.environ["CUSTOM_OPENAI_API_KEY"] == "test-key"
 
 
 def test_codex_version_check_rejects_old_version(monkeypatch):

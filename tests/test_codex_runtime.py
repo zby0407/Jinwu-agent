@@ -152,6 +152,7 @@ def test_codex_title_metadata_persists_and_is_returned_in_sidebar(tmp_path):
         "codexThreadId": "codex-title",
         "cwd": "/tmp/work",
         "createdAt": 1,
+        "updatedAt": 123.5,
     }
     service._messages["jw-title"] = [
         {"type": "human", "id": "h1", "content": "用户问题"},
@@ -171,6 +172,7 @@ def test_codex_title_metadata_persists_and_is_returned_in_sidebar(tmp_path):
     metadata = reloaded.thread_title_metadata("jw-title")
 
     assert row["title"] == "耀斑样本整理"
+    assert row["updatedAt"] == 123.5
     assert row["titleSource"] == "generated"
     assert row["titleGenerationStatus"] == "generated"
     assert metadata["titleOperationId"] == "operation-1"

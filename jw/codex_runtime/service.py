@@ -675,7 +675,8 @@ class CodexRuntimeService:
         ):
             if key in patch:
                 record[key] = patch[key]
-        record["updatedAt"] = time.time()
+        # Metadata edits (title, pin, model override) do not represent thread
+        # activity; only Codex events advance updatedAt and sidebar ordering.
         self._save_state()
         return dict(record), True
 
