@@ -2741,14 +2741,13 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
               aria-pressed={Boolean(workspaceOpen)}
               data-testid="workspace-sidebar-toggle"
               className={cn(
-                "inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium shadow-sm backdrop-blur-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "inline-flex size-8 items-center justify-center rounded-full border shadow-sm backdrop-blur-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 workspaceOpen
                   ? "border-[var(--brand)]/35 bg-[var(--brand)]/10 text-[var(--brand)]"
                   : "border-border/70 bg-background/80 text-muted-foreground hover:bg-accent/80 hover:text-foreground"
               )}
             >
-              <FolderOpen className="size-3.5 shrink-0" aria-hidden="true" />
-              工作区
+              <FolderOpen className="size-4" aria-hidden="true" />
             </button>
           </div>
         )}

@@ -239,9 +239,12 @@ test("workspace files preview inside the sidebar and return to the list", async 
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
   const chatBox = await page.locator('[data-panel-id="chat"]').boundingBox();
   const toggleBox = await toggle.boundingBox();
-  // The entry point now lives in the conversation's top-right corner.
+  // The entry point now lives in the conversation's top-right corner as a
+  // compact icon-only control.
   expect(toggleBox.x).toBeGreaterThan(chatBox.x + chatBox.width / 2);
   expect(toggleBox.y).toBeLessThan(chatBox.y + 80);
+  expect((await toggle.innerText()).trim()).toBe("");
+  expect(toggleBox.width).toBeLessThanOrEqual(36);
 
   await toggle.click();
   await expect(drawer(page)).toHaveAttribute("data-open", "true");
