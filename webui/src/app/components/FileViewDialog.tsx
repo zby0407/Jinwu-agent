@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useMemo, useCallback, useState, useEffect } from "react";
-import { Copy, Download, FileText, LoaderCircle as Loader2, Pencil as Edit, Save, X } from "@/components/kubai-icons";
+import { ChevronLeft, Copy, Download, FileText, LoaderCircle as Loader2, Pencil as Edit, Save, X } from "@/components/kubai-icons";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Button } from "@/components/ui/button";
@@ -56,7 +56,8 @@ export const FileViewDialog = React.memo<{
   onSaveFile: (fileName: string, content: string) => Promise<void>;
   onClose: () => void;
   editDisabled: boolean;
-}>(({ file, onSaveFile, onClose, editDisabled }) => {
+  inline?: boolean;
+}>(({ file, onSaveFile, onClose, editDisabled, inline = false }) => {
   const [isEditingMode, setIsEditingMode] = useState(file === null);
   const [fileName, setFileName] = useState(String(file?.path || ""));
   const [fileContent, setFileContent] = useState(String(file?.content || ""));
@@ -134,20 +135,57 @@ export const FileViewDialog = React.memo<{
     );
   }, [fileName]);
 
-  return (
-    <Dialog
-      open={true}
-      onOpenChange={onClose}
-    >
-      <DialogContent
-        aria-describedby={undefined}
-        className="flex h-[80vh] max-h-[80vh] min-w-[60vw] flex-col p-6"
+  const PreviewSurface = inline ? "section" : DialogContent;
+
+  useEffect(() => {
+    if (!inline) return;
+    document.getElementById("chat-file-preview")?.focus({ preventScroll: true });
+  }, [file, inline]);
+
+  const preview = (
+      <PreviewSurface
+        {...(inline
+          ? {
+              id: "chat-file-preview",
+              tabIndex: -1,
+              "aria-label": `文件预览 ${file?.path || "新建文件"}`,
+              onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
+                if (event.key !== "Escape") return;
+                event.preventDefault();
+                event.stopPropagation();
+                onClose();
+              },
+            }
+          : { "aria-describedby": undefined })}
+        className={
+          inline
+            ? "flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-border/70 bg-background/45 p-3"
+            : "flex h-[80vh] max-h-[80vh] min-w-[60vw] flex-col p-6"
+        }
       >
-        <DialogTitle className="sr-only">
-          {file?.path || "新建文件"}
-        </DialogTitle>
+        {inline ? (
+          <h2 className="sr-only">{file?.path || "新建文件"}</h2>
+        ) : (
+          <DialogTitle className="sr-only">
+            {file?.path || "新建文件"}
+          </DialogTitle>
+        )}
         <div className="mb-4 flex items-center justify-between border-b border-border pb-4">
           <div className="flex min-w-0 items-center gap-2">
+            {inline && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-8 shrink-0 gap-1 px-2"
+                onClick={onClose}
+                aria-label="返回文件列表"
+                title="返回文件列表"
+              >
+                <ChevronLeft className="size-4" aria-hidden="true" />
+                <span className="hidden sm:inline">文件</span>
+              </Button>
+            )}
             <FileText className="h-5 w-5 shrink-0 text-[var(--color-text-tertiary)]" />
             {isEditingMode && file === null ? (
               <Input
@@ -292,7 +330,14 @@ export const FileViewDialog = React.memo<{
             </Button>
           </div>
         )}
-      </DialogContent>
+      </PreviewSurface>
+  );
+
+  return inline ? (
+    preview
+  ) : (
+    <Dialog open={true} onOpenChange={onClose}>
+      {preview}
     </Dialog>
   );
 });

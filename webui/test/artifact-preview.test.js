@@ -31,3 +31,10 @@ test("image preview offers button and click-to-toggle zoom", () => {
   assert.match(dialogSource, /cursor-zoom-out/);
   assert.match(dialogSource, /onClick=\{\(\) => setImageZoomed/);
 });
+
+test("sidebar previews render inline with a return-to-files action", () => {
+  assert.match(dialogSource, /inline\?: boolean/);
+  assert.match(dialogSource, /aria-label="返回文件列表"/);
+  assert.match(dialogSource, /const PreviewSurface = inline \? "section" : DialogContent/);
+  assert.match(dialogSource, /inline \? \(\s*preview\s*\)/);
+});

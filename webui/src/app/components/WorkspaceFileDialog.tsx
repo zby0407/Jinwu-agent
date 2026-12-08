@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useMemo, useState, useEffect, useRef } from "react";
-import { Clipboard, Download, ExternalLink, Eye, FileText, LoaderCircle as Loader2, Pencil, RotateCw as RefreshCw, Save, Trash as Trash2, ZoomIn, ZoomOut } from "@/components/kubai-icons";
+import { ChevronLeft, Clipboard, Download, ExternalLink, Eye, FileText, LoaderCircle as Loader2, Pencil, RotateCw as RefreshCw, Save, Trash as Trash2, ZoomIn, ZoomOut } from "@/components/kubai-icons";
 import {
   Dialog,
   DialogContent,
@@ -103,7 +103,9 @@ export const WorkspaceFileDialog = React.memo<{
   onChanged?: () => void;
   /** Artifact previews are immutable: hide edit/delete controls. */
   readOnly?: boolean;
-}>(({ path, size, onClose, onChanged, readOnly = false }) => {
+  /** Render inside the current file browser instead of opening a modal. */
+  inline?: boolean;
+}>(({ path, size, onClose, onChanged, readOnly = false, inline = false }) => {
   const [threadId] = useQueryState("threadId");
   const [content, setContent] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -143,6 +145,13 @@ export const WorkspaceFileDialog = React.memo<{
   const tooBigForText =
     kind === "text" && size != null && size > MAX_INLINE_TEXT_BYTES;
   const editable = !immutable && kind === "text" && !tooBigForText;
+
+  // Move focus into the in-sidebar preview so Escape reads as "back to files"
+  // before it reaches the drawer's own close handler.
+  useEffect(() => {
+    if (!inline) return;
+    document.getElementById("workspace-file-preview")?.focus({ preventScroll: true });
+  }, [inline, path]);
 
   useEffect(() => {
     setImageZoomed(false);
@@ -273,30 +282,59 @@ export const WorkspaceFileDialog = React.memo<{
     }
   };
 
-  return (
-    <>
-      <Dialog
-        open={true}
-        onOpenChange={(open) => {
-          if (!open) requestClose();
-        }}
+  const PreviewSurface = inline ? "section" : DialogContent;
+
+  const preview = (
+      <PreviewSurface
+        {...(inline
+          ? {
+              id: "workspace-file-preview",
+              tabIndex: -1,
+              "aria-label": `文件预览 ${path}`,
+              onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
+                if (event.key !== "Escape") return;
+                event.preventDefault();
+                event.stopPropagation();
+                requestClose();
+              },
+            }
+          : { "aria-describedby": undefined })}
+        className={
+          inline
+            ? "flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-border/70 bg-background/45 p-3"
+            : "flex h-[92vh] max-h-[92vh] w-[calc(100vw-1rem)] max-w-[calc(100vw-1rem)] flex-col p-4 sm:w-[98vw] sm:max-w-[98vw] sm:p-6"
+        }
       >
-        <DialogContent
-          aria-describedby={undefined}
-          className="flex h-[92vh] max-h-[92vh] w-[calc(100vw-1rem)] max-w-[calc(100vw-1rem)] flex-col p-4 sm:w-[98vw] sm:max-w-[98vw] sm:p-6"
-        >
-          <DialogTitle className="sr-only">{path}</DialogTitle>
-          <div className="mb-4 flex items-center justify-between gap-3 border-b border-border pb-4">
+          {inline ? (
+            <h2 className="sr-only">{path}</h2>
+          ) : (
+            <DialogTitle className="sr-only">{path}</DialogTitle>
+          )}
+          <div className={`mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3 ${inline ? "" : "mb-4 gap-3 pb-4"}`}>
             <div className="flex min-w-0 items-center gap-2">
+              {inline && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-8 shrink-0 gap-1 px-2"
+                  onClick={requestClose}
+                  aria-label="返回文件列表"
+                  title="返回文件列表"
+                >
+                  <ChevronLeft className="size-4" aria-hidden="true" />
+                  <span className="hidden sm:inline">文件</span>
+                </Button>
+              )}
               <FileText
-                className="h-5 w-5 shrink-0 text-[var(--color-text-tertiary)]"
+                className="h-4 w-4 shrink-0 text-[var(--color-text-tertiary)]"
                 aria-hidden="true"
               />
-              <span className="overflow-hidden text-ellipsis whitespace-nowrap text-base font-medium text-primary">
+              <span className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-sm font-medium text-primary" title={path}>
                 {path}
               </span>
             </div>
-            <div className="flex shrink-0 items-center gap-1">
+            <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
               {showEditing ? (
                 <>
                   <Button
@@ -506,7 +544,9 @@ export const WorkspaceFileDialog = React.memo<{
                     className={
                       imageZoomed
                         ? "h-auto w-[200%] max-w-none cursor-zoom-out object-contain"
-                        : "max-h-[calc(92vh-9rem)] max-w-full cursor-zoom-in object-contain"
+                        : inline
+                          ? "max-h-full max-w-full cursor-zoom-in object-contain"
+                          : "max-h-[calc(92vh-9rem)] max-w-full cursor-zoom-in object-contain"
                     }
                   />
                 </div>
@@ -543,15 +583,24 @@ export const WorkspaceFileDialog = React.memo<{
                 </Button>
               </div>
             ) : loading ? (
-              <div className="flex h-full items-center justify-center">
+              <div
+                role="status"
+                className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground"
+              >
                 <Loader2
-                  className="size-5 animate-spin text-muted-foreground"
+                  className="size-5 animate-spin"
                   aria-hidden="true"
                 />
+                正在读取文件…
               </div>
             ) : error ? (
               <div className="flex h-full flex-col items-center justify-center gap-3 p-12">
-                <p className="text-sm text-destructive">{error}</p>
+                <p
+                  role="alert"
+                  className="text-center text-sm text-destructive"
+                >
+                  {error}
+                </p>
                 <Button
                   variant="outline"
                   size="sm"
@@ -608,8 +657,23 @@ export const WorkspaceFileDialog = React.memo<{
               </ScrollArea>
             )}
           </div>
-        </DialogContent>
-      </Dialog>
+      </PreviewSurface>
+  );
+
+  return (
+    <>
+      {inline ? (
+        preview
+      ) : (
+        <Dialog
+          open={true}
+          onOpenChange={(open) => {
+            if (!open) requestClose();
+          }}
+        >
+          {preview}
+        </Dialog>
+      )}
 
       <Dialog
         open={discardAction !== null}

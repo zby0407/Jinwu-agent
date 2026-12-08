@@ -641,17 +641,15 @@ body {
   background-color: var(--color-surface);
 }
 
-.chat-workspace-dock .chat-workspace-toggle {
-  position: absolute;
-  z-index: 22;
-  top: 50%;
-  right: 100%;
-  transform: translateY(-50%);
-}
-
 @media (max-width: 767px) {
   .chat-workspace-dock {
     --workspace-drawer-width: min(22rem, calc(100vw - 3rem));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-workspace-dock {
+    transition-duration: 0ms !important;
   }
 }
 
@@ -4107,4 +4105,3 @@ form:has(textarea[aria-label]) {
   padding: 9px 11px;
   border-radius: 10px;
 }
-

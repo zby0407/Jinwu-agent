@@ -254,10 +254,6 @@ function HomePageInner({
   const toggleInspector = useCallback(() => {
     void setInspector(inspectorOpen ? null : "1");
   }, [inspectorOpen, setInspector]);
-  const toggleWorkspace = useCallback(() => {
-    if (inspectorOpen && activeInspectorTab === "workspace") toggleInspector();
-    else openWorkspace();
-  }, [activeInspectorTab, inspectorOpen, openWorkspace, toggleInspector]);
 
   const showResearch = useCallback(() => navigate("chat"), [navigate]);
   const startNewChat = useCallback(() => {
@@ -428,8 +424,8 @@ function HomePageInner({
                         onNotifyReady={(fn) => setNotifyMainChat(() => fn)}
                         onNavigate={handleDashboardNav}
                         onOpenThread={selectThread}
-                        onToggleWorkspace={toggleWorkspace}
-                        workspaceOpen={inspectorOpen && activeInspectorTab === "workspace"}
+                        onToggleWorkspace={toggleInspector}
+                        workspaceOpen={inspectorOpen}
                       />
                       <RealtimeActivityBridge />
                     </ChatProvider>

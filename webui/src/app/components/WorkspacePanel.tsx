@@ -2,8 +2,10 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, Code as Code2, Database, Download, File as FileIcon, FileText, Folder, GitBranch, Image as ImageIcon, LoaderCircle as Loader2, RotateCw as RefreshCw } from "@/components/kubai-icons";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { cn } from "@/lib/utils";
 import { WorkspaceFileDialog } from "@/app/components/WorkspaceFileDialog";
+import { usePreviewReturnFocus } from "@/app/hooks/usePreviewReturnFocus";
 import type { WorkspaceEntry } from "@/app/api/workspace/route";
 import type { WorkspaceGitStatus } from "@/lib/server/workspaceGit";
 import { useQueryState } from "nuqs";
@@ -147,6 +149,7 @@ function visibleEntry(entry: WorkspaceEntry): boolean {
 }
 
 export function WorkspacePanel() {
+  const reduceMotion = useReducedMotion();
   const [threadId] = useQueryState("threadId");
   const [workspacePath, setWorkspacePath] = useQueryState("workspacePath");
   const [view, setView] = useState<ViewMode>("tree");
@@ -171,6 +174,7 @@ export function WorkspacePanel() {
     size: number;
   } | null>(null);
   const [highlightedPath, setHighlightedPath] = useState<string | null>(null);
+  usePreviewReturnFocus(selected?.path ?? null, "data-workspace-path");
 
   const loadDir = useCallback(
     async (path: string) => {
@@ -449,6 +453,7 @@ export function WorkspacePanel() {
                   <button
                     key={f.path}
                     type="button"
+                    data-workspace-path={f.path}
                     onClick={() => setSelected({ path: f.path, size: f.size })}
                     className="flex w-full items-center gap-1.5 rounded-md px-1 py-1 text-left text-sm text-foreground transition-colors hover:bg-muted"
                     title={f.path}
@@ -471,8 +476,35 @@ export function WorkspacePanel() {
   };
 
   return (
-    <div className="flex min-h-0 flex-col">
-      <div className="flex items-center justify-between gap-2 pb-1.5">
+    <div className="flex h-full min-h-0 flex-col">
+      <AnimatePresence initial={false} mode="wait">
+        {selected ? (
+          <motion.div
+            key={selected.path}
+            initial={reduceMotion ? { opacity: 0 } : { opacity: 0, x: 12 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={reduceMotion ? { opacity: 0 } : { opacity: 0, x: -8 }}
+            transition={{ duration: reduceMotion ? 0.12 : 0.2, ease: "easeOut" }}
+            className="min-h-0 flex-1"
+          >
+            <WorkspaceFileDialog
+              inline
+              path={selected.path}
+              size={selected.size}
+              onClose={() => setSelected(null)}
+              onChanged={refresh}
+            />
+          </motion.div>
+        ) : (
+          <motion.div
+            key="workspace-file-list"
+            initial={reduceMotion ? { opacity: 0 } : { opacity: 0, x: -8 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={reduceMotion ? { opacity: 0 } : { opacity: 0, x: 8 }}
+            transition={{ duration: reduceMotion ? 0.12 : 0.18, ease: "easeOut" }}
+            className="flex min-h-0 flex-1 flex-col"
+          >
+      <div className="flex shrink-0 items-center justify-between gap-2 pb-1.5">
         {/* Tree / By-type toggle */}
         <div className="flex items-center gap-0.5 rounded-md bg-muted p-0.5 text-xs">
           {(["tree", "type"] as const).map((m) => (
@@ -547,32 +579,30 @@ export function WorkspacePanel() {
         </div>
       )}
 
-      {error ? (
-        <p className="px-2 py-6 text-center text-xs text-muted-foreground">
-          {error}
-        </p>
-      ) : view === "tree" ? (
-        rootLoading && !children[""] ? (
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {error ? (
+          <p className="px-2 py-6 text-center text-xs text-muted-foreground">
+            {error}
+          </p>
+        ) : view === "tree" ? (
+          rootLoading && !children[""] ? (
+            <div className="flex items-center justify-center py-6">
+              <Loader2 className="size-4 animate-spin text-muted-foreground" />
+            </div>
+          ) : (
+            <div className="-mx-1">{renderEntries("", 0)}</div>
+          )
+        ) : typeLoading && allFiles === null ? (
           <div className="flex items-center justify-center py-6">
             <Loader2 className="size-4 animate-spin text-muted-foreground" />
           </div>
         ) : (
-          <div className="-mx-1">{renderEntries("", 0)}</div>
-        )
-      ) : typeLoading && allFiles === null ? (
-        <div className="flex items-center justify-center py-6">
-          <Loader2 className="size-4 animate-spin text-muted-foreground" />
-        </div>
-      ) : (
-        renderByType()
-      )}
-
-      <WorkspaceFileDialog
-        path={selected?.path ?? null}
-        size={selected?.size}
-        onClose={() => setSelected(null)}
-        onChanged={refresh}
-      />
+          renderByType()
+        )}
+      </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
