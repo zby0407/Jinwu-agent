@@ -13,6 +13,7 @@ import type { TodoItem, FileItem } from "@/app/types/types";
 import { useChatContext } from "@/providers/ChatProvider";
 import { cn } from "@/lib/utils";
 import { FileViewDialog } from "@/app/components/FileViewDialog";
+import { usePreviewReturnFocus } from "@/app/hooks/usePreviewReturnFocus";
 
 export function FilesPopover({
   files,
@@ -24,6 +25,7 @@ export function FilesPopover({
   editDisabled: boolean;
 }) {
   const [selectedFile, setSelectedFile] = useState<FileItem | null>(null);
+  usePreviewReturnFocus(selectedFile?.path ?? null, "data-chat-file-path");
 
   const handleSaveFile = useCallback(
     async (fileName: string, content: string) => {
@@ -72,6 +74,7 @@ export function FilesPopover({
               <button
                 key={filePath}
                 type="button"
+                data-chat-file-path={filePath}
                 onClick={() =>
                   setSelectedFile({ path: filePath, content: fileContent })
                 }
