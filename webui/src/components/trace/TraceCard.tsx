@@ -204,7 +204,7 @@ export function TraceStepRow({
         disabled={!interactive}
         aria-expanded={interactive ? open : undefined}
         className={cn(
-          "-mx-1.5 flex w-[calc(100%+0.75rem)] items-center gap-2 rounded-md px-1.5 py-1 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          "-mx-1.5 flex w-[calc(100%+0.75rem)] items-center gap-2 rounded-md px-1.5 py-1 text-left transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
           interactive
             ? "cursor-pointer hover:bg-muted/50"
             : "cursor-default"
@@ -256,7 +256,7 @@ export function TraceStepRow({
         {interactive && (
           <ChevronDown
             className={cn(
-              "size-3.5 shrink-0 text-muted-foreground/60 transition-transform duration-150",
+              "size-3.5 shrink-0 text-muted-foreground/60 transition-transform duration-150 motion-reduce:transition-none",
               !open && "-rotate-90"
             )}
             aria-hidden="true"
@@ -280,30 +280,38 @@ export function TraceStepRow({
 export function TraceGroupShell({
   open,
   onToggle,
+  active = false,
   header,
   className,
   children,
 }: PropsWithChildren<{
   open: boolean;
   onToggle: () => void;
+  active?: boolean;
   /** Content of the divider toggle, centered between subtle hairlines. */
   header: React.ReactNode;
   className?: string;
 }>) {
   return (
-    <section className={cn("my-2.5", className)}>
+    <section className={cn("my-2.5", className)} data-active={active || undefined}>
       <div className="flex items-center gap-3">
         <div className="h-px flex-1 bg-border/55" aria-hidden="true" />
         <button
           type="button"
           onClick={onToggle}
           aria-expanded={open}
-          className="group/trace inline-flex max-w-full items-center gap-1.5 rounded-full px-2.5 py-1 text-left text-[12.5px] leading-5 text-muted-foreground transition-colors hover:bg-muted/55 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          aria-current={active ? "step" : undefined}
+          className={cn(
+            "group/trace inline-flex max-w-full items-center gap-1.5 rounded-full px-2.5 py-1 text-left text-[12.5px] leading-5 transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            active
+              ? "bg-muted/70 font-medium text-foreground ring-1 ring-border/70 hover:bg-muted/85"
+              : "text-muted-foreground hover:bg-muted/55 hover:text-foreground"
+          )}
         >
           {header}
           <ChevronDown
             className={cn(
-              "size-3.5 shrink-0 text-muted-foreground/65 transition-transform duration-150 group-hover/trace:text-foreground",
+              "size-3.5 shrink-0 text-muted-foreground/65 transition-transform duration-150 motion-reduce:transition-none group-hover/trace:text-foreground",
               !open && "-rotate-90"
             )}
             aria-hidden="true"

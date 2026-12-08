@@ -22,7 +22,6 @@ import {
   ActionGroup,
   type GroupedActionItem,
 } from "@/app/components/ActionGroup";
-import { RunProgressOverlay } from "@/app/components/RunProgressOverlay";
 import { CodexAssistantThread } from "@/app/components/CodexAssistantThread";
 import {
   getAppendMessageText,
@@ -2727,7 +2726,6 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
         />
         <SelectionActionMenu containerRef={scrollRef} />
         <ImageLightbox />
-        <RunProgressOverlay />
         <div
           className="flex-1 overflow-y-auto overflow-x-hidden overscroll-contain"
           data-jw-chat-scroll-root="true"
