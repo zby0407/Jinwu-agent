@@ -426,8 +426,10 @@ export function SelectionActionMenu({
               <div className="text-[11px] font-medium text-muted-foreground">
                 {fileSource ? fileSource.path : "针对选中片段添加批注"}
               </div>
-              <p className="mt-1 line-clamp-2 rounded-md border-l-2 border-[var(--brand)] bg-muted/60 px-2 py-1 text-xs text-foreground">
-                {truncateExcerpt(selectionState.text, 140)}
+              <p className="mt-1 line-clamp-2 break-words text-xs leading-relaxed text-foreground">
+                <span className="box-decoration-clone rounded-sm bg-muted/70 px-1 py-0.5">
+                  {truncateExcerpt(selectionState.text, 140)}
+                </span>
               </p>
             </div>
             <button

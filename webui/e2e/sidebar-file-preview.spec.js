@@ -419,6 +419,49 @@ async function annotate(page, text, comment) {
   return dialog;
 }
 
+test("selected excerpts use theme-aware text highlights and wrap within desktop and mobile previews", async ({ page }) => {
+  const excerpt = "预测结果需要结合完整观测时间范围和模型假设逐项核对，保留跨行文字的清晰排版，并在发送批注前确认每一项来源与方法。";
+  await page.route("**/api/workspace/file?**", route => route.fulfill({
+    contentType: "text/plain; charset=utf-8",
+    body: `${MARKDOWN}\n\n${excerpt}`,
+  }));
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(`/?threadId=${THREAD_ID}`);
+    await openMarkdown(page);
+    const colors = [];
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate(dark => document.documentElement.classList.toggle("dark", dark), theme === "dark");
+      const editor = await annotate(page, excerpt, "请核对观测范围与模型假设。");
+      const presentation = await editor.locator("p").evaluate(paragraph => {
+        const text = paragraph.querySelector("span");
+        const rect = paragraph.getBoundingClientRect();
+        const style = getComputedStyle(paragraph);
+        return {
+          borderLeft: style.borderLeftWidth,
+          before: getComputedStyle(paragraph, "::before").content,
+          background: getComputedStyle(text).backgroundColor,
+          lines: text.getClientRects().length,
+          contained: [...text.getClientRects()].every(line => line.left >= rect.left - 1 && line.right <= rect.right + 1),
+        };
+      });
+      expect(presentation.borderLeft).toBe("0px");
+      expect(["none", "normal"]).toContain(presentation.before);
+      expect(presentation.background).not.toBe("rgba(0, 0, 0, 0)");
+      expect(presentation.lines).toBeGreaterThan(1);
+      expect(presentation.contained).toBe(true);
+      colors.push(presentation.background);
+      if (SHOTS) {
+        const surface = width === 1440 ? "desktop" : "mobile";
+        await page.screenshot({ path: `${SHOTS}/markdown-excerpt-${surface}-${theme}.png`, animations: "disabled" });
+      }
+      await editor.getByRole("button", { name: "取消", exact: true }).click();
+    }
+    expect(colors[0]).not.toBe(colors[1]);
+  }
+  expect(backend.sentMessages).toEqual([]);
+});
+
 for (const runtime of ["deepagents", "codex"]) {
   for (const send of ["button", "Enter"]) {
     test(`${runtime} stages editable Markdown annotations and sends them once using ${send}`, async ({ page }) => {
@@ -552,8 +595,10 @@ test("interrupted drawer transitions finish fully hidden and reopen cleanly", as
   const toggle = page.locator("#workspace-sidebar-toggle");
   for (let attempt = 0; attempt < 4; attempt++) {
     await toggle.dispatchEvent("click");
+    await expect(dock).toHaveAttribute("data-open", "true");
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     await toggle.dispatchEvent("click");
+    await expect(dock).toHaveAttribute("data-open", "false");
   }
   await expect(dock).toHaveCSS("width", "0px");
   await expect(dock).toHaveCSS("visibility", "hidden");
