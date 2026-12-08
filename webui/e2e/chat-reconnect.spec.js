@@ -816,6 +816,12 @@ test("codex keeps only the latest active trace open and toggles segments indepen
   await expect(traces.nth(0)).not.toHaveAccessibleName(/正在执行|正在整理结果/);
   await expect(traces.nth(1)).toHaveAccessibleName(/正在执行 运行命令/);
   await expect(page.getByRole("button", { name: /运行命令 cat latest\.txt/ })).toBeVisible();
+  // The floating top status pill duplicated the live trace line; only the trace
+  // header may report a running state now.
+  await expect(
+    page.getByText("运行中，正在建立进度流…", { exact: true })
+  ).toHaveCount(0);
+  await expect(page.getByText(/已运行 \d/)).toHaveCount(0);
 
   await traces.nth(0).click();
   await expect(traces.nth(0)).toHaveAttribute("aria-expanded", "true");
