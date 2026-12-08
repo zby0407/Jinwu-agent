@@ -1075,14 +1075,14 @@ export function useChat({
     let cancelled = false;
     const base = getConfig()?.deploymentUrl?.replace(/\/+$/, "");
     if (!base) return;
-    void fetch(`${base}/api/codex/threads/${encodeURIComponent(threadId)}`, { cache: "no-store" })
+    void fetch(`${base}/api/codex/threads/${encodeURIComponent(threadId)}/metadata`, { cache: "no-store" })
       .then(async (response) => {
         if (!response.ok) return null;
         return response.json();
       })
       .then((snapshot) => {
         if (cancelled || !snapshot) return;
-        const raw = snapshot.thread?.modelOverride;
+        const raw = snapshot.modelOverride;
         if (raw && typeof raw === "object" && typeof raw.model === "string") {
           setModelOverrideState({
             model: raw.model,

@@ -1426,7 +1426,32 @@ test("conversation model picker uses only model-management models", async ({
   await expect(
     dialog.getByRole("button", { name: /选择模型 llama3\.2:3b/ })
   ).toBeVisible();
+  if (process.env.MODEL_PICKER_SCREENSHOT_PATH) {
+    await page.screenshot({ path: process.env.MODEL_PICKER_SCREENSHOT_PATH });
+  }
+  if (process.env.MODEL_PICKER_DARK_SCREENSHOT_PATH) {
+    await page.evaluate(() => document.documentElement.classList.add("dark"));
+    await page.screenshot({
+      path: process.env.MODEL_PICKER_DARK_SCREENSHOT_PATH,
+    });
+    await page.evaluate(() => document.documentElement.classList.remove("dark"));
+  }
   await expect(dialog.getByPlaceholder("搜索模型")).toBeVisible();
+  const providerFilter = dialog.getByRole("combobox", { name: "按提供方筛选" });
+  await expect(providerFilter).toHaveValue("");
+  await providerFilter.selectOption("ollama");
+  await expect(
+    dialog.getByRole("button", { name: /选择模型 qwen3:8b/ })
+  ).toBeVisible();
+  await providerFilter.selectOption("");
+  await dialog.getByPlaceholder("搜索模型").fill("llama3");
+  await expect(
+    dialog.getByRole("button", { name: /选择模型 llama3\.2:3b/ })
+  ).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: /选择模型 qwen3:8b/ })
+  ).toHaveCount(0);
+  await dialog.getByPlaceholder("搜索模型").fill("");
   await expect(dialog.getByText("仅对当前研究会话生效")).toBeVisible();
   await expect(dialog.getByText("claude-sonnet-4-6")).toHaveCount(0);
   await expect(dialog.getByText("/api/models", { exact: false })).toHaveCount(0);
@@ -1436,8 +1461,21 @@ test("conversation model picker uses only model-management models", async ({
   const dialogBox = await dialog.boundingBox();
   expect(modelButtonBox).not.toBeNull();
   expect(dialogBox).not.toBeNull();
+  expect(dialogBox.width).toBeLessThanOrEqual(544);
   expect(dialogBox.y + dialogBox.height).toBeLessThanOrEqual(modelButtonBox.y);
   expect(Math.abs(dialogBox.x - modelButtonBox.x)).toBeLessThanOrEqual(8);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  if (process.env.MODEL_PICKER_MOBILE_SCREENSHOT_PATH) {
+    await page.screenshot({
+      path: process.env.MODEL_PICKER_MOBILE_SCREENSHOT_PATH,
+    });
+  }
+  const mobileDialogBox = await dialog.boundingBox();
+  expect(mobileDialogBox).not.toBeNull();
+  expect(mobileDialogBox.x).toBeGreaterThanOrEqual(8);
+  expect(mobileDialogBox.x + mobileDialogBox.width).toBeLessThanOrEqual(382);
+  await page.setViewportSize({ width: 1280, height: 720 });
 
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);

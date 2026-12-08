@@ -675,7 +675,8 @@ class CodexRuntimeService:
         ):
             if key in patch:
                 record[key] = patch[key]
-        record["updatedAt"] = time.time()
+        # Metadata edits (title, pin, model override) do not represent thread
+        # activity; only Codex events advance updatedAt and sidebar ordering.
         self._save_state()
         return dict(record), True
 
@@ -1577,20 +1578,33 @@ class CodexRuntimeService:
         }
 
     async def events(self, thread_id: str, after: int = 0):
-        for event in self.snapshot(thread_id, after)["events"]:
-            yield event
         queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=10000)
         self._subscribers.setdefault(thread_id, set()).add(queue)
+        last_seq = after
         try:
+            # Subscribe before replaying history so events appended while the
+            # client drains the replay are buffered instead of being lost.
+            for event in self.snapshot(thread_id, after)["events"]:
+                seq = event.get("seq")
+                if isinstance(seq, int):
+                    last_seq = max(last_seq, seq)
+                yield event
             while True:
                 try:
-                    yield await asyncio.wait_for(queue.get(), timeout=15)
+                    event = await asyncio.wait_for(queue.get(), timeout=15)
                 except TimeoutError:
                     yield {
                         "type": "heartbeat",
                         "threadId": thread_id,
                         "time": time.time(),
                     }
+                    continue
+                seq = event.get("seq")
+                if isinstance(seq, int):
+                    if seq <= last_seq:
+                        continue
+                    last_seq = seq
+                yield event
         finally:
             self._subscribers.get(thread_id, set()).discard(queue)
 
