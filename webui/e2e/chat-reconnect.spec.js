@@ -803,12 +803,18 @@ test("codex keeps only the latest active trace open and toggles segments indepen
   await page.goto(`/?threadId=${THREAD_ID}`);
 
   const traces = page.getByRole("button", { name: /执行轨迹/ });
+  const running = page.getByLabel("进行中");
   await expect(traces).toHaveCount(2);
   await expect(traces.nth(0)).toHaveAttribute("aria-expanded", "false");
   await expect(traces.nth(1)).toHaveAttribute("aria-expanded", "true");
   await expect(traces.nth(0)).not.toHaveAttribute("aria-current", "step");
   await expect(traces.nth(1)).toHaveAttribute("aria-current", "step");
   await expect(traces.locator("xpath=ancestor::section[@data-active]")).toHaveCount(1);
+  // A superseded segment is finished work: no spinner, no "正在执行" claim.
+  await expect(running).toHaveCount(1);
+  await expect(traces.nth(0)).toHaveAccessibleName(/^执行轨迹 · \d+ 步 · 已完成 运行命令$/);
+  await expect(traces.nth(0)).not.toHaveAccessibleName(/正在执行|正在整理结果/);
+  await expect(traces.nth(1)).toHaveAccessibleName(/正在执行 运行命令/);
   await expect(page.getByRole("button", { name: /运行命令 cat latest\.txt/ })).toBeVisible();
 
   await traces.nth(0).click();
@@ -822,12 +828,22 @@ test("codex keeps only the latest active trace open and toggles segments indepen
   await expect(traces.nth(1)).toHaveAttribute("aria-expanded", "false");
   await expect(page.getByRole("button", { name: /运行命令 cat earlier\.txt/ })).toBeVisible();
   await expect(page.getByRole("button", { name: /运行命令 cat latest\.txt/ })).toHaveCount(0);
+  // A manually collapsed live segment still reads as the one running segment.
+  await expect(running).toHaveCount(1);
+  await expect(traces.nth(1)).toHaveAttribute("aria-current", "step");
+  await expect(traces.nth(1)).toHaveAccessibleName(/正在执行 运行命令/);
 
   backend.releaseCodexEvents();
   await expect(traces).toHaveCount(3);
   await expect(traces.nth(0)).toHaveAttribute("aria-expanded", "true");
   await expect(traces.nth(1)).toHaveAttribute("aria-expanded", "false");
   await expect(traces.nth(2)).toHaveAttribute("aria-expanded", "true");
+  await expect(running).toHaveCount(1);
+  await expect(traces.nth(2)).toHaveAttribute("aria-current", "step");
+  await expect(traces.nth(1)).not.toHaveAttribute("aria-current", "step");
+  await expect(traces.nth(1)).toHaveAccessibleName(/^执行轨迹 · \d+ 步 · 已完成 运行命令$/);
+  await expect(traces.nth(1)).not.toHaveAccessibleName(/正在执行|正在整理结果/);
+  await expect(traces.nth(2)).toHaveAccessibleName(/正在执行 运行命令/);
   await expect(page.getByRole("button", { name: /运行命令 cat newest\.txt/ })).toBeVisible();
 });
 

@@ -1161,17 +1161,20 @@ function TraceMessage({ message }: { message: ThreadMessage }) {
     return false;
   });
   const settled = hasFollowingAnswer || !isRunning;
-  const autoOpen = !settled && latestActiveTraceId === message.id;
-  const [open, setOpen] = useState(autoOpen);
-  const wasAutoOpenRef = useRef(autoOpen);
+  // Only the newest trace of a live turn is running; a superseded segment is
+  // already finished work even though the turn itself continues, so it must not
+  // claim to be executing a tool.
+  const active = !settled && latestActiveTraceId === message.id;
+  const [open, setOpen] = useState(active);
+  const wasActiveRef = useRef(active);
   const userTouchedRef = useRef(false);
 
   useEffect(() => {
-    const wasAutoOpen = wasAutoOpenRef.current;
-    wasAutoOpenRef.current = autoOpen;
+    const wasActive = wasActiveRef.current;
+    wasActiveRef.current = active;
     if (userTouchedRef.current) return;
-    if (wasAutoOpen !== autoOpen) setOpen(autoOpen);
-  }, [autoOpen]);
+    if (wasActive !== active) setOpen(active);
+  }, [active]);
 
   const toolParts = message.content.filter((part) => part.type === "tool-call");
   const runningTool = runningTraceTool(message);
@@ -1179,11 +1182,13 @@ function TraceMessage({ message }: { message: ThreadMessage }) {
   const latestLabel = latestTool
     ? toolTitle(latestTool as ToolCallMessagePartProps)
     : "推理";
+  const lastToolLabel = toolParts.length
+    ? toolTitle(toolParts[toolParts.length - 1] as ToolCallMessagePartProps)
+    : null;
   const hasError = toolParts.some((part) =>
     toolFailed(part as ToolCallMessagePartProps)
   );
   const recoveredError = hasError && hasFollowingAnswer;
-  const active = !settled;
   const stepCount = message.content.length;
   const elapsedLabel = formatElapsedDuration(traceDurationMs(message));
   const subheading = active
@@ -1201,7 +1206,7 @@ function TraceMessage({ message }: { message: ThreadMessage }) {
       <div className="min-w-0 max-w-full flex-1 text-foreground">
         <TraceGroupShell
           open={open}
-          active={autoOpen}
+          active={active}
           onToggle={() => {
             userTouchedRef.current = true;
             setOpen((value) => !value);
@@ -1217,11 +1222,15 @@ function TraceMessage({ message }: { message: ThreadMessage }) {
               <span className="min-w-0 truncate">
                 {active
                   ? `执行轨迹 · ${stepCount} 步 · ${runningTool ? `正在执行 ${latestLabel}` : "正在整理结果"}`
-                  : elapsedLabel
-                    ? `执行轨迹 · ${stepCount} 步 · 用时 ${elapsedLabel}`
-                    : `执行轨迹 · ${stepCount} 步`}
+                  : [
+                      `执行轨迹 · ${stepCount} 步`,
+                      lastToolLabel ? `已完成 ${lastToolLabel}` : null,
+                      elapsedLabel ? `用时 ${elapsedLabel}` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
               </span>
-              {hasError && !active && (
+              {hasError && settled && (
                 <span
                   className={cn(
                     "shrink-0 text-[11px] leading-4",
