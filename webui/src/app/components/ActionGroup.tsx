@@ -223,12 +223,13 @@ export const ActionGroup = React.memo<ActionGroupProps>(function ActionGroup({
     <div className="my-2" data-message-role="assistant">
       <TraceGroupShell
         open={open}
+        active={isStreaming}
         onToggle={handleToggle}
         header={
           <>
             {isStreaming && (
               <Loader2
-                className="size-3 shrink-0 animate-spin text-muted-foreground"
+                className="size-3 shrink-0 animate-spin text-primary motion-reduce:animate-none"
                 aria-label="进行中"
               />
             )}

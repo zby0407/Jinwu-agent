@@ -22,7 +22,6 @@ import {
   ActionGroup,
   type GroupedActionItem,
 } from "@/app/components/ActionGroup";
-import { RunProgressOverlay } from "@/app/components/RunProgressOverlay";
 import { CodexAssistantThread } from "@/app/components/CodexAssistantThread";
 import {
   getAppendMessageText,
@@ -2727,7 +2726,6 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
         />
         <SelectionActionMenu containerRef={scrollRef} />
         <ImageLightbox />
-        <RunProgressOverlay />
         {onToggleWorkspace && (
           <div className="relative z-10 flex shrink-0 justify-end px-4 pt-2 sm:px-5">
             <button
@@ -3637,21 +3635,16 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                         type="button"
                         onPointerDown={(event) => event.stopPropagation()}
                         onClick={() => setModelPickerOpen((open) => !open)}
-                        title="点击更改当前会话的模型"
+                        title={`当前模型：${currentModel.name}${currentModel.provider ? `（${currentModel.provider}）` : ""}。点击更改`}
                         aria-label="更改当前会话的模型"
                         aria-haspopup="dialog"
                         aria-expanded={modelPickerOpen}
-                        className="inline-flex h-7 min-w-0 max-w-[min(14rem,38vw)] items-center gap-1.5 rounded-full border border-border/70 bg-background/60 px-2.5 text-xs text-muted-foreground shadow-sm backdrop-blur-md transition-colors hover:bg-accent/80 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        className="inline-flex h-7 min-w-0 max-w-[min(12rem,42vw)] items-center gap-1 rounded-full border border-border/70 bg-background/60 px-2 text-xs text-muted-foreground shadow-sm backdrop-blur-md transition-colors hover:bg-accent/80 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         <ModelTriggerIcon model={currentModel} />
-                        <span className="truncate font-medium text-foreground">
+                        <span className="min-w-0 truncate font-medium text-foreground">
                           {currentModel.name}
                         </span>
-                        {currentModel.provider && (
-                          <span className="hidden shrink-0 sm:inline">
-                            · {currentModel.provider}
-                          </span>
-                        )}
                         <ChevronDown className="size-3 shrink-0 opacity-60" aria-hidden="true" />
                       </button>
                       <ModelPickerDialog

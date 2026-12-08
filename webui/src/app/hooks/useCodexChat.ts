@@ -173,13 +173,17 @@ export function useCodexChat({
   useEffect(() => {
     if (!enabled || !threadId) return;
     let closed = false;
+    let openedOnce = false;
     let source: EventSource | null = null;
     const connect = () => {
       if (closed) return;
       source?.close();
       source = new EventSource(`${apiBase()}/api/codex/threads/${encodeURIComponent(threadId)}/events?after=${lastSeqRef.current}`);
       sourceRef.current = source;
-      source.onopen = () => { void refreshSnapshot(threadId, false); };
+      source.onopen = () => {
+        if (openedOnce) void refreshSnapshot(threadId, false);
+        openedOnce = true;
+      };
       source.onmessage = (message) => {
         try {
           const event = JSON.parse(message.data);

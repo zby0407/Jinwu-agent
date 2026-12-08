@@ -48,6 +48,23 @@ def test_service_persists_normalized_history(tmp_path):
     assert snapshot["events"][-1]["type"] == "turn.completed"
 
 
+@pytest.mark.asyncio
+async def test_events_subscribe_before_replaying_existing_events(tmp_path):
+    service = CodexRuntimeService(state_dir=tmp_path)
+    service._threads["jw-1"] = {"threadId": "jw-1", "codexThreadId": "codex-1"}
+    service._append_event("jw-1", {"type": "item.started", "item": {"id": "old"}})
+
+    stream = service.events("jw-1")
+    first = await anext(stream)
+    service._append_event("jw-1", {"type": "item.completed", "item": {"id": "new"}})
+    second = await asyncio.wait_for(anext(stream), timeout=0.1)
+
+    assert first["item"]["id"] == "old"
+    assert second["item"]["id"] == "new"
+    await stream.aclose()
+    assert not service._subscribers.get("jw-1")
+
+
 def test_thread_list_derives_sidebar_fields(tmp_path):
     service = CodexRuntimeService(state_dir=tmp_path)
     service._threads["jw-1"] = {
@@ -135,6 +152,7 @@ def test_codex_title_metadata_persists_and_is_returned_in_sidebar(tmp_path):
         "codexThreadId": "codex-title",
         "cwd": "/tmp/work",
         "createdAt": 1,
+        "updatedAt": 123.5,
     }
     service._messages["jw-title"] = [
         {"type": "human", "id": "h1", "content": "用户问题"},
@@ -154,6 +172,7 @@ def test_codex_title_metadata_persists_and_is_returned_in_sidebar(tmp_path):
     metadata = reloaded.thread_title_metadata("jw-title")
 
     assert row["title"] == "耀斑样本整理"
+    assert row["updatedAt"] == 123.5
     assert row["titleSource"] == "generated"
     assert row["titleGenerationStatus"] == "generated"
     assert metadata["titleOperationId"] == "operation-1"

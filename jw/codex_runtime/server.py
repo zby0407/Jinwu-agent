@@ -92,6 +92,9 @@ def main() -> None:
     parser.add_argument("--port", type=int, required=True)
     args = parser.parse_args()
     os.environ.setdefault("JW_AGENT_RUNTIME", "codex")
+    from jw.config import apply_config_to_env, get_effective_config
+
+    apply_config_to_env(get_effective_config())
     workspace_dir = os.environ.get("JW_WORKSPACE_DIR")
     if workspace_dir:
         from jw.codex_runtime.host import _write_workspace_sidecar
