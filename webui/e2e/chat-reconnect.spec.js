@@ -107,6 +107,41 @@ const CODEX_ITEMS = [
     completedAtMs: 4,
   },
 ];
+const CODEX_STREAMING_ITEMS = [
+  {
+    type: "userMessage",
+    id: "codex-streaming-user",
+    turnId: "codex-turn-live",
+    content: [{ type: "text", text: "检查两项数据。" }],
+    status: "completed",
+    completedAtMs: 1,
+  },
+  {
+    type: "commandExecution",
+    id: "codex-earlier-command",
+    turnId: "codex-turn-live",
+    command: "cat earlier.txt",
+    cwd: "/fixture",
+    aggregatedOutput: "earlier trace output",
+    status: "completed",
+    completedAtMs: 2,
+  },
+  {
+    type: "agentMessage",
+    id: "codex-live-update",
+    turnId: "codex-turn-live",
+    text: "第一项已检查，继续处理第二项。",
+    status: "inProgress",
+  },
+  {
+    type: "commandExecution",
+    id: "codex-latest-command",
+    turnId: "codex-turn-live",
+    command: "cat latest.txt",
+    cwd: "/fixture",
+    status: "running",
+  },
+];
 const CODEX_REGENERATION_ITEMS = [
   {
     type: "userMessage",
@@ -172,6 +207,9 @@ async function installBackend(
     projectPreview = false,
     activityTurn = false,
     codex = false,
+    codexItems = null,
+    codexActiveTurnId = null,
+    codexEvents = null,
     codexTokenUsage = null,
     regenerationFlow = false,
     holdRegeneration = false,
@@ -201,6 +239,16 @@ async function installBackend(
     cleanup: [],
     release: null,
   };
+  let currentCodexItems = codexItems ?? CODEX_ITEMS;
+  let releaseCodexEvents;
+  const codexEventsReady = codexEvents
+    ? new Promise((resolve) => {
+        releaseCodexEvents = () => {
+          currentCodexItems = [...currentCodexItems, ...codexEvents.map((event) => event.item)];
+          resolve();
+        };
+      })
+    : Promise.resolve();
   observations.set(page, observed);
   let persisted = false;
   let streamCompleted = false;
@@ -342,22 +390,29 @@ async function installBackend(
         });
       }
       if (method === "GET" && apiPath === `/api/codex/threads/${THREAD_ID}/events`) {
+        if (codexEvents) await codexEventsReady;
         return route.fulfill({
           status: 200,
           contentType: "text/event-stream",
           headers: { "Cache-Control": "no-cache" },
-          body: "retry: 5000\n\n",
+          body: [
+            "retry: 5000\n\n",
+            ...(codexEvents ?? []).map(
+              (event, index) =>
+                `id: ${index + 1}\ndata: ${JSON.stringify(event)}\n\n`
+            ),
+          ].join(""),
         });
       }
       if (method === "GET" && apiPath === `/api/codex/threads/${THREAD_ID}`) {
         return json({
           messages: [],
-          items: regenerationFlow ? CODEX_REGENERATION_ITEMS : CODEX_ITEMS,
+          items: regenerationFlow ? CODEX_REGENERATION_ITEMS : currentCodexItems,
           turnStatuses: {
             "codex-turn-1": "completed",
             "codex-regeneration-turn": "completed",
           },
-          activeTurnId: null,
+          activeTurnId: codexActiveTurnId,
           tokenUsage: codexTokenUsage,
           pendingApprovals: [],
           goal: null,
@@ -570,7 +625,7 @@ async function installBackend(
     }
   );
 
-  return { observed, regeneration };
+  return { observed, regeneration, releaseCodexEvents };
 }
 
 test("workbench filters recent sessions and opens the selected conversation", async ({ page, baseURL }) => {
@@ -714,6 +769,66 @@ test("codex traces collapse as one group after the final answer", async ({ page,
   await expect(trace).toHaveAttribute("aria-expanded", "true");
   await expect(page.getByRole("button", { name: /运行命令 cat cycles\.txt/ })).toBeVisible();
   await expect(page.getByRole("heading", { name: "最终总结" })).toBeVisible();
+});
+
+test("codex keeps only the latest active trace open and toggles segments independently", async ({ page, baseURL }) => {
+  const backend = await installBackend(page, baseURL, {
+    codex: true,
+    codexItems: CODEX_STREAMING_ITEMS,
+    codexActiveTurnId: "codex-turn-live",
+    codexEvents: [
+      {
+        type: "item.completed",
+        item: {
+          type: "agentMessage",
+          id: "codex-live-update-2",
+          turnId: "codex-turn-live",
+          text: "第二项也在检查。",
+          status: "inProgress",
+        },
+      },
+      {
+        type: "item.started",
+        item: {
+          type: "commandExecution",
+          id: "codex-newest-command",
+          turnId: "codex-turn-live",
+          command: "cat newest.txt",
+          cwd: "/fixture",
+          status: "running",
+        },
+      },
+    ],
+  });
+  await page.goto(`/?threadId=${THREAD_ID}`);
+
+  const traces = page.getByRole("button", { name: /执行轨迹/ });
+  await expect(traces).toHaveCount(2);
+  await expect(traces.nth(0)).toHaveAttribute("aria-expanded", "false");
+  await expect(traces.nth(1)).toHaveAttribute("aria-expanded", "true");
+  await expect(traces.nth(0)).not.toHaveAttribute("aria-current", "step");
+  await expect(traces.nth(1)).toHaveAttribute("aria-current", "step");
+  await expect(traces.locator("xpath=ancestor::section[@data-active]")).toHaveCount(1);
+  await expect(page.getByRole("button", { name: /运行命令 cat latest\.txt/ })).toBeVisible();
+
+  await traces.nth(0).click();
+  await expect(traces.nth(0)).toHaveAttribute("aria-expanded", "true");
+  await expect(traces.nth(1)).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByRole("button", { name: /运行命令 cat earlier\.txt/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /运行命令 cat latest\.txt/ })).toBeVisible();
+
+  await traces.nth(1).click();
+  await expect(traces.nth(0)).toHaveAttribute("aria-expanded", "true");
+  await expect(traces.nth(1)).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByRole("button", { name: /运行命令 cat earlier\.txt/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /运行命令 cat latest\.txt/ })).toHaveCount(0);
+
+  backend.releaseCodexEvents();
+  await expect(traces).toHaveCount(3);
+  await expect(traces.nth(0)).toHaveAttribute("aria-expanded", "true");
+  await expect(traces.nth(1)).toHaveAttribute("aria-expanded", "false");
+  await expect(traces.nth(2)).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByRole("button", { name: /运行命令 cat newest\.txt/ })).toBeVisible();
 });
 
 test("sidebar row actions reveal on hover or keyboard focus and work with long titles", async ({ page, baseURL }) => {

@@ -1127,6 +1127,21 @@ function traceDurationMs(message: ThreadMessage): number | null {
 
 function TraceMessage({ message }: { message: ThreadMessage }) {
   const isRunning = useAuiState((state) => state.thread.isRunning);
+  const latestActiveTraceId = useAuiState((state) => {
+    if (!state.thread.isRunning) return null;
+    const messages = state.thread.messages;
+    let latestUserIndex = -1;
+    for (let index = 0; index < messages.length; index += 1) {
+      if (messages[index].role === "user") latestUserIndex = index;
+    }
+    for (let index = messages.length - 1; index > latestUserIndex; index -= 1) {
+      const candidate = messages[index];
+      if (candidate.metadata?.custom?.jwKind === "codex-trace") {
+        return candidate.id ?? null;
+      }
+    }
+    return null;
+  });
   const hasFollowingAnswer = useAuiState((state) => {
     const threadMessages = state.thread.messages;
     const index = threadMessages.findIndex(
@@ -1146,17 +1161,17 @@ function TraceMessage({ message }: { message: ThreadMessage }) {
     return false;
   });
   const settled = hasFollowingAnswer || !isRunning;
-  const [open, setOpen] = useState(() => !settled);
-  const wasSettledRef = useRef(settled);
+  const autoOpen = !settled && latestActiveTraceId === message.id;
+  const [open, setOpen] = useState(autoOpen);
+  const wasAutoOpenRef = useRef(autoOpen);
   const userTouchedRef = useRef(false);
 
   useEffect(() => {
-    const wasSettled = wasSettledRef.current;
-    wasSettledRef.current = settled;
+    const wasAutoOpen = wasAutoOpenRef.current;
+    wasAutoOpenRef.current = autoOpen;
     if (userTouchedRef.current) return;
-    if (!wasSettled && settled) setOpen(false);
-    if (wasSettled && !settled) setOpen(true);
-  }, [settled]);
+    if (wasAutoOpen !== autoOpen) setOpen(autoOpen);
+  }, [autoOpen]);
 
   const toolParts = message.content.filter((part) => part.type === "tool-call");
   const runningTool = runningTraceTool(message);
@@ -1186,6 +1201,7 @@ function TraceMessage({ message }: { message: ThreadMessage }) {
       <div className="min-w-0 max-w-full flex-1 text-foreground">
         <TraceGroupShell
           open={open}
+          active={autoOpen}
           onToggle={() => {
             userTouchedRef.current = true;
             setOpen((value) => !value);
@@ -1194,7 +1210,7 @@ function TraceMessage({ message }: { message: ThreadMessage }) {
             <>
               {active && (
                 <Loader2
-                  className="size-3 shrink-0 animate-spin text-muted-foreground"
+                  className="size-3 shrink-0 animate-spin text-primary motion-reduce:animate-none"
                   aria-label="进行中"
                 />
               )}
