@@ -147,11 +147,13 @@ include = [
     "research_planner",
     "research_quality",
     "research_review",
+    "research.planner.specs",
     "scientific_hypothesis",
 ]
 
 [tool.setuptools.package-data]
 automatic_experiment = ["sandbox_runner.sh"]
+"research.planner.specs" = ["*.schema.json"]
 
 jw = [
     "flare_forecast/asset_inventory.json",
