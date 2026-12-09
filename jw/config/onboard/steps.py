@@ -79,12 +79,7 @@ def _step_ui_backend(config: JWConfig) -> str:
 
 
 def _step_langgraph_dev_port(config: JWConfig) -> int:
-    """Step 0.5: Choose the local TCP port for the langgraph dev subprocess.
-
-    jw auto-starts a ``langgraph dev`` server in the background to host
-    deployed sub-agents (writing-agent, data-analysis-agent) when
-    ``enable_async_subagents`` is True. This step lets the user pick a free
-    port, with a live conflict check on the configured default.
+    """Step 0.5: Choose the local TCP port for the Codex runtime server.
 
     Returns the chosen port; caller assigns it to ``config.langgraph_dev_port``.
     """
@@ -92,11 +87,11 @@ def _step_langgraph_dev_port(config: JWConfig) -> int:
         # User has async disabled — port is irrelevant, no prompt.
         return getattr(config, "langgraph_dev_port", 6174)
 
-    from ...langgraph_dev.manager import _is_port_occupied, is_langgraph_dev_running
+    from ...codex_runtime.host import _port_occupied, is_codex_runtime_running
 
     current_port = getattr(config, "langgraph_dev_port", 6174)
-    current_occupied = _is_port_occupied(current_port)
-    if current_occupied and is_langgraph_dev_running(port=current_port):
+    current_occupied = _port_occupied(current_port)
+    if current_occupied and is_codex_runtime_running(port=current_port):
         # Another jw shell is already serving on this port — reuse, don't
         # force the user to renumber.
         current_occupied = False
@@ -127,11 +122,11 @@ def _step_langgraph_dev_port(config: JWConfig) -> int:
         if not (1024 < port < 65536):
             return False
         # Reject user-typed ports that are already occupied UNLESS the
-        # occupier is our own langgraph dev (e.g., another jw shell) —
+        # occupier is our own Codex runtime (e.g., another jw shell) —
         # in that case the runtime will reuse it.
-        if not _is_port_occupied(port):
+        if not _port_occupied(port):
             return True
-        return is_langgraph_dev_running(port=port)
+        return is_codex_runtime_running(port=port)
 
     raw = questionary.text(
         prompt_label,
@@ -146,10 +141,10 @@ def _step_langgraph_dev_port(config: JWConfig) -> int:
     port = int(raw) if raw else current_port
 
     # Final probe — warn (don't fail) if the chosen port is still occupied
-    # by something OTHER than our own langgraph dev. Reuse of an existing
+    # by something OTHER than our own Codex runtime. Reuse of an existing
     # jw server on that port is fine. They can always change later via:
     # jw config set langgraph_dev_port <port>
-    if _is_port_occupied(port) and not is_langgraph_dev_running(port=port):
+    if _port_occupied(port) and not is_codex_runtime_running(port=port):
         console.print(
             f"  [yellow]⚠ Port {port} is occupied. jw may fail to start its "
             f"server. Free the port or change later with: "
@@ -169,11 +164,11 @@ def _step_webui_port(config: JWConfig) -> int:
 
     Returns the chosen port; caller assigns it to ``config.webui_port``.
     """
-    from ...langgraph_dev.manager import _is_port_occupied
+    from ...codex_runtime.host import _port_occupied
 
     current_port = getattr(config, "webui_port", 4716)
     backend_port = getattr(config, "langgraph_dev_port", 6174)
-    occupied = _is_port_occupied(current_port)
+    occupied = _port_occupied(current_port)
     conflicts_backend = current_port == backend_port
 
     # Bake live availability into the label (same single-paren style as the
@@ -205,7 +200,7 @@ def _step_webui_port(config: JWConfig) -> int:
             return False
         if port == backend_port:
             return False
-        return not _is_port_occupied(port)
+        return not _port_occupied(port)
 
     raw = questionary.text(
         prompt_label,

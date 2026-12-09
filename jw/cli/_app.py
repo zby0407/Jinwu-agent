@@ -52,9 +52,9 @@ app.add_typer(mcp_app, name="mcp")
 channel_app = typer.Typer(help="Channel management commands")
 app.add_typer(channel_app, name="channel")
 
-# Sessions subcommand group — diagnostic tools for the LangGraph checkpoint DB
+# Sessions subcommand group
 sessions_app = typer.Typer(
-    help="Inspect and manage the sessions DB (~/.jw/sessions.db)",
+    help="Inspect Codex conversations",
     invoke_without_command=True,
 )
 app.add_typer(sessions_app, name="sessions")

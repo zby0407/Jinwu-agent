@@ -1,14 +1,15 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 
-from jw.langgraph_dev.manager import is_langgraph_dev_running
+from jw.codex_runtime.host import is_codex_runtime_running
 
 
 def test_local_health_ignores_environment_proxy(monkeypatch):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            self.send_response(200 if self.path == "/ok" else 404)
+            self.send_response(200 if self.path == "/info" else 404)
             self.end_headers()
+            self.wfile.write(b'{"runtime":"codex"}')
 
         def log_message(self, *args):
             pass
@@ -21,7 +22,7 @@ def test_local_health_ignores_environment_proxy(monkeypatch):
     for name in ("NO_PROXY", "no_proxy"):
         monkeypatch.delenv(name, raising=False)
     try:
-        assert is_langgraph_dev_running(port=server.server_port)
+        assert is_codex_runtime_running(port=server.server_port)
     finally:
         server.shutdown()
         server.server_close()

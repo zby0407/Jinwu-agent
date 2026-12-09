@@ -16,7 +16,6 @@ from jw.http_api import http
     "name",
     [
         "http",
-        "runtime",
         "maintenance",
         "resource_monitor",
         "codex_api",

@@ -2,19 +2,16 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  commandLineMatchesLanggraph,
+  commandLineMatchesBackend,
   findListeningPids,
-  isBundledPythonExecutable,
   parseListeningPids,
-  parseLsofExecutablePath,
   readProcessCommandLine,
-  readProcessExecutablePath,
   sweepOrphanedBackend,
   waitForPortRelease,
 } from '../electron/lib/orphan-process.mjs';
 
-const LANGGRAPH_COMMAND =
-  '/runtime/python/bin/python3 -m langgraph_cli dev --config /runtime/jw/langgraph_dev/langgraph.json --port 6174 --n-jobs-per-worker 10 --allow-blocking --no-browser --no-reload';
+const BACKEND_COMMAND =
+  '/runtime/python/bin/python3 -m jw.codex_runtime.server --host 127.0.0.1 --port 6174';
 
 test('解析 macOS lsof 输出', () => {
   assert.deepEqual(
@@ -33,17 +30,17 @@ test('解析 Windows netstat 输出（仅匹配本端口 LISTENING）', () => {
   assert.deepEqual(parseListeningPids(output, { platform: 'win32', port: 6174 }), [42540]);
 });
 
-test('命令行必须同时匹配 langgraph 与本次端口', () => {
-  assert.equal(commandLineMatchesLanggraph(LANGGRAPH_COMMAND, 6174), true);
-  assert.equal(commandLineMatchesLanggraph(LANGGRAPH_COMMAND, 6175), false);
+test('命令行必须同时匹配 Codex runtime server 与本次端口', () => {
+  assert.equal(commandLineMatchesBackend(BACKEND_COMMAND, 6174), true);
+  assert.equal(commandLineMatchesBackend(BACKEND_COMMAND, 6175), false);
   assert.equal(
-    commandLineMatchesLanggraph('/usr/bin/node /runtime/webui/dist/server.js', 6174),
+    commandLineMatchesBackend('/usr/bin/node /runtime/webui/dist/server.js', 6174),
     false,
   );
-  assert.equal(commandLineMatchesLanggraph('', 6174), false);
+  assert.equal(commandLineMatchesBackend('', 6174), false);
   // --port=6174 形式
   assert.equal(
-    commandLineMatchesLanggraph('python -m langgraph_cli dev --port=6174', 6174),
+    commandLineMatchesBackend('python -m jw.codex_runtime.server --port=6174', 6174),
     true,
   );
 });
@@ -96,7 +93,7 @@ test('端口仍响应 /ok 且命令行匹配时清理残留进程树', async () 
     sleep: async () => {},
     waitForRelease: async () => false,
     listPids: async () => [42540],
-    readCommandLine: async () => LANGGRAPH_COMMAND,
+    readCommandLine: async () => BACKEND_COMMAND,
     isAlive: () => true,
     terminate: async ({ pid, graceMs }) => {
       terminated.push({ pid, graceMs });
@@ -117,7 +114,7 @@ test('命令行不匹配时不误杀（例如用户其他 jw 实例）', async (
     probe: async () => ({ ok: true, status: 200 }),
     sleep: async () => {},
     listPids: async () => [9999],
-    readCommandLine: async () => 'python -m langgraph_cli dev --port 6999',
+    readCommandLine: async () => 'python -m jw.codex_runtime.server --port 6999',
     isAlive: () => true,
     terminate: async () => {
       terminated = true;
@@ -163,57 +160,7 @@ test('findListeningPids 与 readProcessCommandLine 在命令失败时返回安�
   );
 });
 
-test('解析 lsof 可执行文件路径', () => {
-  const output = [
-    'COMMAND     PID   USER   FD     TYPE             DEVICE SIZE/OFF                NODE NAME',
-    'python3.1 42540 zhuanz  cwd      DIR               1,17       96           125172566 /workspace',
-    'python3.1 42540 zhuanz  txt      REG               1,17    49968           125117483 /runtime/python/bin/python3.12',
-    'python3.1 42540 zhuanz  txt      REG               1,17  4129840 1152921500312609216 /usr/lib/dyld',
-  ].join('\n');
-  assert.equal(parseLsofExecutablePath(output), '/runtime/python/bin/python3.12');
-  assert.equal(parseLsofExecutablePath(''), '');
-});
-
-test('随包 Python 可执行文件判定', () => {
-  assert.equal(
-    isBundledPythonExecutable('/runtime/python/bin/python3.12', '/runtime/python/bin/python3'),
-    true,
-  );
-  assert.equal(
-    isBundledPythonExecutable('/runtime/python/bin/python3', '/runtime/python/bin/python3'),
-    true,
-  );
-  assert.equal(
-    isBundledPythonExecutable('/usr/bin/python3', '/runtime/python/bin/python3'),
-    false,
-  );
-  assert.equal(isBundledPythonExecutable('', '/runtime/python/bin/python3'), false);
-  assert.equal(isBundledPythonExecutable('/runtime/python/bin/python3', ''), false);
-});
-
-test('lsof 可执行文件匹配时无需 ps 命令行即可清理', async () => {
-  const terminated = [];
-  const result = await sweepOrphanedBackend({
-    port: 6174,
-    probe: async () => ({ ok: true, status: 200 }),
-    sleep: async () => {},
-    waitForRelease: async () => false,
-    listPids: async () => [42540],
-    readExecutablePath: async () => '/runtime/python/bin/python3.12',
-    readCommandLine: async () => '', // ps 不可用（或输出为空）
-    pythonPath: '/runtime/python/bin/python3',
-    isAlive: () => true,
-    terminate: async ({ pid }) => {
-      terminated.push(pid);
-      return { status: 'terminated', pid, mode: 'process-group' };
-    },
-    logger: { warn: () => {}, info: () => {} },
-  });
-  assert.deepEqual(terminated, [42540]);
-  assert.equal(result.status, 'swept');
-});
-
-test('可执行文件与命令行都不匹配时绝不误杀', async () => {
+test('命令行与 Codex runtime server 不匹配时绝不误杀', async () => {
   let terminated = false;
   const result = await sweepOrphanedBackend({
     port: 6174,
@@ -221,9 +168,7 @@ test('可执行文件与命令行都不匹配时绝不误杀', async () => {
     sleep: async () => {},
     waitForRelease: async () => false,
     listPids: async () => [9999],
-    readExecutablePath: async () => '/usr/bin/python3',
-    readCommandLine: async () => 'python -m langgraph_cli dev --port 6999',
-    pythonPath: '/runtime/python/bin/python3',
+    readCommandLine: async () => 'python -m jw.codex_runtime.server --port 6999',
     isAlive: () => true,
     terminate: async () => {
       terminated = true;
@@ -233,8 +178,4 @@ test('可执行文件与命令行都不匹配时绝不误杀', async () => {
   });
   assert.equal(terminated, false);
   assert.equal(result.status, 'skipped');
-});
-
-test('readProcessExecutablePath 在 Windows 上返回空字符串', async () => {
-  assert.equal(await readProcessExecutablePath({ pid: 1, platform: 'win32' }), '');
 });

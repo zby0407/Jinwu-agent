@@ -1,10 +1,10 @@
 # 金乌桌面外壳（desktop/）
 
-金乌（JW）是 Python Agent + LangGraph 后端（默认 `127.0.0.1:6174`）加 Next.js standalone WebUI（默认 `127.0.0.1:4716`）的科研智能体。本目录提供 Electron 桌面外壳，让用户**零 Python / Node 依赖**启动金乌：
+金乌（JW）是 Codex Python 后端（默认 `127.0.0.1:6174`）加 Next.js standalone WebUI（默认 `127.0.0.1:4716`）的科研智能体。本目录提供 Electron 桌面外壳，让用户**零 Python / Node 依赖**启动金乌：
 
 - Electron 主进程是唯一进程监管者，直接 spawn 随包 Python 与随包 Node，不调用系统 `python` / `node` / `npm` / `uv`，也不复用 `jw --ui webui` 的双进程启动器。
 - 配置检查前即显示窗口；后端与前端并行启动，前端可访问即加载 WebUI。后端 API 就绪后加载历史，主智能体后台预热完成后允许发送。
-- 退出时按进程组 / 进程树清理，不残留 python / node / langgraph 进程。
+- 退出时按进程组 / 进程树清理，不残留 Python / Node 服务进程。
 
 初版仅支持 **macOS Apple Silicon（darwin/arm64）** 与 **Windows x64（win32/x64）**，产物**未签名、未公证**。
 
@@ -36,7 +36,7 @@ desktop/
 │   │   ├── paths.mjs             # userData / 工作区目录
 │   │   ├── window-security.mjs   # 安全基线、外链策略、错误页操作链接
 │   │   ├── error-page.mjs        # 无内联脚本的可读错误页
-│   │   └── orphan-process.mjs    # 残留 langgraph dev 兜底清理（不误杀）
+│   │   └── orphan-process.mjs    # Codex 后端残留进程兜底清理（不误杀）
 │   ├── services/supervisor.mjs # 子进程监管（崩溃检测、停止、tail 缓冲）
 │   └── ui/
 │       ├── loading.html        # 启动加载页与阶段计时
@@ -61,10 +61,6 @@ desktop/
   "arch": "arm64 | x64",
   "python": "python/bin/python3 | python/python.exe",
   "node": "node/bin/node | node/node.exe",
-  "langgraph": {
-    "executable": "python/bin/python3 | python/python.exe",
-    "args": ["-m", "langgraph_cli"]
-  },
   "webui": "webui/dist/server.js",
   "projectRoot": "project",
   "pythonVersion": "...",
@@ -92,7 +88,6 @@ desktop/
 | `JW_RUNTIME_ROOT` | `<runtime>` |
 | `JW_WEBUI_DIST` | `<runtime>/webui/dist/server.js` |
 | `JW_NODE_BIN` | `<runtime>/node/bin/node` 或 `node/node.exe` |
-| `JW_LANGGRAPH_COMMAND_JSON` | `JSON.stringify([<runtime langgraph.executable>, ...langgraph.args])` |
 | `JW_DATA_DIR` | `<userData>/data` |
 | `XDG_CONFIG_HOME` | `<userData>/config` |
 | `JW_WORKSPACE_DIR` | `~/Documents/Jinwu`（Windows：`%USERPROFILE%\Documents\Jinwu`，启动时创建） |
@@ -197,13 +192,12 @@ cd desktop && npm test
 - 清单解析、平台/架构校验、相对路径与越界防护、清单定位优先级
 - 端口选择（默认、顺延、前后端不重复、扫描耗尽）
 - 密钥环境变量剥离与前后端环境变量契约
-- `JW_LANGGRAPH_COMMAND_JSON` 序列化
 - 日志路径解析
 - 进程树清理（SIGTERM/SIGKILL、taskkill 参数、宽限期、超时）
 - 健康检查轮询/超时/进程提前退出/取消
 - 窗口安全基线、外链与错误页操作链接、错误页转义
 - 菜单结构（DevTools 仅 dev）、子进程监管崩溃回调与 tail 缓冲
-- 残留后端兜底清理（端口监听者解析、lsof 可执行文件判定、langgraph 命令行判定、不误杀）
+- 残留后端兜底清理（端口监听者解析、Codex runtime 命令行与端口校验、不误杀）
 - 首启配置协议（stdin 传密钥、provider/模型归一化、错误不外泄密钥、禁止非配置页 IPC）
 
 当前桌面外壳单测共 **120 项**，全部通过。
@@ -213,7 +207,7 @@ cd desktop && npm test
 1. **未签名、未公证**：本机可产出并运行未签名 macOS `.dmg`/`.zip`；正式分发必须配置 Developer ID、Hardened Runtime 和 notarytool。Windows 安装包需在 Windows runner 或 CI 构建和验证，本机不能交叉构建。
 2. **首启配置仅覆盖常用 provider**：向导支持 DashScope、OpenAI、Anthropic、Gemini、DeepSeek、SiliconFlow、OpenRouter、MiniMax、Moonshot、NVIDIA、自定义 OpenAI/Anthropic 兼容接口与 Ollama。其余 provider 仍可通过 `jw onboard` 配置，配置完成后桌面会识别并跳过向导。
 3. **API Key 以本地配置文件保存**（权限 `0600`，不写入日志、不放入 argv）；尚未接入 macOS Keychain / Windows DPAPI。
-4. `jw deploy` 会以 `start_new_session=True` 启动 langgraph dev，因此它不在桌面外壳的进程组内。桌面外壳先依赖 `jw deploy` 的 atexit 清理（宽限期 10s），再执行兜底 sweep：后端进程退出后若端口仍响应 `/ok`，则通过 `lsof`（macOS）确认监听者就是随包 Python，或通过 `ps` / PowerShell 确认命令行含本端口 langgraph，然后对整棵进程树发 SIGTERM/SIGKILL（Windows `taskkill /T /F`）。校验不通过时只告警、不误杀。建议 Python 端后续把 langgraph pid 文件写入 `JW_DATA_DIR` 并提供正式清理接口，替代该兜底。
+4. 后端异常退出后，若端口仍响应 `/ok`，桌面外壳会查找监听者并确认命令行为本端口运行的 `jw.codex_runtime.server`，再对整棵进程树发 SIGTERM/SIGKILL（Windows `taskkill /T /F`）。身份校验不通过时只告警并跳过清理。
 5. 首次启动需要加载随包运行时，通常数十秒；加载页会持续显示，健康检查超时为后端 120s / 前端 90s。
 6. 未实现自动更新（`publish: null`），后续若接入需先完成签名并配置更新源。
 7. 若打包脚本额外引入常驻守护进程（如 MCP/ccproxy），需要同步更新退出清理逻辑。

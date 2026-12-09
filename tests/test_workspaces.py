@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import os
-import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,7 +15,6 @@ from langchain_core.messages import HumanMessage
 from jw.middleware.task_workspace import TaskWorkspaceMiddleware
 from jw.workspaces import (
     binding_path,
-    bootstrap_legacy_bindings,
     ensure_thread_workspace,
     ensure_workspace_for_config,
     first_human_request,
@@ -519,156 +516,6 @@ def test_task_workspace_middleware_hydrates_precreated_blank_task(
     assert prepared[0].config == graph_config
 
 
-def test_scoped_backend_factory_avoids_filesystem_resolution_on_event_loop(
-    tmp_path, monkeypatch
-):
-    """Static skill/memory routes are prepared before DeepAgents calls the factory."""
-    from blockbuster import BlockBuster
-
-    import jw.agent as agent_module
-
-    real_workspace = tmp_path / "real-workspace"
-    real_workspace.mkdir()
-    linked_workspace = tmp_path / "linked-workspace"
-    try:
-        linked_workspace.symlink_to(real_workspace, target_is_directory=True)
-    except OSError as exc:
-        if os.name == "nt" and exc.winerror == 1314:
-            pytest.skip("Windows symlink privilege is unavailable")
-        raise
-    data_dir = tmp_path / "data"
-    memories_dir = data_dir / "memories"
-    global_skills_dir = data_dir / "skills"
-    memories_dir.mkdir(parents=True)
-    global_skills_dir.mkdir()
-
-    monkeypatch.setenv("JW_WORKSPACE_BINDINGS_DIR", str(tmp_path / "registry"))
-    monkeypatch.setattr(agent_module._paths_mod, "WORKSPACE_ROOT", linked_workspace)
-    monkeypatch.setattr(
-        agent_module._paths_mod, "USER_SKILLS_DIR", linked_workspace / "skills"
-    )
-    monkeypatch.setattr(agent_module._paths_mod, "GLOBAL_SKILLS_DIR", global_skills_dir)
-    monkeypatch.setattr(agent_module._paths_mod, "MEMORIES_DIR", memories_dir)
-    monkeypatch.setattr(agent_module._paths_mod, "DATA_DIR", data_dir)
-    monkeypatch.setattr(
-        agent_module,
-        "_ensure_config",
-        lambda *_args, **_kwargs: SimpleNamespace(
-            sandbox_execute_timeout=30,
-            dangerous_mode=False,
-        ),
-    )
-
-    factory = agent_module._get_scoped_backend_factory()
-    runtime = SimpleNamespace(config={})
-    factory(runtime)
-
-    async def resolve_from_async_node():
-        blocker = BlockBuster()
-        blocker.activate()
-        try:
-            return factory(runtime)
-        finally:
-            blocker.deactivate()
-
-    backend = asyncio.run(resolve_from_async_node())
-    assert backend.routes["/skills/"]._primary.cwd == real_workspace / "skills"
-    assert backend.routes["/memories/"].cwd == memories_dir
-
-
-def test_scoped_backend_factory_prewarms_persisted_thread_for_tools_resume(
-    tmp_path, monkeypatch
-):
-    """A post-restart tools checkpoint must resolve without before_agent."""
-    from blockbuster import BlockBuster
-
-    import jw.agent as agent_module
-
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    data_dir = tmp_path / "data"
-    memories_dir = data_dir / "memories"
-    global_skills_dir = data_dir / "skills"
-    memories_dir.mkdir(parents=True)
-    global_skills_dir.mkdir()
-    monkeypatch.setenv("JW_WORKSPACE_BINDINGS_DIR", str(tmp_path / "registry"))
-    binding = ensure_thread_workspace("resume-tools-thread", workspace)
-    monkeypatch.setattr(agent_module._paths_mod, "WORKSPACE_ROOT", workspace)
-    monkeypatch.setattr(
-        agent_module._paths_mod, "USER_SKILLS_DIR", workspace / "skills"
-    )
-    monkeypatch.setattr(agent_module._paths_mod, "GLOBAL_SKILLS_DIR", global_skills_dir)
-    monkeypatch.setattr(agent_module._paths_mod, "MEMORIES_DIR", memories_dir)
-    monkeypatch.setattr(agent_module._paths_mod, "DATA_DIR", data_dir)
-    monkeypatch.setattr(
-        agent_module,
-        "_ensure_config",
-        lambda *_args, **_kwargs: SimpleNamespace(
-            sandbox_execute_timeout=30,
-            dangerous_mode=False,
-        ),
-    )
-
-    factory = agent_module._get_scoped_backend_factory()
-    runtime = SimpleNamespace(
-        config={
-            "configurable": {
-                "thread_id": binding.thread_id,
-                "workspace_thread_id": binding.thread_id,
-            }
-        }
-    )
-
-    async def resolve_from_resumed_tools_node():
-        blocker = BlockBuster()
-        blocker.activate()
-        try:
-            return factory(runtime)
-        finally:
-            blocker.deactivate()
-
-    backend = asyncio.run(resolve_from_resumed_tools_node())
-    assert backend.default.cwd == Path(binding.workspace)
-
-
-def test_legacy_bootstrap_preserves_existing_threads_and_is_idempotent(
-    tmp_path, monkeypatch
-):
-    base = tmp_path / "workspace"
-    base.mkdir()
-    registry = tmp_path / "registry"
-    monkeypatch.setenv("JW_WORKSPACE_BINDINGS_DIR", str(registry))
-    db = tmp_path / "sessions.db"
-    with sqlite3.connect(db) as conn:
-        conn.execute(
-            "CREATE TABLE checkpoints "
-            "(thread_id TEXT, checkpoint_id TEXT, metadata TEXT)"
-        )
-        conn.executemany(
-            "INSERT INTO checkpoints VALUES (?, ?, ?)",
-            [
-                ("old-main", "1", json.dumps({"workspace_dir": str(base)})),
-                ("old-main", "2", json.dumps({"workspace_dir": str(base)})),
-                ("old-child", "3", json.dumps({"workspace_dir": str(base)})),
-                ("other-project", "4", json.dumps({"workspace_dir": "/elsewhere"})),
-            ],
-        )
-
-    result = bootstrap_legacy_bindings(base, db)
-    assert result == {"status": "bootstrapped", "created": 2}
-    for thread_id in ("old-main", "old-child"):
-        binding = read_binding(thread_id, base)
-        assert binding is not None
-        assert binding.legacy is True
-        assert binding.workspace == str(base.resolve())
-    assert read_binding("other-project", base) is None
-
-    assert bootstrap_legacy_bindings(base, db) == {
-        "status": "already_bootstrapped",
-        "created": 0,
-    }
-
-
 def test_corrupt_or_mismatched_binding_is_not_trusted(tmp_path, monkeypatch):
     registry = tmp_path / "registry"
     monkeypatch.setenv("JW_WORKSPACE_BINDINGS_DIR", str(registry))
@@ -720,33 +567,3 @@ def test_async_child_run_config_surfaces_invalid_model_configuration(monkeypatch
 
     with pytest.raises(ValueError, match="invalid model configuration"):
         patches._read_cfg_configurable()
-
-
-async def test_api_checkpointer_primes_workspace_before_first_graph_node(
-    tmp_path, monkeypatch
-):
-    import aiosqlite
-
-    import jw.workspaces as workspace_module
-    from jw.sessions import _ApiPruningCheckpointer
-
-    base = tmp_path / "workspace"
-    base.mkdir()
-    monkeypatch.setenv("JW_WORKSPACE_DIR", str(base))
-    monkeypatch.setenv("JW_WORKSPACE_BINDINGS_DIR", str(tmp_path / "registry"))
-    workspace_module._BINDING_CACHE.clear()
-    config = {
-        "configurable": {
-            "thread_id": "api-thread",
-            "project_id": "project-a",
-        }
-    }
-
-    async with aiosqlite.connect(tmp_path / "sessions.db") as connection:
-        saver = _ApiPruningCheckpointer(connection)
-        assert await saver.aget_tuple(config) is None
-
-    binding = get_cached_binding("api-thread", base)
-    assert binding is not None
-    assert binding.thread_id == "api-thread"
-    assert binding.base_workspace == str(base.resolve())

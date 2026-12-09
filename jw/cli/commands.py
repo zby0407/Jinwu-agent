@@ -99,7 +99,7 @@ def onboard(
         None, "--ui", help="Pre-set UI backend (tui | cli | webui)"
     ),
     port: int | None = typer.Option(
-        None, "--port", help="Pre-set langgraph dev server port"
+        None, "--port", help="Pre-set backend server port"
     ),
     # ---- Skip flags
     skip_skills: bool = typer.Option(
@@ -257,7 +257,7 @@ def configure_ui():
 
 @configure_app.command("port")
 def configure_port():
-    """Re-run langgraph dev server port selection."""
+    """Re-run backend server port selection."""
     _configure_section("port")
 
 
@@ -1671,26 +1671,13 @@ def mcp_install(
 
 
 # =============================================================================
-# Sessions commands — read-only diagnostics for ~/.jw/sessions.db
+# Sessions commands
 # =============================================================================
-
-
-def _format_bytes(n: int) -> str:
-    """Render a byte count as a human-readable string (KB / MB / GB)."""
-    if n < 1024:
-        return f"{n} B"
-    units = ["KB", "MB", "GB", "TB"]
-    size = float(n) / 1024.0
-    for unit in units:
-        if size < 1024.0:
-            return f"{size:.1f} {unit}"
-        size /= 1024.0
-    return f"{size:.1f} PB"
 
 
 @sessions_app.callback(invoke_without_command=True)
 def sessions_callback(ctx: typer.Context):
-    """Inspect and manage the sessions DB.
+    """Inspect Codex conversations.
 
     Running ``jw sessions`` with no subcommand defaults to ``stats``
     so the bare command is informative rather than silent.

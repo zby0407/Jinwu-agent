@@ -35,7 +35,6 @@ import json
 import os
 import re
 import shutil
-import sqlite3
 import tempfile
 import threading
 import time
@@ -1078,80 +1077,6 @@ def create_legacy_binding(
         )
         _BINDING_CACHE[(str(base), thread_id)] = binding
         return binding
-
-
-def bootstrap_legacy_bindings(
-    base_workspace: str | Path,
-    sessions_db: str | Path,
-) -> dict[str, int | str]:
-    """One-time, non-destructive binding of existing checkpoint threads.
-
-    The marker is scoped to the base workspace.  Threads that exist before the
-    first isolated deployment keep seeing the old workspace; threads created
-    afterwards receive a clean run directory.
-    """
-
-    base = Path(base_workspace).expanduser().resolve()
-    marker = _binding_dir(base) / ".legacy-bootstrap.json"
-    with _LOCK:
-        if marker.exists():
-            return {"status": "already_bootstrapped", "created": 0}
-        thread_ids: list[str] = []
-        db = Path(sessions_db).expanduser()
-        if db.is_file():
-            try:
-                with sqlite3.connect(str(db), timeout=30.0) as conn:
-                    exists = conn.execute(
-                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='checkpoints'"
-                    ).fetchone()
-                    if exists:
-                        columns = {
-                            str(row[1])
-                            for row in conn.execute(
-                                "PRAGMA table_info(checkpoints)"
-                            ).fetchall()
-                        }
-                        if "metadata" in columns:
-                            query = """
-                                SELECT DISTINCT thread_id
-                                FROM checkpoints
-                                WHERE thread_id IS NOT NULL
-                                  AND (
-                                    json_extract(metadata, '$.workspace_dir') = ?
-                                    OR json_extract(metadata, '$.base_workspace_dir') = ?
-                                  )
-                            """
-                            rows = conn.execute(
-                                query, (str(base), str(base))
-                            ).fetchall()
-                        else:
-                            # Narrow compatibility path for early/test schemas
-                            # that predate ownership metadata.
-                            rows = conn.execute(
-                                "SELECT DISTINCT thread_id FROM checkpoints "
-                                "WHERE thread_id IS NOT NULL"
-                            ).fetchall()
-                        thread_ids = [str(row[0]) for row in rows if row[0]]
-            except sqlite3.Error:
-                # Do not stamp the marker on a transient DB failure; retry next boot.
-                return {"status": "database_error", "created": 0}
-        created = 0
-        for thread_id in thread_ids:
-            existing = read_binding(thread_id, base)
-            if existing is None or existing.legacy:
-                create_legacy_binding(thread_id, base)
-                if existing is None:
-                    created += 1
-        _atomic_write_json(
-            marker,
-            {
-                "schema_version": BINDING_SCHEMA_VERSION,
-                "thread_count": len(thread_ids),
-                "created_bindings": created,
-                "completed_at": utc_now(),
-            },
-        )
-        return {"status": "bootstrapped", "created": created}
 
 
 def scope_thread_id(config: Mapping[str, Any] | None) -> str:

@@ -25,7 +25,6 @@ function validManifest(overrides = {}) {
     arch: 'arm64',
     python: 'python/bin/python3',
     node: 'node/bin/node',
-    langgraph: { executable: 'python/bin/python3', args: ['-m', 'langgraph_cli'] },
     webui: 'webui/dist/server.js',
     projectRoot: 'project',
     pythonVersion: '3.12.7',
@@ -60,11 +59,6 @@ test('校验合法的运行时清单并解析相对路径', () => {
     path.join(RUNTIME_ROOT, 'webui', 'dist', 'server.js'),
   );
   assert.equal(resolved.projectRootPath, path.join(RUNTIME_ROOT, 'project'));
-  assert.deepEqual(resolved.langgraphCommand, [
-    path.join(RUNTIME_ROOT, 'python', 'bin', 'python3'),
-    '-m',
-    'langgraph_cli',
-  ]);
   assert.equal(resolved.versions.jw, '0.3.0');
   assert.equal(resolved.versions.webui, '0.1.8');
   assert.equal(resolved.platform, 'darwin');
@@ -79,7 +73,6 @@ test('Windows 清单使用反斜杠路径也能解析', () => {
       arch: 'x64',
       python: 'python\\python.exe',
       node: 'node\\node.exe',
-      langgraph: { executable: 'python\\python.exe', args: ['-m', 'langgraph_cli'] },
       webui: 'webui\\dist\\server.js',
     }),
     {
@@ -154,22 +147,6 @@ test('包含 .. 的路径被拒绝，防止越出 runtime 根目录', () => {
       assert.equal(error.code, 'RUNTIME_MANIFEST_INVALID');
       return true;
     },
-  );
-});
-
-test('langgraph.args 必须是非空字符串数组', () => {
-  assert.throws(
-    () => validate(validManifest({ langgraph: { executable: 'python/bin/python3', args: [] } })),
-    (error) => error.code === 'RUNTIME_MANIFEST_INVALID',
-  );
-  assert.throws(
-    () =>
-      validate(
-        validManifest({
-          langgraph: { executable: 'python/bin/python3', args: ['-m', 42] },
-        }),
-      ),
-    (error) => error.code === 'RUNTIME_MANIFEST_INVALID',
   );
 });
 

@@ -10,9 +10,6 @@ from __future__ import annotations
 from importlib import import_module
 
 _EXPORTS: dict[str, tuple[str, str]] = {
-    # Agent graph (lazy to avoid expensive initialization at import time)
-    "jw_agent": (".agent", "jw_agent"),
-    "create_cli_agent": (".agent", "create_cli_agent"),
     # Backends
     "CustomSandboxBackend": (".backends", "CustomSandboxBackend"),
     "MemoryFilesystemBackend": (".backends", "MemoryFilesystemBackend"),
@@ -33,11 +30,6 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     # Tools
     "tavily_search": (".tools", "tavily_search"),
     "think_tool": (".tools", "think_tool"),
-    # Sessions
-    "get_checkpointer": (".sessions", "get_checkpointer"),
-    "generate_thread_id": (".sessions", "generate_thread_id"),
-    "list_threads": (".sessions", "list_threads"),
-    "delete_thread": (".sessions", "delete_thread"),
 }
 
 

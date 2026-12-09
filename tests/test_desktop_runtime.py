@@ -3,8 +3,6 @@
 import json
 import subprocess
 import sys
-import threading
-from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
@@ -14,8 +12,8 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from jw.langgraph_dev import runtime
-from jw.langgraph_dev.maintenance import (
+from jw.http_api import runtime
+from jw.http_api.maintenance import (
     DesktopMaintenanceMiddleware,
     desktop_maintenance,
 )
@@ -24,38 +22,9 @@ from jw.provider_diagnostics import diagnose_provider_error
 
 @pytest.fixture(autouse=True)
 def isolated(monkeypatch):
-    monkeypatch.setattr(runtime, "_graphs", {})
-    monkeypatch.setattr(runtime, "_states", {})
     monkeypatch.setattr(runtime, "maintenance", False)
     monkeypatch.setattr(runtime, "run_requests", 0)
     monkeypatch.setenv("JW_AGENT_RUNTIME", "deepagents")
-
-
-def test_readiness_does_not_wait_for_concurrent_initialization():
-    entered, release = threading.Event(), threading.Event()
-    calls = []
-    graph = object()
-
-    def build():
-        calls.append(1)
-        entered.set()
-        assert release.wait(5)
-        return graph
-
-    with ThreadPoolExecutor(2) as pool:
-        first = pool.submit(runtime.resolve_graph, "JW", build)
-        try:
-            assert entered.wait(5)
-            second = pool.submit(runtime.resolve_graph, "JW", build)
-            assert runtime._states["JW"]["state"] == "warming"
-            assert runtime.runtime_status()["agentRuntime"] == "codex"
-            assert runtime.runtime_status()["canSend"] is True
-        finally:
-            release.set()
-        assert first.result() is second.result() is graph
-    assert len(calls) == 1
-    assert runtime._states["JW"]["state"] == "ready"
-    assert runtime.runtime_status()["canSend"] is True
 
 
 @pytest.mark.parametrize("runtime_env", [None, "codex", "deepagents"])
@@ -79,102 +48,16 @@ def test_codex_readiness_and_maintenance_ignore_retired_runtime_env(
     assert status["canSend"] is False
 
 
-def test_optional_graph_failure_does_not_block_main():
-    runtime.resolve_graph("JW", object)
-
-    def fail():
-        raise ValueError("synthetic-key-not-for-output")
-
-    with pytest.raises(ValueError, match="synthetic-key"):
-        runtime.resolve_graph("writing-agent", fail)
-    assert runtime.runtime_status()["canSend"] is True
-    assert "synthetic-key" not in json.dumps(runtime._states)
-
-
-def test_main_failure_is_visible_without_secret():
-    def fail():
-        raise RuntimeError("synthetic-key-not-for-output")
-
-    with pytest.raises(RuntimeError):
-        runtime.resolve_graph("JW", fail)
-    failure = runtime._states["JW"]
-    assert failure["state"] == "failed"
-    assert failure["errorType"] == "RuntimeError"
-    assert failure["failureCode"] == "initialization_error"
-    assert "synthetic-key" not in json.dumps(failure)
-    status = runtime.runtime_status()
-    assert status["agent"]["state"] == "ready"
-    assert status["canSend"] is True
-    assert "synthetic-key" not in json.dumps(status)
-
-
-def test_missing_credential_failure_has_actionable_secret_free_hint():
-    def fail():
-        raise ValueError("DASHSCOPE_API_KEY is required for Qwen provider 'dashscope'")
-
-    with pytest.raises(ValueError, match="DASHSCOPE_API_KEY"):
-        runtime.resolve_graph("JW", fail)
-
-    agent = runtime._states["JW"]
-    assert agent["state"] == "failed"
-    assert agent["failureCode"] == "missing_credential"
-    assert "DASHSCOPE_API_KEY" in agent["failureHint"]
-    assert (
-        agent["failureHint"]
-        != "DASHSCOPE_API_KEY is required for Qwen provider 'dashscope'"
-    )
-
-
-def test_main_graph_builder_reloads_configuration_before_construction(monkeypatch):
-    import jw.agent as agent_mod
-    from jw.langgraph_dev.main_graph import jw_agent
-
-    calls = []
-    graph = object()
-
-    def reload_config():
-        calls.append("reload")
-
-    def build_agent():
-        calls.append("build")
-        return graph
-
-    monkeypatch.setattr(agent_mod, "reload_agent_configuration", reload_config)
-    monkeypatch.setattr(agent_mod, "_get_default_agent", build_agent)
-
-    assert jw_agent() is graph
-    assert calls == ["reload", "build"]
-
-
-def test_failed_graph_can_be_rebuilt_after_configuration_is_fixed():
-    def fail():
-        raise ValueError("DASHSCOPE_API_KEY is required")
-
-    with pytest.raises(ValueError, match="DASHSCOPE_API_KEY"):
-        runtime.resolve_graph("JW", fail)
-    assert runtime._states["JW"]["state"] == "failed"
-    assert runtime.runtime_status()["canSend"] is True
-
-    graph = object()
-
-    def succeed():
-        return graph
-
-    assert runtime.resolve_graph("JW", succeed) is graph
-    assert runtime._states["JW"]["state"] == "ready"
-    assert "failureCode" not in runtime._states["JW"]
-    assert runtime.runtime_status()["canSend"] is True
-
-
-def test_setup_and_graph_registration_do_not_import_models():
+def test_codex_server_import_does_not_import_models():
     script = """
 import sys
 import jw.desktop_setup
-import jw.langgraph_dev.main_graph
-import jw.langgraph_dev.graphs
+import jw.codex_runtime.server
 assert 'jw.agent' not in sys.modules
 assert 'jw.config.onboard.wizard' not in sys.modules
-assert not any(m.startswith('langchain') for m in sys.modules)
+assert 'langchain' not in sys.modules
+assert 'deepagents' not in sys.modules
+assert 'langgraph' not in sys.modules
 """
     subprocess.run(
         [sys.executable, "-c", script], check=True, capture_output=True, timeout=15

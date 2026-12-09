@@ -2,13 +2,9 @@
 
 from __future__ import annotations
 
-import logging
 import os
-import shutil
 from datetime import datetime
 from pathlib import Path
-
-logger = logging.getLogger(__name__)
 
 
 def _expand(path: str) -> Path:
@@ -46,7 +42,7 @@ MEDIA_DIR = _env_path("JW_MEDIA_DIR") or (WORKSPACE_ROOT / "media")
 def _global_data_dir() -> Path:
     """Global application data directory (~/.jw/ by default).
 
-    This is the base for sessions.db, skills/, memories/, history — things
+    This is the base for skills/, memories/, history — things
     that are NOT configuration but application state. Config files (config.yaml,
     mcp.yaml) continue to live in XDG_CONFIG_HOME.
     """
@@ -77,68 +73,6 @@ MEMORIES_DIR: Path = (
     _env_path("JW_MEMORIES_DIR") or _env_path("JW_MEMORY_DIR") or GLOBAL_MEMORIES_DIR
 )
 MEMORY_DIR = MEMORIES_DIR  # backward compat alias
-
-
-# DEPRECATED(0.1.0): remove this migration helper and its call site below.
-def migrate_legacy_sessions_db() -> None:
-    """One-time migration: copy sessions.db (and its WAL/SHM siblings) from
-    ~/.config/jw/ to ~/.jw/.
-
-    Scope is intentionally narrow — only the SQLite trio, because users can't
-    easily move those by hand. User-facing files (skills/, memories/, history)
-    are migrated via an agent prompt documented in the release notes.
-
-    Idempotent via ``.migrated`` marker file. The marker is not written when
-    a copy fails, so transient I/O errors don't permanently block retry.
-    """
-    marker = DATA_DIR / ".migrated"
-    if marker.exists():
-        return
-
-    try:
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        logger.debug("Could not create %s; skipping legacy migration.", DATA_DIR)
-        return
-
-    # Resolve legacy source via XDG_CONFIG_HOME (matches config.settings.get_config_dir).
-    # Inlined here to avoid importing config.settings at paths load time.
-    xdg = os.environ.get("XDG_CONFIG_HOME")
-    legacy = (Path(xdg) / "jw") if xdg else (Path.home() / ".config" / "jw")
-    if not legacy.exists():
-        marker.touch()
-        return
-
-    migrated: list[str] = []
-    failed: list[str] = []
-    for name in ("sessions.db", "sessions.db-wal", "sessions.db-shm"):
-        src = legacy / name
-        dst = DATA_DIR / name
-        if not src.exists():
-            continue
-        if dst.exists():
-            continue  # already migrated
-        try:
-            shutil.copy2(src, dst)
-            migrated.append(name)
-        except OSError as e:
-            logger.warning("Failed to migrate %s: %s", src, e)
-            failed.append(name)
-
-    if migrated:
-        logger.info(
-            "Migrated legacy session DB from %s to %s: %s. "
-            "Legacy files are kept as backup; this auto-migration will be "
-            "removed in JW 0.1.0.",
-            legacy,
-            DATA_DIR,
-            ", ".join(migrated),
-        )
-
-    # Only write the marker when there were no failures — preserves retry
-    # on transient I/O errors.
-    if not failed:
-        marker.touch()
 
 
 def set_workspace_root(path: str | Path) -> None:

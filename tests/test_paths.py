@@ -153,127 +153,18 @@ class TestDataDir:
         assert paths.GLOBAL_MEMORIES_DIR == paths.DATA_DIR / "memories"
 
 
-class TestLegacySessionsDbMigration:
-    """Tests for migrate_legacy_sessions_db() — transitional helper.
+def test_import_does_not_copy_legacy_session_database(tmp_path):
+    legacy_dir = tmp_path / "config" / "jw"
+    legacy_dir.mkdir(parents=True)
+    (legacy_dir / "sessions.db").write_bytes(b"legacy")
+    data_dir = tmp_path / "data"
+    env = {
+        **os.environ,
+        "XDG_CONFIG_HOME": str(tmp_path / "config"),
+        "JW_DATA_DIR": str(data_dir),
+    }
 
-    Tests redirect ``DATA_DIR`` and ``Path.home()`` so the real user home
-    is never touched.
-    """
+    subprocess.run([sys.executable, "-c", "import jw.paths"], env=env, check=True)
 
-    def test_import_does_not_copy_legacy_session_database(self, tmp_path):
-        legacy_dir = tmp_path / "config" / "jw"
-        legacy_dir.mkdir(parents=True)
-        (legacy_dir / "sessions.db").write_bytes(b"legacy")
-        data_dir = tmp_path / "data"
-        env = {
-            **os.environ,
-            "XDG_CONFIG_HOME": str(tmp_path / "config"),
-            "JW_DATA_DIR": str(data_dir),
-        }
-
-        subprocess.run([sys.executable, "-c", "import jw.paths"], env=env, check=True)
-
-        assert not (data_dir / "sessions.db").exists()
-        assert (legacy_dir / "sessions.db").read_bytes() == b"legacy"
-
-    def _setup(self, tmp_path, monkeypatch):
-        """Redirect data dir to tmp_path/new_data and Path.home() to
-        tmp_path/fake_home so legacy resolves to tmp_path/fake_home/.config/jw.
-
-        Clears XDG_CONFIG_HOME so the legacy resolver deterministically uses
-        the Path.home() fallback. Tests that want the XDG branch set the
-        env var explicitly.
-        """
-        monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
-        data_dir = tmp_path / "new_data"
-        fake_home = tmp_path / "fake_home"
-        fake_home.mkdir()
-        legacy_dir = fake_home / ".config" / "jw"
-        monkeypatch.setattr(paths, "DATA_DIR", data_dir)
-        monkeypatch.setattr(paths.Path, "home", classmethod(lambda cls: fake_home))
-        return data_dir, legacy_dir
-
-    def test_copies_sqlite_trio_when_legacy_exists(self, tmp_path, monkeypatch):
-        """All three SQLite files should be copied to the new location."""
-        data_dir, legacy_dir = self._setup(tmp_path, monkeypatch)
-        legacy_dir.mkdir(parents=True)
-        for name in ("sessions.db", "sessions.db-wal", "sessions.db-shm"):
-            (legacy_dir / name).write_bytes(b"stub-" + name.encode())
-
-        paths.migrate_legacy_sessions_db()
-
-        for name in ("sessions.db", "sessions.db-wal", "sessions.db-shm"):
-            assert (data_dir / name).read_bytes() == b"stub-" + name.encode()
-            # Legacy files must remain (copy, not move)
-            assert (legacy_dir / name).exists()
-        assert (data_dir / ".migrated").exists()
-
-    def test_idempotent_via_marker(self, tmp_path, monkeypatch):
-        """Once .migrated exists, migration should be a no-op."""
-        data_dir, legacy_dir = self._setup(tmp_path, monkeypatch)
-        data_dir.mkdir()
-        (data_dir / ".migrated").touch()
-        legacy_dir.mkdir(parents=True)
-        (legacy_dir / "sessions.db").write_bytes(b"should-not-copy")
-
-        paths.migrate_legacy_sessions_db()
-
-        assert not (data_dir / "sessions.db").exists()
-
-    def test_no_legacy_just_creates_marker(self, tmp_path, monkeypatch):
-        """When legacy dir doesn't exist, only the marker is created."""
-        data_dir, _ = self._setup(tmp_path, monkeypatch)
-
-        paths.migrate_legacy_sessions_db()
-
-        assert data_dir.is_dir()
-        assert (data_dir / ".migrated").exists()
-        assert not (data_dir / "sessions.db").exists()
-
-    def test_does_not_overwrite_existing_files(self, tmp_path, monkeypatch):
-        """If new location already has a file, don't overwrite it."""
-        data_dir, legacy_dir = self._setup(tmp_path, monkeypatch)
-        data_dir.mkdir()
-        (data_dir / "sessions.db").write_bytes(b"new-content-keep")
-        legacy_dir.mkdir(parents=True)
-        (legacy_dir / "sessions.db").write_bytes(b"legacy-content")
-
-        paths.migrate_legacy_sessions_db()
-
-        assert (data_dir / "sessions.db").read_bytes() == b"new-content-keep"
-
-    def test_respects_xdg_config_home(self, tmp_path, monkeypatch):
-        """Legacy source must honor XDG_CONFIG_HOME so users who customize it
-        don't silently get skipped by the migration."""
-        data_dir = tmp_path / "new_data"
-        xdg = tmp_path / "xdg"
-        legacy_dir = xdg / "jw"
-        legacy_dir.mkdir(parents=True)
-        (legacy_dir / "sessions.db").write_bytes(b"xdg-db")
-
-        monkeypatch.setattr(paths, "DATA_DIR", data_dir)
-        monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
-
-        paths.migrate_legacy_sessions_db()
-
-        assert (data_dir / "sessions.db").read_bytes() == b"xdg-db"
-
-    def test_marker_not_written_on_partial_failure(self, tmp_path, monkeypatch):
-        """If any copy fails, the .migrated marker must not be written."""
-        data_dir, legacy_dir = self._setup(tmp_path, monkeypatch)
-        legacy_dir.mkdir(parents=True)
-        for name in ("sessions.db", "sessions.db-wal"):
-            (legacy_dir / name).write_bytes(b"ok")
-
-        real_copy2 = paths.shutil.copy2
-
-        def flaky_copy2(src, dst, *args, **kwargs):
-            if str(src).endswith("sessions.db-wal"):
-                raise OSError("simulated I/O failure")
-            return real_copy2(src, dst, *args, **kwargs)
-
-        with mock.patch.object(paths.shutil, "copy2", side_effect=flaky_copy2):
-            paths.migrate_legacy_sessions_db()
-
-        assert (data_dir / "sessions.db").exists()  # main db copied
-        assert not (data_dir / ".migrated").exists()  # retry allowed
+    assert not (data_dir / "sessions.db").exists()
+    assert (legacy_dir / "sessions.db").read_bytes() == b"legacy"

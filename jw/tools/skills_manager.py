@@ -706,7 +706,7 @@ def uninstall_skill(name: str) -> dict:
 
     # Check if it's a built-in skill (read-only, cannot be uninstalled)
     from ..agent import SKILLS_DIR
-    from ..backends import _builtin_skill_roots
+    from ..memory.shell import _builtin_skill_roots
 
     builtin_dir = Path(SKILLS_DIR)
     if builtin_dir.exists():

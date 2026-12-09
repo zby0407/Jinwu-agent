@@ -10,7 +10,7 @@
  * - 并行启动，前端根路径健康后即 loadURL；后端和智能体就绪分别显示
  *
  * 退出：before-quit 拦截并异步清理（幂等、有超时），确保不残留
- * python / node / langgraph 进程；清理异常仍允许退出并记录错误。
+ * Python / Node 服务进程；清理异常仍允许退出并记录错误。
  */
 
 import fs from 'node:fs';
@@ -105,9 +105,7 @@ function applyApplicationIcon() {
   }
 }
 
-// 退出宽限期：jw deploy 收到 SIGTERM 后会通过 atexit 停止其 langgraph dev
-// 子树（该子树运行在独立 session 中，不属于我们的进程组），因此需要比默认
-// 5 秒更长的窗口；宽限期后仍存活则对进程组 SIGKILL。
+// 退出宽限期：给后端机会完成 lifespan 清理，宽限期后仍存活则对进程组 SIGKILL。
 const TERMINATE_GRACE_MS = 10_000;
 const QUIT_CLEANUP_TIMEOUT_MS = 20_000;
 const FORCE_EXIT_DELAY_MS = 3_000;
@@ -602,10 +600,9 @@ async function stopServices(reason = 'shutdown') {
 }
 
 /**
- * 兜底清理：`jw deploy` 的 langgraph dev 子进程运行在独立 session 中，若后端在
- * 注册 atexit 清理钩子之前就被 SIGTERM 结束，它可能残留并继续占用后端端口。
- * 仅在“我们独占的端口仍能访问 /ok，且监听者被确认是随包 Python 或本端口
- * langgraph dev”时才清理。
+ * 兜底清理：若后端在启动或关闭时退出不完整，可能留下进程继续占用后端端口。
+ * 仅在“我们独占的端口仍能访问 /ok，且监听者命令行标识为本端口的 Codex
+ * runtime server”时才清理。
  */
 async function sweepLeftoverBackend(reason) {
   const port = state.ports?.backendPort;
@@ -616,7 +613,6 @@ async function sweepLeftoverBackend(reason) {
     const result = await sweepOrphanedBackend({
       port,
       platform: process.platform,
-      pythonPath: state.runtime?.pythonPath ?? '',
       logger,
     });
     if (result.swept > 0) {

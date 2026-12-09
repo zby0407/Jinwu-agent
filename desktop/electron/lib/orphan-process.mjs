@@ -1,23 +1,20 @@
 /**
  * 残留后端进程清理（兜底）。
  *
- * 背景：`jw deploy` 通过 `subprocess.Popen(..., start_new_session=True)` 启动
- * `python -m langgraph_cli dev`，该进程不在桌面外壳的进程组里。正常情况下
- * `jw deploy` 收到 SIGTERM 后会通过 atexit 清理它；但若 SIGTERM 恰好发生在其
- * 注册清理钩子之前（例如启动过程中立即退出），langgraph dev 会变成孤儿并继续
+ * 背景：后端服务可能在桌面外壳进程组之外继续运行。正常情况下
+ * supervisor 会终止整个进程树；若启动过程中立即退出，后端可能变成孤儿并继续
  * 占用后端端口。
  *
  * 兜底策略（安全优先，绝不误杀无关进程）：
  * 1. 我们独占使用的后端端口在后端进程已退出后仍能访问 `/ok`；
  * 2. 通过 lsof / netstat 找到监听该端口的 pid；
- * 3. 校验该 pid 的命令行同时包含 langgraph 标识与本端口；
+ * 3. 校验该 pid 的命令行同时包含 Codex runtime server 标识与本端口；
  * 4. 满足以上全部条件才对整棵进程树发 SIGTERM/SIGKILL 或 taskkill /T /F。
  *
  * 任一校验失败都只记录警告并跳过。
  */
 
 import { execFile } from 'node:child_process';
-import path from 'node:path';
 
 import { backendHealthUrl, probeHttp } from './health.mjs';
 import { isProcessAlive, terminateProcessTree } from './process-tree.mjs';
@@ -69,23 +66,19 @@ export function parseListeningPids(output, { platform = process.platform, port }
 }
 
 /**
- * 命令行校验：必须是 langgraph CLI，且端口与我们一致。
+ * 命令行校验：必须是 Codex runtime server，且端口与我们一致。
  * 只有这一条命中时才允许清理，避免误杀用户自己用同一 jw 数据目录启动的
  * 其他实例（端口不同）。
  */
-export function commandLineMatchesLanggraph(commandLine, port) {
+export function commandLineMatchesBackend(commandLine, port) {
   if (typeof commandLine !== 'string' || commandLine.length === 0) {
     return false;
   }
   const text = commandLine.toLowerCase();
-  if (!text.includes('langgraph')) {
+  if (!text.includes('jw.codex_runtime.server')) {
     return false;
   }
-  return (
-    text.includes(`--port ${port}`) ||
-    text.includes(`--port=${port}`) ||
-    new RegExp(`--port\\s+${port}(\\s|$)`).test(text)
-  );
+  return new RegExp(`(?:^|\\s)--port(?:\\s+|=)${port}(?:\\s|$)`).test(text);
 }
 
 /** 读取端口监听 pid。 */
@@ -97,57 +90,6 @@ export function findListeningPids({ port, platform = process.platform, execFileI
       : ['-nP', `-tiTCP:${port}`, '-sTCP:LISTEN'];
   return runCommand(command, args, execFileImpl).then((output) =>
     parseListeningPids(output, { platform, port }),
-  );
-}
-
-/**
- * 解析 `lsof -nP -a -d txt -p <pid>` 输出，取第一个 REG txt 文件作为可执行文件路径。
- * 纯函数，便于测试。
- */
-export function parseLsofExecutablePath(output) {
-  if (typeof output !== 'string' || output.length === 0) {
-    return '';
-  }
-  for (const line of output.split(/\r?\n/)) {
-    if (!line.trim() || line.startsWith('COMMAND')) {
-      continue;
-    }
-    const match = line.match(/\s+txt\s+REG\s+\S+\s+\S+\s+\S+\s+(\/.*)$/);
-    if (match) {
-      return match[1].trim();
-    }
-  }
-  return '';
-}
-
-/** 可执行文件是否就是随包 Python（同目录且 basename 以 python 开头）。 */
-export function isBundledPythonExecutable(executablePath, pythonPath) {
-  if (typeof executablePath !== 'string' || executablePath.length === 0) {
-    return false;
-  }
-  if (typeof pythonPath !== 'string' || pythonPath.length === 0) {
-    return false;
-  }
-  const executableDir = path.dirname(path.resolve(executablePath));
-  const pythonDir = path.dirname(path.resolve(pythonPath));
-  const executableName = path.basename(executablePath).toLowerCase();
-  return executableDir === pythonDir && executableName.startsWith('python');
-}
-
-/**
- * 读取进程可执行文件路径（macOS/Linux 用 lsof）。失败返回空字符串。
- * Windows 上 lsof 不可用，返回空字符串，由命令行校验兜底。
- */
-export function readProcessExecutablePath({
-  pid,
-  platform = process.platform,
-  execFileImpl = execFile,
-} = {}) {
-  if (platform === 'win32') {
-    return Promise.resolve('');
-  }
-  return runCommand('lsof', ['-nP', '-a', '-d', 'txt', '-p', String(pid)], execFileImpl).then(
-    parseLsofExecutablePath,
   );
 }
 
@@ -195,7 +137,7 @@ export async function waitForPortRelease({
 }
 
 /**
- * 兜底清理：仅清理“仍在我们端口上提供 /ok 的 langgraph dev”进程树。
+ * 兜底清理：仅清理“仍在我们端口上提供 /ok 的 Codex runtime server”进程树。
  *
  * @param {object} options
  * @param {number} options.port 我们使用的后端端口
@@ -216,8 +158,6 @@ export async function sweepOrphanedBackend({
   probe = probeHttp,
   listPids = findListeningPids,
   readCommandLine = readProcessCommandLine,
-  readExecutablePath = readProcessExecutablePath,
-  pythonPath = '',
   isAlive = isProcessAlive,
   terminate = terminateProcessTree,
   sleep = defaultSleep,
@@ -242,25 +182,21 @@ export async function sweepOrphanedBackend({
     if (!isAlive(pid)) {
       continue;
     }
-    // 身份校验（任一通过即可）：
-    // 1) 可执行文件就是随包 Python（macOS/Linux，通过 lsof 读取，不依赖 ps）
-    // 2) 命令行同时包含 langgraph 标识与本端口
-    const executablePath = await readExecutablePath({ pid, platform });
-    const byExecutable = isBundledPythonExecutable(executablePath, pythonPath);
-    const byCommandLine = commandLineMatchesLanggraph(
+    // 命令行必须同时包含 Codex runtime server 标识与本端口。
+    const byCommandLine = commandLineMatchesBackend(
       await readCommandLine({ pid, platform }),
       port,
     );
-    if (!byExecutable && !byCommandLine) {
+    if (!byCommandLine) {
       logger?.warn(
-        `端口 ${port} 的监听进程 pid=${pid} 无法确认为本次启动的 langgraph dev，跳过清理`,
+        `端口 ${port} 的监听进程 pid=${pid} 无法确认为本次启动的 Codex runtime server，跳过清理`,
       );
       continue;
     }
     const result = await terminate({ pid, platform, graceMs: 3_000 });
     killed.push(pid);
     logger?.info(
-      `兜底清理残留 langgraph dev：pid=${pid} -> ${result.status}（${result.mode}）`,
+      `兜底清理残留 Codex runtime server：pid=${pid} -> ${result.status}（${result.mode}）`,
     );
   }
   return {

@@ -38,7 +38,6 @@ REQUIRED_KEYS = (
     "arch",
     "python",
     "node",
-    "langgraph",
     "webui",
     "projectRoot",
     "pythonVersion",
@@ -166,7 +165,6 @@ def build_manifest(
         "arch": arch,
         "python": python_rel,
         "node": node_relpath(platform),
-        "langgraph": {"executable": python_rel, "args": ["-m", "langgraph_cli"]},
         "webui": "webui/dist/server.js",
         "projectRoot": "project",
         "pythonVersion": python_version,
@@ -360,30 +358,6 @@ def check_runtime(
     else:
         report.add("ok", "arch", arch)
 
-    # ---- langgraph contract -------------------------------------------------
-    langgraph = manifest.get("langgraph")
-    if not isinstance(langgraph, dict):
-        report.add("fail", "langgraph", "expected an object with executable/args")
-    else:
-        if langgraph.get("executable") != manifest.get("python"):
-            report.add(
-                "fail",
-                "langgraph.executable",
-                f"must equal the python entry ({manifest.get('python')!r}), "
-                f"got {langgraph.get('executable')!r}",
-            )
-        else:
-            report.add("ok", "langgraph.executable", str(langgraph.get("executable")))
-        args = langgraph.get("args")
-        if args != ["-m", "langgraph_cli"]:
-            report.add(
-                "fail",
-                "langgraph.args",
-                f"expected ['-m', 'langgraph_cli'], got {args!r}",
-            )
-        else:
-            report.add("ok", "langgraph.args", "-m langgraph_cli")
-
     # ---- static path checks -------------------------------------------------
     python_path = _safe_relpath(root, manifest.get("python"), report, "python")
     node_path = _safe_relpath(root, manifest.get("node"), report, "node")
@@ -547,7 +521,7 @@ def _probe_python(
                 "-X",
                 "utf8",
                 "-c",
-                "import jw, langgraph_cli; print('imports-ok')",
+                "import jw; print('imports-ok')",
             ],
             cwd=root,
         )
@@ -555,7 +529,7 @@ def _probe_python(
         report.add("fail", "python-imports", str(exc))
     else:
         if result.returncode == 0 and "imports-ok" in result.stdout:
-            report.add("ok", "python-imports", "jw + langgraph_cli importable")
+            report.add("ok", "python-imports", "jw importable")
         else:
             report.add(
                 "fail",
@@ -576,23 +550,6 @@ def _probe_python(
             report.add(
                 "fail",
                 "python-jw-cli",
-                f"exit {result.returncode}: {_tail(result.stderr or result.stdout)}",
-            )
-
-    try:
-        result = run_probe(
-            [python_path, "-I", "-X", "utf8", "-m", "langgraph_cli", "--help"],
-            cwd=root,
-        )
-    except ProbeError as exc:
-        report.add("fail", "python-langgraph-cli", str(exc))
-    else:
-        if result.returncode == 0:
-            report.add("ok", "python-langgraph-cli", "-m langgraph_cli --help exit 0")
-        else:
-            report.add(
-                "fail",
-                "python-langgraph-cli",
                 f"exit {result.returncode}: {_tail(result.stderr or result.stdout)}",
             )
 

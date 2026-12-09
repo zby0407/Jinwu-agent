@@ -267,8 +267,7 @@ class JWConfig:
     # Store API state across subprocess restarts — useful for future
     # cross-session async, cron, and Store features. Set False to suppress
     # writes (workspace stays cleaner; state is in-memory only and lost on
-    # CLI exit). JW's main thread persistence uses sessions.db
-    # regardless of this setting.
+    # CLI exit).
     langgraph_dev_file_persistence: bool = True
 
     # Concurrency: how many runs each langgraph dev worker processes in parallel.
@@ -281,9 +280,8 @@ class JWConfig:
     # Max LangGraph super-steps (LLM call / tool call / sub-agent delegation
     # each count as 1) before raising GraphRecursionError. Resets on every
     # ``agent.invoke()`` — i.e., this is per-turn, NOT per-conversation. For
-    # long conversations the relevant mechanisms are checkpointer persistence
-    # (sessions.db), ContextEditingMiddleware (window management), and
-    # JWMemoryMiddleware (cross-turn memory).
+    # long conversations previously relied on checkpoint persistence and
+    # context editing.
     #
     # 1,000,000 is "effectively unlimited" — typical research turns use
     # 200-1000 steps; reaching 1M would cost ~$10K in tokens, by which point
@@ -493,14 +491,6 @@ class JWConfig:
     # Only the default — the agent can still override per command up to the
     # deepagents max_execute_timeout cap (3600s).
     sandbox_execute_timeout: int = 300
-
-    # Checkpoint pruning (sessions.db retention per (thread_id, checkpoint_ns))
-    # Safety net for runaway conversations. Under DeltaChannel (deepagents 0.6+)
-    # normal usage produces linear growth, so this default is set well above
-    # any realistic conversation length (~180-450 turns of dialogue) while
-    # still capping legacy bloat at upgrade time. 0 disables ongoing pruning
-    # entirely; the one-time legacy migration sweep still runs.
-    checkpoint_keep_per_thread: int = 1000
 
     # DM access control policy
     dm_policy: str = "allowlist"
@@ -858,7 +848,6 @@ _ENV_MAPPINGS = {
     "channel_debug_tracing": "JW_CHANNEL_DEBUG_TRACING",
     "ccproxy_port": "JW_CCPROXY_PORT",
     "use_responses_api": "JW_USE_RESPONSES_API",
-    "checkpoint_keep_per_thread": "JW_CHECKPOINT_KEEP_PER_THREAD",
     "enable_async_subagents": "JW_ENABLE_ASYNC_SUBAGENTS",
     "langgraph_dev_port": "JW_LANGGRAPH_DEV_PORT",
     "webui_port": "JW_WEBUI_PORT",
