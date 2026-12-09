@@ -142,7 +142,7 @@ test("comment attachments follow the selected conversation", async ({ page }) =>
   await taskDetail.getByLabel("添加评论", { exact: true }).fill("附上整理后的数据摘要。");
   await taskDetail.getByRole("button", { name: "发表评论" }).click();
   await expect(taskDetail.getByText("附上整理后的数据摘要。")).toBeVisible();
-  expect(backend.requests.filter(request => request.path.endsWith("/comments")).at(-1).body).toEqual({
+  expect(backend.requests.filter(request => request.method === "POST" && request.path.endsWith("/comments")).at(-1).body).toEqual({
     body: "附上整理后的数据摘要。",
     artifacts: [{ thread_id: otherTaskThreadId, path: "exports/summary.csv" }],
   });
