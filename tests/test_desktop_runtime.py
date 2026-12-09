@@ -185,7 +185,7 @@ def test_desktop_launcher_accepts_lowercase_log_level_and_cleans_child(
     tmp_path, monkeypatch
 ):
     import jw.config
-    import jw.langgraph_dev.manager as manager
+    import jw.codex_runtime.host as host
     from jw import desktop_server
     from jw.config import JWConfig
 
@@ -196,8 +196,8 @@ def test_desktop_launcher_accepts_lowercase_log_level_and_cleans_child(
         jw.config, "get_effective_config", lambda: JWConfig(log_level="warning")
     )
     monkeypatch.setattr(jw.config, "apply_config_to_env", lambda _cfg: None)
-    monkeypatch.setattr(manager, "start_langgraph_dev", lambda **_kw: child)
-    monkeypatch.setattr(manager, "stop_langgraph_dev", stopped.append)
+    monkeypatch.setattr(host, "start_codex_runtime_server", lambda **_kw: child)
+    monkeypatch.setattr(host, "stop_codex_runtime_server", stopped.append)
     assert desktop_server.main(["--workdir", str(tmp_path), "--port", "6174"]) == 1
     assert stopped == [child]
 
