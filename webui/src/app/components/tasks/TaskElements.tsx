@@ -112,6 +112,8 @@ export function ArtifactFields({ value, onChange, conversations, defaultThread }
   </div>;
 }
 
+const textArtifact = /\.(md|markdown|txt|csv|tsv|json|jsonl|log|ya?ml|toml|xml|py|r|jl|m|tex|bib|rst|ini|cfg|sh)$/i;
+
 export function ArtifactList({ artifacts, client }: { artifacts: TaskArtifact[]; client: TaskClient }) {
   const [preview, setPreview] = useState<{ artifact: TaskArtifact; text?: string; url?: string } | null>(null);
   const [error, setError] = useState("");
@@ -150,7 +152,7 @@ export function ArtifactList({ artifacts, client }: { artifacts: TaskArtifact[];
 
   return <>
     <div className="task-artifacts">{artifacts.map(artifact => {
-      const canPreview = artifact.media_type.startsWith("text/") || artifact.media_type.startsWith("image/") || /json|javascript|xml/.test(artifact.media_type);
+      const canPreview = artifact.media_type.startsWith("text/") || artifact.media_type.startsWith("image/") || /json|javascript|xml/.test(artifact.media_type) || textArtifact.test(artifact.filename);
       return <div className="task-artifact" key={artifact.id}>
         <FileText size={18} className="shrink-0 text-muted-foreground" />
         <div className="min-w-0 flex-1"><strong>{artifact.label}</strong><span>{artifact.filename} · {Math.max(1, Math.round(artifact.size_bytes / 1024))} KB</span></div>

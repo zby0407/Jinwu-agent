@@ -75,7 +75,7 @@ export function TaskDetail({ data, loading, error, client, conversations, onClos
       {!task ? <><DialogTitle>任务详情</DialogTitle><p role="status">{loading ? "正在加载任务…" : error || "无法加载任务"}</p><button type="button" className="task-button" onClick={onRefresh}>重新加载</button></> : <>
         <header className="task-detail-header"><span className="task-code">{task.code}</span><StatusMark status={task.status} /><span>{statusNames[task.status]}</span></header>
         {editor ? <form className="task-form task-inline-editor" onSubmit={saveEdit}>
-          <DialogTitle className="sr-only">编辑任务</DialogTitle>
+          <DialogTitle className="sr-only">{task.title}</DialogTitle>
           <label htmlFor="task-edit-title">标题</label><input id="task-edit-title" autoFocus required maxLength={240} value={editor.title} onChange={event => setEditor({ ...editor, title: event.target.value })} />
           <label htmlFor="task-edit-description">描述</label><textarea id="task-edit-description" rows={6} maxLength={100000} value={editor.description} onChange={event => setEditor({ ...editor, description: event.target.value })} />
           <div className="task-dialog-actions"><button type="button" className="task-button" disabled={busy} onClick={() => setEditor(null)}>放弃编辑</button><button type="submit" className="task-button task-button-primary" disabled={busy || !editor.title.trim()}>保存修改</button></div>
@@ -90,6 +90,7 @@ export function TaskDetail({ data, loading, error, client, conversations, onClos
           {dispatch.error && <p role="alert">{dispatch.error.message}</p>}
           {dispatch.state === "unknown" && <p>请先检查会话。确认后可取消并重开任务，再决定是否派发。</p>}
           {dispatch.state === "finished" && !isTaskClosed(task.status) && <p>会话运行已结束，任务等待提交交付结果。</p>}
+          {isTaskClosed(task.status) && !task.active_dispatch_id && ["pending", "starting", "running"].includes(dispatch.state) && <p>任务已结束，本次派发不再写入任务；会话仍可继续运行。</p>}
         </section>}
         {task.result && <ResultCard result={task.result} client={client} />}
         {task.cancellation_reason && <section className="task-cancellation"><h3>取消原因</h3><TaskMarkdown content={task.cancellation_reason} /></section>}
