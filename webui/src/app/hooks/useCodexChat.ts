@@ -169,6 +169,46 @@ export function useCodexChat({
     }
   }, [applySnapshot]);
 
+  const selectResponseThread = useCallback(async (
+    payload: any,
+    fallbackThreadId: string,
+    originThreadId?: string | null,
+    originLoadSeq?: number,
+  ) => {
+    const responseThreadId = typeof payload?.threadId === "string"
+      ? payload.threadId
+      : typeof payload?.thread?.threadId === "string"
+        ? payload.thread.threadId
+        : fallbackThreadId;
+    const snapshot = payload?.snapshot && typeof payload.snapshot === "object"
+      ? payload.snapshot
+      : null;
+    if (
+      originThreadId !== undefined &&
+      (
+        !mountedRef.current ||
+        currentThreadIdRef.current !== originThreadId ||
+        (originLoadSeq !== undefined && threadLoadSeqRef.current !== originLoadSeq)
+      )
+    ) {
+      return null;
+    }
+    snapshotRequestSeqRef.current += 1;
+    if (snapshot && responseThreadId === currentThreadIdRef.current) {
+      applySnapshot(snapshot);
+    } else if (snapshot) {
+      selectedSnapshotRef.current = { threadId: responseThreadId, snapshot };
+    } else {
+      selectedSnapshotRef.current = null;
+    }
+    if (responseThreadId !== currentThreadIdRef.current) {
+      await setThreadId(responseThreadId);
+    } else if (!snapshot) {
+      await refreshSnapshot(responseThreadId, false);
+    }
+    return responseThreadId;
+  }, [applySnapshot, refreshSnapshot, setThreadId]);
+
   useEffect(() => {
     threadLoadSeqRef.current += 1;
     const loadSeq = threadLoadSeqRef.current;
@@ -367,13 +407,29 @@ export function useCodexChat({
   }, [enabled, refreshSnapshot, threadId]);
 
   const sendMessage = useCallback(async (content: string) => {
-    const id = threadId || uuidv4();
-    if (!threadId) void setThreadId(id);
+    let id = threadId || uuidv4();
     const binding = await bindThreadWorkspace(id);
     const cwd = binding?.workspace;
     if (!cwd) throw new Error("无法确定任务工作区。");
     const model = modelOverride?.model;
     const provider = modelOverride?.model_provider;
+    if (!threadId) {
+      const threadResponse = await fetch(`${apiBase()}/api/codex/threads`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          threadId: id,
+          cwd,
+          model,
+          provider,
+          approvalMode: getThreadAutoApprove(id) ? "auto" : "manual",
+        }),
+      });
+      const threadPayload = await threadResponse.json().catch(() => null);
+      if (!threadResponse.ok) throw new Error(threadPayload?.error || `HTTP ${threadResponse.status}`);
+      const selectedId = await selectResponseThread(threadPayload, id);
+      if (!selectedId) return;
+      id = selectedId;
+    }
     const response = await fetch(`${apiBase()}/api/codex/turns`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ threadId: id, text: content, cwd, model, provider, approvalMode: getThreadAutoApprove(id) ? "auto" : "manual" }),
@@ -384,7 +440,7 @@ export function useCodexChat({
       toast.warning(String(warning));
     }
     setActiveTurnId(payload.turnId || null);
-  }, [modelOverride, setThreadId, threadId]);
+  }, [modelOverride, selectResponseThread, threadId]);
 
   const stopStream = useCallback(async () => {
     if (!threadId) return;
@@ -408,6 +464,8 @@ export function useCodexChat({
 
   const editUserMessage = useCallback(async (messageId: string, text: string) => {
     if (!threadId) throw new Error("当前会话尚未创建。");
+    const originThreadId = threadId;
+    const originLoadSeq = threadLoadSeqRef.current;
     const binding = await bindThreadWorkspace(threadId);
     const cwd = binding?.workspace;
     if (!cwd) throw new Error("无法确定任务工作区。");
@@ -428,10 +486,16 @@ export function useCodexChat({
     for (const warning of Array.isArray(payload?.mentionWarnings) ? payload.mentionWarnings : []) {
       toast.warning(String(warning));
     }
+    const selectedId = await selectResponseThread(
+      payload,
+      originThreadId,
+      originThreadId,
+      originLoadSeq,
+    );
+    if (!selectedId) return payload;
     setActiveTurnId(payload.turnId || null);
-    await refreshSnapshot(threadId, false);
     return payload;
-  }, [modelOverride, refreshSnapshot, threadId]);
+  }, [modelOverride, selectResponseThread, threadId]);
 
   const compactThread = useCallback(async () => {
     if (!threadId) throw new Error("当前会话尚未创建。");
@@ -473,6 +537,9 @@ export function useCodexChat({
       });
       const threadPayload = await threadResponse.json().catch(() => null);
       if (!threadResponse.ok) throw new Error(threadPayload?.error || `HTTP ${threadResponse.status}`);
+      const selectedId = await selectResponseThread(threadPayload, id);
+      if (!selectedId) return null;
+      id = selectedId;
     }
     if (!id) throw new Error("当前会话还没有目标。");
     const response = await fetch(`${apiBase()}/api/codex/goal`, {
@@ -484,7 +551,7 @@ export function useCodexChat({
     setGoal(payload.goal || null);
     await refreshSnapshot(id, false);
     return payload;
-  }, [modelOverride, refreshSnapshot, setThreadId, threadId]);
+  }, [modelOverride, refreshSnapshot, selectResponseThread, setThreadId, threadId]);
 
   const resumeInterrupt = useCallback(async (payload: any) => {
     const explicitId = typeof payload?.approvalId === "string" ? payload.approvalId : null;
