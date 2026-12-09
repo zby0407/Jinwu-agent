@@ -80,6 +80,10 @@ def test_existing_hard_link_is_rejected_before_shell_execution(tmp_path):
     assert outside.read_text() == "original"
 
 
+@pytest.mark.skipif(
+    not _sandbox_available(),
+    reason="proposal shell sandbox is unavailable on this platform",
+)
 def test_shell_environment_does_not_inherit_process_secrets(monkeypatch, tmp_path):
     backend = _backend(tmp_path)
     monkeypatch.setenv("MEMORY_BACKEND_TEST_SECRET", "must-not-leak")
