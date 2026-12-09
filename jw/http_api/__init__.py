@@ -1,1 +1,1 @@
-"""HTTP API modules shared by the standalone Codex server."""
+"""Shared HTTP APIs for the standalone and legacy runtime hosts."""

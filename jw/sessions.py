@@ -622,9 +622,8 @@ def _reduce_messages_delta(
 async def _load_checkpoint_messages(
     saver: AsyncSqliteSaver,
     thread_id: str,
-    checkpoint_id: str | None = None,
 ) -> list:
-    """Load messages from the latest or selected checkpoint for *thread_id*.
+    """Load messages from the most recent checkpoint for *thread_id*.
 
     Delegates the ``messages`` DeltaChannel walk to upstream
     ``BaseCheckpointSaver.aget_delta_channel_history`` — it finds the
@@ -661,14 +660,11 @@ async def _load_checkpoint_messages(
         "SELECT checkpoint_id FROM checkpoints "
         "WHERE thread_id = ? AND checkpoint_ns = '' "
         f"  AND {MAIN_THREAD_FILTER_SQL} "
+        "ORDER BY checkpoint_id DESC LIMIT 1"
     )
-    params: tuple[Any, ...] = (thread_id, *MAIN_THREAD_FILTER_PARAMS)
-    if checkpoint_id is None:
-        head_query += "ORDER BY checkpoint_id DESC LIMIT 1"
-    else:
-        head_query += "AND checkpoint_id = ? LIMIT 1"
-        params = (*params, checkpoint_id)
-    async with saver.conn.execute(head_query, params) as cur:
+    async with saver.conn.execute(
+        head_query, (thread_id, *MAIN_THREAD_FILTER_PARAMS)
+    ) as cur:
         head_row = await cur.fetchone()
     if head_row is None:
         return []
