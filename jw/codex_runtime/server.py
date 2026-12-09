@@ -13,7 +13,7 @@ from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse
 
-from jw.langgraph_dev.http import app as jw_api_app
+from jw.http_api.http import app as jw_api_app
 
 
 async def get_info(_request: Request) -> JSONResponse:

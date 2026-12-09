@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from jw.cli.file_mentions import resolve_file_mentions
+from jw.file_mentions import resolve_file_mentions
 from jw.workspace_git import checkpoint_workspace_git, ensure_workspace_git
 
 from .client import CodexAppServerClient, CodexRpcError

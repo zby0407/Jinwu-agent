@@ -441,7 +441,7 @@ def jw_lit_distill(
 )
 def jw_data_sources_list() -> str:
     try:
-        from jw.langgraph_dev.data_sources_api import _fetch_data_sources
+        from jw.http_api.data_sources_api import _fetch_data_sources
 
         return _dump(_fetch_data_sources())
     except Exception as exc:
