@@ -23,18 +23,31 @@ import tempfile
 
 class BlockLangGraph(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
-        if fullname == "langgraph" or fullname.startswith("langgraph."):
+        if any(
+            fullname == name or fullname.startswith(name + ".")
+            for name in ("langgraph", "langgraph_sdk", "jw.langgraph_dev")
+        ):
             raise ModuleNotFoundError(f"blocked {fullname}")
 
 sys.meta_path.insert(0, BlockLangGraph())
 import os
 from jw.memory.codex_agent import build_agent
 from jw.config import JWConfig
-from jw.memory.autoskills.schedule import migrate_legacy_autoskill_schedules
+from jw.memory.autoskills.schedule import reconcile_autoskill_schedule
+import jw.memory.launch
+from jw.message_input import messages_input
 
 with tempfile.TemporaryDirectory() as root:
     os.environ["JW_MEMORY_QUEUE"] = root + "/queue.sqlite"
-    assert migrate_legacy_autoskill_schedules(JWConfig(), host_running=False) == 0
+    config = JWConfig(
+        memory_skill_synthesis_enabled=True,
+        scheduler_default_timezone="UTC",
+    )
+    assert reconcile_autoskill_schedule(config, workspace_dir=root)["status"] == "created"
+    assert reconcile_autoskill_schedule(config, workspace_dir=root)["status"] == "unchanged"
+    assert messages_input("memory prompt") == {
+        "messages": [{"role": "user", "content": "memory prompt"}],
+    }
     for kind in ("worker", "linker", "autoskills"):
         prompt, tools, _schema = build_agent({
             "kind": kind,

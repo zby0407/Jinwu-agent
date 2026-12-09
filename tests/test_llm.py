@@ -169,7 +169,7 @@ class TestGetModelInfo:
 
 
 class TestGetChatModel:
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_uses_default_model_when_none(self, mock_init, monkeypatch):
         """Test that get_chat_model uses default model when model=None."""
         mock_init.return_value = "mock_model"
@@ -187,7 +187,7 @@ class TestGetChatModel:
         assert expected_provider == "dashscope"
         assert call_kwargs["model_provider"] == "openai"
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_dashscope_missing_key_has_provider_specific_error(
         self, mock_init, monkeypatch
     ):
@@ -198,7 +198,7 @@ class TestGetChatModel:
 
         mock_init.assert_not_called()
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_resolves_short_name(self, mock_init):
         """Test that get_chat_model resolves short names correctly."""
         mock_init.return_value = "mock_model"
@@ -209,7 +209,7 @@ class TestGetChatModel:
         assert call_kwargs["model"] == "claude-opus-4-8"
         assert call_kwargs["model_provider"] == "anthropic"
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_resolves_openai_short_name(self, mock_init):
         """Test that get_chat_model resolves OpenAI short names."""
         mock_init.return_value = "mock_model"
@@ -220,7 +220,7 @@ class TestGetChatModel:
         assert call_kwargs["model"] == "gpt-5-mini"
         assert call_kwargs["model_provider"] == "openai"
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_uses_full_model_id(self, mock_init):
         """Test that get_chat_model accepts full model IDs."""
         mock_init.return_value = "mock_model"
@@ -232,17 +232,17 @@ class TestGetChatModel:
         # Should infer anthropic from the model prefix
         assert call_kwargs["model_provider"] == "anthropic"
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_provider_override(self, mock_init):
         """Test that provider can be overridden."""
         mock_init.return_value = "mock_model"
 
-        get_chat_model("claude-sonnet-4-6", provider="custom_provider")
+        get_chat_model("claude-sonnet-4-6", provider="openai")
 
         call_kwargs = mock_init.call_args[1]
-        assert call_kwargs["model_provider"] == "custom_provider"
+        assert call_kwargs["model_provider"] == "openai"
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_passes_kwargs(self, mock_init):
         """Test that additional kwargs are passed through."""
         mock_init.return_value = "mock_model"
@@ -253,7 +253,7 @@ class TestGetChatModel:
         assert call_kwargs["temperature"] == 0.7
         assert call_kwargs["max_tokens"] == 1000
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_infers_openai_from_gpt_prefix(self, mock_init):
         """Test that OpenAI is inferred from gpt- prefix."""
         mock_init.return_value = "mock_model"
@@ -263,7 +263,7 @@ class TestGetChatModel:
         call_kwargs = mock_init.call_args[1]
         assert call_kwargs["model_provider"] == "openai"
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_infers_openai_from_o1_prefix(self, mock_init):
         """Test that OpenAI is inferred from o1 prefix."""
         mock_init.return_value = "mock_model"
@@ -273,7 +273,7 @@ class TestGetChatModel:
         call_kwargs = mock_init.call_args[1]
         assert call_kwargs["model_provider"] == "openai"
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_infers_google_from_gemini_prefix(self, mock_init):
         """Test that google-genai is inferred from gemini prefix."""
         mock_init.return_value = "mock_model"
@@ -283,7 +283,7 @@ class TestGetChatModel:
         call_kwargs = mock_init.call_args[1]
         assert call_kwargs["model_provider"] == "google-genai"
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_defaults_to_anthropic_for_unknown(self, mock_init):
         """Test that anthropic is default for unknown model prefixes."""
         mock_init.return_value = "mock_model"
@@ -303,7 +303,7 @@ class TestOllamaProvider:
     """Ollama models are not in the static registry (detected dynamically).
     All tests use explicit provider or ollama: prefix."""
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_explicit_provider(self, mock_init):
         """Test that explicit provider='ollama' routes correctly."""
         mock_init.return_value = "mock_model"
@@ -314,7 +314,7 @@ class TestOllamaProvider:
         assert call_kwargs["model"] == "llama3.1:8b"
         assert call_kwargs["model_provider"] == "ollama"
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_ollama_base_url_passthrough(self, mock_init, monkeypatch):
         """Test that OLLAMA_BASE_URL env var is passed to kwargs."""
         mock_init.return_value = "mock_model"
@@ -326,7 +326,7 @@ class TestOllamaProvider:
         assert call_kwargs["base_url"] == "http://gpu-cluster:11434"
         assert call_kwargs["model_provider"] == "ollama"
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_ollama_no_base_url_when_unset(self, mock_init, monkeypatch):
         """Test that base_url is not set when OLLAMA_BASE_URL is empty."""
         mock_init.return_value = "mock_model"
@@ -337,7 +337,7 @@ class TestOllamaProvider:
         call_kwargs = mock_init.call_args[1]
         assert "base_url" not in call_kwargs
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_reasoning_auto_enabled_for_ollama(self, mock_init, monkeypatch):
         """Test that reasoning is auto-enabled for Ollama models."""
         mock_init.return_value = "mock_model"
@@ -349,7 +349,7 @@ class TestOllamaProvider:
         assert "thinking" not in call_kwargs
         assert call_kwargs["reasoning"] is True
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_reasoning_not_overridden_for_ollama(self, mock_init, monkeypatch):
         """Test that explicit reasoning=False is not overridden for Ollama."""
         mock_init.return_value = "mock_model"
@@ -365,7 +365,7 @@ class TestOllamaProvider:
         ollama_models = get_models_for_provider("ollama")
         assert len(ollama_models) == 0
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_ollama_prefix_inference(self, mock_init, monkeypatch):
         """Test that ollama: prefix infers ollama provider."""
         mock_init.return_value = "mock_model"
@@ -384,7 +384,7 @@ class TestOllamaProvider:
 
 
 class TestSlashModelIdFallback:
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_slash_model_id_defaults_to_anthropic(self, mock_init):
         """Unregistered model IDs containing '/' should NOT route to nvidia.
 
@@ -406,7 +406,7 @@ class TestSlashModelIdFallback:
 
 
 class TestThirdPartyRouting:
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_siliconflow_routes_through_openai(self, mock_init, monkeypatch):
         """SiliconFlow provider should route through OpenAI with correct base_url."""
         mock_init.return_value = "mock_model"
@@ -421,9 +421,9 @@ class TestThirdPartyRouting:
         # SiliconFlow should disable thinking
         assert call_kwargs["extra_body"]["enable_thinking"] is False
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_openrouter_uses_native_provider(self, mock_init, monkeypatch):
-        """OpenRouter should use native 'openrouter' provider via init_chat_model."""
+        """OpenRouter should use native 'openrouter' provider."""
         mock_init.return_value = "mock_model"
         monkeypatch.setenv("OPENROUTER_API_KEY", "or-key-456")
         # Assert the DEFAULT effort, so isolate from any leaked env override.
@@ -436,7 +436,7 @@ class TestThirdPartyRouting:
         assert call_kwargs["api_key"] == "or-key-456"
         assert call_kwargs["reasoning"] == {"effort": "high", "summary": "auto"}
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_openrouter_reasoning_user_override(self, mock_init, monkeypatch):
         """User-supplied reasoning config should not be overridden."""
         mock_init.return_value = "mock_model"
@@ -451,7 +451,7 @@ class TestThirdPartyRouting:
         call_kwargs = mock_init.call_args[1]
         assert call_kwargs["reasoning"] == {"effort": "low"}
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_openrouter_reasoning_effort_from_env(self, mock_init, monkeypatch):
         """Reasoning effort should be configurable via env var."""
         mock_init.return_value = "mock_model"
@@ -463,7 +463,7 @@ class TestThirdPartyRouting:
         call_kwargs = mock_init.call_args[1]
         assert call_kwargs["reasoning"] == {"effort": "medium", "summary": "auto"}
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_openrouter_anthropic_prompt_cache_enabled_by_default(
         self, mock_init, monkeypatch
     ):
@@ -479,7 +479,7 @@ class TestThirdPartyRouting:
         assert call_kwargs["model"] == "anthropic/claude-sonnet-4.6"
         assert call_kwargs["model_kwargs"]["cache_control"] == {"type": "ephemeral"}
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_openrouter_anthropic_prompt_cache_opt_out(self, mock_init, monkeypatch):
         """The opt-out flag should skip caching for OpenRouter Claude models."""
         mock_init.return_value = "mock_model"
@@ -492,7 +492,7 @@ class TestThirdPartyRouting:
         assert "cache_control" not in call_kwargs
         assert "cache_control" not in call_kwargs.get("model_kwargs", {})
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_prompt_cache_default_skips_non_anthropic_openrouter(
         self, mock_init, monkeypatch
     ):
@@ -507,7 +507,7 @@ class TestThirdPartyRouting:
         assert "cache_control" not in call_kwargs
         assert "cache_control" not in call_kwargs.get("model_kwargs", {})
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_openrouter_anthropic_prompt_cache_preserves_top_level_override(
         self, mock_init, monkeypatch
     ):
@@ -527,7 +527,7 @@ class TestThirdPartyRouting:
         assert call_kwargs["cache_control"] == override
         assert "cache_control" not in call_kwargs.get("model_kwargs", {})
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_openrouter_anthropic_prompt_cache_preserves_model_kwargs_override(
         self, mock_init, monkeypatch
     ):
@@ -547,7 +547,7 @@ class TestThirdPartyRouting:
         assert "cache_control" not in call_kwargs
         assert call_kwargs["model_kwargs"]["cache_control"] == override
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_openrouter_anthropic_prompt_cache_warns_on_invalid_model_kwargs(
         self, mock_init, monkeypatch
     ):
@@ -566,7 +566,7 @@ class TestThirdPartyRouting:
         call_kwargs = mock_init.call_args[1]
         assert call_kwargs["model_kwargs"] == "bad"
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_custom_routes_through_openai(self, mock_init, monkeypatch):
         """Custom provider should route through OpenAI with env-configured base_url."""
         mock_init.return_value = "mock_model"
@@ -580,7 +580,7 @@ class TestThirdPartyRouting:
         assert call_kwargs["base_url"] == "https://my-llm.example.com/v1"
         assert call_kwargs["api_key"] == "custom-key-789"
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_custom_qwen_uses_research_stream_timeouts(self, mock_init, monkeypatch):
         """A Qwen business-space endpoint needs the same long-stream allowance."""
         mock_init.return_value = "mock_model"
@@ -599,7 +599,7 @@ class TestThirdPartyRouting:
         # not multiply it with a second middleware-level attempt.
         assert call_kwargs["max_retries"] == 0
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_custom_qwen_direct_route_ignores_environment_proxy(
         self, mock_init, monkeypatch
     ):
@@ -622,7 +622,7 @@ class TestThirdPartyRouting:
         call_kwargs["http_client"].close()
         asyncio.run(call_kwargs["http_async_client"].aclose())
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_anthropic_base_url_override(self, mock_init, monkeypatch):
         """Anthropic provider should support base_url override (e.g. ccproxy)."""
         mock_init.return_value = "mock_model"
@@ -638,7 +638,7 @@ class TestThirdPartyRouting:
         # Proxy mode: thinking skipped (history round-trip causes 422)
         assert "thinking" not in call_kwargs
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_anthropic_no_base_url_when_unset(self, mock_init, monkeypatch):
         """Anthropic provider should not set base_url when env var is empty."""
         mock_init.return_value = "mock_model"
@@ -651,7 +651,7 @@ class TestThirdPartyRouting:
         assert call_kwargs["model_provider"] == "anthropic"
         assert "base_url" not in call_kwargs
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_third_party_no_reasoning(self, mock_init, monkeypatch):
         """Third-party providers routed through OpenAI should NOT get auto-reasoning."""
         mock_init.return_value = "mock_model"
@@ -662,7 +662,7 @@ class TestThirdPartyRouting:
         call_kwargs = mock_init.call_args[1]
         assert "reasoning" not in call_kwargs
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_volcengine_routes_through_openai(self, mock_init, monkeypatch):
         """Volcengine provider should route through OpenAI with correct base_url."""
         mock_init.return_value = "mock_model"
@@ -675,7 +675,7 @@ class TestThirdPartyRouting:
         assert call_kwargs["base_url"] == "https://ark.cn-beijing.volces.com/api/v3"
         assert call_kwargs["api_key"] == "ve-key-123"
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_kimi_k3_routes_through_kimi_for_coding(self, mock_init, monkeypatch):
         """The K3 policy alias uses Kimi Coding's Anthropic-compatible API."""
         mock_init.return_value = "mock_model"
@@ -691,7 +691,7 @@ class TestThirdPartyRouting:
         assert call_kwargs["default_headers"]["User-Agent"] == "claude-code/0.1.0"
         assert call_kwargs["disable_streaming"] == "tool_calling"
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_kimi_coding_missing_key_does_not_use_anthropic_key(
         self, mock_init, monkeypatch
     ):
@@ -703,7 +703,7 @@ class TestThirdPartyRouting:
 
         mock_init.assert_not_called()
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_deepseek_missing_key_does_not_use_openai_key(self, mock_init, monkeypatch):
         monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
         monkeypatch.setenv("OPENAI_API_KEY", "wrong-family-key")
@@ -713,7 +713,7 @@ class TestThirdPartyRouting:
 
         mock_init.assert_not_called()
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_dashscope_routes_through_openai(self, mock_init, monkeypatch):
         """DashScope provider should route through OpenAI with correct base_url."""
         mock_init.return_value = "mock_model"
@@ -733,7 +733,7 @@ class TestThirdPartyRouting:
         assert call_kwargs["max_retries"] == 0
         assert call_kwargs["api_key"] == "ds-key-456"
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_dashscope_base_url_can_be_overridden(self, mock_init, monkeypatch):
         mock_init.return_value = "mock_model"
         monkeypatch.setenv("DASHSCOPE_API_KEY", "ds-key-456")
@@ -748,7 +748,7 @@ class TestThirdPartyRouting:
             "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
         )
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_dashscope_stream_chunk_timeout_is_configurable_and_bounded(
         self, mock_init, monkeypatch
     ):
@@ -761,7 +761,7 @@ class TestThirdPartyRouting:
         with pytest.raises(ValueError, match="must be between 30 and 900"):
             get_chat_model("qwen-max", provider="dashscope")
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_dashscope_request_timeout_and_retries_are_bounded(
         self, mock_init, monkeypatch
     ):
@@ -778,7 +778,7 @@ class TestThirdPartyRouting:
         with pytest.raises(ValueError, match="must be between 0 and 2"):
             get_chat_model("qwen-max", provider="dashscope")
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_dashscope_code_routes_through_openai(self, mock_init, monkeypatch):
         """DashScope-Code (sk-sp-* subscription keys) routes through OpenAI
         with the coding.dashscope.aliyuncs.com base URL, reusing DASHSCOPE_API_KEY.
@@ -793,7 +793,7 @@ class TestThirdPartyRouting:
         assert call_kwargs["base_url"] == "https://coding.dashscope.aliyuncs.com/v1"
         assert call_kwargs["api_key"] == "sk-sp-key-789"
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_minimax_routes_through_anthropic(self, mock_init, monkeypatch):
         """MiniMax provider should route through Anthropic with correct base_url."""
         mock_init.return_value = "mock_model"
@@ -806,7 +806,7 @@ class TestThirdPartyRouting:
         assert call_kwargs["base_url"] == "https://api.minimaxi.com/anthropic"
         assert call_kwargs["api_key"] == "mm-key-123"
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_minimax_base_url_env_override(self, mock_init, monkeypatch):
         """MINIMAX_BASE_URL env var should override the default base URL."""
         mock_init.return_value = "mock_model"
@@ -818,7 +818,7 @@ class TestThirdPartyRouting:
         call_kwargs = mock_init.call_args[1]
         assert call_kwargs["base_url"] == "https://api.minimax.io/anthropic"
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_minimax_gets_thinking(self, mock_init, monkeypatch):
         """MiniMax provider should get auto-thinking (thinking-capable via Anthropic)."""
         mock_init.return_value = "mock_model"
@@ -830,7 +830,7 @@ class TestThirdPartyRouting:
         assert "thinking" in call_kwargs
         assert "reasoning" not in call_kwargs
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_minimax_short_name_resolution(self, mock_init, monkeypatch):
         """MiniMax short names should resolve to correct model IDs."""
         mock_init.return_value = "mock_model"
@@ -842,7 +842,7 @@ class TestThirdPartyRouting:
         assert call_kwargs["model"] == "MiniMax-M2.5"
         assert call_kwargs["model_provider"] == "anthropic"
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_minimax_highspeed_model(self, mock_init, monkeypatch):
         """MiniMax M2.5-highspeed model should resolve correctly."""
         mock_init.return_value = "mock_model"
@@ -855,7 +855,7 @@ class TestThirdPartyRouting:
         assert call_kwargs["model_provider"] == "anthropic"
         assert call_kwargs["base_url"] == "https://api.minimaxi.com/anthropic"
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_custom_anthropic_via_routed_dict(self, mock_init, monkeypatch):
         """custom-anthropic should work via _ANTHROPIC_ROUTED_PROVIDERS dict."""
         mock_init.return_value = "mock_model"
@@ -2440,7 +2440,7 @@ class TestPatchOpenrouterStripResponsesReasoning:
 
 
 class TestAutoConfig:
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_anthropic_4_5_thinking(self, mock_init, monkeypatch):
         """Anthropic 4-5 models get enabled thinking with budget."""
         mock_init.return_value = "mock_model"
@@ -2451,7 +2451,7 @@ class TestAutoConfig:
         call_kwargs = mock_init.call_args[1]
         assert call_kwargs["thinking"] == {"type": "enabled", "budget_tokens": 10000}
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_anthropic_4_6_adaptive_thinking(self, mock_init, monkeypatch):
         """Anthropic 4-6 models get adaptive thinking with max effort."""
         mock_init.return_value = "mock_model"
@@ -2463,7 +2463,7 @@ class TestAutoConfig:
         assert call_kwargs["thinking"] == {"type": "adaptive", "display": "summarized"}
         assert call_kwargs["effort"] == "max"
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_anthropic_4_8_adaptive_thinking(self, mock_init, monkeypatch):
         """Anthropic 4-8 models get adaptive thinking with max effort."""
         mock_init.return_value = "mock_model"
@@ -2475,7 +2475,7 @@ class TestAutoConfig:
         assert call_kwargs["thinking"] == {"type": "adaptive", "display": "summarized"}
         assert call_kwargs["effort"] == "max"
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_anthropic_4_6_proxy_no_thinking(self, mock_init, monkeypatch):
         """Anthropic 4-6 models via proxy skip thinking (history round-trip 422)."""
         mock_init.return_value = "mock_model"
@@ -2488,7 +2488,7 @@ class TestAutoConfig:
         assert "thinking" not in call_kwargs
         assert "effort" not in call_kwargs
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_anthropic_4_5_proxy_no_thinking(self, mock_init, monkeypatch):
         """Anthropic 4-5 models via proxy also skip thinking (history round-trip 422)."""
         mock_init.return_value = "mock_model"
@@ -2500,7 +2500,7 @@ class TestAutoConfig:
         call_kwargs = mock_init.call_args[1]
         assert "thinking" not in call_kwargs
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_anthropic_4_6_no_proxy_no_downgrade(self, mock_init, monkeypatch):
         """Anthropic 4-6 models without proxy still get adaptive thinking."""
         mock_init.return_value = "mock_model"
@@ -2513,7 +2513,7 @@ class TestAutoConfig:
         assert call_kwargs["thinking"] == {"type": "adaptive", "display": "summarized"}
         assert call_kwargs["effort"] == "max"
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_anthropic_thinking_not_overridden(self, mock_init):
         """User-supplied thinking config should not be overridden."""
         mock_init.return_value = "mock_model"
@@ -2524,7 +2524,7 @@ class TestAutoConfig:
         call_kwargs = mock_init.call_args[1]
         assert call_kwargs["thinking"] == custom_thinking
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_openai_reasoning_xhigh(self, mock_init, monkeypatch):
         """gpt-5.4+ and codex models get xhigh reasoning."""
         mock_init.return_value = "mock_model"
@@ -2548,7 +2548,7 @@ class TestAutoConfig:
             "summary": "auto",
         }
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_openai_reasoning_high_fallback(self, mock_init, monkeypatch):
         """Other OpenAI models get high reasoning effort."""
         mock_init.return_value = "mock_model"
@@ -2566,7 +2566,7 @@ class TestAutoConfig:
             "summary": "auto",
         }
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_openai_base_url_override(self, mock_init, monkeypatch):
         """OpenAI provider should support base_url override (e.g. ccproxy Codex)."""
         mock_init.return_value = "mock_model"
@@ -2585,7 +2585,7 @@ class TestAutoConfig:
         assert call_kwargs["use_responses_api"] is True
         assert "streaming" not in call_kwargs
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_openai_localhost_non_ccproxy_not_downgraded(self, mock_init, monkeypatch):
         """Local OpenAI-compatible endpoints (vLLM, etc.) are not affected by ccproxy workarounds."""
         mock_init.return_value = "mock_model"
@@ -2601,7 +2601,7 @@ class TestAutoConfig:
         assert "use_responses_api" not in call_kwargs
         assert "streaming" not in call_kwargs
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_openai_codex_path_but_wrong_key_not_ccproxy(self, mock_init, monkeypatch):
         """ccproxy detection requires both /codex/ path AND ccproxy-oauth key."""
         mock_init.return_value = "mock_model"
@@ -2614,7 +2614,7 @@ class TestAutoConfig:
         assert call_kwargs["reasoning"] == {"effort": "high", "summary": "auto"}
         assert "use_responses_api" not in call_kwargs
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_openai_ccproxy_key_but_wrong_path_not_ccproxy(
         self, mock_init, monkeypatch
     ):
@@ -2629,7 +2629,7 @@ class TestAutoConfig:
         assert call_kwargs["reasoning"] == {"effort": "high", "summary": "auto"}
         assert "use_responses_api" not in call_kwargs
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_openai_no_base_url_when_unset(self, mock_init, monkeypatch):
         """OpenAI provider should not set base_url when env var is empty."""
         mock_init.return_value = "mock_model"
@@ -2642,7 +2642,7 @@ class TestAutoConfig:
         assert call_kwargs["model_provider"] == "openai"
         assert "base_url" not in call_kwargs
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_google_thoughts(self, mock_init):
         """Google GenAI models get include_thoughts=True by default."""
         mock_init.return_value = "mock_model"
@@ -2652,7 +2652,7 @@ class TestAutoConfig:
         call_kwargs = mock_init.call_args[1]
         assert call_kwargs["include_thoughts"] is True
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_use_responses_api_false(self, mock_init, monkeypatch):
         """use_responses_api=false forces Chat Completions and drops reasoning."""
         mock_init.return_value = "mock_model"
@@ -2665,7 +2665,7 @@ class TestAutoConfig:
         assert call_kwargs["use_responses_api"] is False
         assert "reasoning" not in call_kwargs
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_use_responses_api_true(self, mock_init, monkeypatch):
         """use_responses_api=true explicitly enables the Responses API."""
         mock_init.return_value = "mock_model"
@@ -2678,7 +2678,7 @@ class TestAutoConfig:
         assert call_kwargs["use_responses_api"] is True
         assert call_kwargs["reasoning"] == {"effort": "high", "summary": "auto"}
 
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_use_responses_api_default_unchanged(self, mock_init, monkeypatch):
         """Empty use_responses_api preserves default behavior (no kwarg set)."""
         mock_init.return_value = "mock_model"
@@ -2692,7 +2692,7 @@ class TestAutoConfig:
         assert call_kwargs["reasoning"] == {"effort": "high", "summary": "auto"}
 
     @pytest.mark.parametrize("env_value", ["FALSE", " false ", "False"])
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_use_responses_api_false_normalization(
         self, mock_init, monkeypatch, env_value
     ):
@@ -2708,7 +2708,7 @@ class TestAutoConfig:
         assert "reasoning" not in call_kwargs
 
     @pytest.mark.parametrize("env_value", ["TRUE", " true ", "True"])
-    @patch("jw.llm.models.init_chat_model")
+    @patch("jw.llm.models._create_chat_model")
     def test_use_responses_api_true_normalization(
         self, mock_init, monkeypatch, env_value
     ):

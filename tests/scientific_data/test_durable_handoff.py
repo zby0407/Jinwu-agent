@@ -241,6 +241,48 @@ def test_handoff_hash_and_workspace_boundaries(tmp_path):
         read_reply(tmp_path, "../outside.json")
 
 
+def test_handoff_preserves_message_payload_and_reuses_immutable_receipt(tmp_path):
+    payload = {
+        "kind": "solar_monthly_integration",
+        "status": "completed_with_missing",
+        "rows": 3,
+        "summary": "已完成月度数据整合，缺失保留为空值。",
+        "files": ["merged_monthly.csv", "quality_report.json"],
+    }
+    raw = json.dumps(payload, ensure_ascii=False)
+    message = ToolMessage(
+        raw,
+        tool_call_id="monthly-1",
+        id="message-1",
+        name="sci_data_solar_monthly",
+        artifact=payload,
+    )
+    persisted = persist_reply(tmp_path, "monthly-1", message)
+    receipt = json.loads(persisted.content)
+    assert persisted.tool_call_id == message.tool_call_id
+    assert persisted.id == message.id
+    assert persisted.name == message.name
+    assert persisted.status == message.status
+    assert persisted.artifact == payload
+    assert message.content == raw
+    saved, text = read_reply(tmp_path, receipt["receipt_path"])
+    assert saved == receipt
+    assert text == raw
+    assert json.loads(text) == payload
+    receipt_path = tmp_path / receipt["receipt_path"]
+    before = receipt_path.read_bytes()
+    assert persist_reply(tmp_path, "monthly-1", message) == persisted
+    assert receipt_path.read_bytes() == before
+    assert len(list(receipt_path.parent.glob("*.txt"))) == 1
+
+
+def test_handoff_passes_through_non_message_results(tmp_path):
+    payload = {"status": "completed", "rows": 3}
+    for result in (None, "native report", payload):
+        assert persist_reply(tmp_path, "monthly-1", result) is result
+    assert not (tmp_path / "scientific_data/handoffs").exists()
+
+
 def test_stopped_generation_cannot_resume_with_older_or_missing_token(
     tmp_path, monkeypatch
 ):

@@ -20,9 +20,16 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol, TypedDict
+from typing import TYPE_CHECKING, Protocol
 
+from . import background_types as _background_types
+from .background_types import (
+    BackgroundRun,
+    BackgroundRunHooks,
+    BackgroundRunPayload,
+    BackgroundRunRequest,
+    BackgroundRunWatcherConfig,
+)
 from ..langgraph_dev.sdk import (
     configured_langgraph_dev_url,
     langgraph_dev_headers,
@@ -33,22 +40,18 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_BACKGROUND_RUN_TERMINAL_STATUSES = frozenset(
-    {"success", "error", "timeout", "interrupted"}
+DEFAULT_BACKGROUND_RUN_TERMINAL_STATUSES = (
+    _background_types.DEFAULT_BACKGROUND_RUN_TERMINAL_STATUSES
 )
-DEFAULT_BACKGROUND_RUN_POLL_INTERVAL_SECONDS = 1.0
-DEFAULT_BACKGROUND_RUN_MAX_POLL_FAILURES = 3
+DEFAULT_BACKGROUND_RUN_POLL_INTERVAL_SECONDS = (
+    _background_types.DEFAULT_BACKGROUND_RUN_POLL_INTERVAL_SECONDS
+)
+DEFAULT_BACKGROUND_RUN_MAX_POLL_FAILURES = (
+    _background_types.DEFAULT_BACKGROUND_RUN_MAX_POLL_FAILURES
+)
+BackgroundRunPayloadBuilder = _background_types.BackgroundRunPayloadBuilder
 
 _background_run_watcher_tasks: set[asyncio.Task[None]] = set()
-
-
-class BackgroundRunPayload(TypedDict):
-    """Typed payload submitted to LangGraph SDK ``runs.create``."""
-
-    assistant_id: str
-    input: Input
-    metadata: dict[str, str]
-    config: Config
 
 
 class _SyncThreadsClient(Protocol):
@@ -113,56 +116,6 @@ class AsyncLangGraphClient(Protocol):
 
     threads: _AsyncThreadsClient
     runs: _AsyncRunsClient
-
-
-BackgroundRunPayloadBuilder = Callable[[str], BackgroundRunPayload]
-
-
-@dataclass(frozen=True)
-class BackgroundRunRequest:
-    """Description of one on-demand background run."""
-
-    graph_id: str
-    run_payload: BackgroundRunPayloadBuilder
-    thread_metadata: Mapping[str, str] | None = None
-    url: str | None = None
-    headers: Mapping[str, str] | None = None
-    name: str = "background run"
-
-
-@dataclass(frozen=True)
-class BackgroundRun:
-    """Identifiers for a submitted background run."""
-
-    name: str
-    url: str
-    graph_id: str
-    thread_id: str
-    run_id: str
-    assistant_id: str
-    metadata: Mapping[str, str]
-
-
-@dataclass(frozen=True)
-class BackgroundRunHooks:
-    """Lifecycle hooks for caller-specific accounting."""
-
-    on_before_run: Callable[[str], None] | None = None
-    on_started: Callable[[BackgroundRun], None] | None = None
-    on_finished: Callable[[BackgroundRun], None] | None = None
-    on_aborted: Callable[[BackgroundRun], None] | None = None
-    on_status_unknown: Callable[[BackgroundRun], None] | None = None
-    on_watcher_start_failed: Callable[[BackgroundRun], None] | None = None
-
-
-@dataclass(frozen=True)
-class BackgroundRunWatcherConfig:
-    """Polling behavior for a background run."""
-
-    terminal_statuses: frozenset[str] = DEFAULT_BACKGROUND_RUN_TERMINAL_STATUSES
-    poll_interval_seconds: float = DEFAULT_BACKGROUND_RUN_POLL_INTERVAL_SECONDS
-    max_poll_failures: int = DEFAULT_BACKGROUND_RUN_MAX_POLL_FAILURES
-    delete_thread_on_finish: bool = True
 
 
 def default_background_run_url() -> str:

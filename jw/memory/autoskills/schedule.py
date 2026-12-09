@@ -87,77 +87,52 @@ async def alist_autoskill_schedules(
     return list_autoskill_schedules(config, limit=limit)
 
 
-def migrate_legacy_autoskill_schedules(
-    config: JWConfig, *, host_running: bool | None = None
-) -> int:
+def _restore_pending_local_schedules(config: JWConfig) -> None:
     from ...codex_runtime.cron_scheduler import compute_next_run_at
-    from ...langgraph_dev.manager import is_langgraph_dev_running
-    from ...langgraph_dev.sdk import langgraph_dev_url
 
-    if host_running is None:
-        host_running = is_langgraph_dev_running(base_url=langgraph_dev_url(config))
-    if not host_running:
-        return 0
-    from ...langgraph_dev.sdk import get_langgraph_sync_client, langgraph_dev_url
-
-    client = get_langgraph_sync_client(url=langgraph_dev_url(config))
-    rows = list(
-        client.crons.search(
-            metadata={"run_kind": AUTOSKILL_RUN_KIND},
-            limit=AUTOSKILL_SCHEDULE_SEARCH_LIMIT,
-        )
-    )
     with connect() as db:
-        db.execute(
-            "CREATE TABLE IF NOT EXISTS legacy_autoskills(id TEXT PRIMARY KEY,payload TEXT NOT NULL,migrated INTEGER NOT NULL DEFAULT 0)"
-        )
-        db.executemany(
-            "INSERT OR IGNORE INTO legacy_autoskills(id,payload) VALUES (?,?)",
-            [(str(row["cron_id"]), json.dumps(row)) for row in rows],
-        )
-        pending = db.execute(
-            "SELECT payload FROM legacy_autoskills WHERE migrated=0"
+        db.execute("BEGIN IMMEDIATE")
+        if not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='legacy_autoskills'"
+        ).fetchone():
+            return
+        rows = db.execute(
+            "SELECT id,payload FROM legacy_autoskills WHERE migrated=0 AND id NOT IN (SELECT id FROM schedules)"
         ).fetchall()
-    current_ids = {str(row["cron_id"]) for row in rows}
-    rows = [json.loads(row["payload"]) for row in pending]
-    for row in rows:
-        cron_id = str(row["cron_id"])
-        metadata = row.get("metadata") or {}
-        workspace = metadata.get("workspace_dir")
-        if not workspace:
-            raise ValueError(f"Legacy AutoSkills schedule {cron_id} has no workspace")
-        record = dict(row)
-        record["legacy_record"] = row
-        record["enabled"] = row.get("enabled", True)
-        record["job"] = _job(config, workspace, str(row["schedule"]))
-        record["job"]["metadata"] = dict(metadata)
-        next_run = compute_next_run_at(dict(record, enabled=True))
-        if next_run is None:
-            raise ValueError(f"Invalid legacy AutoSkills schedule {cron_id}")
-        record["next_at"] = datetime.fromisoformat(next_run).timestamp()
-        if cron_id in current_ids:
-            client.crons.delete(cron_id)
-        with connect() as db:
+        for stored in rows:
+            row = json.loads(stored["payload"])
+            metadata = row.get("metadata") or {}
+            workspace = metadata.get("workspace_dir")
+            if not workspace:
+                raise ValueError(
+                    f"Stored AutoSkills schedule {stored['id']} has no workspace"
+                )
+            record = dict(row)
+            record["legacy_record"] = row
+            record["enabled"] = row.get("enabled", True)
+            record["job"] = _job(config, workspace, str(row["schedule"]))
+            record["job"]["metadata"] = dict(metadata)
+            next_run = compute_next_run_at(dict(record, enabled=True))
+            if next_run is None:
+                raise ValueError(f"Invalid stored AutoSkills schedule {stored['id']}")
+            record["next_at"] = datetime.fromisoformat(next_run).timestamp()
             db.execute(
-                "INSERT OR IGNORE INTO schedules(id,payload) VALUES (?,?)",
-                (cron_id, json.dumps(record)),
+                "INSERT INTO schedules(id,payload) VALUES (?,?)",
+                (stored["id"], json.dumps(record)),
             )
-            db.execute(
-                "UPDATE legacy_autoskills SET migrated=1 WHERE id=?",
-                (cron_id,),
-            )
-    return len(rows)
+        db.execute(
+            "UPDATE legacy_autoskills SET migrated=1 WHERE migrated=0 AND id IN (SELECT id FROM schedules)"
+        )
 
 
 def reconcile_autoskill_schedule(
     config: JWConfig,
     *,
     workspace_dir: str | Path,
-    is_langgraph_dev_running: bool | None = None,
 ) -> dict[str, Any]:
     from ...codex_runtime.cron_scheduler import compute_next_run_at
 
-    migrate_legacy_autoskill_schedules(config, host_running=is_langgraph_dev_running)
+    _restore_pending_local_schedules(config)
     schedule = autoskill_cron(
         config.memory_skill_synthesis_cadence, config.memory_skill_synthesis_time
     )

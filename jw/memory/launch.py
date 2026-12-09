@@ -8,13 +8,13 @@ from pathlib import Path
 from typing import cast
 
 from ..config import MemoryControls, get_effective_config
-from ..gateway.background_runs import (
+from ..gateway.background_types import (
     BackgroundRun,
     BackgroundRunHooks,
     BackgroundRunPayload,
     BackgroundRunRequest,
 )
-from ..langgraph_dev.sdk import messages_input
+from ..message_input import messages_input
 from .observations import build_observation_linker_index_context
 from .scheduler import ObservationLinkerContext
 from .source_context import MemorySourceContext, _trajectory_for_prompt
@@ -103,7 +103,7 @@ def _memory_worker_run_payload(
     context: MemorySourceContext,
     thread_id: str,
 ) -> BackgroundRunPayload:
-    """Build the LangGraph SDK run payload for a memory worker."""
+    """Build the background run payload for a memory worker."""
     metadata = _memory_worker_metadata(context)
     payload: BackgroundRunPayload = {
         "assistant_id": _memory_worker_graph_id(context.source_type),

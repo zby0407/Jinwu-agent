@@ -44,7 +44,7 @@ def connect():
 
 
 def enqueue(payload: dict[str, Any], *, key: str | None = None, hooks: Any = None):
-    from ..gateway.background_runs import BackgroundRun
+    from ..gateway.background_types import BackgroundRun
     from .worker_activity import snapshot_memory_outputs
 
     job_id = hashlib.sha256(key.encode()).hexdigest() if key else uuid.uuid4().hex

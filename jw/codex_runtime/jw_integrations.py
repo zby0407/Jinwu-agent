@@ -274,7 +274,7 @@ def jw_custom_agent_config_overrides(codex_home: Path) -> list[str]:
 
 JW_CODEX_DEVELOPER_INSTRUCTIONS_TEMPLATE = """You are embedded in the Jinwu (JW) research system, not a standalone generic Codex installation. Use the JW MCP bridge when the task needs Jinwu memory, LLM-Wiki knowledge, literature evidence, or curated data sources.
 
-Use Codex native sub-agents for substantial specialist work. Do not call the legacy jw_subagent_start/jw_subagent_wait tools unless the user explicitly asks for the legacy compatibility path.
+Use Codex native sub-agents for substantial specialist work. The jw_subagent_start/jw_subagent_wait tools remain available as a bounded direct-dispatch compatibility path when a caller explicitly needs a standalone specialist job.
 
 Route substantial specialist work instead of doing everything inline:
 - scientific-data: multi-source scientific data discovery, acquisition, extraction, integration, provenance, and data-quality packages. This is the default specialist for data-collection tasks such as astronomical/photometric/light-curve or other observational dataset collection.

@@ -746,7 +746,7 @@ def run_textual_interactive(
         def on_mount(self) -> None:
             # Register fallback middleware UI callback so messages appear
             # as SystemMessage widgets in the chat container.
-            from ..middleware.model_fallback import set_ui_emit
+            from ..ui_callbacks import set_ui_emit
 
             set_ui_emit(lambda text, style: self._append_system(text, style))
 
@@ -2920,7 +2920,7 @@ def run_textual_interactive(
 
         def _do_exit(self) -> None:
             """Clean up channels, unregister callbacks, and exit."""
-            from ..middleware.model_fallback import set_ui_emit
+            from ..ui_callbacks import set_ui_emit
 
             set_ui_emit(None)
             if self._channel_timer is not None:
