@@ -1,10 +1,8 @@
 "use client";
 
 import { createContext, useContext, useMemo, useEffect, useState, ReactNode } from "react";
-import { Client } from "@langchain/langgraph-sdk";
 
 interface ClientContextValue {
-  client: Client;
   runtime: RuntimeStatus;
 }
 
@@ -57,21 +55,6 @@ export function ClientProvider({
         });
         if (response.ok) {
           next = await response.json();
-        } else if (response.status === 404) {
-          const legacy = await fetch(`${base}/info`, {
-            headers,
-            signal: controller.signal,
-            cache: "no-store",
-          });
-          if (legacy.ok) {
-            next = {
-              ...initialRuntime,
-              elapsedMs: Date.now() - started,
-              backendReady: true,
-              canSend: true,
-              agentRuntime: "deepagents",
-            };
-          }
         }
       } catch {
         /* Local readiness is separate from external model connectivity. */
@@ -106,17 +89,7 @@ export function ClientProvider({
       controller?.abort();
     };
   }, [deploymentUrl, apiKey]);
-  const client = useMemo(() => {
-    return new Client({
-      apiUrl: deploymentUrl,
-      defaultHeaders: {
-        "Content-Type": "application/json",
-        "X-Api-Key": apiKey,
-      },
-    });
-  }, [deploymentUrl, apiKey]);
-
-  const value = useMemo(() => ({ client, runtime }), [client, runtime]);
+  const value = useMemo(() => ({ runtime }), [runtime]);
 
   return (
     <ClientContext.Provider value={value}>{children}</ClientContext.Provider>
@@ -125,13 +98,4 @@ export function ClientProvider({
 
 export function useRuntimeStatus(): RuntimeStatus {
   return useContext(ClientContext)?.runtime ?? initialRuntime;
-}
-
-export function useClient(): Client {
-  const context = useContext(ClientContext);
-
-  if (!context) {
-    throw new Error("useClient must be used within a ClientProvider");
-  }
-  return context.client;
 }

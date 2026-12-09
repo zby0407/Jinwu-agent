@@ -56,7 +56,8 @@ export async function mockTaskBackend(page, { seeded = false } = {}) {
     const method = request.method();
     const json = (body, status = 200) => route.fulfill({ status, json: body });
     const error = (code, message, status = 409) => json({ error: { code, message, details: {}, request_id: "mock-request" } }, status);
-    if (url.origin !== new URL(page.url() === "about:blank" ? "http://127.0.0.1:4736" : page.url()).origin) return route.abort("blockedbyclient");
+    const testOrigin = new URL(process.env.PLAYWRIGHT_BASE_URL || "http://127.0.0.1:4717").origin;
+    if (url.origin !== testOrigin) return route.abort("blockedbyclient");
     if (url.pathname.startsWith("/be/")) {
       const path = url.pathname.slice(3);
       if (path === "/api/tasks/changes") {
@@ -127,6 +128,7 @@ export async function mockTaskBackend(page, { seeded = false } = {}) {
         unexpected.push(`${method} ${path}`); return error("validation_error", "Unexpected task request", 400);
       }
       if (path === "/api/runtime-status") return json({ backendReady: true, canSend: true, agentRuntime: "codex", elapsedMs: 0, agent: { state: "ready" } });
+      if (path === "/api/codex/branches") return json({ branches: [], messageBranches: [] });
       if (path === "/api/codex/threads/list") return json({ threads: conversations.map(thread => ({ id: thread.thread_id, title: thread.title, status: "idle", updatedAt: 1796783400 })) });
       if (path.startsWith("/api/codex/threads/")) return json({ messages: [], items: [], activeTurnId: null, turnStatuses: {}, pendingApprovals: [], events: [] });
       if (path === "/threads/search") return json([]);

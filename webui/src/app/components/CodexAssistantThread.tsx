@@ -13,7 +13,7 @@ import {
   type ThreadMessage,
   type ToolCallMessagePartProps,
 } from "@assistant-ui/react";
-import { Archive, Bot, Brain, Check, Copy, Globe, ListChecks, LoaderCircle as Loader2, MessageSquareText, Pencil, PencilLine as FilePenLine, RotateCcw, Terminal, Undo2, Wrench } from "@/components/kubai-icons";
+import { Archive, Bot, Brain, Check, ChevronLeft, ChevronRight, Copy, Globe, ListChecks, LoaderCircle as Loader2, MessageSquareText, Pencil, PencilLine as FilePenLine, RotateCcw, Terminal, Undo2, Wrench } from "@/components/kubai-icons";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
 import { dispatchFileLink } from "@/lib/fileLink";
 import { cn } from "@/lib/utils";
@@ -48,6 +48,8 @@ type CodexThreadRenderContextValue = {
   onRegenerateAssistantMessage?: (messageId: string) => Promise<boolean | void> | boolean | void;
   getRegenerationBlockReason?: (messageId: string) => string | null;
   messageActionsDisabled?: boolean;
+  getMessageBranches?: (messageId: string) => { branch: string; branchOptions: string[] } | undefined;
+  onSelectBranch?: (branchId: string) => Promise<unknown>;
 };
 
 const CodexThreadRenderContext = createContext<CodexThreadRenderContextValue>({ threadId: null });
@@ -779,6 +781,41 @@ function userText(message: ThreadMessage): string {
     .trim();
 }
 
+function MessageBranchSwitcher({ messageId, kind }: { messageId: string; kind: "消息" | "回答" }) {
+  const { getMessageBranches, onSelectBranch, messageActionsDisabled } = useContext(CodexThreadRenderContext);
+  const [switching, setSwitching] = useState(false);
+  const busyRef = useRef(false);
+  const metadata = getMessageBranches?.(messageId);
+  const options = metadata?.branchOptions ?? [];
+  const current = metadata ? options.indexOf(metadata.branch) : -1;
+  if (options.length < 2 || current < 0 || !onSelectBranch) return null;
+  const select = async (branchId: string) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setSwitching(true);
+    try {
+      await onSelectBranch(branchId);
+    } finally {
+      busyRef.current = false;
+      setSwitching(false);
+    }
+  };
+  const disabled = switching || messageActionsDisabled;
+  return (
+    <div className="inline-flex items-center gap-1 text-xs text-muted-foreground" aria-label={`${kind}版本 ${current + 1} / ${options.length}`}>
+      <button type="button" aria-label={`上一个${kind}版本`} disabled={disabled || current === 0} onClick={() => void select(options[current - 1])}
+        className="rounded p-1 transition-colors hover:bg-accent disabled:opacity-40">
+        <ChevronLeft className="size-3.5" aria-hidden="true" />
+      </button>
+      <span>{current + 1}/{options.length}</span>
+      <button type="button" aria-label={`下一个${kind}版本`} disabled={disabled || current === options.length - 1} onClick={() => void select(options[current + 1])}
+        className="rounded p-1 transition-colors hover:bg-accent disabled:opacity-40">
+        <ChevronRight className="size-3.5" aria-hidden="true" />
+      </button>
+    </div>
+  );
+}
+
 function UserMessage({ message }: { message: ThreadMessage }) {
   const {
     onEditUserMessage,
@@ -860,6 +897,7 @@ function UserMessage({ message }: { message: ThreadMessage }) {
         </div>
         {!editing && (
           <ActionBarPrimitive.Root className="mt-1 flex justify-end gap-1 opacity-75 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+            <MessageBranchSwitcher messageId={message.id} kind="消息" />
             <ActionBarPrimitive.Copy
               copiedDuration={1600}
               aria-label="复制消息"
@@ -975,7 +1013,7 @@ function AssistantReplyActionBar({
       toast.success(
         switched === false
           ? "会话已切换；本次重生成已停止并清理临时会话。"
-          : "已从此回复重新生成并切换到新会话。"
+          : "已从此回复重新生成并切换到新分支。"
       );
     } catch (error) {
       toast.error(
@@ -989,6 +1027,7 @@ function AssistantReplyActionBar({
 
   return (
     <div className="mt-1 flex items-center gap-1">
+      <MessageBranchSwitcher messageId={message.id} kind="回答" />
       <button
         type="button"
         onClick={() => void handleCopy()}
@@ -1270,6 +1309,8 @@ export function CodexAssistantThread({
   onRegenerateAssistantMessage,
   getRegenerationBlockReason,
   messageActionsDisabled,
+  getMessageBranches,
+  onSelectBranch,
 }: {
   threadId: string | null;
   onEditUserMessage?: (messageId: string, text: string) => Promise<void> | void;
@@ -1278,9 +1319,11 @@ export function CodexAssistantThread({
   onRegenerateAssistantMessage?: (messageId: string) => Promise<boolean | void> | boolean | void;
   getRegenerationBlockReason?: (messageId: string) => string | null;
   messageActionsDisabled?: boolean;
+  getMessageBranches?: CodexThreadRenderContextValue["getMessageBranches"];
+  onSelectBranch?: CodexThreadRenderContextValue["onSelectBranch"];
 }) {
   return (
-    <CodexThreadRenderContext.Provider value={{ threadId, onEditUserMessage, onWithdrawUserMessage, onForkAssistantMessage, onRegenerateAssistantMessage, getRegenerationBlockReason, messageActionsDisabled }}>
+    <CodexThreadRenderContext.Provider value={{ threadId, onEditUserMessage, onWithdrawUserMessage, onForkAssistantMessage, onRegenerateAssistantMessage, getRegenerationBlockReason, messageActionsDisabled, getMessageBranches, onSelectBranch }}>
       <ThreadPrimitive.Root className="contents">
         <ThreadPrimitive.Messages>
           {({ message }) => {

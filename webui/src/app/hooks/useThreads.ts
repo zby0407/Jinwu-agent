@@ -1,6 +1,5 @@
 import useSWRInfinite from "swr/infinite";
 import type { Thread } from "@langchain/langgraph-sdk";
-import { Client } from "@langchain/langgraph-sdk";
 import { getConfig } from "@/lib/config";
 import { useRuntimeStatus } from "@/providers/ClientProvider";
 import {
@@ -41,7 +40,7 @@ export function useThreads(props: {
 
   return useSWRInfinite(
     (pageIndex: number, previousPageData: ThreadItem[] | null) => {
-      if (props.enabled === false || effectiveRuntime == null) return null;
+      if (props.enabled === false || effectiveRuntime !== "codex") return null;
 
       const config = getConfig();
       const apiKey =
@@ -116,162 +115,7 @@ export function useThreads(props: {
         }));
       }
 
-      const client = new Client({
-        apiUrl: deploymentUrl,
-        defaultHeaders: apiKey ? { "X-Api-Key": apiKey } : {},
-      });
-
-      // Always scope the thread list to the selected assistant so we never
-      // show threads spawned by async sub-agents (e.g. writing-agent,
-      // data-analysis-agent) that share the same deployment store.
-      //
-      // Every thread carries both `graph_id` (the graph name) and
-      // `assistant_id` (a deterministic UUID per graph) in its metadata.
-      // A deployed UUID is matched against `assistant_id`; a graph name
-      // (the local-dev case, e.g. "JW") is matched against
-      // `graph_id`.
-      const isUUID =
-        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-          assistantId
-        );
-      const metadata = isUUID
-        ? { assistant_id: assistantId }
-        : { graph_id: assistantId };
-
-      const threads = await client.threads.search({
-        limit: pageSize,
-        offset: pageIndex * pageSize,
-        sortBy: "updated_at" as const,
-        sortOrder: "desc" as const,
-        status,
-        metadata,
-        // The default response includes every thread's full state values.
-        // Research threads can carry megabytes of messages and private
-        // interpreter snapshots, even though the sidebar only needs identity,
-        // status, metadata, and interrupts.
-        select: [
-          "thread_id",
-          "updated_at",
-          "status",
-          "metadata",
-          "interrupts",
-        ],
-      });
-
-      return threads.map((thread): ThreadItem => {
-    let title = "未命名研究会话";
-        let description = "";
-
-        try {
-          if (thread.values && typeof thread.values === "object") {
-            const values = thread.values as any;
-            const messages: any[] = Array.isArray(values.messages)
-              ? values.messages
-              : [];
-            // Extract readable text from a string OR an array of content blocks
-            // (the latter is common for multi-part / attachment messages).
-            const textOf = (content: any): string => {
-              if (typeof content === "string") return content;
-              if (Array.isArray(content))
-                return content
-                  .map((p: any) => (typeof p?.text === "string" ? p.text : ""))
-                  .join("");
-              return "";
-            };
-            const firstHumanMessage = messages.find(
-              (m: any) => m.type === "human"
-            );
-            const humanText = textOf(firstHumanMessage?.content).trim();
-            if (humanText) {
-              title =
-                humanText.slice(0, 50) + (humanText.length > 50 ? "…" : "");
-            }
-            // Preview = the first AI message that actually has text. Agentic
-            // threads often open with tool-call-only AI messages (empty
-            // content), so picking the literal first AI message would leave the
-            // row blank (looking like an "empty" thread). Also join all text
-            // parts rather than just content[0].
-            for (const m of messages) {
-              if (m?.type !== "ai") continue;
-              const t = textOf(m.content).trim();
-              if (t) {
-                description = t.slice(0, 100);
-                break;
-              }
-            }
-            // If the first human message yielded no text (odd/attachment-only
-            // shape), fall back to the AI preview so the row isn't an opaque
-            // "Untitled Thread".
-    if (title === "未命名研究会话" && description) {
-              title =
-                description.slice(0, 50) + (description.length > 50 ? "…" : "");
-            }
-          }
-        } catch {
-          // Fallback to thread ID
-      title = `研究会话 ${thread.thread_id.slice(0, 8)}`;
-        }
-
-        // A user-set custom title (stored in metadata via rename) always wins.
-        const customTitle = (
-          thread.metadata as Record<string, unknown> | undefined
-        )?.title;
-        if (typeof customTitle === "string" && customTitle.trim()) {
-          title = customTitle.trim();
-        } else if (title === "未命名研究会话") {
-          title = `任务 ${thread.thread_id.slice(0, 8)}`;
-        }
-
-        const metadata = thread.metadata as
-          | Record<string, unknown>
-          | undefined;
-        // Pinned state is stored in thread metadata (like the custom title),
-        // so it persists across reloads/devices via the backend store.
-        const pinned =
-          (thread.metadata as Record<string, unknown> | undefined)?.pinned ===
-          true;
-
-        // Walk `thread.interrupts` (Record<task_id, Interrupt[]>) and flag any
-        // value with `type: "ask_user"`. The auto-approver can't resolve those,
-        // so the sidebar should keep the row in "Requiring Attention" even when
-        // auto-approve is on for the thread.
-        let needsUserInput = false;
-        const interrupts = thread.interrupts as
-          | Record<string, Array<{ value?: unknown }>>
-          | undefined;
-        if (interrupts && typeof interrupts === "object") {
-          for (const list of Object.values(interrupts)) {
-            if (!Array.isArray(list)) continue;
-            for (const ir of list) {
-              const value = ir?.value as { type?: unknown } | undefined;
-              if (value && value.type === "ask_user") {
-                needsUserInput = true;
-                break;
-              }
-            }
-            if (needsUserInput) break;
-          }
-        }
-
-        return {
-          id: thread.thread_id,
-          updatedAt: new Date(thread.updated_at),
-          status: thread.status,
-          title,
-          description,
-          assistantId,
-          pinned,
-          titleSource:
-            typeof metadata?.title_source === "string"
-              ? metadata.title_source
-              : undefined,
-          titleGenerationStatus:
-            typeof metadata?.title_generation_status === "string"
-              ? metadata.title_generation_status
-              : undefined,
-          needsUserInput,
-        };
-      });
+      return [];
     },
     {
       revalidateFirstPage: true,
@@ -281,17 +125,6 @@ export function useThreads(props: {
 }
 
 // --- Thread mutations (used by the thread list's rename / delete actions) ---
-
-function makeThreadsClient(): Client | null {
-  const config = getConfig();
-  if (!config) return null;
-  const apiKey =
-    config.langsmithApiKey || process.env.NEXT_PUBLIC_LANGSMITH_API_KEY || "";
-  return new Client({
-    apiUrl: config.deploymentUrl,
-    defaultHeaders: apiKey ? { "X-Api-Key": apiKey } : {},
-  });
-}
 
 async function codexRuntimeBase(): Promise<string | null> {
   const config = getConfig();
@@ -314,9 +147,7 @@ export async function deleteThread(id: string): Promise<void> {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     return;
   }
-  const client = makeThreadsClient();
-  if (!client) throw new Error("尚未配置金乌部署。" );
-  await client.threads.delete(id);
+  throw new Error("Codex 服务尚未就绪。");
 }
 
 async function patchCodexThread(id: string, patch: Record<string, unknown>): Promise<boolean> {
@@ -331,68 +162,8 @@ async function patchCodexThread(id: string, patch: Record<string, unknown>): Pro
   return true;
 }
 
-async function updateThreadMetadata(
-  client: Client,
-  id: string,
-  patch: Record<string, unknown>
-): Promise<void> {
-  const config = getConfig();
-  if (!config) throw new Error("尚未配置金乌部署。");
-  const assistantId = config.assistantId;
-  const isUUID =
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-      assistantId
-    );
-  const matches = await client.threads.search({
-    ids: [id],
-    limit: 1,
-    metadata: isUUID ? { assistant_id: assistantId } : { graph_id: assistantId },
-    select: ["thread_id", "metadata"],
-  });
-  const thread = matches.find((match) => match.thread_id === id);
-  if (!thread) throw new Error("找不到当前 Agent 的会话。");
-  const metadata = {
-    ...((thread.metadata as Record<string, unknown> | undefined) ?? {}),
-    ...patch,
-  };
-  await client.threads.update(id, { metadata });
-}
-
-function titleRuntimeName(runtime: string): ThreadTitleRuntime {
-  return runtime === "codex" ? "codex" : "deepagents";
-}
-
-function langGraphThreadFilter(assistantId: string) {
-  const isUUID =
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-      assistantId
-    );
-  return isUUID ? { assistant_id: assistantId } : { graph_id: assistantId };
-}
-
-async function readLangGraphThread(
-  id: string,
-  includeMessages: boolean
-): Promise<{ metadata: Record<string, unknown>; messages: unknown[] }> {
-  const config = getConfig();
-  const client = makeThreadsClient();
-  if (!config || !client) throw new Error("尚未配置金乌部署。");
-  const matches = await client.threads.search({
-    ids: [id],
-    limit: 1,
-    metadata: langGraphThreadFilter(config.assistantId),
-    select: includeMessages
-      ? ["thread_id", "metadata", "values"]
-      : ["thread_id", "metadata"],
-  });
-  const thread = matches.find((match) => match.thread_id === id);
-  if (!thread) throw new Error("找不到当前 Agent 的会话。");
-  const values = (thread as { values?: { messages?: unknown[] } }).values;
-  return {
-    metadata:
-      (thread.metadata as Record<string, unknown> | undefined) ?? {},
-    messages: Array.isArray(values?.messages) ? values.messages : [],
-  };
+function titleRuntimeName(_runtime: string): ThreadTitleRuntime {
+  return "codex";
 }
 
 function titleModelOverride(
@@ -499,11 +270,7 @@ async function codexTitleMetadata(id: string) {
 const threadTitleManager = createThreadTitleManager({
   requireCrossContextLock: true,
   async readMetadata(id, runtime) {
-    const raw =
-      runtime === "codex"
-        ? await codexTitleMetadata(id)
-        : (await readLangGraphThread(id, false)).metadata;
-    return mapTitleMetadata(raw, runtime);
+    return mapTitleMetadata(await codexTitleMetadata(id), runtime);
   },
   async readMessages(id, runtime) {
     if (runtime === "codex") {
@@ -519,7 +286,7 @@ const threadTitleManager = createThreadTitleManager({
       }
       return Array.isArray(payload.messages) ? payload.messages : [];
     }
-    return (await readLangGraphThread(id, true)).messages;
+    throw new Error("旧版历史仅支持只读浏览。");
   },
   async update(id, runtime, patch, options) {
     const mapped = mapTitlePatch(patch, runtime);
@@ -551,28 +318,7 @@ const threadTitleManager = createThreadTitleManager({
       return applied;
     }
 
-    const latest = mapTitleMetadata(
-      (await readLangGraphThread(id, false)).metadata,
-      runtime
-    );
-    if (
-      (options?.claim &&
-        (latest.source === "user" ||
-          (Boolean(latest.title?.trim()) &&
-            latest.source !== "preview" &&
-            latest.source !== "generated") ||
-          ["pending", "generated", "failed"].includes(latest.status ?? ""))) ||
-      (options?.expectedOperationId &&
-        (latest.operationId !== options.expectedOperationId ||
-          (options.protectUserTitle && latest.source === "user")))
-    ) {
-      return false;
-    }
-    const client = makeThreadsClient();
-    if (!client) throw new Error("尚未配置金乌部署。");
-    await updateThreadMetadata(client, id, mapped);
-    if ("status" in patch) notifyThreadTitleUpdated();
-    return true;
+    throw new Error("旧版历史仅支持只读浏览。");
   },
   async generate(context, runtime, modelOverride) {
     const response = await fetch("/be/api/thread-titles/generate", {
@@ -641,7 +387,7 @@ export async function regenerateThreadTitle(
 export async function renameThread(
   id: string,
   title: string,
-  runtime = "deepagents"
+  runtime = "codex"
 ): Promise<void> {
   const updated = await threadTitleManager.rename(
     id,
@@ -657,28 +403,19 @@ export async function renameThread(
  */
 export async function pinThread(id: string, pinned: boolean): Promise<void> {
   if (await patchCodexThread(id, { pinned })) return;
-  const client = makeThreadsClient();
-  if (!client) throw new Error("尚未配置金乌部署。" );
-  await updateThreadMetadata(client, id, { pinned });
+  throw new Error("Codex 服务尚未就绪。");
 }
 
 /**
  * Persist (or clear) the per-thread model override. Pass `null` to remove the
- * key so the thread reverts to the deployment-default model. Reads on
- * subsequent runs flow through `useChat` → `stream.submit({ config: ... })`,
- * which the backend's `configurable_model` middleware resolves per request.
+ * key so the thread reverts to the deployment-default model.
  */
 export async function setThreadModelOverride(
   id: string,
   override: { model: string; model_provider?: string } | null
 ): Promise<void> {
   if (await patchCodexThread(id, { modelOverride: override })) return;
-  const client = makeThreadsClient();
-  if (!client) throw new Error("尚未配置金乌部署。" );
-  // Passing `null` here keeps the key present in metadata but explicitly
-  // un-set, which matches how langgraph treats absence-vs-null in the
-  // configurable middleware (`getattr(cfg, "model", None)` accepts both).
-  await updateThreadMetadata(client, id, { model_override: override });
+  throw new Error("Codex 服务尚未就绪。");
 }
 
 // Strip characters that are unsafe in filenames on Windows/macOS/Linux, then
@@ -697,10 +434,7 @@ function slugifyForFilename(input: string): string {
 }
 
 /**
- * Download the full thread state as JSON. We fetch via `client.threads.get`
- * which returns the thread plus its current `values` (every message including
- * tool calls, sub-agent output, and assistant thinking) — i.e. everything the
- * backend has, suitable for debugging.
+ * Download the full Codex thread snapshot as JSON.
  */
 export async function exportThread(
   id: string,
@@ -713,9 +447,7 @@ export async function exportThread(
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     thread = await response.json();
   } else {
-    const client = makeThreadsClient();
-    if (!client) throw new Error("尚未配置金乌部署。" );
-    thread = await client.threads.get(id);
+    throw new Error("Codex 服务尚未就绪。");
   }
   const blob = new Blob([JSON.stringify(thread, null, 2)], {
     type: "application/json",

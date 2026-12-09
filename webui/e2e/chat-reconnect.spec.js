@@ -211,6 +211,8 @@ async function installBackend(
     codexActiveTurnId = null,
     codexEvents = null,
     codexTokenUsage = null,
+    codexBranches = false,
+    legacyHistory = false,
     regenerationFlow = false,
     holdRegeneration = false,
     failRegenerationCleanup = false,
@@ -240,6 +242,30 @@ async function installBackend(
     release: null,
   };
   let currentCodexItems = codexItems ?? CODEX_ITEMS;
+  let selectedBranch = THREAD_ID;
+  const childThreadId = "codex-branch-child";
+  const branchMetadata = () => ({
+    threadId: selectedBranch,
+    rootThreadId: THREAD_ID,
+    branches: codexBranches ? [
+      { branchId: THREAD_ID, threadId: THREAD_ID, parentThreadId: null, messageId: null, kind: "root", createdAt: "2026-12-09T00:00:00Z" },
+      { branchId: childThreadId, threadId: childThreadId, parentThreadId: THREAD_ID, messageId: "codex-answer-1", kind: "regeneration", createdAt: "2026-12-09T00:01:00Z" },
+    ] : [],
+    messageBranches: codexBranches ? ["codex-user-1", "codex-answer-1"].map((messageId) => ({
+      messageId,
+      branch: selectedBranch,
+      branchOptions: [THREAD_ID, childThreadId],
+    })) : [],
+  });
+  const branchSnapshot = () => ({
+    messages: [],
+    items: selectedBranch === THREAD_ID ? CODEX_ITEMS : CODEX_ITEMS.map((item) =>
+      item.id === "codex-answer-1" ? { ...item, text: "分支二的最终回答。" } : item),
+    activeTurnId: null,
+    pendingApprovals: [],
+    events: [],
+    ...branchMetadata(),
+  });
   let releaseCodexEvents;
   const codexEventsReady = codexEvents
     ? new Promise((resolve) => {
@@ -355,6 +381,40 @@ async function installBackend(
     }
     if (path.startsWith(backendPrefix)) {
       const apiPath = path.slice(backendPrefix.length);
+      if (method === "GET" && apiPath === "/api/tasks/changes")
+        return json({ revision: 0, changed: false });
+      if (method === "GET" && ["/api/tasks", "/api/tasks/conversations"].includes(apiPath))
+        return json({ items: [], next_cursor: null, total: 0, workspace_revision: 0 });
+      if (method === "GET" && /^\/api\/codex\/threads\/[^/]+\/metadata$/.test(apiPath))
+        return json({ modelOverride: null });
+      if (method === "GET" && apiPath === "/api/codex/branches")
+        return json(branchMetadata());
+      if (codexBranches && method === "POST" && apiPath === "/api/codex/branches/select") {
+        observed.mutations.push(`${method} ${apiPath}`);
+        selectedBranch = request.postDataJSON().branchId;
+        return json({ threadId: selectedBranch, snapshot: branchSnapshot() });
+      }
+      if (codexBranches && method === "GET" && apiPath === `/api/codex/threads/${childThreadId}`)
+        return json(branchSnapshot());
+      if (codexBranches && method === "GET" && apiPath === `/api/codex/threads/${childThreadId}/events`)
+        return route.fulfill({ status: 200, contentType: "text/event-stream", body: "retry: 5000\n\n" });
+      if (legacyHistory && method === "GET" && apiPath === "/api/legacy/sessions")
+        return json({ sessions: [{ thread_id: "legacy-fixture", updated_at: null, workspace_dir: "/fixture" }] });
+      if (legacyHistory && method === "GET" && apiPath === "/api/legacy/sessions/legacy-fixture/history")
+        return json({ checkpoints: [
+          { checkpoint_id: "root", parent_checkpoint_id: null, created_at: null, metadata: {} },
+          { checkpoint_id: "left", parent_checkpoint_id: "root", created_at: null, metadata: {} },
+          { checkpoint_id: "right", parent_checkpoint_id: "root", created_at: null, metadata: {} },
+        ] });
+      if (legacyHistory && method === "GET" && apiPath === "/api/legacy/sessions/legacy-fixture/state")
+        return json({
+          thread_id: "legacy-fixture",
+          checkpoint_id: url.searchParams.get("checkpointId"),
+          parent_checkpoint_id: url.searchParams.get("checkpointId") === "root" ? null : "root",
+          created_at: null,
+          metadata: {},
+          values: { messages: [{ type: "ai", content: `历史快照 ${url.searchParams.get("checkpointId")}` }] },
+        });
       if (
         regenerationFlow &&
         method === "POST" &&
@@ -417,6 +477,7 @@ async function installBackend(
           pendingApprovals: [],
           goal: null,
           events: [],
+          ...branchMetadata(),
         });
       }
       if (method === "GET" && apiPath === "/api/codex/threads/list") {
@@ -769,6 +830,80 @@ test("codex traces collapse as one group after the final answer", async ({ page,
   await expect(trace).toHaveAttribute("aria-expanded", "true");
   await expect(page.getByRole("button", { name: /运行命令 cat cycles\.txt/ })).toBeVisible();
   await expect(page.getByRole("heading", { name: "最终总结" })).toBeVisible();
+});
+
+test("codex native versions switch snapshots without starting turns", async ({ page, baseURL }) => {
+  const backend = await installBackend(page, baseURL, { codex: true, codexBranches: true });
+  await page.goto(`/?threadId=${THREAD_ID}`);
+  await page.getByRole("button", { name: "下一个回答版本", exact: true }).click();
+  await expect(page).toHaveURL(/threadId=codex-branch-child/);
+  await expect(page.getByText("分支二的最终回答。", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "下一个回答版本", exact: true })).toBeDisabled();
+  await page.getByRole("button", { name: "上一个消息版本", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_ID}`));
+  await expect(page.getByRole("heading", { name: "最终总结" })).toBeVisible();
+  expect(backend.observed.mutations).toEqual([
+    "POST /api/codex/branches/select", "POST /api/codex/branches/select",
+  ]);
+  expect(backend.observed.unexpected).toEqual([]);
+  expect(backend.observed.errors).toEqual([]);
+  if (process.env.CODEX_SCREENSHOT_DIR)
+    await page.screenshot({ path: `${process.env.CODEX_SCREENSHOT_DIR}/codex-branches.png`, fullPage: true });
+});
+
+test("codex legacy history browses checkpoint siblings and parents read-only", async ({ page, baseURL }) => {
+  const backend = await installBackend(page, baseURL, { codex: true, legacyHistory: true });
+  await page.goto(`/?threadId=${THREAD_ID}`);
+  await page.getByRole("button", { name: "旧版历史 · 只读", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "旧版历史", exact: true });
+  await dialog.getByRole("button", { name: /legacy-fixture/ }).click();
+  await expect(dialog.getByText("历史快照 right", { exact: true })).toBeVisible();
+  await dialog.getByRole("combobox", { name: "历史 checkpoint 分支" }).selectOption("left");
+  await expect(dialog.getByText("历史快照 left", { exact: true })).toBeVisible();
+  await dialog.getByRole("button", { name: "查看父 checkpoint", exact: true }).click();
+  await expect(dialog.getByText("历史快照 root", { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_ID}`));
+  expect(backend.observed.mutations).toEqual([]);
+  expect(backend.observed.unexpected).toEqual([]);
+  expect(backend.observed.errors).toEqual([]);
+  if (process.env.CODEX_SCREENSHOT_DIR)
+    await page.screenshot({ path: `${process.env.CODEX_SCREENSHOT_DIR}/legacy-history.png`, fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "打开研究会话", exact: true }).click();
+  await page.getByRole("dialog", { name: "研究会话", exact: true })
+    .getByRole("button", { name: "旧版历史 · 只读", exact: true }).click();
+  await expect(dialog).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await dialog.getByRole("button", { name: /legacy-fixture/ }).click();
+  await expect(dialog.getByText("历史快照 right", { exact: true })).toBeVisible();
+});
+
+test("codex ignores a branch selection response after starting a new conversation", async ({ page, baseURL }) => {
+  const backend = await installBackend(page, baseURL, { codex: true, codexBranches: true });
+  let release;
+  let started = false;
+  await page.route("**/be/api/codex/branches/select", async (route) => {
+    started = true;
+    await new Promise((resolve) => { release = resolve; });
+    await route.fulfill({ json: { threadId: "stale-branch", snapshot: { items: [{ ...CODEX_ITEMS[3], text: "过期分支回答" }] } } });
+  });
+  await page.goto(`/?threadId=${THREAD_ID}`);
+  await page.getByRole("button", { name: "下一个回答版本", exact: true }).click();
+  await expect.poll(() => started).toBe(true);
+  await page.getByRole("complementary", { name: "研究会话" }).getByRole("button", { name: "开始新实验" }).click();
+  await expect(page).not.toHaveURL(/threadId=/);
+  release();
+  await expect(page.getByRole("button", { name: "下一个回答版本", exact: true })).toHaveCount(0);
+  await expect(page.getByText("过期分支回答", { exact: true })).toHaveCount(0);
+  expect(backend.observed.unexpected).toEqual([]);
+});
+
+test("codex legacy history displays unavailable storage errors", async ({ page, baseURL }) => {
+  await installBackend(page, baseURL, { codex: true });
+  await page.route("**/be/api/legacy/sessions?*", (route) => route.fulfill({ status: 503, json: { error: "legacy_session_unavailable" } }));
+  await page.goto(`/?threadId=${THREAD_ID}`);
+  await page.getByRole("button", { name: "旧版历史 · 只读", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "旧版历史", exact: true }).getByRole("alert")).toHaveText("历史会话暂时无法读取。");
 });
 
 test("codex keeps only the latest active trace open and toggles segments independently", async ({ page, baseURL }) => {
