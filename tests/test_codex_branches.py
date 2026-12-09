@@ -213,6 +213,36 @@ async def test_edit_later_turn_uses_native_fork_and_keeps_previous_context(
     assert service._threads[result["threadId"]]["branch"]["sourceTurnId"] == "turn-2"
 
 
+@pytest.mark.asyncio
+async def test_edit_preserves_branch_if_start_result_is_uncertain(
+    tmp_path, monkeypatch
+):
+    service = CodexRuntimeService(state_dir=tmp_path)
+    conversation(service, "original")
+
+    async def ensure(thread_id, *args):
+        return {"codexThreadId": f"codex-{thread_id}"}
+
+    async def start(*args):
+        raise ConnectionError("lost start response")
+
+    monkeypatch.setattr(service, "ensure_thread", ensure)
+    monkeypatch.setattr(service, "start_turn", start)
+    with pytest.raises(ConnectionError):
+        await service.edit_message(
+            "original", "u-original", "edited", "/tmp/work", None, None
+        )
+    child = next(
+        record for key, record in service._threads.items() if key != "original"
+    )
+    assert child["branch"]["startError"] == "ConnectionError"
+    assert service._items["original"][-1]["text"] == "answer"
+    if service._save_task:
+        await service._save_task
+    restored = CodexRuntimeService(state_dir=tmp_path)
+    assert len(restored.branches("original")["branches"]) == 2
+
+
 def test_nested_branch_excludes_versions_from_replaced_earlier_context(tmp_path):
     service = CodexRuntimeService(state_dir=tmp_path)
     conversation(service, "root")

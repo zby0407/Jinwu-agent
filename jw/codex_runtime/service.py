@@ -828,6 +828,9 @@ class CodexRuntimeService:
         provider: str | None,
         approval_mode: str = "manual",
     ) -> dict[str, Any]:
+        if not text.strip():
+            raise CodexRuntimeError("Message text is required.")
+        map_jw_model(provider, model)
         if thread_id in self._active_turns or thread_id in self._starting_turns:
             raise CodexRuntimeError("Cannot edit while this thread has an active turn.")
         record = self._threads.get(thread_id)
@@ -876,8 +879,9 @@ class CodexRuntimeService:
             started = await self.start_turn(
                 child["threadId"], text, cwd, model, provider, approval_mode
             )
-        except Exception:
-            await self.delete_thread(child["threadId"])
+        except Exception as exc:
+            child["branch"]["startError"] = type(exc).__name__
+            self._save_state()
             raise
         return {
             "threadId": child["threadId"],
