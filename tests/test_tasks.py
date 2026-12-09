@@ -487,8 +487,10 @@ async def test_dispatcher_failures_are_definite_or_unknown(service, thread):
 
 async def test_cancel_during_start_keeps_human_decision(service, thread):
     gate = asyncio.Event()
+    started = asyncio.Event()
 
     async def slow(_):
+        started.set()
         await gate.wait()
         return "run-9"
 
@@ -499,7 +501,8 @@ async def test_cancel_during_start_keeps_human_decision(service, thread):
     )
     private = service.dispatches()[0]
     launch = asyncio.create_task(dispatcher.launch(private))
-    await asyncio.sleep(0.05)
+    await asyncio.wait_for(started.wait(), 5)
+    assert service.get(task["id"])["task"]["latest_dispatch"]["state"] == "starting"
     service.mutate(
         task["id"],
         "cancel",
