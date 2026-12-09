@@ -77,6 +77,7 @@ def agent(service, operation, task_id, dispatch_id, binding, mutation_id=None, *
             **args,
         },
         runtime="codex",
+        thread_id=binding.thread_id,
     )
 
 
@@ -384,6 +385,26 @@ def test_manual_status_change_and_redispatch_invalidate_old_worker(service, thre
     assert second["dispatch"]["id"] != first["dispatch"]["id"]
 
 
+@pytest.mark.parametrize("operation", ["get", "comment", "complete"])
+def test_agent_tools_reject_missing_caller_identity(service, thread, operation):
+    task = create(service)
+    result = dispatch(service, task, thread)
+    response = run_task_tool(
+        operation,
+        {
+            "task_id": task["id"],
+            "dispatch_id": result["dispatch"]["id"],
+            "workspace": str(thread.workspace),
+            "mutation_id": key(),
+            "body": "progress",
+            "conclusion": "finished",
+        },
+        runtime="codex",
+    )
+    assert response["error"]["code"] == "workspace_mismatch"
+    assert service.get(task["id"])["task"] == result["task"]
+
+
 class FakeAdapter:
     def __init__(self, binding, start=None, status=("running", None)):
         self.binding = binding
@@ -572,10 +593,27 @@ def test_http_contract(client, thread):
     assert download.headers["content-disposition"].startswith("attachment;")
     assert download.headers["x-content-type-options"] == "nosniff"
 
+    Path(thread.workspace, "deliverables", "report.md").write_text(
+        "# report", encoding="utf-8"
+    )
+    markdown = client.post(
+        f"/api/tasks/{task['id']}/comments",
+        json={
+            "artifacts": [
+                {"thread_id": thread.thread_id, "path": "deliverables/report.md"}
+            ]
+        },
+        headers={"Idempotency-Key": key()},
+    )
+    markdown_download = client.get(
+        markdown.json()["comment"]["artifacts"][0]["download_path"]
+    )
+    assert markdown_download.headers["content-type"].startswith("text/markdown")
+
     dispatched = client.post(
         f"/api/tasks/{task['id']}/dispatch",
         json={
-            "expected_revision": 2,
+            "expected_revision": 3,
             "target": {"kind": "existing", "thread_id": thread.thread_id},
         },
         headers={"Idempotency-Key": key()},
@@ -598,6 +636,7 @@ def test_http_contract(client, thread):
     )
     assert completed.status_code == 200
     assert completed.json()["task"]["status"] == "done"
+    assert completed.json()["task"]["latest_dispatch"]["state"] == "superseded"
     records = client.get(f"/api/tasks/{task['id']}/results").json()
     assert records["total"] == 1 and records["next_cursor"] is None
 
@@ -750,23 +789,69 @@ async def test_langgraph_tool_requires_runtime_scope(service, thread):
     assert scoped["task"]["id"] == task["id"]
 
 
-async def test_codex_mcp_tools_share_domain_service(service, thread):
+async def test_codex_mcp_tools_share_domain_service(
+    service, thread, tmp_path, monkeypatch
+):
     from jw.codex_runtime import mcp_bridge
+    from jw.codex_runtime.service import CodexRuntimeService
+    from mcp.shared.memory import create_connected_server_and_client_session
 
-    names = {tool.name for tool in await mcp_bridge.mcp.list_tools()}
+    tools = await mcp_bridge.mcp.list_tools()
+    names = {tool.name for tool in tools}
     assert {"jw_task_get", "jw_task_comment", "jw_task_complete"} <= names
+    for tool in tools:
+        if tool.name.startswith("jw_task_"):
+            assert "ctx" not in tool.inputSchema["properties"]
+            assert "thread_id" not in tool.inputSchema["properties"]
+    state_dir = tmp_path / "runtime"
+    monkeypatch.setenv("JW_CODEX_RUNTIME_STATE_DIR", str(state_dir))
+    runtime = CodexRuntimeService(state_dir=state_dir)
+    runtime._threads[thread.thread_id] = {"codexThreadId": "native-target"}
+    other = ensure_thread_workspace(key(), service.base)
+    runtime._threads[other.thread_id] = {"codexThreadId": "native-other"}
+    runtime._save_state()
     task = create(service)
     result = dispatch(service, task, thread)
-    payload = json.loads(
-        await mcp_bridge.jw_task_complete(
-            task["id"],
-            result["dispatch"]["id"],
-            str(thread.workspace),
-            key(),
-            conclusion="finished",
+    arguments = {
+        "task_id": task["id"],
+        "dispatch_id": result["dispatch"]["id"],
+        "workspace": str(thread.workspace),
+        "mutation_id": key(),
+        "conclusion": "finished",
+    }
+    async with create_connected_server_and_client_session(mcp_bridge.mcp) as client:
+        for tool_name in ("jw_task_comment", "jw_task_complete"):
+            write = {**arguments}
+            if tool_name == "jw_task_comment":
+                write.pop("conclusion")
+                write["body"] = "progress"
+            for meta in (
+                None,
+                {},
+                {"threadId": "native-other"},
+                {"threadId": "unknown"},
+            ):
+                response = await client.call_tool(tool_name, write, meta=meta)
+                payload = json.loads(response.content[0].text)
+                assert payload["error"]["code"] == "workspace_mismatch"
+            assert service.get(task["id"])["task"] == result["task"]
+            assert service.records(task["id"], "comments")["total"] == 0
+        response = await client.call_tool(
+            "jw_task_complete", arguments, meta={"threadId": "native-target"}
         )
-    )
+        payload = json.loads(response.content[0].text)
+        replay = await client.call_tool(
+            "jw_task_complete", arguments, meta={"threadId": "native-target"}
+        )
+        assert json.loads(replay.content[0].text) == payload
+        denied_replay = await client.call_tool(
+            "jw_task_complete", arguments, meta={"threadId": "native-other"}
+        )
+        assert json.loads(denied_replay.content[0].text)["error"]["code"] == (
+            "workspace_mismatch"
+        )
     assert payload["task"]["status"] == "done"
+    assert payload["task"]["result"]["author"]["thread_id"] == thread.thread_id
     assert service.get(task["id"])["task"]["result"]["conclusion"] == "finished"
 
 
@@ -798,3 +883,58 @@ async def test_codex_start_turn_reserves_thread_before_rpc(tmp_path):
     gate.set()
     assert (await first)["turnId"] == "t"
     assert not runtime.has_active_turns()
+
+
+async def test_codex_persists_caller_mapping_before_first_turn(tmp_path):
+    from jw.codex_runtime.service import CodexRuntimeService
+
+    runtime = CodexRuntimeService(state_dir=tmp_path / "runtime")
+    runtime._events["old-thread"] = [{"text": "x" * 600000}]
+    runtime._write_state_payload(runtime._build_state_payload())
+
+    class Client:
+        async def request(self, method, params, timeout):
+            if method == "thread/start":
+                return {"thread": {"id": "native-new-thread"}}
+            assert method == "turn/start"
+            state = json.loads(runtime.state_path.read_text(encoding="utf-8"))
+            assert state["threads"]["new-thread"]["codexThreadId"] == (
+                "native-new-thread"
+            )
+            return {"turn": {"id": "first-turn"}}
+
+    async def client():
+        return Client()
+
+    runtime._ensure_client = client
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    await runtime.start_turn("new-thread", "hello", str(workspace), None, None)
+    if runtime._save_task is not None:
+        await runtime._save_task
+
+
+def test_codex_mcp_receives_runtime_state_directory(tmp_path):
+    from jw.codex_runtime.jw_integrations import jw_mcp_config_overrides
+
+    state_dir = tmp_path / "runtime state"
+    overrides = jw_mcp_config_overrides(state_dir=state_dir)
+    entry = next(
+        value
+        for value in overrides
+        if value.startswith("mcp_servers.jw.env.JW_CODEX_RUNTIME_STATE_DIR=")
+    )
+    assert json.loads(entry.split("=", 1)[1]) == str(state_dir.resolve())
+
+
+def test_artifact_media_types_do_not_depend_on_platform_registry(monkeypatch):
+    import mimetypes
+
+    from jw.tasks.service import media_type
+
+    monkeypatch.setattr(mimetypes, "guess_type", lambda *args, **kwargs: (None, None))
+    assert media_type("report.MD") == "text/markdown"
+    assert media_type("notes.txt") == "text/plain"
+    assert media_type("table.csv") == "text/csv"
+    assert media_type("data.json") == "application/json"
+    assert media_type("blob.bin") == "application/octet-stream"

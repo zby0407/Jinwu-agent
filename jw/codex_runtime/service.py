@@ -471,6 +471,8 @@ class CodexRuntimeService:
         self._threads[thread_id] = record
         self._loaded_codex_threads.add(codex_id)
         self._save_state()
+        if self._save_task is not None:
+            await asyncio.shield(self._save_task)
         return record
 
     async def start_turn(

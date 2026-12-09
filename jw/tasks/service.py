@@ -23,6 +23,35 @@ USER = {"kind": "user", "thread_id": None}
 SYSTEM = {"kind": "system", "thread_id": None}
 
 
+_TEXT_TYPES = {
+    ".md": "text/markdown",
+    ".markdown": "text/markdown",
+    ".txt": "text/plain",
+    ".log": "text/plain",
+    ".csv": "text/csv",
+    ".tsv": "text/tab-separated-values",
+    ".json": "application/json",
+    ".yaml": "application/yaml",
+    ".yml": "application/yaml",
+    ".toml": "application/toml",
+    ".py": "text/x-python",
+    ".html": "text/html",
+    ".htm": "text/html",
+    ".xml": "application/xml",
+}
+
+
+def media_type(filename):
+    import mimetypes
+
+    suffix = os.path.splitext(filename)[1].lower()
+    return (
+        _TEXT_TYPES.get(suffix)
+        or mimetypes.guess_type(filename)[0]
+        or "application/octet-stream"
+    )
+
+
 def now():
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -449,10 +478,7 @@ class TaskService:
             or workspace != Path(binding.workspace)
             or workspace != Path(dispatch["workspace"]).resolve()
             or context.get("runtime", dispatch["runtime"]) != dispatch["runtime"]
-            or (
-                context.get("thread_id")
-                and context["thread_id"] != dispatch["thread_id"]
-            )
+            or context.get("thread_id") != dispatch["thread_id"]
         ):
             raise TaskError("workspace_mismatch", "任务会话工作区不匹配", 403)
         return dispatch
@@ -588,7 +614,7 @@ class TaskService:
                             context["dispatch_id"] if context else None
                         )
                         self._record(conn, task_id, "results", record)
-                        self._invalidate(conn, task, supersede=False)
+                        self._invalidate(conn, task, supersede=context is None)
                         task.update(status="done", result=record, completed_at=now())
                         data["result_id"] = record["id"]
                 elif operation == "cancel":
@@ -705,7 +731,6 @@ class TaskService:
                     target.write(chunk)
                     digest.update(chunk)
                     size += len(chunk)
-            import mimetypes
 
             artifact = {
                 "id": artifact_id,
@@ -713,8 +738,7 @@ class TaskService:
                     item.get("label", parts[-1]), "label", required=True, maximum=240
                 ),
                 "filename": parts[-1],
-                "media_type": mimetypes.guess_type(parts[-1])[0]
-                or "application/octet-stream",
+                "media_type": media_type(parts[-1]),
                 "size_bytes": size,
                 "sha256": digest.hexdigest(),
                 "thread_id": thread_id,
@@ -755,6 +779,7 @@ class TaskService:
         if not stat.S_ISREG(os.fstat(content).st_mode):
             os.close(content)
             raise TaskError("artifact_not_found", "产物快照不存在", 404)
+        artifact["media_type"] = media_type(artifact["filename"])
         return artifact, os.fdopen(content, "rb")
 
     @staticmethod

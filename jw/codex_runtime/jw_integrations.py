@@ -610,11 +610,13 @@ def sync_user_mcp_servers(codex_home: Path) -> dict[str, object]:
     }
 
 
-def jw_mcp_config_overrides(repo_root: Path | None = None) -> list[str]:
+def jw_mcp_config_overrides(
+    repo_root: Path | None = None, *, state_dir: Path | None = None
+) -> list[str]:
     """Return Codex CLI overrides that enable only JW's MCP bridge."""
     root = repo_root or jw_repository_root()
     python = sys.executable
-    return [
+    overrides = [
         "-c",
         f"mcp_servers.jw.command={json.dumps(python)}",
         "-c",
@@ -624,3 +626,12 @@ def jw_mcp_config_overrides(repo_root: Path | None = None) -> list[str]:
         "-c",
         'mcp_servers.jw.default_tools_approval_mode="approve"',
     ]
+    if state_dir is not None:
+        overrides.extend(
+            [
+                "-c",
+                "mcp_servers.jw.env.JW_CODEX_RUNTIME_STATE_DIR="
+                + json.dumps(str(state_dir.resolve())),
+            ]
+        )
+    return overrides

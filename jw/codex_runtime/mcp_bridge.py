@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, get_args
 
 import yaml
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ToolAnnotations
 
 from jw.memory import (
@@ -1089,11 +1089,45 @@ def jw_subagent_status(job_id: str) -> str:
     return _dump({"status": "ok", "job_id": job_id, **job})
 
 
-async def _task_tool(operation: str, arguments: dict[str, Any]) -> str:
-    from jw.tasks.agent_tools import run_task_tool
+def _task_caller_thread(ctx: Context) -> str:
+    from jw.codex_runtime.process import default_runtime_state_dir
+    from jw.tasks.service import TaskError
 
+    meta = ctx.request_context.meta
+    native_id = meta.model_dump().get("threadId") if meta is not None else None
+    if not isinstance(native_id, str) or not native_id:
+        raise TaskError("workspace_mismatch", "无法确认当前 Codex 会话", 403)
+    state_dir = Path(
+        os.environ.get("JW_CODEX_RUNTIME_STATE_DIR") or default_runtime_state_dir()
+    )
+    state = json.loads((state_dir / "runtime-state.json").read_text(encoding="utf-8"))
+    threads = state.get("threads") or {}
+    matches = [
+        thread_id
+        for thread_id, record in threads.items()
+        if isinstance(record, dict) and record.get("codexThreadId") == native_id
+    ]
+    if len(matches) != 1:
+        raise TaskError("workspace_mismatch", "无法确认当前 Codex 会话", 403)
+    return matches[0]
+
+
+async def _task_tool(operation: str, arguments: dict[str, Any], ctx: Context) -> str:
+    from jw.tasks.agent_tools import run_task_tool
+    from jw.tasks.service import TaskError
+
+    try:
+        thread_id = await asyncio.to_thread(_task_caller_thread, ctx)
+    except TaskError as exc:
+        return _dump(exc.response())
+    except (OSError, ValueError, TypeError, AttributeError):
+        return _dump(
+            TaskError("workspace_mismatch", "无法确认当前 Codex 会话", 403).response()
+        )
     return _dump(
-        await asyncio.to_thread(run_task_tool, operation, arguments, runtime="codex")
+        await asyncio.to_thread(
+            run_task_tool, operation, arguments, runtime="codex", thread_id=thread_id
+        )
     )
 
 
@@ -1101,9 +1135,13 @@ async def _task_tool(operation: str, arguments: dict[str, Any]) -> str:
     annotations=_READ_ONLY,
     description="Read the latest state of the task dispatched to this conversation. Pass task_id, dispatch_id and workspace exactly as given in the dispatch message.",
 )
-async def jw_task_get(task_id: str, dispatch_id: str, workspace: str) -> str:
+async def jw_task_get(
+    task_id: str, dispatch_id: str, workspace: str, ctx: Context
+) -> str:
     return await _task_tool(
-        "get", {"task_id": task_id, "dispatch_id": dispatch_id, "workspace": workspace}
+        "get",
+        {"task_id": task_id, "dispatch_id": dispatch_id, "workspace": workspace},
+        ctx,
     )
 
 
@@ -1115,6 +1153,7 @@ async def jw_task_comment(
     dispatch_id: str,
     workspace: str,
     mutation_id: str,
+    ctx: Context,
     body: str = "",
     artifacts: list[dict[str, str]] | None = None,
 ) -> str:
@@ -1128,6 +1167,7 @@ async def jw_task_comment(
             "body": body,
             "artifacts": artifacts,
         },
+        ctx,
     )
 
 
@@ -1139,6 +1179,7 @@ async def jw_task_complete(
     dispatch_id: str,
     workspace: str,
     mutation_id: str,
+    ctx: Context,
     conclusion: str = "",
     artifacts: list[dict[str, str]] | None = None,
 ) -> str:
@@ -1152,6 +1193,7 @@ async def jw_task_complete(
             "conclusion": conclusion,
             "artifacts": artifacts,
         },
+        ctx,
     )
 
 
