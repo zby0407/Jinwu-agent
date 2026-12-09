@@ -929,12 +929,10 @@ class CodexRuntimeService:
             )
             if parent in self._threads and isinstance(message_id, str):
                 groups.setdefault((parent, message_id), [parent]).append(candidate)
-        metadata = []
+        metadata: dict[str, dict[str, Any]] = {}
         current_items = self._items.get(thread_id, [])
+        checkpoints: dict[tuple[Any, ...], tuple[str, str, list[str]]] = {}
         for (parent, source_id), options in groups.items():
-            branch = next((value for value in active_path if value in options), None)
-            if branch is None:
-                continue
             source_items = self._items.get(parent, [])
             source_index = next(
                 (
@@ -952,11 +950,59 @@ class CodexRuntimeService:
                 for i, item in enumerate(source_items)
                 if item.get("turnId") == source_item.get("turnId")
             )
+            prompt = ""
+            if source_item.get("type") == "agentMessage":
+                prompt = next(
+                    (
+                        _text_from_user_content(item.get("content"))
+                        for item in source_items[cutoff:]
+                        if item.get("turnId") == source_item.get("turnId")
+                        and item.get("type") == "userMessage"
+                    ),
+                    "",
+                )
+            signature = (
+                tuple(item.get("id") for item in source_items[:cutoff]),
+                source_item.get("type"),
+                prompt,
+            )
+            existing = checkpoints.get(signature)
+            if existing:
+                existing[2].extend(
+                    value for value in options if value not in existing[2]
+                )
+            else:
+                checkpoints[signature] = (parent, source_id, list(options))
+        for signature, (parent, source_id, options) in checkpoints.items():
+            branch = next((value for value in active_path if value in options), None)
+            if branch is None:
+                continue
+            source_items = self._items[parent]
+            source_item = next(
+                item for item in source_items if item.get("id") == source_id
+            )
+            cutoff = next(
+                i
+                for i, item in enumerate(source_items)
+                if item.get("turnId") == source_item.get("turnId")
+            )
             if [item.get("id") for item in current_items[:cutoff]] != [
                 item.get("id") for item in source_items[:cutoff]
             ] or len(current_items) <= cutoff:
                 continue
             current_turn = current_items[cutoff].get("turnId")
+            if source_item.get("type") == "agentMessage":
+                current_prompt = next(
+                    (
+                        _text_from_user_content(item.get("content"))
+                        for item in current_items[cutoff:]
+                        if item.get("turnId") == current_turn
+                        and item.get("type") == "userMessage"
+                    ),
+                    "",
+                )
+                if current_prompt != signature[2]:
+                    continue
             candidates = [
                 item
                 for item in current_items[cutoff:]
@@ -968,18 +1014,21 @@ class CodexRuntimeService:
             selected = candidates[-1]
             if branch == parent and selected.get("id") != source_id:
                 continue
-            metadata.append(
-                {
-                    "messageId": selected["id"],
-                    "branch": branch,
-                    "branchOptions": options,
-                }
+            versions = metadata.setdefault(
+                selected["id"],
+                {"messageId": selected["id"], "branchOptions": []},
+            )
+            versions["branchOptions"] = list(
+                dict.fromkeys(versions["branchOptions"] + options)
+            )
+            versions["branch"] = next(
+                value for value in active_path if value in versions["branchOptions"]
             )
         return {
             "threadId": thread_id,
             "rootThreadId": root,
             "branches": rows,
-            "messageBranches": metadata,
+            "messageBranches": list(metadata.values()),
         }
 
     def select_branch(self, thread_id: str, branch_id: str) -> dict[str, Any]:

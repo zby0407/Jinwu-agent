@@ -237,3 +237,31 @@ def test_nested_branch_excludes_versions_from_replaced_earlier_context(tmp_path)
             "branchOptions": ["regenerated-later", "earlier-edit"],
         }
     ]
+
+
+def test_repeated_regeneration_groups_all_versions_on_current_answer(tmp_path):
+    service = CodexRuntimeService(state_dir=tmp_path)
+    for thread_id in ("original", "second", "third"):
+        conversation(service, thread_id)
+    service._threads["second"]["regeneration"] = {
+        "sourceThreadId": "original",
+        "messageId": "a-original",
+    }
+    service._threads["third"]["regeneration"] = {
+        "sourceThreadId": "second",
+        "messageId": "a-second",
+    }
+    assert service.branches("third")["messageBranches"] == [
+        {
+            "messageId": "a-third",
+            "branch": "third",
+            "branchOptions": ["original", "second", "third"],
+        }
+    ]
+    assert service.branches("original")["messageBranches"] == [
+        {
+            "messageId": "a-original",
+            "branch": "original",
+            "branchOptions": ["original", "second", "third"],
+        }
+    ]
