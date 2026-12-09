@@ -1,4 +1,4 @@
-"""JWMemory LangGraph launch adapter."""
+"""JWMemory launch adapter with legacy request descriptions for checkpoints."""
 
 from __future__ import annotations
 
@@ -13,8 +13,6 @@ from ..gateway.background_runs import (
     BackgroundRunHooks,
     BackgroundRunPayload,
     BackgroundRunRequest,
-    alaunch_background_run,
-    launch_background_run,
 )
 from ..langgraph_dev.sdk import messages_input
 from .observations import build_observation_linker_index_context
@@ -295,8 +293,10 @@ def launch_memory_worker(
     on_worker_aborted: MemoryWorkerAbortedHook | None = None,
 ) -> BackgroundRun | None:
     """Launch one synchronous JWMemory worker for a source context."""
-    return launch_background_run(
-        memory_worker_launch_request(context),
+    from .runtime import enqueue_worker
+
+    return enqueue_worker(
+        context,
         hooks=_memory_worker_launch_hooks(
             context.memory_dir,
             on_worker_finished=on_worker_finished,
@@ -312,13 +312,10 @@ async def alaunch_memory_worker(
     on_worker_aborted: MemoryWorkerAbortedHook | None = None,
 ) -> BackgroundRun | None:
     """Launch one asynchronous JWMemory worker for a source context."""
-    return await alaunch_background_run(
-        memory_worker_launch_request(context),
-        hooks=_memory_worker_launch_hooks(
-            context.memory_dir,
-            on_worker_finished=on_worker_finished,
-            on_worker_aborted=on_worker_aborted,
-        ),
+    return launch_memory_worker(
+        context,
+        on_worker_finished=on_worker_finished,
+        on_worker_aborted=on_worker_aborted,
     )
 
 
@@ -328,8 +325,10 @@ def launch_observation_linker(
     """Launch one synchronous observation-linking pass."""
     if not _observation_linking_enabled():
         return None
-    return launch_background_run(
-        observation_linker_launch_request(context),
+    from .runtime import enqueue_linker
+
+    return enqueue_linker(
+        context,
         hooks=_observation_linker_launch_hooks(context.memory_dir),
     )
 
@@ -338,9 +337,4 @@ async def alaunch_observation_linker(
     context: ObservationLinkerContext,
 ) -> BackgroundRun | None:
     """Launch one asynchronous observation-linking pass."""
-    if not _observation_linking_enabled():
-        return None
-    return await alaunch_background_run(
-        observation_linker_launch_request(context),
-        hooks=_observation_linker_launch_hooks(context.memory_dir),
-    )
+    return launch_observation_linker(context)

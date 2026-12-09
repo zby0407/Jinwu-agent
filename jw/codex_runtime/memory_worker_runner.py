@@ -157,14 +157,22 @@ def run_memory_worker(
     marker = _marker_path(source_type, session_id, digest)
     _STATE_DIR.mkdir(parents=True, exist_ok=True)
     if marker.exists():
-        return {"status": "skipped", "reason": "already_processed", "digest": digest}
+        try:
+            previous = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            previous = {}
+        if previous.get("status") == "ok":
+            return {
+                "status": "skipped",
+                "reason": "already_processed",
+                "digest": digest,
+            }
     marker.write_text(
         json.dumps({"status": "running", "digest": digest}, ensure_ascii=False),
         encoding="utf-8",
     )
     try:
-        from jw.memory.agents import build_memory_worker_graph
-        from jw.memory.launch import _memory_worker_user_prompt
+        from jw.memory.runtime import run_worker_blocking
         from jw.memory.project import resolve_project_id
         from jw.memory.source_context import MemorySourceContext
         from jw.memory.types import MemorySourceType
@@ -182,32 +190,7 @@ def run_memory_worker(
             trajectory=trajectory,
             trajectory_digest=digest,
         )
-        graph = build_memory_worker_graph(
-            memory_source_type,
-            memory_dir=context.memory_dir,
-            workspace_dir=context.workspace_dir,
-        )
-        result = graph.invoke(
-            {
-                "messages": [
-                    {"role": "user", "content": _memory_worker_user_prompt(context)}
-                ]
-            },
-            config={
-                "configurable": {
-                    "thread_id": f"jwmemory-codex-{source_type}-{digest}",
-                    "jwmemory_source_session_id": session_id,
-                    "jwmemory_source_agent": source_agent,
-                    "jwmemory_project_id": context.project_id,
-                    "jwmemory_trajectory_digest": digest,
-                }
-            },
-        )
-        payload = {
-            "status": "ok",
-            "digest": digest,
-            "result_type": type(result).__name__,
-        }
+        payload = dict(run_worker_blocking(context), digest=digest)
     except Exception as exc:
         payload = {
             "status": "error",

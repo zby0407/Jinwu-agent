@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
+import pytest
 from jw import paths
 from jw.config import (
     JWConfig,
@@ -21,11 +22,12 @@ from jw.memory.autoskills.proposals import (
     submit_autoskill_proposal,
 )
 from jw.memory.autoskills.schedule import (
-    AUTOSKILL_GRAPH_ID,
-    AUTOSKILL_RUN_KIND,
     AUTOSKILL_SCHEDULE_SEARCH_LIMIT,
+    AUTOSKILL_RUN_KIND,
     alist_autoskill_schedules,
     autoskill_cron,
+    list_autoskill_schedules,
+    migrate_legacy_autoskill_schedules,
     reconcile_autoskill_schedule,
 )
 from jw.memory.autoskills.tools import create_submit_autoskill_proposal_tool
@@ -916,31 +918,34 @@ class _AsyncFakeCrons:
         return [{"cron_id": "cron-async"}]
 
 
-async def test_alist_autoskill_schedules_uses_async_client_and_explicit_limit(
+async def test_alist_autoskill_schedules_uses_local_store_and_explicit_limit(
     monkeypatch,
+    tmp_path,
 ):
-    crons = _AsyncFakeCrons()
-    client = SimpleNamespace(crons=crons)
-    monkeypatch.setattr("langgraph_sdk.get_client", lambda **_kwargs: client)
+    import json
+    from jw.memory.runtime import connect
+
+    monkeypatch.setenv("JW_MEMORY_QUEUE", str(tmp_path / "queue.sqlite"))
+    with connect() as db:
+        for index in range(4):
+            db.execute(
+                "INSERT INTO schedules(id,payload) VALUES (?,?)",
+                (str(index), json.dumps({"cron_id": str(index)})),
+            )
 
     rows = await alist_autoskill_schedules(
         JWConfig(),
         limit=3,
     )
 
-    assert rows == [{"cron_id": "cron-async"}]
-    assert crons.searches == [
-        {
-            "metadata": {"run_kind": AUTOSKILL_RUN_KIND},
-            "limit": 3,
-        }
-    ]
+    assert rows == [{"cron_id": str(index)} for index in range(3)]
 
 
 def test_reconcile_autoskill_schedule_creates_updates_and_disables(
     tmp_path,
     monkeypatch,
 ):
+    monkeypatch.setenv("JW_MEMORY_QUEUE", str(tmp_path / "queue.sqlite"))
     crons = _FakeCrons()
     client = SimpleNamespace(crons=crons)
     monkeypatch.setattr(
@@ -976,15 +981,54 @@ def test_reconcile_autoskill_schedule_creates_updates_and_disables(
     assert unchanged["status"] == "unchanged"
     assert updated["status"] == "created"
     assert disabled == {"status": "disabled", "deleted": 1}
-    assert crons.deleted == ["cron-1", "cron-1"]
+    assert crons.deleted == []
     assert crons.rows == []
     assert created["schedule"] == "0 3 * * 0"
     assert updated["schedule"] == "0 3 * * *"
-    assert created["cron_id"] == "cron-1"
+    assert created["cron_id"] == updated["cron_id"]
     assert all(
         search["limit"] == AUTOSKILL_SCHEDULE_SEARCH_LIMIT for search in crons.searches
     )
-    assert [row["assistant_id"] for row in crons.created] == [
-        AUTOSKILL_GRAPH_ID,
-        AUTOSKILL_GRAPH_ID,
-    ]
+    assert crons.created == []
+
+
+def test_legacy_schedule_delete_failure_does_not_activate_local_copy(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("JW_MEMORY_QUEUE", str(tmp_path / "queue.sqlite"))
+
+    class _LegacyCrons:
+        def search(self, **_kwargs):
+            return [
+                {
+                    "cron_id": "legacy-1",
+                    "schedule": "0 3 * * *",
+                    "timezone": "UTC",
+                    "enabled": True,
+                    "metadata": {
+                        "run_kind": AUTOSKILL_RUN_KIND,
+                        "workspace_dir": str(tmp_path),
+                    },
+                }
+            ]
+
+        def delete(self, _cron_id):
+            raise RuntimeError("legacy host unavailable")
+
+    client = SimpleNamespace(crons=_LegacyCrons())
+    monkeypatch.setattr(
+        "jw.langgraph_dev.sdk.get_langgraph_sync_client",
+        lambda **_kwargs: client,
+    )
+    monkeypatch.setattr(
+        "jw.langgraph_dev.sdk.langgraph_dev_url", lambda _config: "http://legacy"
+    )
+    monkeypatch.setattr(
+        "jw.langgraph_dev.manager.is_langgraph_dev_running",
+        lambda **_kwargs: True,
+    )
+
+    with pytest.raises(RuntimeError, match="legacy host unavailable"):
+        migrate_legacy_autoskill_schedules(JWConfig())
+
+    assert list_autoskill_schedules(JWConfig()) == []

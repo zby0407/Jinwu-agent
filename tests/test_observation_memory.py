@@ -1738,12 +1738,11 @@ async def test_lifecycle_schedules_turn_worker_without_awaiting(tmp_path, monkey
     launched: list[memory_scheduler.ObservationLinkerContext] = []
     coordinator = memory_scheduler.MemoryScheduler(launch_linker=launched.append)
 
-    async def fake_launch(request, **kwargs):
+    def fake_launch(request, **kwargs):
         calls.append((request, kwargs["hooks"]))
 
     monkeypatch.setattr(
-        memory_launch,
-        "alaunch_background_run",
+        "jw.memory.runtime.enqueue_worker",
         fake_launch,
     )
     middleware = memory_lifecycle.JWMemoryLifecycleMiddleware(
@@ -1771,8 +1770,8 @@ async def test_lifecycle_schedules_turn_worker_without_awaiting(tmp_path, monkey
 
     assert len(calls) == 1
     request, hooks = calls[0]
-    assert request.graph_id == memory_launch.TURN_MEMORY_WORKER_GRAPH_ID
-    assert request.name == "JWMemory worker"
+    assert request.source_type == MemorySourceType.TURN
+    assert request.source_agent == "JW"
     assert hooks.on_before_run is not None
     assert hooks.on_started is not None
     assert hooks.on_finished is not None
@@ -2243,7 +2242,7 @@ def test_observation_linker_does_not_launch_when_observations_disabled(
         lambda: JWConfig(memory_observations_enabled=False),
     )
     launch_call = MagicMock()
-    monkeypatch.setattr(memory_launch, "launch_background_run", launch_call)
+    monkeypatch.setattr("jw.memory.runtime.enqueue_linker", launch_call)
 
     run = memory_launch.launch_observation_linker(context)
 
@@ -2266,7 +2265,7 @@ async def test_async_observation_linker_does_not_launch_when_observations_disabl
         lambda: JWConfig(memory_observations_enabled=False),
     )
     launch_call = MagicMock()
-    monkeypatch.setattr(memory_launch, "alaunch_background_run", launch_call)
+    monkeypatch.setattr("jw.memory.runtime.enqueue_linker", launch_call)
 
     run = await memory_launch.alaunch_observation_linker(context)
 
