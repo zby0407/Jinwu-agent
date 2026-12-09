@@ -98,9 +98,7 @@ def onboard(
     ui: str | None = typer.Option(
         None, "--ui", help="Pre-set UI backend (tui | cli | webui)"
     ),
-    port: int | None = typer.Option(
-        None, "--port", help="Pre-set backend server port"
-    ),
+    port: int | None = typer.Option(None, "--port", help="Pre-set backend server port"),
     # ---- Skip flags
     skip_skills: bool = typer.Option(
         False, "--skip-skills", help="Skip skills install"
