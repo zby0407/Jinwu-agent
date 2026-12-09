@@ -1,6 +1,7 @@
 import asyncio
 import json
 import sqlite3
+import sys
 import uuid
 from pathlib import Path
 
@@ -209,7 +210,15 @@ def test_database_rejects_done_without_result(service):
             )
 
 
-def test_artifact_snapshots_are_immutable_and_paths_are_safe(service, thread, tmp_path):
+@pytest.mark.parametrize("dirfd", [True, False])
+def test_artifact_snapshots_are_immutable_and_paths_are_safe(
+    service, thread, tmp_path, monkeypatch, dirfd
+):
+    from jw.tasks import service as task_service
+
+    if dirfd and not task_service._DIRFD_OPEN:
+        pytest.skip("descriptor-relative open is unavailable on this platform")
+    monkeypatch.setattr(task_service, "_DIRFD_OPEN", dirfd)
     workspace = Path(thread.workspace)
     source = workspace / "deliverables" / "report.md"
     source.write_text("v1", encoding="utf-8")
@@ -232,20 +241,31 @@ def test_artifact_snapshots_are_immutable_and_paths_are_safe(service, thread, tm
 
     outside = tmp_path / "secret.txt"
     outside.write_text("secret", encoding="utf-8")
-    (workspace / "deliverables" / "link.txt").symlink_to(outside)
-    (workspace / "linked").symlink_to(workspace / "deliverables")
     (workspace / "deliverables" / "real.txt").write_text("x", encoding="utf-8")
-    revision = service.get(task["id"])["task"]["revision"]
-    for path, expected in (
+    cases = [
         ("../secret.txt", "artifact_path_invalid"),
         ("/etc/passwd", "artifact_path_invalid"),
         ("deliverables\\report.md", "artifact_path_invalid"),
         ("deliverables//report.md", "artifact_path_invalid"),
-        ("deliverables/link.txt", "artifact_path_invalid"),
-        ("linked/real.txt", "artifact_path_invalid"),
         ("deliverables", "artifact_not_file"),
         ("deliverables/missing.md", "artifact_missing"),
-    ):
+        ("deliverables/real.txt/x", "artifact_path_invalid"),
+    ]
+    try:
+        (workspace / "deliverables" / "link.txt").symlink_to(outside)
+        (workspace / "linked").symlink_to(
+            workspace / "deliverables", target_is_directory=True
+        )
+    except OSError:
+        if sys.platform != "win32":
+            raise
+    else:
+        cases += [
+            ("deliverables/link.txt", "artifact_path_invalid"),
+            ("linked/real.txt", "artifact_path_invalid"),
+        ]
+    revision = service.get(task["id"])["task"]["revision"]
+    for path, expected in cases:
         assert code(comment, path) == expected, path
     assert service.get(task["id"])["task"]["revision"] == revision
     assert len(list((service.store.root / "artifacts").iterdir())) == 1
@@ -310,7 +330,9 @@ def test_agent_tools_scope_replay_and_stale_dispatch(service, thread):
     )
 
     context = active_task_context(service.base, thread.thread_id)
-    assert dispatch_id in context and str(workspace) in context
+    listed = json.loads(context.splitlines()[-1].removeprefix("- "))
+    assert listed["dispatch_id"] == dispatch_id
+    assert listed["workspace"] == str(workspace)
 
     mutation_id = key()
     done = agent(

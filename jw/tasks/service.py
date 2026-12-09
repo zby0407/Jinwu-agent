@@ -118,6 +118,54 @@ def page(
     }
 
 
+_DIRFD_OPEN = (
+    hasattr(os, "O_DIRECTORY")
+    and hasattr(os, "O_NOFOLLOW")
+    and os.open in os.supports_dir_fd
+)
+
+
+def _is_link(info):
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & reparse
+    )
+
+
+def open_beneath(root, parts):
+    """Open root/parts... read-only without following any link component."""
+
+    if _DIRFD_OPEN:
+        flags = os.O_RDONLY | os.O_NOFOLLOW
+        descriptor = os.open(root, flags | os.O_DIRECTORY)
+        try:
+            for part in parts[:-1]:
+                next_descriptor = os.open(
+                    part, flags | os.O_DIRECTORY, dir_fd=descriptor
+                )
+                os.close(descriptor)
+                descriptor = next_descriptor
+            return os.open(parts[-1], flags | os.O_NONBLOCK, dir_fd=descriptor)
+        finally:
+            os.close(descriptor)
+    current = Path(root)
+    for index, part in enumerate(parts):
+        current = current / part
+        info = os.lstat(current)
+        if _is_link(info):
+            raise OSError(f"link component: {part}")
+        if index < len(parts) - 1 and not stat.S_ISDIR(info.st_mode):
+            raise NotADirectoryError(part)
+    if stat.S_ISDIR(info.st_mode):
+        raise IsADirectoryError(parts[-1])
+    descriptor = os.open(current, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    expected = os.path.normcase(os.path.join(os.path.realpath(root), *parts))
+    if os.path.normcase(os.path.realpath(current)) != expected:
+        os.close(descriptor)
+        raise OSError("path changed while opening")
+    return descriptor
+
+
 class TaskService:
     def __init__(self, base):
         self.store = TaskStore(base)
@@ -636,25 +684,12 @@ class TaskService:
             or any(p in ("", ".", "..") for p in parts)
         ):
             raise TaskError("artifact_path_invalid", "文件路径不合法", 403)
-        directory_fd = os.open(self.base, os.O_RDONLY | os.O_DIRECTORY)
         source_fd = None
         artifact_id = new_id()
         target_dir = self.store.root / "artifacts" / artifact_id
         try:
             workspace_parts = Path(binding.workspace).relative_to(self.base).parts
-            for part in (*workspace_parts, *parts[:-1]):
-                next_fd = os.open(
-                    part,
-                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-                    dir_fd=directory_fd,
-                )
-                os.close(directory_fd)
-                directory_fd = next_fd
-            source_fd = os.open(
-                parts[-1],
-                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                dir_fd=directory_fd,
-            )
+            source_fd = open_beneath(self.base, (*workspace_parts, *parts))
             if not stat.S_ISREG(os.fstat(source_fd).st_mode):
                 raise TaskError("artifact_not_file", "产物必须是常规文件", 422)
             target_dir.mkdir(parents=True)
@@ -691,12 +726,13 @@ class TaskService:
             return artifact
         except FileNotFoundError:
             raise TaskError("artifact_missing", "产物文件不存在", 422) from None
+        except IsADirectoryError:
+            raise TaskError("artifact_not_file", "产物必须是常规文件", 422) from None
         except OSError:
             raise TaskError(
                 "artifact_path_invalid", "文件路径无法安全读取", 403
             ) from None
         finally:
-            os.close(directory_fd)
             if source_fd is not None:
                 os.close(source_fd)
 
@@ -710,20 +746,12 @@ class TaskService:
             if row is None:
                 raise TaskError("artifact_not_found", "产物不存在", 404)
             artifact = json.loads(row[0])
-        flags = os.O_RDONLY | os.O_NOFOLLOW
-        descriptor = os.open(self.store.root, flags | os.O_DIRECTORY)
         try:
-            for part in ("artifacts", artifact_id):
-                next_descriptor = os.open(
-                    part, flags | os.O_DIRECTORY, dir_fd=descriptor
-                )
-                os.close(descriptor)
-                descriptor = next_descriptor
-            content = os.open("content", flags | os.O_NONBLOCK, dir_fd=descriptor)
+            content = open_beneath(
+                self.store.root, ("artifacts", artifact_id, "content")
+            )
         except (FileNotFoundError, NotADirectoryError):
             raise TaskError("artifact_not_found", "产物快照不存在", 404) from None
-        finally:
-            os.close(descriptor)
         if not stat.S_ISREG(os.fstat(content).st_mode):
             os.close(content)
             raise TaskError("artifact_not_found", "产物快照不存在", 404)
