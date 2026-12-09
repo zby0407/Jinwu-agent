@@ -36,7 +36,6 @@ from jw.http_api.resource_monitor import (
 )
 from jw.http_api.runtime import runtime_status
 from jw.http_api.tasks_api import TASK_ROUTES, run_task_dispatcher
-from jw.http_api.legacy_sessions_api import LEGACY_SESSION_ROUTES
 from jw.http_api.scientific_data_interfaces_api import (
     SCIENTIFIC_DATA_INTERFACE_ROUTES,
 )
@@ -431,7 +430,6 @@ app = Starlette(
             methods=["POST"],
         ),
         *CODEX_ROUTES,
-        *LEGACY_SESSION_ROUTES,
         *TASK_ROUTES,
         # Read-only knowledge-base surface (see knowledge_api.py).
         *DAILY_PAPERS_ROUTES,
