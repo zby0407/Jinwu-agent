@@ -141,14 +141,6 @@ def migrate_legacy_sessions_db() -> None:
         marker.touch()
 
 
-# DEPRECATED(0.1.0): remove this call together with migrate_legacy_sessions_db().
-try:
-    migrate_legacy_sessions_db()
-except Exception:
-    # Never block startup on migration failures
-    logger.exception("Legacy session DB migration failed; continuing without it.")
-
-
 def set_workspace_root(path: str | Path) -> None:
     """Update workspace root and re-derive dependent directories.
 

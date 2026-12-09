@@ -1,6 +1,8 @@
 """Tests for JW.paths — set_workspace_root and ensure_dirs."""
 
 import os
+import subprocess
+import sys
 from unittest import mock
 
 import pytest
@@ -157,6 +159,22 @@ class TestLegacySessionsDbMigration:
     Tests redirect ``DATA_DIR`` and ``Path.home()`` so the real user home
     is never touched.
     """
+
+    def test_import_does_not_copy_legacy_session_database(self, tmp_path):
+        legacy_dir = tmp_path / "config" / "jw"
+        legacy_dir.mkdir(parents=True)
+        (legacy_dir / "sessions.db").write_bytes(b"legacy")
+        data_dir = tmp_path / "data"
+        env = {
+            **os.environ,
+            "XDG_CONFIG_HOME": str(tmp_path / "config"),
+            "JW_DATA_DIR": str(data_dir),
+        }
+
+        subprocess.run([sys.executable, "-c", "import jw.paths"], env=env, check=True)
+
+        assert not (data_dir / "sessions.db").exists()
+        assert (legacy_dir / "sessions.db").read_bytes() == b"legacy"
 
     def _setup(self, tmp_path, monkeypatch):
         """Redirect data dir to tmp_path/new_data and Path.home() to

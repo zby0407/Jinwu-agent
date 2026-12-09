@@ -57,7 +57,8 @@ def test_codex_version_check_accepts_supported_version(monkeypatch):
     assert check_codex_cli_version() == "codex-cli 0.172.0"
 
 
-def test_standalone_server_applies_effective_provider_config(monkeypatch):
+def test_standalone_server_applies_effective_provider_config(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     monkeypatch.setattr(
         "jw.config.get_effective_config",
         lambda: JWConfig(
