@@ -42,6 +42,7 @@ import { ModelManagement } from "@/app/components/ModelManagement";
 import { DataCenter } from "@/app/components/DataCenter";
 import { SolarActivity, type SolarTab } from "@/app/components/SolarActivity";
 import { liveSolarSections, type LiveSolarTarget } from "@/lib/solarLive";
+import { ConversationTaskChip, TaskWorkspace } from "@/app/components/tasks/TaskWorkspace";
 
 const historySidebarId = "research-history-sidebar";
 const compactNavigationWidth = 60;
@@ -65,6 +66,7 @@ function HomePageInner({
   const gatewayMe = useGatewayMe();
   const [threadId, setThreadId] = useQueryState("threadId");
   const [view, setView] = useQueryState("view");
+  const [, setTaskId] = useQueryState("taskId");
   const [solarTab, setSolarTab] = useQueryState("solarTab", parseAsStringLiteral<SolarTab>(["live", "cycle"]).withDefault("live"));
   const [solarTarget, setSolarTarget] = useQueryStates({
     solarSection: parseAsStringLiteral(liveSolarSections),
@@ -83,7 +85,7 @@ function HomePageInner({
   const legacyInspectorTab = view === "workspace" || view === "artifacts" ? view : null;
   const showChat = view === null || legacyInspectorTab !== null;
   const navigationView = showChat ? null : view === "workflow" ? "schedule" : view;
-  const compactNavigation = showChat || navigationView === "solar" || navigationView === "wiki" || navigationView === "papers" || navigationView === "memory" || navigationView === "schedule";
+  const compactNavigation = showChat || navigationView === "tasks" || navigationView === "solar" || navigationView === "wiki" || navigationView === "papers" || navigationView === "memory" || navigationView === "schedule";
   const inspectorOpen = showChat && (inspector === "1" || legacyInspectorTab !== null);
   const activeInspectorTab: InspectorTab = legacyInspectorTab ?? (
     inspectorTab === "artifacts" || inspectorTab === "activity" || inspectorTab === "resources" ? inspectorTab : "workspace"
@@ -95,7 +97,7 @@ function HomePageInner({
   const isResearchSection = view !== "skills" && view !== "memory";
   const { tasks: agentTasks } = useAsyncAgents(threadId, { enabled: runtime.agentRuntime !== "codex" && runtime.backendReady && Boolean(threadId) });
   const hasRunningAgent = agentTasks.some(task => task.liveStatus === "running");
-  const showAgentSidebar = hasRunningAgent && isResearchSection && view !== "agents";
+  const showAgentSidebar = hasRunningAgent && isResearchSection && view !== "agents" && view !== "tasks";
   const [mobileSidebar, setMobileSidebar] = useState<"navigation" | "history" | null>(null);
   const closeMobileSidebar = useCallback(() => setMobileSidebar(null), []);
   const navigate = useCallback((target: string) => {
@@ -340,7 +342,7 @@ function HomePageInner({
             <h1 className="truncate text-sm font-semibold tracking-wide text-foreground sm:text-base">怀柔基地 · 金乌智能科研平台</h1>
           </div>
           <div className="flex shrink-0 items-center gap-1 sm:gap-2">
-            {showChat && (
+            {(showChat || view === "tasks") && (
               <Dialog open={isDesktopLayout === false && mobileSidebar === "history"} onOpenChange={open => setMobileSidebar(open ? "history" : null)}>
                 <DialogTrigger asChild>
                   <Button variant="ghost" size="icon" className="md:hidden" aria-label="打开研究会话"><MessagesSquare className="size-5" /></Button>
@@ -383,12 +385,12 @@ function HomePageInner({
                   <aside
                     id={historySidebarId}
                     aria-label="研究会话"
-                    hidden={!showChat}
+                    hidden={!showChat && view !== "tasks"}
                     className="relative h-full min-h-0 shrink-0 border-l border-black/[0.04] bg-transparent dark:border-white/[0.05]"
                     style={{ width: historyWidth }}
                   >
                     <ThreadList onNewChat={startNewChat} onThreadSelect={selectThread} onMutateReady={registerHistoryRefresh} />
-                    {showChat && (
+                    {(showChat || view === "tasks") && (
                       <SidebarResizeHandle
                         side="left"
                         label="调整左侧会话栏宽度"
@@ -413,6 +415,7 @@ function HomePageInner({
                   in the background. Cost is bounded: only the *current*
                   thread's state is held; no accumulation per switch. */}
                 <ChatSurface visible={showChat}>
+                    <ConversationTaskChip config={config} threadId={threadId} visible={showChat} onOpenTask={id => { void setTaskId(id); void setView("tasks"); }} />
                     <ChatProvider
                       key={chatSessionRevision}
                       activeAssistant={assistant}
@@ -430,6 +433,7 @@ function HomePageInner({
                       <RealtimeActivityBridge />
                     </ChatProvider>
                 </ChatSurface>
+                {view === "tasks" && <TaskWorkspace config={config} onOpenThread={selectThread} onBack={showResearch} />}
                 {view === "home" && <ResearchWorkbench onView={navigate} onNewResearch={startNewChat} onOpenThread={selectThread}
                   onOpenSolar={openSolarTarget} onOpenDraft={openResearchDraft} />}
                 {view === "observatories" && <PlatformPlaceholder title="观测设施" description="仪器实时遥测与设施控制尚未接入。可在数据中心查看已配置的科学数据接口。" image="/platform/huairou-telescope.jpg" onChat={showResearch} />}
