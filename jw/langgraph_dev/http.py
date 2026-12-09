@@ -57,6 +57,7 @@ from jw.langgraph_dev.resource_monitor import (
     get_resource_monitor,
 )
 from jw.langgraph_dev.runtime import runtime_status
+from jw.langgraph_dev.tasks_api import TASK_ROUTES, run_task_dispatcher
 from jw.langgraph_dev.scientific_data_interfaces_api import (
     SCIENTIFIC_DATA_INTERFACE_ROUTES,
 )
@@ -309,6 +310,7 @@ async def lifespan(_app):
             pass
 
     task = asyncio.create_task(warm_main())
+    dispatch_task = asyncio.create_task(run_task_dispatcher())
     update_task = None
     if update_scheduler_enabled():
         update_task = asyncio.create_task(run_update_scheduler())
@@ -320,7 +322,8 @@ async def lifespan(_app):
     try:
         yield
     finally:
-        tasks = [task]
+        dispatch_task.cancel()
+        tasks = [task, dispatch_task]
         if update_task is not None:
             update_task.cancel()
             tasks.append(update_task)
@@ -491,6 +494,7 @@ app = Starlette(
             methods=["POST"],
         ),
         *CODEX_ROUTES,
+        *TASK_ROUTES,
         # Read-only knowledge-base surface (see knowledge_api.py).
         *DAILY_PAPERS_ROUTES,
         *KB_ROUTES,

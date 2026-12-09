@@ -130,6 +130,16 @@ def _runtime_context(workspace: Path | None) -> str:
         question = str(task.get("research_question") or "").strip()
         if question:
             lines.append(f"Research question: {question}")
+        thread_id, _ = _thread_run(task)
+        if thread_id:
+            try:
+                from jw.tasks.agent_tools import active_task_context, workspace_base
+
+                task_context = active_task_context(workspace_base(workspace), thread_id)
+            except Exception:
+                task_context = ""
+            if task_context:
+                lines.extend(task_context.lstrip("\n").split("\n"))
         manifest = _read_json(workspace / "input_manifest.json")
         direct_inputs = (
             manifest.get("inputs") if isinstance(manifest.get("inputs"), list) else []

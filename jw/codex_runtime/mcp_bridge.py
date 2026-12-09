@@ -1089,5 +1089,71 @@ def jw_subagent_status(job_id: str) -> str:
     return _dump({"status": "ok", "job_id": job_id, **job})
 
 
+async def _task_tool(operation: str, arguments: dict[str, Any]) -> str:
+    from jw.tasks.agent_tools import run_task_tool
+
+    return _dump(
+        await asyncio.to_thread(run_task_tool, operation, arguments, runtime="codex")
+    )
+
+
+@mcp.tool(
+    annotations=_READ_ONLY,
+    description="Read the latest state of the task dispatched to this conversation. Pass task_id, dispatch_id and workspace exactly as given in the dispatch message.",
+)
+async def jw_task_get(task_id: str, dispatch_id: str, workspace: str) -> str:
+    return await _task_tool(
+        "get", {"task_id": task_id, "dispatch_id": dispatch_id, "workspace": workspace}
+    )
+
+
+@mcp.tool(
+    description="Post progress, a blocker, or workspace files to the dispatched task. Use a new UUID mutation_id per write and reuse it only to retry the same write. artifacts items are {path: workspace-relative path, label?: name}."
+)
+async def jw_task_comment(
+    task_id: str,
+    dispatch_id: str,
+    workspace: str,
+    mutation_id: str,
+    body: str = "",
+    artifacts: list[dict[str, str]] | None = None,
+) -> str:
+    return await _task_tool(
+        "comment",
+        {
+            "task_id": task_id,
+            "dispatch_id": dispatch_id,
+            "workspace": workspace,
+            "mutation_id": mutation_id,
+            "body": body,
+            "artifacts": artifacts,
+        },
+    )
+
+
+@mcp.tool(
+    description="Mark the dispatched task Done. Provide a nonempty conclusion, at least one workspace file in artifacts, or both. Use a new UUID mutation_id per write and reuse it only to retry the same write."
+)
+async def jw_task_complete(
+    task_id: str,
+    dispatch_id: str,
+    workspace: str,
+    mutation_id: str,
+    conclusion: str = "",
+    artifacts: list[dict[str, str]] | None = None,
+) -> str:
+    return await _task_tool(
+        "complete",
+        {
+            "task_id": task_id,
+            "dispatch_id": dispatch_id,
+            "workspace": workspace,
+            "mutation_id": mutation_id,
+            "conclusion": conclusion,
+            "artifacts": artifacts,
+        },
+    )
+
+
 if __name__ == "__main__":
     mcp.run(transport="stdio")

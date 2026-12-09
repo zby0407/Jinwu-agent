@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
@@ -113,21 +114,39 @@ class RuntimeContextMiddleware(AgentMiddleware):
         )
         return "\n".join(lines)
 
-    def _runtime_context(self) -> str:
+    def _task_thread_id(self) -> str:
+        from ..workspaces import scope_thread_id
+
+        try:
+            current = get_config()
+        except RuntimeError:
+            return ""
+        return scope_thread_id(current if isinstance(current, dict) else None)
+
+    def _task_context(self, thread_id: str) -> str:
+        from ..tasks.agent_tools import active_task_context
+
+        return active_task_context(self._resolved_base_workspace, thread_id)
+
+    def _runtime_context(self, task_context: str | None = None) -> str:
         now = self._now_fn()
+        if task_context is None:
+            task_context = self._task_context(self._task_thread_id())
         return RUNTIME_CONTEXT_TEMPLATE.format(
             date=now.strftime("%Y-%m-%d"),
             timezone=_format_timezone(now),
-            project_inputs=self._project_inputs(),
+            project_inputs=self._project_inputs() + task_context,
         )
 
-    def modify_request(self, request: ModelRequest) -> ModelRequest:
+    def modify_request(
+        self, request: ModelRequest, task_context: str | None = None
+    ) -> ModelRequest:
         """Append runtime context to the system prompt."""
         from deepagents.middleware._utils import append_to_system_message
 
         new_system = append_to_system_message(
             request.system_message,
-            self._runtime_context(),
+            self._runtime_context(task_context),
         )
         return request.override(system_message=new_system)
 
@@ -145,7 +164,10 @@ class RuntimeContextMiddleware(AgentMiddleware):
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
     ) -> ModelResponse:
         """Inject runtime context before the async model handler."""
-        return await handler(self.modify_request(request))
+        task_context = await asyncio.to_thread(
+            self._task_context, self._task_thread_id()
+        )
+        return await handler(self.modify_request(request, task_context))
 
 
 def create_runtime_context_middleware(

@@ -140,6 +140,7 @@ class CodexRuntimeService:
         self._items: dict[str, list[dict[str, Any]]] = {}
         self._subscribers: dict[str, set[asyncio.Queue[dict[str, Any]]]] = {}
         self._active_turns: dict[str, str] = {}
+        self._starting_turns: set[str] = set()
         self._turn_completion_waiters: dict[tuple[str, str], asyncio.Event] = {}
         self._token_usage: dict[str, dict[str, Any]] = {}
         self._pending_approvals: dict[str, dict[str, Any]] = {}
@@ -253,11 +254,11 @@ class CodexRuntimeService:
             return False
 
     def has_active_turns(self) -> bool:
-        return bool(self._active_turns)
+        return bool(self._active_turns or self._starting_turns)
 
     async def restart_for_configuration(self) -> None:
         """Restart the owned app-server so newly saved provider credentials apply."""
-        if self._active_turns:
+        if self.has_active_turns():
             raise CodexRuntimeError(
                 "有正在运行的会话轮次，请完成或停止后再保存模型配置。"
             )
@@ -481,6 +482,25 @@ class CodexRuntimeService:
         provider: str | None,
         approval_mode: str = "manual",
     ) -> dict[str, Any]:
+        if thread_id in self._starting_turns or thread_id in self._active_turns:
+            raise CodexRuntimeError("This thread already has an active turn.")
+        self._starting_turns.add(thread_id)
+        try:
+            return await self._start_turn(
+                thread_id, text, cwd, model, provider, approval_mode
+            )
+        finally:
+            self._starting_turns.discard(thread_id)
+
+    async def _start_turn(
+        self,
+        thread_id: str,
+        text: str,
+        cwd: str,
+        model: str | None,
+        provider: str | None,
+        approval_mode: str = "manual",
+    ) -> dict[str, Any]:
         if not text.strip():
             raise CodexRuntimeError("Message text is required.")
         if thread_id in self._active_turns:
@@ -571,7 +591,7 @@ class CodexRuntimeService:
         return {"threadId": thread_id, "turnId": active, "interrupted": True}
 
     def _thread_status(self, thread_id: str) -> str:
-        if thread_id in self._active_turns:
+        if thread_id in self._active_turns or thread_id in self._starting_turns:
             return "busy"
         if any(
             value.get("jwThreadId") == thread_id
