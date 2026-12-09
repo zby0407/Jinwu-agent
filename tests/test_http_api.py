@@ -150,21 +150,12 @@ def lifecycle(monkeypatch):
     return calls, memory
 
 
-@pytest.mark.parametrize("runtime", ["codex", "deepagents"])
-async def test_shared_lifespan_starts_and_stops_once(monkeypatch, lifecycle, runtime):
+async def test_shared_lifespan_starts_and_stops_once(monkeypatch, lifecycle):
     calls, _memory = lifecycle
-    monkeypatch.setenv("JW_AGENT_RUNTIME", runtime)
-    from jw.langgraph_dev import http_adapter
-
-    async def warm():
-        calls.append("legacy.warm")
-
-    monkeypatch.setattr(http_adapter, "warm_main", warm)
     async with http.lifespan(None):
         await asyncio.sleep(0)
         assert calls[0] == "memory.start"
         assert "dispatch.start" in calls
-        assert ("legacy.warm" in calls) == (runtime == "deepagents")
 
     assert calls.count("memory.start") == 1
     assert calls.count("memory.stop") == 1

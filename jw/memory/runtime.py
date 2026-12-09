@@ -179,7 +179,7 @@ def _follow_up(job: dict[str, Any]) -> None:
 
 async def run_pending() -> bool:
     from .codex_agent import execute_agent
-    from .agents.memory_worker import SubagentMemoryDecision, _write_subagent_summary
+    from .agent_support import SubagentMemoryDecision, _write_subagent_summary
 
     job = _claim()
     if job is None:

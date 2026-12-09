@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import re
 import unicodedata
 from typing import Any
@@ -89,8 +88,8 @@ async def post_generate_thread_title(request: Request) -> JSONResponse:
         return JSONResponse({"error": "标题上下文过长。"}, status_code=413)
 
     requested_runtime = body.get("runtime")
-    runtime = os.environ.get("JW_AGENT_RUNTIME", "codex")
-    if requested_runtime not in {"codex", "deepagents"} or requested_runtime != runtime:
+    runtime = "codex"
+    if requested_runtime != runtime:
         return JSONResponse(
             {"error": "当前会话运行时已变化，请重试。"}, status_code=409
         )

@@ -39,14 +39,20 @@ def _base_url(port: int) -> str:
     return f"http://127.0.0.1:{port}"
 
 
-def is_codex_runtime_running(port: int) -> bool:
+def codex_runtime_info(port: int) -> dict | None:
     try:
-        return (
-            httpx.get(f"{_base_url(port)}/ok", timeout=1.0, trust_env=False).status_code
-            == 200
-        )
-    except (httpx.TransportError, OSError):
-        return False
+        response = httpx.get(f"{_base_url(port)}/info", timeout=1.0, trust_env=False)
+        info = response.json()
+        if response.status_code == 200 and isinstance(info, dict):
+            if info.get("runtime") == "codex":
+                return info
+    except (httpx.TransportError, OSError, ValueError, AttributeError):
+        pass
+    return None
+
+
+def is_codex_runtime_running(port: int) -> bool:
+    return codex_runtime_info(port) is not None
 
 
 def _port_occupied(port: int) -> bool:
@@ -106,28 +112,31 @@ def start_codex_runtime_server(
     finally:
         log_handle.close()
 
-    paths["pid"].write_text(str(proc.pid), encoding="utf-8")
-    _write_workspace_sidecar(workspace_dir, proc.pid)
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        if proc.poll() is not None:
-            tail = ""
-            try:
-                tail = paths["log"].read_text(encoding="utf-8", errors="replace")[
-                    -2000:
-                ]
-            except OSError:
-                pass
-            raise CodexRuntimeHostError(
-                f"Codex runtime server exited during startup with code {proc.returncode}.\nLog tail:\n{tail}"
-            )
-        if is_codex_runtime_running(port):
-            return proc
-        time.sleep(0.25)
-    stop_codex_runtime_server(proc)
-    raise CodexRuntimeHostError(
-        f"Codex runtime server did not become healthy within 30 seconds. Check {paths['log']}"
-    )
+    try:
+        paths["pid"].write_text(str(proc.pid), encoding="utf-8")
+        _write_workspace_sidecar(workspace_dir, proc.pid)
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                tail = ""
+                try:
+                    tail = paths["log"].read_text(encoding="utf-8", errors="replace")[
+                        -2000:
+                    ]
+                except OSError:
+                    pass
+                raise CodexRuntimeHostError(
+                    f"Codex runtime server exited during startup with code {proc.returncode}.\nLog tail:\n{tail}"
+                )
+            if is_codex_runtime_running(port):
+                return proc
+            time.sleep(0.25)
+        raise CodexRuntimeHostError(
+            f"Codex runtime server did not become healthy within 30 seconds. Check {paths['log']}"
+        )
+    except BaseException:
+        stop_codex_runtime_server(proc)
+        raise
 
 
 def stop_codex_runtime_server(proc: subprocess.Popen[bytes] | None) -> None:

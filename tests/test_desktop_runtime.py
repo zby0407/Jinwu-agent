@@ -44,13 +44,39 @@ def test_readiness_does_not_wait_for_concurrent_initialization():
 
     with ThreadPoolExecutor(2) as pool:
         first = pool.submit(runtime.resolve_graph, "JW", build)
-        assert entered.wait(5)
-        second = pool.submit(runtime.resolve_graph, "JW", build)
-        assert runtime.runtime_status()["canSend"] is False
-        release.set()
+        try:
+            assert entered.wait(5)
+            second = pool.submit(runtime.resolve_graph, "JW", build)
+            assert runtime._states["JW"]["state"] == "warming"
+            assert runtime.runtime_status()["agentRuntime"] == "codex"
+            assert runtime.runtime_status()["canSend"] is True
+        finally:
+            release.set()
         assert first.result() is second.result() is graph
     assert len(calls) == 1
+    assert runtime._states["JW"]["state"] == "ready"
     assert runtime.runtime_status()["canSend"] is True
+
+
+@pytest.mark.parametrize("runtime_env", [None, "codex", "deepagents"])
+def test_codex_readiness_and_maintenance_ignore_retired_runtime_env(
+    monkeypatch, runtime_env
+):
+    if runtime_env is None:
+        monkeypatch.delenv("JW_AGENT_RUNTIME", raising=False)
+    else:
+        monkeypatch.setenv("JW_AGENT_RUNTIME", runtime_env)
+
+    status = runtime.runtime_status()
+    assert status["agentRuntime"] == "codex"
+    assert status["backendReady"] is True
+    assert status["agent"]["state"] == "ready"
+    assert status["canSend"] is True
+
+    monkeypatch.setattr(runtime, "maintenance", True)
+    status = runtime.runtime_status()
+    assert status["maintenance"] is True
+    assert status["canSend"] is False
 
 
 def test_optional_graph_failure_does_not_block_main():
@@ -71,9 +97,14 @@ def test_main_failure_is_visible_without_secret():
 
     with pytest.raises(RuntimeError):
         runtime.resolve_graph("JW", fail)
+    failure = runtime._states["JW"]
+    assert failure["state"] == "failed"
+    assert failure["errorType"] == "RuntimeError"
+    assert failure["failureCode"] == "initialization_error"
+    assert "synthetic-key" not in json.dumps(failure)
     status = runtime.runtime_status()
-    assert status["agent"]["state"] == "failed"
-    assert status["canSend"] is False
+    assert status["agent"]["state"] == "ready"
+    assert status["canSend"] is True
     assert "synthetic-key" not in json.dumps(status)
 
 
@@ -84,7 +115,8 @@ def test_missing_credential_failure_has_actionable_secret_free_hint():
     with pytest.raises(ValueError, match="DASHSCOPE_API_KEY"):
         runtime.resolve_graph("JW", fail)
 
-    agent = runtime.runtime_status()["agent"]
+    agent = runtime._states["JW"]
+    assert agent["state"] == "failed"
     assert agent["failureCode"] == "missing_credential"
     assert "DASHSCOPE_API_KEY" in agent["failureHint"]
     assert (
@@ -120,7 +152,8 @@ def test_failed_graph_can_be_rebuilt_after_configuration_is_fixed():
 
     with pytest.raises(ValueError, match="DASHSCOPE_API_KEY"):
         runtime.resolve_graph("JW", fail)
-    assert runtime.runtime_status()["canSend"] is False
+    assert runtime._states["JW"]["state"] == "failed"
+    assert runtime.runtime_status()["canSend"] is True
 
     graph = object()
 
@@ -128,6 +161,8 @@ def test_failed_graph_can_be_rebuilt_after_configuration_is_fixed():
         return graph
 
     assert runtime.resolve_graph("JW", succeed) is graph
+    assert runtime._states["JW"]["state"] == "ready"
+    assert "failureCode" not in runtime._states["JW"]
     assert runtime.runtime_status()["canSend"] is True
 
 

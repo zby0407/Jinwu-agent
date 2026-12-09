@@ -14,7 +14,7 @@ from starlette.responses import PlainTextResponse, Response
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse, StreamingResponse
+from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from jw.coding_plan_usage import collect_coding_plan_usage
@@ -58,16 +58,10 @@ async def list_model_picker_entries(*args, **kwargs):
     return await entries(*args, **kwargs)
 
 
-def _codex_runtime_active() -> bool:
-    import os
-
-    return os.environ.get("JW_AGENT_RUNTIME", "codex") == "codex"
-
-
 def cron_scheduler_enabled() -> bool:
     import os
 
-    return os.environ.get("JW_CRON_SCHEDULER", "") == "1" and _codex_runtime_active()
+    return os.environ.get("JW_CRON_SCHEDULER", "") == "1"
 
 
 async def get_update_center_status(_request: Request) -> JSONResponse:
@@ -124,7 +118,7 @@ async def get_coding_plan_usage(request: Request) -> JSONResponse:
     if model is not None and len(model) > 200:
         model = model[:200]
     payload = await collect_coding_plan_usage(
-        include_codex=_codex_runtime_active(),
+        include_codex=True,
         active_provider=provider,
         active_model=model,
         refresh=refresh,
@@ -154,21 +148,18 @@ async def post_model_config(request: Request) -> JSONResponse:
     """Save model configuration in non-desktop deployments, then recycle Codex."""
     from jw.desktop_setup import SetupError, configure_from_payload
 
-    if _codex_runtime_active():
-        from jw.codex_runtime.service import codex_runtime_service
+    from jw.codex_runtime.service import codex_runtime_service
 
-        service = codex_runtime_service()
-        if service.has_active_turns():
-            return JSONResponse(
-                {
-                    "ok": False,
-                    "error": "有正在运行的会话轮次，请完成或停止后再保存模型配置。",
-                },
-                status_code=409,
-                headers={"Cache-Control": "no-store"},
-            )
-    else:
-        service = None
+    service = codex_runtime_service()
+    if service.has_active_turns():
+        return JSONResponse(
+            {
+                "ok": False,
+                "error": "有正在运行的会话轮次，请完成或停止后再保存模型配置。",
+            },
+            status_code=409,
+            headers={"Cache-Control": "no-store"},
+        )
 
     try:
         payload = await request.json()
@@ -186,8 +177,7 @@ async def post_model_config(request: Request) -> JSONResponse:
             status_code=400,
             headers={"Cache-Control": "no-store"},
         )
-    if service is not None:
-        await service.restart_for_configuration()
+    await service.restart_for_configuration()
     return JSONResponse(
         {"ok": True, "available": True, **result},
         headers={"Cache-Control": "no-store"},
@@ -222,48 +212,31 @@ async def post_model_config_models(request: Request) -> JSONResponse:
 
 async def get_runtime_status(_request: Request) -> JSONResponse:
     status = runtime_status()
-    if status.get("agentRuntime") == "codex":
-        from jw.codex_runtime.service import codex_runtime_service
+    from jw.codex_runtime.service import codex_runtime_service
 
-        service = codex_runtime_service()
-        ready = await service.ensure_ready()
-        status["backendReady"] = ready
-        status["canSend"] = ready
-        status["agent"] = {"state": "ready" if ready else "failed", "elapsedMs": 0}
-        if not ready:
-            status["agent"]["message"] = (
-                "Codex app-server 未就绪，请检查 Codex CLI 和后台日志。"
-            )
+    service = codex_runtime_service()
+    ready = await service.ensure_ready()
+    status["backendReady"] = ready
+    status["canSend"] = ready and not status["maintenance"]
+    status["agent"] = {"state": "ready" if ready else "failed", "elapsedMs": 0}
+    if not ready:
+        status["agent"]["message"] = (
+            "Codex app-server 未就绪，请检查 Codex CLI 和后台日志。"
+        )
     return JSONResponse(status, headers={"Cache-Control": "no-store"})
 
 
 async def post_runtime_retry(_request: Request) -> JSONResponse:
-    """Retry lazy main-graph construction after an initialization failure.
+    """Retry Codex runtime initialization and return its secret-free status."""
+    from jw.codex_runtime.service import codex_runtime_service
 
-    The failed graph is never cached, so calling the factory again is a real
-    retry rather than a state reset. The response deliberately reports only
-    the secret-free runtime status; provider SDK exception text stays in the
-    backend log because it may contain request details.
-    """
-    if _codex_runtime_active():
-        from jw.codex_runtime.service import codex_runtime_service
-
-        ready = await codex_runtime_service().ensure_ready()
-        status = runtime_status()
-        status["backendReady"] = ready
-        status["canSend"] = ready
-        status["agent"] = {"state": "ready" if ready else "failed", "elapsedMs": 0}
-        return JSONResponse(
-            {"ok": ready, **status},
-            headers={"Cache-Control": "no-store"},
-        )
-
-    from jw.langgraph_dev.http_adapter import warm_main
-
-    await warm_main()
+    ready = await codex_runtime_service().ensure_ready()
     status = runtime_status()
+    status["backendReady"] = ready
+    status["canSend"] = ready and not status["maintenance"]
+    status["agent"] = {"state": "ready" if ready else "failed", "elapsedMs": 0}
     return JSONResponse(
-        {"ok": bool(status.get("canSend")), **status},
+        {"ok": ready, **status},
         headers={"Cache-Control": "no-store"},
     )
 
@@ -275,18 +248,9 @@ async def lifespan(_app):
         stop_memory_maintenance,
     )
 
-    async def warm_main():
-        if _codex_runtime_active():
-            return
-        from jw.langgraph_dev.http_adapter import warm_main
-
-        await warm_main()
-
-    warm_task = None
     tasks = []
     try:
         await start_memory_maintenance()
-        warm_task = asyncio.create_task(warm_main())
         tasks.append(asyncio.create_task(run_task_dispatcher()))
         if update_scheduler_enabled():
             tasks.append(asyncio.create_task(run_update_scheduler()))
@@ -298,8 +262,6 @@ async def lifespan(_app):
     finally:
         for task in tasks:
             task.cancel()
-        if warm_task is not None:
-            tasks.append(warm_task)
         try:
             await asyncio.gather(*tasks, return_exceptions=True)
         finally:
@@ -328,9 +290,7 @@ async def get_models(_request: Request) -> JSONResponse:
     overrides like ``OLLAMA_BASE_URL`` from ``_ENV_MAPPINGS`` are
     honored — matching the deploy's actual model-building behavior.
     Offloaded to a thread because ``get_effective_config()`` calls
-    ``find_dotenv(usecwd=True)`` which invokes ``os.getcwd()`` — a
-    blocking syscall that langgraph-dev's ``blockbuster`` middleware
-    refuses to allow on the async event loop (would surface as a 500).
+    ``find_dotenv(usecwd=True)`` which invokes ``os.getcwd()``.
     """
     cfg = await asyncio.to_thread(get_effective_config)
     entries = [
@@ -346,19 +306,6 @@ async def get_models(_request: Request) -> JSONResponse:
             "default": {"name": cfg.model, "provider": cfg.provider},
         }
     )
-
-
-def _main_agent():
-    from jw.langgraph_dev.http_adapter import main_agent
-
-    return main_agent()
-
-
-async def _stream_agent_events(*args, **kwargs):
-    from jw.langgraph_dev.http_adapter import stream_agent_events
-
-    async for event in stream_agent_events(*args, **kwargs):
-        yield event
 
 
 async def get_runtime_schema(_request: Request) -> JSONResponse:
@@ -380,19 +327,13 @@ async def get_runtime_schema(_request: Request) -> JSONResponse:
     )
 
 
-async def post_runtime_turn(request: Request) -> StreamingResponse | JSONResponse:
-    if _codex_runtime_active():
-        return JSONResponse(
-            {
-                "error": "legacy_deepagents_runtime_disabled",
-                "message": "Use /api/codex/turns.",
-            },
-            status_code=410,
-        )
-    from jw.langgraph_dev.http_adapter import post_runtime_turn as legacy_turn
-
-    return await legacy_turn(
-        request, agent_factory=_main_agent, stream_events=_stream_agent_events
+async def post_runtime_turn(_request: Request) -> JSONResponse:
+    return JSONResponse(
+        {
+            "error": "legacy_deepagents_runtime_disabled",
+            "message": "Use /api/codex/turns.",
+        },
+        status_code=410,
     )
 
 

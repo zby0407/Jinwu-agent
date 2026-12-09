@@ -4,34 +4,37 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 from typing import Any
 
 from langchain_core.tools import StructuredTool
 
 from ..config import MemoryControls, get_effective_config
+from .observations.tools import RecordObservationArgs
 from .types import MemorySourceType
 
 
 def build_agent(job: dict[str, Any]) -> tuple[str, dict[str, Any], dict | None]:
-    from ..backends import build_autoskill_agent_backend, build_memory_worker_backend
-    from ..middleware.memory import JWMemoryMiddleware
-    from .agents.autoskills import _autoskills_system_prompt, _autoskills_tools
-    from .agents.memory_worker import (
+    from .context import MemoryContext
+    from .agent_support import (
         SubagentMemoryDecision,
         _memory_worker_observation_target,
         _memory_worker_system_prompt,
-    )
-    from .agents.observation_linker import (
+        _autoskills_system_prompt,
+        _autoskills_tools,
         _observation_linker_system_prompt,
         _observation_linker_tools,
     )
-    from .autoskills.proposals import autoskill_proposals_dir
+    from .backend import MemoryBackend
 
     cfg = get_effective_config()
     controls = MemoryControls.from_config(cfg)
     memory_dir, workspace = job["memory_dir"], job["workspace_dir"]
-    backend = build_memory_worker_backend(
-        memory_dir=memory_dir, workspace_dir=workspace
+    backend = MemoryBackend(
+        memory_dir=memory_dir,
+        workspace_dir=workspace,
+        proposals=job["kind"] == "autoskills",
+        timeout=cfg.sandbox_execute_timeout,
     )
     schema = None
     if job["kind"] == "worker":
@@ -39,7 +42,7 @@ def build_agent(job: dict[str, Any]) -> tuple[str, dict[str, Any], dict | None]:
         enabled = controls.observation_tool_enabled(
             _memory_worker_observation_target(source)
         )
-        middleware = JWMemoryMiddleware(
+        middleware = MemoryContext(
             memory_dir=memory_dir,
             workspace_dir=workspace,
             source_type=source,
@@ -67,11 +70,6 @@ def build_agent(job: dict[str, Any]) -> tuple[str, dict[str, Any], dict | None]:
     else:
         prompt = _autoskills_system_prompt()
         tools = _autoskills_tools(memory_dir=memory_dir, workspace_dir=workspace)
-        backend = build_autoskill_agent_backend(
-            memory_dir=memory_dir,
-            proposals_dir=autoskill_proposals_dir(memory_dir),
-            sandbox_timeout=cfg.sandbox_execute_timeout,
-        )
 
     def read_file(file_path: str, offset: int = 0, limit: int = 2000) -> str:
         """Read a virtual workspace or memory file."""
@@ -120,6 +118,25 @@ def build_agent(job: dict[str, Any]) -> tuple[str, dict[str, Any], dict | None]:
     return prompt, {tool.name: tool for tool in tools}, schema
 
 
+def _tool_arguments(
+    tool: StructuredTool,
+    arguments: dict[str, Any],
+    job: dict[str, Any],
+) -> dict[str, Any]:
+    if tool.args_schema is RecordObservationArgs:
+        arguments["runtime"] = SimpleNamespace(
+            config={
+                "configurable": {
+                    "jwmemory_source_session_id": job["session_id"],
+                    "jwmemory_source_agent": job["source_agent"],
+                    "jwmemory_project_id": job["project_id"],
+                }
+            },
+            execution_info=None,
+        )
+    return arguments
+
+
 async def execute_agent(job: dict[str, Any]) -> str:
     from ..codex_runtime.client import CodexAppServerClient
     from ..codex_runtime.service import codex_runtime_service, map_jw_model
@@ -156,7 +173,8 @@ async def execute_agent(job: dict[str, Any]) -> str:
             if params.get("threadId") != thread_id:
                 raise ValueError("Tool call belongs to another maintenance thread")
             tool = tools[str(params["tool"])]
-            result = await asyncio.to_thread(tool.invoke, params.get("arguments") or {})
+            arguments = _tool_arguments(tool, dict(params.get("arguments") or {}), job)
+            result = await asyncio.to_thread(tool.invoke, arguments)
             return {
                 "success": True,
                 "contentItems": [{"type": "inputText", "text": str(result)}],

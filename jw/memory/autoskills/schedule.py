@@ -92,12 +92,14 @@ def migrate_legacy_autoskill_schedules(
 ) -> int:
     from ...codex_runtime.cron_scheduler import compute_next_run_at
     from ...langgraph_dev.manager import is_langgraph_dev_running
-    from ...langgraph_dev.sdk import get_langgraph_sync_client, langgraph_dev_url
+    from ...langgraph_dev.sdk import langgraph_dev_url
 
     if host_running is None:
         host_running = is_langgraph_dev_running(base_url=langgraph_dev_url(config))
     if not host_running:
         return 0
+    from ...langgraph_dev.sdk import get_langgraph_sync_client, langgraph_dev_url
+
     client = get_langgraph_sync_client(url=langgraph_dev_url(config))
     rows = list(
         client.crons.search(
@@ -160,9 +162,14 @@ def reconcile_autoskill_schedule(
         config.memory_skill_synthesis_cadence, config.memory_skill_synthesis_time
     )
     job = _job(config, workspace_dir, schedule)
-    from ...langgraph_dev.sdk import default_scheduler_timezone
+    timezone = str(getattr(config, "scheduler_default_timezone", "") or "")
+    if not timezone:
+        try:
+            from tzlocal import get_localzone_name
 
-    timezone = default_scheduler_timezone(config) or ""
+            timezone = get_localzone_name() or ""
+        except Exception:
+            timezone = ""
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         rows = [

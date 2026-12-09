@@ -222,8 +222,6 @@ def _string_list(value: Any, fallback: list[str] | None = None) -> list[str] | N
 
 async def _restart_codex_if_idle() -> tuple[bool, bool]:
     """Restart Codex when safe. Returns ``(restarted, restart_required)``."""
-    if os.environ.get("JW_AGENT_RUNTIME", "codex") != "codex":
-        return False, False
     from jw.codex_runtime.service import codex_runtime_service
 
     service = codex_runtime_service()

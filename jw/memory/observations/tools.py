@@ -7,11 +7,15 @@ import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated, Any
 
-from langchain.tools import ToolRuntime
 from langchain_core.tools import BaseTool, InjectedToolArg, StructuredTool
 from pydantic import BaseModel, Field
+
+if TYPE_CHECKING:
+    from langchain.tools import ToolRuntime
+else:
+    ToolRuntime = Any
 
 from ..types import (
     MemoryScope,

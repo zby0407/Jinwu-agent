@@ -81,17 +81,10 @@ def resolve_graph(name: str, builder: Callable[[], Any]) -> Any:
 
 
 def runtime_status() -> dict:
-    runtime = __import__("os").environ.get("JW_AGENT_RUNTIME", "codex")
-    with _status_lock:
-        main = dict(_states.get("JW", {"state": "warming", "elapsedMs": 0}))
-    if runtime == "codex":
-        # Codex execution is independent of the legacy DeepAgents graph. The
-        # app-server starts lazily and reports its own health through
-        # /api/codex/status, so chat readiness must not wait for the old graph.
-        main = {"state": "ready", "elapsedMs": 0}
+    main = {"state": "ready", "elapsedMs": 0}
     return {
         "version": 1,
-        "agentRuntime": runtime,
+        "agentRuntime": "codex",
         "backendReady": True,
         "canSend": main["state"] == "ready" and not maintenance,
         "agent": main,

@@ -1,16 +1,9 @@
-"""Tests for ``jw deploy`` command flow.
-
-Verifies the orchestration:
-- workspace resolution (CLI > config > cwd)
-- port resolution (CLI > config > default)
-- port collision pre-flight
-- ccproxy lifecycle (only if OAuth configured)
-- ``start_langgraph_dev(deploy_mode=True)`` invocation
-- clean shutdown via signal handler / KeyboardInterrupt
-"""
+"""Tests for the ``jw deploy`` command flow."""
 
 from __future__ import annotations
 
+import signal
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -26,9 +19,6 @@ def _make_config(
     langgraph_dev_port: int = 6174,
     anthropic_auth_mode: str = "api_key",
     openai_auth_mode: str = "api_key",
-    log_level: str = "warning",
-    langgraph_dev_jobs_per_worker: int = 10,
-    langgraph_dev_file_persistence: bool = True,
     dangerous_mode: bool = False,
 ):
     return SimpleNamespace(
@@ -36,27 +26,25 @@ def _make_config(
         langgraph_dev_port=langgraph_dev_port,
         anthropic_auth_mode=anthropic_auth_mode,
         openai_auth_mode=openai_auth_mode,
-        log_level=log_level,
-        langgraph_dev_jobs_per_worker=langgraph_dev_jobs_per_worker,
-        langgraph_dev_file_persistence=langgraph_dev_file_persistence,
         dangerous_mode=dangerous_mode,
     )
 
 
 class _ImmediateEvent:
-    """Fake ``threading.Event``: first ``is_set()`` returns False so the
-    while-loop body runs once; subsequent calls return True, exiting the
-    loop. ``wait`` is a no-op (no real blocking)."""
+    """Exit the deploy wait loop after one non-blocking iteration."""
 
-    def __init__(self):
+    def __init__(self, interrupt_wait: bool = False):
         self._called = 0
         self.set_was_called = False
+        self.interrupt_wait = interrupt_wait
 
     def is_set(self) -> bool:
         self._called += 1
         return self._called > 1
 
     def wait(self, timeout: float | None = None):
+        if self.interrupt_wait:
+            raise KeyboardInterrupt
         return None
 
     def set(self):
@@ -64,8 +52,29 @@ class _ImmediateEvent:
         self._called = 99
 
 
+class _SilentConsole:
+    """Capture deploy output without rendering Rich output in the test run."""
+
+    def __init__(self):
+        self.printed: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    def print(self, *args, **kwargs):
+        self.printed.append((args, kwargs))
+
+    def status(self, *args, **kwargs):
+        class _Context:
+            def __enter__(self_inner):
+                return self_inner
+
+            def __exit__(self_inner, *exc_info):
+                return False
+
+        return _Context()
+
+
 def _run_deploy_once(
     monkeypatch,
+    tmp_path: Path,
     config,
     *,
     workdir: str | None = None,
@@ -73,135 +82,179 @@ def _run_deploy_once(
     debug: bool = False,
     cwd: str | None = None,
     port_occupied: bool = False,
-    langgraph_dev_running: bool = True,  # health-check passes after start
+    codex_runtime_running: bool = False,
     tunnel: bool = False,
-    tunnel_url: str | None = None,
+    startup_error: Exception | None = None,
+    tunnel_url: str | None = "https://demo-xyz.trycloudflare.com",
+    cloudflared_available: bool = True,
+    tunnel_startup_error: Exception | None = None,
+    captured: dict[str, Any] | None = None,
+    interrupt_wait: bool = False,
 ):
-    """Run ``deploy()`` end-to-end with all external dependencies mocked.
-    Returns a ``captured`` dict with observation points."""
-    import jw.config as config_mod
+    """Run deploy with every host and lifecycle dependency replaced."""
+    import atexit
+    import os
+    import threading
 
-    captured: dict[str, Any] = {
-        "ccproxy_started": False,
-        "ccproxy_stopped": False,
-        "langgraph_dev_started": False,
-        "langgraph_dev_stopped": False,
-        "deploy_mode_passed": None,
-        "workspace_passed": None,
-        "port_passed": None,
-        "atexit_callbacks": [],
-    }
+    import jw.codex_runtime.host as host_mod
+    import jw.config as config_mod
+    from jw import ccproxy_manager as ccproxy_mod
+
+    if captured is None:
+        captured = {}
+    captured.update(
+        {
+            "ccproxy_started": False,
+            "ccproxy_stopped": False,
+            "codex_runtime_started": False,
+            "codex_runtime_stopped": False,
+            "tunnel_started": False,
+            "tunnel_stopped": False,
+            "codex_runtime_running_checks": [],
+            "port_checks": [],
+            "atexit_callbacks": [],
+            "atexit_unregistered": [],
+            "cleanup_order": [],
+            "console": _SilentConsole(),
+            "workspace_passed": None,
+            "port_passed": None,
+            "event_instance": None,
+            "signal_handlers": {},
+            "signal_calls": [],
+            "makedirs": [],
+        }
+    )
 
     def _fake_get_effective_config(cli_overrides=None):
         captured["cli_overrides"] = dict(cli_overrides or {})
-        merged = vars(config).copy()
-        merged.update(cli_overrides or {})
-        return SimpleNamespace(**merged)
+        values = vars(config).copy()
+        values.update(cli_overrides or {})
+        return SimpleNamespace(**values)
 
     monkeypatch.setattr(config_mod, "get_effective_config", _fake_get_effective_config)
-    monkeypatch.setattr(config_mod, "apply_config_to_env", lambda _cfg: None)
-    monkeypatch.setenv("JW_AGENT_RUNTIME", "deepagents")
-
-    monkeypatch.setattr(deploy_server, "console", _SilentConsole())
-
-    # Workspace setup mocks
-    from jw import paths as paths_mod
-
-    monkeypatch.setattr(paths_mod, "set_workspace_root", lambda _p: None)
-    monkeypatch.setattr(paths_mod, "ensure_dirs", lambda: None)
-
-    # langgraph_dev.manager mocks
-    from jw.langgraph_dev import manager as lgm
-
-    monkeypatch.setattr(lgm, "_is_port_occupied", lambda _p: port_occupied)
+    monkeypatch.setattr(config_mod, "apply_config_to_env", lambda _config: None)
+    monkeypatch.setattr(deploy_server, "console", captured["console"])
     monkeypatch.setattr(
-        lgm,
-        "is_langgraph_dev_running",
-        lambda **_kw: langgraph_dev_running,
+        deploy_server.shutil,
+        "which",
+        lambda executable: executable if cloudflared_available else None,
     )
 
-    def _fake_start_langgraph_dev(
-        workspace_dir=None,
-        *,
-        port=None,
-        file_persistence=True,
-        jobs_per_worker=10,
-        deploy_mode=False,
-        tunnel=False,
-    ):
-        captured["langgraph_dev_started"] = True
-        captured["workspace_passed"] = str(workspace_dir) if workspace_dir else None
+    if debug:
+        monkeypatch.setenv("JW_LOG_LEVEL", "warning")
+        monkeypatch.setattr(
+            "jw.cli.commands._configure_logging",
+            lambda: captured.__setitem__("logging_configured", True),
+        )
+
+    monkeypatch.setattr(
+        host_mod,
+        "_port_occupied",
+        lambda checked_port: (
+            captured["port_checks"].append(checked_port) or port_occupied
+        ),
+    )
+    monkeypatch.setattr(
+        host_mod,
+        "is_codex_runtime_running",
+        lambda **kwargs: (
+            captured["codex_runtime_running_checks"].append(kwargs)
+            or codex_runtime_running
+        ),
+    )
+
+    fake_paths = {
+        "log": tmp_path / "codex-runtime.log",
+        "pid": tmp_path / "codex-runtime.pid",
+        "workspace": tmp_path / "codex-runtime.workspace.json",
+    }
+    monkeypatch.setattr(host_mod, "runtime_host_paths", lambda: fake_paths)
+
+    def _fake_start_codex_runtime_server(workspace_dir, port):
+        captured["codex_runtime_started"] = True
+        captured["workspace_passed"] = workspace_dir
         captured["port_passed"] = port
-        captured["deploy_mode_passed"] = deploy_mode
-        captured["jobs_per_worker_passed"] = jobs_per_worker
-        captured["file_persistence_passed"] = file_persistence
-        captured["tunnel_passed"] = tunnel
+        if startup_error is not None:
+            raise startup_error
         return SimpleNamespace(pid=99999)
 
-    def _fake_stop_langgraph_dev(_proc=None):
-        captured["langgraph_dev_stopped"] = True
+    def _fake_stop_codex_runtime_server(proc):
+        captured["codex_runtime_stopped"] = True
+        captured["stopped_proc"] = proc
+        captured["cleanup_order"].append("runtime")
 
-    monkeypatch.setattr(lgm, "start_langgraph_dev", _fake_start_langgraph_dev)
-    monkeypatch.setattr(lgm, "stop_langgraph_dev", _fake_stop_langgraph_dev)
-    # Never poll a real log for the tunnel URL in tests.
     monkeypatch.setattr(
-        lgm, "read_tunnel_url", lambda *a, **k: tunnel_url, raising=False
+        host_mod, "start_codex_runtime_server", _fake_start_codex_runtime_server
+    )
+    monkeypatch.setattr(
+        host_mod, "stop_codex_runtime_server", _fake_stop_codex_runtime_server
     )
 
-    # ccproxy mocks
-    from jw import ccproxy_manager as ccp
+    def _fake_start_cloudflare_tunnel(executable, port, log_path, **kwargs):
+        captured["tunnel_started"] = True
+        captured["tunnel_executable"] = executable
+        captured["tunnel_port"] = port
+        captured["tunnel_log_path"] = log_path
+        captured["tunnel_kwargs"] = kwargs
+        if tunnel_startup_error is not None:
+            raise tunnel_startup_error
+        return SimpleNamespace(pid=77777), tunnel_url
 
-    def _fake_maybe_start_ccproxy(_cfg):
+    def _fake_stop_cloudflare_tunnel(proc):
+        captured["tunnel_stopped"] = True
+        captured["stopped_tunnel_proc"] = proc
+        captured["cleanup_order"].append("tunnel")
+
+    monkeypatch.setattr(
+        deploy_server, "_start_cloudflare_tunnel", _fake_start_cloudflare_tunnel
+    )
+    monkeypatch.setattr(
+        deploy_server, "_stop_cloudflare_tunnel", _fake_stop_cloudflare_tunnel
+    )
+
+    def _fake_maybe_start_ccproxy(_config):
         captured["ccproxy_started"] = True
         return SimpleNamespace(pid=88888)
 
-    def _fake_stop_ccproxy(_proc):
+    def _fake_stop_ccproxy(proc):
         captured["ccproxy_stopped"] = True
+        captured["stopped_ccproxy_proc"] = proc
+        captured["cleanup_order"].append("ccproxy")
 
-    monkeypatch.setattr(ccp, "maybe_start_ccproxy", _fake_maybe_start_ccproxy)
-    monkeypatch.setattr(ccp, "stop_ccproxy", _fake_stop_ccproxy)
+    monkeypatch.setattr(ccproxy_mod, "maybe_start_ccproxy", _fake_maybe_start_ccproxy)
+    monkeypatch.setattr(ccproxy_mod, "stop_ccproxy", _fake_stop_ccproxy)
 
-    # atexit mock — capture without executing (don't pollute test process)
-    import atexit
-
-    def _fake_atexit_register(fn, *args, **kwargs):
-        captured["atexit_callbacks"].append((fn.__name__, args, kwargs))
-        return fn
-
-    monkeypatch.setattr(atexit, "register", _fake_atexit_register)
-
-    # signal mock — capture handlers so tests can exercise _handle_shutdown.
-    # Returning a no-op original means deploy()'s finally block restores
-    # something harmless onto the real signal module.
-    import signal
-
-    # deploy() calls signal.signal twice per signum: first to install
-    # _handle_shutdown, then in finally to restore the original. We want the
-    # first (real) handler — keep first-write-wins semantics.
-    captured["signal_handlers"] = {}
+    monkeypatch.setattr(
+        atexit,
+        "register",
+        lambda fn, *args, **kwargs: (
+            captured["atexit_callbacks"].append((fn.__name__, args, kwargs)) or fn
+        ),
+    )
+    monkeypatch.setattr(
+        atexit,
+        "unregister",
+        lambda fn: captured["atexit_unregistered"].append(fn.__name__),
+    )
 
     def _capture_signal(signum, handler):
-        if signum not in captured["signal_handlers"]:
-            captured["signal_handlers"][signum] = handler
-        return lambda *_a, **_kw: None
+        captured["signal_handlers"].setdefault(signum, handler)
+        captured["signal_calls"].append((signum, handler))
+        return lambda *_args, **_kwargs: None
 
     monkeypatch.setattr(signal, "signal", _capture_signal)
 
-    # threading.Event mock — exits the wait loop after one iteration;
-    # factory captures the instance so tests can inspect set() calls.
-    import threading
-
     def _make_event():
-        ev = _ImmediateEvent()
-        captured["event_instance"] = ev
-        return ev
+        event = _ImmediateEvent(interrupt_wait=interrupt_wait)
+        captured["event_instance"] = event
+        return event
 
     monkeypatch.setattr(threading, "Event", _make_event)
-
-    # os.makedirs / os.getcwd
-    import os
-
-    monkeypatch.setattr(os, "makedirs", lambda *a, **k: None)
+    monkeypatch.setattr(
+        os,
+        "makedirs",
+        lambda *args, **kwargs: captured["makedirs"].append((args, kwargs)),
+    )
     if cwd is not None:
         monkeypatch.setattr(os, "getcwd", lambda: cwd)
 
@@ -209,108 +262,233 @@ def _run_deploy_once(
     return captured
 
 
-class _SilentConsole:
-    """Stand-in for the Rich console — swallows all output so test runs
-    don't spew ANSI to the captured pytest output (but doesn't break the
-    code paths that call ``console.print`` / ``console.status``)."""
+def test_deploy_starts_codex_runtime_with_resolved_workspace_and_port(
+    monkeypatch, tmp_path
+):
+    config = _make_config(default_workdir=str(tmp_path), langgraph_dev_port=6543)
+    captured = _run_deploy_once(monkeypatch, tmp_path, config)
 
-    def print(self, *args, **kwargs):
-        pass
-
-    def status(self, *args, **kwargs):
-        class _Ctx:
-            def __enter__(self_inner):
-                return self_inner
-
-            def __exit__(self_inner, *a):
-                return False
-
-        return _Ctx()
-
-
-# =============================================================================
-# Tests
-# =============================================================================
-
-
-def test_deploy_starts_langgraph_dev_with_deploy_mode_true(monkeypatch, tmp_path):
-    config = _make_config(default_workdir=str(tmp_path))
-    captured = _run_deploy_once(monkeypatch, config)
-
-    assert captured["langgraph_dev_started"] is True
-    assert captured["deploy_mode_passed"] is True, (
-        "deploy command MUST call start_langgraph_dev with deploy_mode=True"
-    )
-
-
-def test_deploy_tunnel_default_off(monkeypatch, tmp_path):
-    """Without ``--tunnel``, start_langgraph_dev is called with tunnel=False."""
-    config = _make_config(default_workdir=str(tmp_path))
-    captured = _run_deploy_once(monkeypatch, config)
-
-    assert captured["tunnel_passed"] is False
-
-
-def test_deploy_tunnel_flag_passed_through(monkeypatch, tmp_path):
-    """``--tunnel`` propagates to start_langgraph_dev(tunnel=True)."""
-    config = _make_config(default_workdir=str(tmp_path))
-    captured = _run_deploy_once(
-        monkeypatch,
-        config,
-        tunnel=True,
-        tunnel_url="https://demo-xyz.trycloudflare.com",
-    )
-
-    assert captured["tunnel_passed"] is True
+    assert captured["codex_runtime_started"] is True
+    assert captured["workspace_passed"] == tmp_path
+    assert captured["port_passed"] == 6543
+    assert captured["port_checks"] == [6543]
+    assert captured["codex_runtime_running_checks"] == []
+    assert captured["tunnel_started"] is False
 
 
 def test_deploy_workdir_cli_arg_beats_config(monkeypatch, tmp_path):
-    cli_ws = tmp_path / "cli_ws"
-    cfg_ws = tmp_path / "cfg_ws"
-    config = _make_config(default_workdir=str(cfg_ws))
-    captured = _run_deploy_once(monkeypatch, config, workdir=str(cli_ws))
+    cli_workspace = tmp_path / "cli-workspace"
+    config = _make_config(default_workdir=str(tmp_path / "config-workspace"))
+    captured = _run_deploy_once(
+        monkeypatch, tmp_path, config, workdir=str(cli_workspace)
+    )
 
-    assert captured["workspace_passed"] == str(cli_ws)
+    assert captured["workspace_passed"] == cli_workspace
 
 
 def test_deploy_workdir_config_beats_cwd(monkeypatch, tmp_path):
-    cfg_ws = tmp_path / "cfg_ws"
-    config = _make_config(default_workdir=str(cfg_ws))
-    captured = _run_deploy_once(monkeypatch, config, cwd="/tmp/should_not_be_used")
+    config_workspace = tmp_path / "config-workspace"
+    config = _make_config(default_workdir=str(config_workspace))
+    captured = _run_deploy_once(
+        monkeypatch, tmp_path, config, cwd="/tmp/should-not-be-used"
+    )
 
-    assert captured["workspace_passed"] == str(cfg_ws)
+    assert captured["workspace_passed"] == config_workspace
 
 
 def test_deploy_workdir_falls_back_to_cwd(monkeypatch, tmp_path):
-    config = _make_config(default_workdir="")
+    config = _make_config()
     cwd = str(tmp_path / "cwd")
-    captured = _run_deploy_once(monkeypatch, config, cwd=cwd)
+    captured = _run_deploy_once(monkeypatch, tmp_path, config, cwd=cwd)
 
-    assert captured["workspace_passed"] == cwd
+    assert captured["workspace_passed"] == Path(cwd)
+
+
+@pytest.mark.parametrize("source", ["cli", "config"])
+def test_deploy_expands_home_in_workspace(monkeypatch, tmp_path, source):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    config = _make_config(default_workdir="~/workspace" if source == "config" else "")
+    captured = _run_deploy_once(
+        monkeypatch,
+        tmp_path,
+        config,
+        workdir="~/workspace" if source == "cli" else None,
+    )
+
+    assert captured["workspace_passed"] == tmp_path / "workspace"
 
 
 def test_deploy_port_cli_arg_beats_config(monkeypatch, tmp_path):
     config = _make_config(default_workdir=str(tmp_path), langgraph_dev_port=6174)
-    captured = _run_deploy_once(monkeypatch, config, port=7000)
+    captured = _run_deploy_once(monkeypatch, tmp_path, config, port=7000)
 
     assert captured["port_passed"] == 7000
+    assert captured["port_checks"] == [7000]
 
 
 def test_deploy_port_defaults_to_config(monkeypatch, tmp_path):
     config = _make_config(default_workdir=str(tmp_path), langgraph_dev_port=6543)
-    captured = _run_deploy_once(monkeypatch, config)
+    captured = _run_deploy_once(monkeypatch, tmp_path, config)
 
     assert captured["port_passed"] == 6543
 
 
+def test_deploy_port_defaults_when_config_field_missing(monkeypatch, tmp_path):
+    config = _make_config(default_workdir=str(tmp_path))
+    del config.langgraph_dev_port
+    captured = _run_deploy_once(monkeypatch, tmp_path, config)
+
+    assert captured["port_passed"] == 6174
+
+
 @pytest.mark.parametrize("bad_port", [0, -1, 70000])
 def test_deploy_refuses_invalid_port(monkeypatch, tmp_path, bad_port):
-    """CLI must reject out-of-range ports (port=0 was the original silent-fail
-    case: ``port or default`` treated 0 as falsy)."""
     config = _make_config(default_workdir=str(tmp_path))
+    captured = {}
+
     with pytest.raises(typer.Exit) as exc:
-        _run_deploy_once(monkeypatch, config, port=bad_port)
+        _run_deploy_once(
+            monkeypatch, tmp_path, config, port=bad_port, captured=captured
+        )
+
     assert exc.value.exit_code == 1
+    assert captured["port_checks"] == []
+    assert captured["codex_runtime_started"] is False
+    assert captured["ccproxy_started"] is False
+
+
+def test_deploy_refuses_when_port_occupied_by_codex_runtime(monkeypatch, tmp_path):
+    config = _make_config(default_workdir=str(tmp_path))
+    captured = {}
+
+    with pytest.raises(typer.Exit) as exc:
+        _run_deploy_once(
+            monkeypatch,
+            tmp_path,
+            config,
+            port_occupied=True,
+            codex_runtime_running=True,
+            captured=captured,
+        )
+
+    assert exc.value.exit_code == 1
+    assert captured["codex_runtime_running_checks"] == [{"port": 6174}]
+    assert captured["codex_runtime_started"] is False
+    assert captured["ccproxy_started"] is False
+    assert any(
+        "already serving a Codex runtime" in str(args[0])
+        for args, _kwargs in captured["console"].printed
+    )
+
+
+def test_deploy_refuses_when_port_occupied_by_foreign_process(monkeypatch, tmp_path):
+    config = _make_config(default_workdir=str(tmp_path))
+    captured = {}
+
+    with pytest.raises(typer.Exit) as exc:
+        _run_deploy_once(
+            monkeypatch,
+            tmp_path,
+            config,
+            port_occupied=True,
+            codex_runtime_running=False,
+            captured=captured,
+        )
+
+    assert exc.value.exit_code == 1
+    assert captured["codex_runtime_running_checks"] == [{"port": 6174}]
+    assert captured["codex_runtime_started"] is False
+    assert captured["ccproxy_started"] is False
+    assert any(
+        "occupied by another process" in str(args[0])
+        for args, _kwargs in captured["console"].printed
+    )
+
+
+def test_deploy_rejects_tunnel_without_cloudflared(monkeypatch, tmp_path):
+    config = _make_config(default_workdir=str(tmp_path))
+    captured = {}
+
+    with pytest.raises(typer.Exit) as exc:
+        _run_deploy_once(
+            monkeypatch,
+            tmp_path,
+            config,
+            tunnel=True,
+            cloudflared_available=False,
+            captured=captured,
+        )
+
+    assert exc.value.exit_code == 1
+    assert captured["tunnel_started"] is False
+    assert captured["codex_runtime_started"] is False
+    assert captured["port_checks"] == []
+    assert captured["makedirs"] == []
+
+
+def test_deploy_starts_and_stops_cloudflare_tunnel(monkeypatch, tmp_path):
+    config = _make_config(
+        default_workdir=str(tmp_path),
+        langgraph_dev_port=7000,
+        openai_auth_mode="oauth",
+    )
+    captured = _run_deploy_once(monkeypatch, tmp_path, config, tunnel=True)
+
+    assert captured["tunnel_started"] is True
+    assert captured["tunnel_executable"] == "cloudflared"
+    assert captured["tunnel_port"] == 7000
+    assert captured["tunnel_log_path"] == tmp_path / "cloudflared_7000.log"
+    assert captured["tunnel_kwargs"] == {}
+    assert captured["tunnel_stopped"] is True
+    assert captured["codex_runtime_stopped"] is True
+    assert captured["cleanup_order"] == ["tunnel", "runtime", "ccproxy"]
+    assert captured["atexit_unregistered"] == [
+        "_fake_stop_cloudflare_tunnel",
+        "_fake_stop_codex_runtime_server",
+        "_fake_stop_ccproxy",
+    ]
+    ready = captured["console"].printed[-2][0][0]
+    assert "https://demo-xyz.trycloudflare.com" in ready.renderable.plain
+
+
+def test_deploy_handles_tunnel_without_public_url(monkeypatch, tmp_path):
+    config = _make_config(default_workdir=str(tmp_path))
+    captured = _run_deploy_once(
+        monkeypatch,
+        tmp_path,
+        config,
+        tunnel=True,
+        tunnel_url=None,
+    )
+
+    assert captured["tunnel_started"] is True
+    assert captured["tunnel_stopped"] is True
+    assert any(
+        "Tunnel URL not detected" in str(args[0])
+        for args, _kwargs in captured["console"].printed
+    )
+
+
+def test_deploy_cleans_up_runtime_when_tunnel_startup_fails(monkeypatch, tmp_path):
+    config = _make_config(default_workdir=str(tmp_path), openai_auth_mode="oauth")
+    captured = {}
+
+    with pytest.raises(typer.Exit) as exc:
+        _run_deploy_once(
+            monkeypatch,
+            tmp_path,
+            config,
+            tunnel=True,
+            tunnel_startup_error=RuntimeError("fake tunnel failure"),
+            captured=captured,
+        )
+
+    assert exc.value.exit_code == 1
+    assert captured["cleanup_order"] == ["runtime", "ccproxy"]
+    assert any(
+        "Cloudflare tunnel startup failed" in str(args[0])
+        for args, _kwargs in captured["console"].printed
+    )
 
 
 def test_deploy_no_ccproxy_when_api_key_auth(monkeypatch, tmp_path):
@@ -319,110 +497,120 @@ def test_deploy_no_ccproxy_when_api_key_auth(monkeypatch, tmp_path):
         anthropic_auth_mode="api_key",
         openai_auth_mode="api_key",
     )
-    captured = _run_deploy_once(monkeypatch, config)
+    captured = _run_deploy_once(monkeypatch, tmp_path, config)
 
     assert captured["ccproxy_started"] is False
+    assert captured["ccproxy_stopped"] is False
 
 
-def test_deploy_starts_ccproxy_when_anthropic_oauth(monkeypatch, tmp_path):
-    config = _make_config(default_workdir=str(tmp_path), anthropic_auth_mode="oauth")
-    captured = _run_deploy_once(monkeypatch, config)
-
-    assert captured["ccproxy_started"] is True
-
-
-def test_deploy_starts_ccproxy_when_openai_oauth(monkeypatch, tmp_path):
-    config = _make_config(default_workdir=str(tmp_path), openai_auth_mode="oauth")
-    captured = _run_deploy_once(monkeypatch, config)
-
-    assert captured["ccproxy_started"] is True
-
-
-def test_deploy_refuses_when_port_occupied_by_jw(monkeypatch, tmp_path):
-    """If port is occupied AND it's serving an jw langgraph dev,
-    refuse with exit code 1."""
-    config = _make_config(default_workdir=str(tmp_path))
-    with pytest.raises(typer.Exit) as exc:
-        _run_deploy_once(
-            monkeypatch,
-            config,
-            port_occupied=True,
-            langgraph_dev_running=True,  # /ok responds → existing jw instance
-        )
-    assert exc.value.exit_code == 1
-
-
-def test_deploy_refuses_when_port_occupied_by_foreign(monkeypatch, tmp_path):
-    """If port is occupied but /ok doesn't respond, treat as foreign process
-    and refuse."""
-    config = _make_config(default_workdir=str(tmp_path))
-    with pytest.raises(typer.Exit) as exc:
-        _run_deploy_once(
-            monkeypatch,
-            config,
-            port_occupied=True,
-            langgraph_dev_running=False,  # foreign process holds the port
-        )
-    assert exc.value.exit_code == 1
-
-
-def test_deploy_registers_cleanup_for_langgraph_dev(monkeypatch, tmp_path):
-    config = _make_config(default_workdir=str(tmp_path))
-    captured = _run_deploy_once(monkeypatch, config)
-
-    names = [name for (name, _args, _kw) in captured["atexit_callbacks"]]
-    assert "_fake_stop_langgraph_dev" in names, (
-        "deploy must register stop_langgraph_dev via atexit for clean shutdown"
+@pytest.mark.parametrize(
+    ("anthropic_auth_mode", "openai_auth_mode"),
+    [("oauth", "api_key"), ("api_key", "oauth"), ("oauth", "oauth")],
+)
+def test_deploy_starts_ccproxy_for_oauth_auth(
+    monkeypatch, tmp_path, anthropic_auth_mode, openai_auth_mode
+):
+    config = _make_config(
+        default_workdir=str(tmp_path),
+        anthropic_auth_mode=anthropic_auth_mode,
+        openai_auth_mode=openai_auth_mode,
     )
+    captured = _run_deploy_once(monkeypatch, tmp_path, config)
 
-
-def test_deploy_registers_cleanup_for_ccproxy_when_oauth(monkeypatch, tmp_path):
-    config = _make_config(default_workdir=str(tmp_path), anthropic_auth_mode="oauth")
-    captured = _run_deploy_once(monkeypatch, config)
-
-    names = [name for (name, _args, _kw) in captured["atexit_callbacks"]]
+    assert captured["ccproxy_started"] is True
+    names = [name for name, _args, _kwargs in captured["atexit_callbacks"]]
     assert "_fake_stop_ccproxy" in names
+    assert captured["ccproxy_stopped"] is True
+
+
+def test_deploy_registers_codex_runtime_cleanup(monkeypatch, tmp_path):
+    config = _make_config(default_workdir=str(tmp_path))
+    captured = _run_deploy_once(monkeypatch, tmp_path, config)
+
+    names = [name for name, _args, _kwargs in captured["atexit_callbacks"]]
+    assert "_fake_stop_codex_runtime_server" in names
+    assert captured["codex_runtime_stopped"] is True
+    assert captured["stopped_proc"].pid == 99999
+    assert captured["atexit_unregistered"] == ["_fake_stop_codex_runtime_server"]
+
+
+def test_deploy_debug_applies_log_level_and_configures_logging(monkeypatch, tmp_path):
+    config = _make_config(default_workdir=str(tmp_path))
+    captured = _run_deploy_once(monkeypatch, tmp_path, config, debug=True)
+
+    assert captured["cli_overrides"] == {"log_level": "DEBUG"}
+    assert captured["logging_configured"] is True
+
+
+def test_deploy_reports_startup_failure(monkeypatch, tmp_path):
+    config = _make_config(default_workdir=str(tmp_path), openai_auth_mode="oauth")
+    captured = {}
+
+    with pytest.raises(typer.Exit) as exc:
+        _run_deploy_once(
+            monkeypatch,
+            tmp_path,
+            config,
+            startup_error=RuntimeError("fake startup failure"),
+            captured=captured,
+        )
+
+    assert exc.value.exit_code == 1
+    assert captured["cleanup_order"] == ["ccproxy"]
+    assert "_fake_stop_codex_runtime_server" not in captured["atexit_unregistered"]
+    assert any(
+        "Codex runtime startup failed" in str(args[0])
+        for args, _kwargs in captured["console"].printed
+    )
 
 
 def test_deploy_registers_signal_handlers_for_shutdown(monkeypatch, tmp_path):
-    """deploy() must register SIGINT and SIGTERM handlers so external signals
-    trigger clean shutdown via the shutdown_event wait loop."""
-    import signal
-
     config = _make_config(default_workdir=str(tmp_path))
-    captured = _run_deploy_once(monkeypatch, config)
+    captured = _run_deploy_once(monkeypatch, tmp_path, config)
 
-    handlers = captured["signal_handlers"]
-    assert signal.SIGINT in handlers, "deploy must register a SIGINT handler"
-    assert signal.SIGTERM in handlers, "deploy must register a SIGTERM handler"
-    assert callable(handlers[signal.SIGINT])
-    assert callable(handlers[signal.SIGTERM])
+    assert signal.SIGINT in captured["signal_handlers"]
+    assert signal.SIGTERM in captured["signal_handlers"]
+    assert callable(captured["signal_handlers"][signal.SIGINT])
+    assert callable(captured["signal_handlers"][signal.SIGTERM])
+    assert [signum for signum, _handler in captured["signal_calls"]] == [
+        signal.SIGINT,
+        signal.SIGTERM,
+        signal.SIGTERM,
+        signal.SIGINT,
+    ]
 
 
 def test_handle_shutdown_sigterm_sets_shutdown_event(monkeypatch, tmp_path):
-    """Invoking the captured SIGTERM handler must set deploy()'s shutdown_event.
-
-    SIGTERM is used (not SIGINT) because the SIGINT branch of _handle_shutdown
-    calls signal.default_int_handler which raises KeyboardInterrupt — that
-    would terminate the test process rather than exercise the event path.
-    """
-    import signal
-
     config = _make_config(default_workdir=str(tmp_path))
-    captured = _run_deploy_once(monkeypatch, config)
-
+    captured = _run_deploy_once(monkeypatch, tmp_path, config)
     event = captured["event_instance"]
-    assert event is not None, "deploy() must have constructed a threading.Event"
-    # During the normal helper run the wait loop exits via is_set() flipping
-    # to True (not via set()), so set_was_called should still be False here.
-    assert event.set_was_called is False, (
-        "Sanity check: helper's _ImmediateEvent should exit naturally without "
-        "set() being called; if this fails, the helper changed behavior."
+
+    assert event.set_was_called is False
+    captured["signal_handlers"][signal.SIGTERM](signal.SIGTERM, None)
+    assert event.set_was_called is True
+
+
+def test_deploy_keyboard_interrupt_sets_event_and_cleans_up(monkeypatch, tmp_path):
+    config = _make_config(default_workdir=str(tmp_path))
+    captured = _run_deploy_once(monkeypatch, tmp_path, config, interrupt_wait=True)
+
+    assert captured["event_instance"].set_was_called is True
+    assert captured["codex_runtime_stopped"] is True
+
+
+@pytest.mark.parametrize(
+    ("anthropic_auth_mode", "openai_auth_mode", "expected"),
+    [
+        ("api_key", "api_key", "API key"),
+        ("oauth", "api_key", "OAuth (Anthropic via ccproxy) + API key (OpenAI)"),
+        ("api_key", "oauth", "API key (Anthropic) + OAuth (OpenAI via ccproxy)"),
+        ("oauth", "oauth", "OAuth (Anthropic + OpenAI via ccproxy)"),
+    ],
+)
+def test_describe_auth(anthropic_auth_mode, openai_auth_mode, expected):
+    config = _make_config(
+        anthropic_auth_mode=anthropic_auth_mode,
+        openai_auth_mode=openai_auth_mode,
     )
 
-    sigterm_handler = captured["signal_handlers"][signal.SIGTERM]
-    sigterm_handler(signal.SIGTERM, None)
-
-    assert event.set_was_called is True, (
-        "_handle_shutdown(SIGTERM, None) must call shutdown_event.set()"
-    )
+    assert deploy_server._describe_auth(config) == expected
