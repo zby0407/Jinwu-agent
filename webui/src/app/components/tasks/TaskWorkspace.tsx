@@ -138,7 +138,7 @@ export function TaskWorkspace({ config, panelSize, onOpenThread, onBack }: { con
         })}
       </div>}
     </div>
-    {panelSlot && createPortal(<TaskPanel open={Boolean(selectedId)} label={workspace.detail?.task.title ?? "任务详情"} code={workspace.detail?.task.code} status={workspace.detail?.task.status} size={panelSize} onClose={closeDetail}>
+    {panelSlot && createPortal(<TaskPanel open={Boolean(selectedId)} label="任务详情" code={workspace.detail?.task.code} status={workspace.detail?.task.status} size={panelSize} onClose={closeDetail}>
       {selectedId && <TaskDetail key={selectedId} data={workspace.detail} loading={workspace.loading} error={error} client={client} conversations={workspace.conversations} claimFocus={claimPanelFocus} onAction={(kind, task) => setAction({ kind, task })} onStatus={(task, status) => void changeStatus(task, status)} onSaved={accept} onRefresh={workspace.refresh} onOpenThread={onOpenThread} />}
     </TaskPanel>, panelSlot)}
     {creating && <CreateTaskDialog client={client} onClose={() => setCreating(false)} onSaved={response => { accept(response); setCreating(false); openTask(response.task.id); }} />}

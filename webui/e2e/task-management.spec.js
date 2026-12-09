@@ -5,7 +5,7 @@ import { mockTaskBackend, otherTaskThreadId, taskThreadId } from "./helpers/task
 const renders = process.env.TASK_SCREENSHOT_DIR;
 const settled = page => page.locator(".task-detail-dock:not([hidden])").evaluateAll(docks => docks.every(dock => Math.abs(dock.getBoundingClientRect().width - dock.querySelector(".task-detail-drawer").getBoundingClientRect().width) < 1));
 async function screenshot(page, name) { if (renders) { await expect.poll(() => settled(page)).toBe(true); await mkdir(renders, { recursive: true }); await page.screenshot({ path: `${renders}/${name}.png` }); } }
-const detail = page => page.getByRole("complementary", { name: "比较两批耀斑预报的误差" });
+const detail = page => page.getByRole("complementary", { name: "任务详情" });
 
 test("create, dispatch, polling, results, complete, cancel and reopen", async ({ page }) => {
   const backend = await mockTaskBackend(page);
@@ -101,8 +101,20 @@ test("filters, edits, polling failures and dispatch error states", async ({ page
   await detail(page).getByRole("button", { name: "更多任务操作" }).click();
   await page.getByRole("menuitem", { name: "编辑标题与描述" }).click();
   await detail(page).getByLabel("描述", { exact: true }).fill("更新的研究范围");
+  backend.remoteEdit(backend.tasks[0].id, { title: "另一端修改的标题" });
+  await page.getByRole("button", { name: "保存修改", exact: true }).click();
+  await expect(detail(page).getByRole("alert")).toContainText("已合并最新内容");
+  await expect(detail(page).getByLabel("标题", { exact: true })).toHaveValue("另一端修改的标题");
+  await expect(detail(page).getByLabel("描述", { exact: true })).toHaveValue("更新的研究范围");
+  backend.remoteEdit(backend.tasks[0].id, { description: "另一端修改的描述" });
+  await page.getByRole("button", { name: "保存修改", exact: true }).click();
+  await expect(detail(page).locator(".task-remote-value")).toContainText("另一端修改的描述");
+  await expect(detail(page).getByLabel("描述", { exact: true })).toHaveValue("更新的研究范围");
   await page.getByRole("button", { name: "保存修改", exact: true }).click();
   await expect(detail(page).getByText("更新的研究范围")).toBeVisible();
+  expect(backend.requests.filter(request => request.method === "PATCH").at(-1).body).toEqual({ expected_revision: backend.tasks[0].revision - 1, description: "更新的研究范围" });
+  await expect(detail(page).getByRole("heading", { name: "另一端修改的标题" })).toBeVisible();
+  await page.getByLabel("搜索任务").fill("");
   await detail(page).getByLabel("添加评论", { exact: true }).fill("补充人工检查说明");
   await detail(page).getByRole("button", { name: "发表评论" }).click();
   await expect(detail(page).getByText("补充人工检查说明")).toBeVisible();

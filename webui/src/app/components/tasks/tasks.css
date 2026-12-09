@@ -116,6 +116,8 @@
 .task-file-picker-list button span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-file-picker-list button small { flex-shrink: 0; font-size: 10px; color: var(--text-tertiary); }
 .task-hint { color: var(--text-tertiary); font-size: 11px; line-height: 1.7; }
+.task-remote-value { margin-top: -6px; color: var(--text-warning); }
+.task-remote-value pre { max-height: 160px; overflow: auto; padding: 6px 8px; border-radius: 6px; background: var(--surface-subtle); color: var(--text-secondary); white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 .task-history summary { color: var(--text-tertiary); font-size: 12px; cursor: pointer; }
 .task-history .task-result-card { margin-top: 12px; }
 .task-cancellation { background: var(--surface-subtle); border-radius: 9px; padding: 14px; }

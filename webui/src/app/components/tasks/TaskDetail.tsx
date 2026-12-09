@@ -14,6 +14,23 @@ const dispatchNames = { pending: "等待派发", starting: "正在启动会话",
 const activityNames: Record<string, string> = { created: "创建了任务", updated: "更新了任务", dispatched: "派发了任务", dispatch_updated: "更新了派发状态", completed: "提交了交付结果", canceled: "取消了任务", reopened: "重开了任务" };
 const fieldNames: Record<string, string> = { title: "标题", description: "描述", priority: "优先级", status: "状态" };
 const panelId = "task-detail-drawer";
+type EditField = "title" | "description";
+type TaskEditor = { title: string; description: string; revision: number; base: Record<EditField, string>; remote: Partial<Record<EditField, string>> };
+const editFields: EditField[] = ["title", "description"];
+
+function editorFor(task: WorkspaceTask): TaskEditor {
+  return { title: task.title, description: task.description, revision: task.revision, base: { title: task.title, description: task.description }, remote: {} };
+}
+
+function rebaseEditor(editor: TaskEditor, fresh: WorkspaceTask): TaskEditor {
+  const next: TaskEditor = { ...editor, revision: fresh.revision, base: { title: fresh.title, description: fresh.description }, remote: {} };
+  for (const field of editFields) {
+    if (fresh[field] === editor.base[field]) continue;
+    if (editor[field] === editor.base[field]) next[field] = fresh[field];
+    else if (editor[field] !== fresh[field]) next.remote[field] = fresh[field];
+  }
+  return next;
+}
 type TimelineFilter = "all" | "comments" | "agents";
 
 export function TaskPanel({ open, label, code, status, size, onClose, children }: {
@@ -64,7 +81,7 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
   onStatus: (task: WorkspaceTask, status: TaskStatus) => void; onSaved: (response: TaskResponse) => void;
   onRefresh: () => void; onOpenThread: (id: string) => void;
 }) {
-  const [editor, setEditor] = useState<{ title: string; description: string; revision: number } | null>(null);
+  const [editor, setEditor] = useState<TaskEditor | null>(null);
   const [comment, setComment] = useState("");
   const [artifacts, setArtifacts] = useState<TaskArtifactInput[]>([]);
   const [busy, setBusy] = useState(false);
@@ -91,7 +108,12 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
         onRefresh();
         setMutationError("任务已被更新，已请求刷新。请检查最新内容后重新提交。");
         if (task && editor) {
-          try { const fresh = await client.get(task.id); setEditor({ ...editor, revision: fresh.task.revision }); }
+          try {
+            const fresh = await client.get(task.id);
+            const rebased = rebaseEditor(editor, fresh.task);
+            setEditor(rebased);
+            setMutationError(Object.keys(rebased.remote).length ? "其他人同时修改了标题或描述，最新内容显示在输入框下方。请合并后再保存，保存将以你的版本为准。" : "任务已被更新，已合并最新内容。请检查后重新保存。");
+          }
           catch { setMutationError("任务已更新，但无法刷新最新内容。请重新打开任务后重试。"); }
         }
       } else setMutationError(cause instanceof Error ? cause.message : "操作失败，请重试");
@@ -104,7 +126,10 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
 
   function saveEdit(event: FormEvent) {
     event.preventDefault();
-    if (task && editor?.title.trim()) void mutate(() => client.update(task.id, { expected_revision: editor.revision, title: editor.title, description: editor.description }), () => setEditor(null));
+    if (!task || !editor?.title.trim()) return;
+    const changes = Object.fromEntries(editFields.filter(field => editor[field] !== editor.base[field]).map(field => [field, editor[field]]));
+    if (!Object.keys(changes).length) { setEditor(null); return; }
+    void mutate(() => client.update(task.id, { expected_revision: editor.revision, ...changes }), () => setEditor(null));
   }
 
   function submitComment(event?: FormEvent) {
@@ -135,7 +160,7 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
         <DropdownMenu.Root modal={false}>
           <DropdownMenu.Trigger asChild><button type="button" className="task-icon-button" aria-label="更多任务操作" disabled={busy}><Ellipsis size={16} /></button></DropdownMenu.Trigger>
           <DropdownMenu.Portal><DropdownMenu.Content align="end" sideOffset={6} className="task-menu">
-            <DropdownMenu.Item className="task-menu-item" onSelect={() => setEditor({ title: task.title, description: task.description, revision: task.revision })}><Pencil size={14} />编辑标题与描述</DropdownMenu.Item>
+            <DropdownMenu.Item className="task-menu-item" onSelect={() => setEditor(editorFor(task))}><Pencil size={14} />编辑标题与描述</DropdownMenu.Item>
             {!closed && <DropdownMenu.Item className="task-menu-item" data-danger onSelect={() => onAction("cancel", task)}><XCircle size={14} />取消任务</DropdownMenu.Item>}
           </DropdownMenu.Content></DropdownMenu.Portal>
         </DropdownMenu.Root>
@@ -143,7 +168,9 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
 
       {editor ? <form className="task-form task-inline-editor" onSubmit={saveEdit}>
         <label htmlFor="task-edit-title">标题</label><input id="task-edit-title" autoFocus required maxLength={240} value={editor.title} onChange={event => setEditor({ ...editor, title: event.target.value })} />
+        {editor.remote.title !== undefined && <p className="task-hint task-remote-value">最新标题：{editor.remote.title}</p>}
         <label htmlFor="task-edit-description">描述</label><textarea id="task-edit-description" rows={6} maxLength={100000} value={editor.description} onChange={event => setEditor({ ...editor, description: event.target.value })} />
+        {editor.remote.description !== undefined && <div className="task-hint task-remote-value"><p>最新描述：</p><pre>{editor.remote.description || "（空）"}</pre></div>}
         <div className="task-dialog-actions"><button type="button" className="task-button" disabled={busy} onClick={() => setEditor(null)}>放弃编辑</button><button type="submit" className="task-button task-button-primary" disabled={busy || !editor.title.trim()}>保存修改</button></div>
       </form> : <header className="task-panel-heading">
         <h2 ref={titleRef} tabIndex={-1} className="task-detail-title">{task.title}</h2>
@@ -164,7 +191,7 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
           : <button type="button" className="task-pill task-pill-muted" disabled={closed || busy} onClick={() => onAction("dispatch", task)}><MessageSquare size={14} /><span>未指派</span></button>}
       </div>
 
-      {!editor && <div className="task-description">{task.description ? <TaskMarkdown content={task.description} /> : <button type="button" className="task-text-button" onClick={() => setEditor({ title: task.title, description: "", revision: task.revision })}>添加描述…</button>}</div>}
+      {!editor && <div className="task-description">{task.description ? <TaskMarkdown content={task.description} /> : <button type="button" className="task-text-button" onClick={() => setEditor(editorFor(task))}>添加描述…</button>}</div>}
 
       {dispatch && <section className="task-dispatch-state" data-state={dispatch.state} aria-label="派发状态"><div><span className="task-dispatch-dot" /><strong>{dispatchNames[dispatch.state]}</strong><button type="button" className="task-text-button" onClick={() => onOpenThread(dispatch.thread_id)}>查看会话<ExternalLink size={12} /></button></div>
         {dispatch.error && <p role="alert">{dispatch.error.message}</p>}

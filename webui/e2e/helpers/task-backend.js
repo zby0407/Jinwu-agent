@@ -156,6 +156,7 @@ export async function mockTaskBackend(page, { seeded = false } = {}) {
     tasks, requests, unexpected,
     failPolling(value) { failChanges = value; },
     conflict() { conflictNext = true; },
+    remoteEdit(id, fields) { const task = tasks.find(item => item.id === id); Object.assign(task, fields); update(task); },
     agentComment(id, body = "已核对数据版本，正在整理分析报告。") {
       const task = tasks.find(item => item.id === id); const list = comments.get(id) ?? []; list.push({ id: crypto.randomUUID(), body, artifacts: [], author: agent, created_at: new Date().toISOString() }); comments.set(id, list); task.comment_count++; update(task); event(task, "commented", agent);
     },
