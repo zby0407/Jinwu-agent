@@ -25,6 +25,15 @@ export function TaskTime({ value }: { value: string }) {
   return <time dateTime={value} title={new Date(value).toLocaleString("zh-CN")}>{new Date(value).toLocaleDateString("zh-CN", { month: "short", day: "numeric" })}</time>;
 }
 
+export function relativeTime(value: string) {
+  const seconds = Math.round((Date.now() - new Date(value).getTime()) / 1000);
+  if (seconds < 60) return "刚刚";
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分钟前`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)} 小时前`;
+  if (seconds < 86400 * 7) return `${Math.floor(seconds / 86400)} 天前`;
+  return new Date(value).toLocaleDateString("zh-CN", { month: "short", day: "numeric" });
+}
+
 export function actorName(actor: TaskActor) {
   return { user: "你", agent: "Agent", system: "系统" }[actor.kind];
 }
@@ -33,9 +42,9 @@ export function TaskMarkdown({ content }: { content: string }) {
   return <MarkdownContent content={content} className="task-markdown text-sm" />;
 }
 
-export function ArtifactFields({ value, onChange, conversations, defaultThread }: {
+export function ArtifactFields({ value, onChange, conversations, defaultThread, showAdd = true }: {
   value: TaskArtifactInput[]; onChange: (value: TaskArtifactInput[]) => void;
-  conversations: TaskConversation[]; defaultThread?: string | null;
+  conversations: TaskConversation[]; defaultThread?: string | null; showAdd?: boolean;
 }) {
   const [pickerIndex, setPickerIndex] = useState<number | null>(null);
   const [files, setFiles] = useState<WorkspaceEntry[]>([]);
@@ -107,7 +116,7 @@ export function ArtifactFields({ value, onChange, conversations, defaultThread }
       <label>显示名称<input maxLength={240} value={artifact.label ?? ""} placeholder="使用文件名" onChange={event => update(index, "label", event.target.value)} /></label>
       <button type="button" className="task-icon-button" aria-label={`移除产物 ${index + 1}`} onClick={() => { setPickerIndex(null); onChange(value.filter((_, position) => position !== index)); }}><Trash size={15} /></button>
     </fieldset>)}
-    {value.length < 50 && <button type="button" className="task-text-button" onClick={() => onChange([...value, { thread_id: defaultThread ?? "", path: "" }])}><Plus size={14} />附加会话文件</button>}
+    {showAdd && value.length < 50 && <button type="button" className="task-text-button" onClick={() => onChange([...value, { thread_id: defaultThread ?? "", path: "" }])}><Plus size={14} />附加会话文件</button>}
     {value.length > 0 && <p className="task-hint">填写会话工作目录内的文件路径，提交后保存产物快照。</p>}
   </div>;
 }
@@ -173,7 +182,7 @@ export function ArtifactList({ artifacts, client }: { artifacts: TaskArtifact[];
 
 export function ResultCard({ result, client, historical = false }: { result: TaskResult; client: TaskClient; historical?: boolean }) {
   return <section className="task-result-card" aria-label={historical ? "历史结果" : "任务结果"}>
-    <div className="task-result-heading"><span className="task-status-mark" data-status="done" /><h3>{historical ? "历史结果" : "交付结果"}</h3><span>{actorName(result.author)} · <TaskTime value={result.created_at} /></span></div>
+    <div className="task-result-heading"><span className="task-status-mark" data-status="done" /><h3>{historical ? "历史结果" : "交付结果"}</h3><span>{actorName(result.author)} · <time dateTime={result.created_at} title={new Date(result.created_at).toLocaleString("zh-CN")}>{relativeTime(result.created_at)}</time></span></div>
     {result.conclusion && <TaskMarkdown content={result.conclusion} />}
     <ArtifactList artifacts={result.artifacts} client={client} />
   </section>;

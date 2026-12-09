@@ -42,7 +42,7 @@ import { ModelManagement } from "@/app/components/ModelManagement";
 import { DataCenter } from "@/app/components/DataCenter";
 import { SolarActivity, type SolarTab } from "@/app/components/SolarActivity";
 import { liveSolarSections, type LiveSolarTarget } from "@/lib/solarLive";
-import { ConversationTaskChip, TaskWorkspace } from "@/app/components/tasks/TaskWorkspace";
+import { ConversationTaskChip, taskPanelSlotId, TaskWorkspace } from "@/app/components/tasks/TaskWorkspace";
 
 const historySidebarId = "research-history-sidebar";
 const compactNavigationWidth = 60;
@@ -433,7 +433,7 @@ function HomePageInner({
                       <RealtimeActivityBridge />
                     </ChatProvider>
                 </ChatSurface>
-                {view === "tasks" && <TaskWorkspace config={config} onOpenThread={selectThread} onBack={showResearch} />}
+                {view === "tasks" && <TaskWorkspace config={config} panelSize={isDesktopLayout ? { width: workspaceWidth, minWidth: workspaceMin, maxWidth: workspaceMaxWidth, onResize: setPreferredWorkspaceWidth } : undefined} onOpenThread={selectThread} onBack={showResearch} />}
                 {view === "home" && <ResearchWorkbench onView={navigate} onNewResearch={startNewChat} onOpenThread={selectThread}
                   onOpenSolar={openSolarTarget} onOpenDraft={openResearchDraft} />}
                 {view === "observatories" && <PlatformPlaceholder title="观测设施" description="仪器实时遥测与设施控制尚未接入。可在数据中心查看已配置的科学数据接口。" image="/platform/huairou-telescope.jpg" onChat={showResearch} />}
@@ -493,6 +493,7 @@ function HomePageInner({
                   onToggle={toggleInspector}
                 />
               )}
+              {view === "tasks" && <div id={taskPanelSlotId} className="contents" />}
             </div>
             </div>
           </RealtimeActivityProvider>

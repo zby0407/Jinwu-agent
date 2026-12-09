@@ -3,8 +3,9 @@ import { mkdir } from "node:fs/promises";
 import { mockTaskBackend, otherTaskThreadId, taskThreadId } from "./helpers/task-backend.js";
 
 const renders = process.env.TASK_SCREENSHOT_DIR;
-async function screenshot(page, name) { if (renders) { await mkdir(renders, { recursive: true }); await page.screenshot({ path: `${renders}/${name}.png` }); } }
-const detail = page => page.getByRole("dialog", { name: "比较两批耀斑预报的误差" });
+const settled = page => page.locator(".task-detail-dock:not([hidden])").evaluateAll(docks => docks.every(dock => Math.abs(dock.getBoundingClientRect().width - dock.querySelector(".task-detail-drawer").getBoundingClientRect().width) < 1));
+async function screenshot(page, name) { if (renders) { await expect.poll(() => settled(page)).toBe(true); await mkdir(renders, { recursive: true }); await page.screenshot({ path: `${renders}/${name}.png` }); } }
+const detail = page => page.getByRole("complementary", { name: "比较两批耀斑预报的误差" });
 
 test("create, dispatch, polling, results, complete, cancel and reopen", async ({ page }) => {
   const backend = await mockTaskBackend(page);
@@ -60,7 +61,8 @@ test("create, dispatch, polling, results, complete, cancel and reopen", async ({
   await detail(page).getByText("历史交付结果", { exact: false }).click();
   await expect(detail(page).getByRole("region", { name: "历史结果" })).toContainText("误差集中在低样本区");
   await detail(page).getByRole("button", { name: "重开任务" }).click();
-  await detail(page).getByRole("button", { name: "取消任务", exact: true }).click();
+  await detail(page).getByRole("button", { name: "更多任务操作" }).click();
+  await page.getByRole("menuitem", { name: "取消任务" }).click();
   const cancel = page.getByRole("dialog", { name: "取消任务", exact: true });
   await expect(cancel.getByRole("button", { name: "取消任务", exact: true })).toBeDisabled();
   await cancel.getByLabel("取消原因（必填）").fill("输入数据需要重新准备。");
@@ -71,7 +73,7 @@ test("create, dispatch, polling, results, complete, cancel and reopen", async ({
   dispatch = page.getByRole("dialog", { name: "派发任务" });
   await dispatch.getByRole("button", { name: "派发任务", exact: true }).click();
   expect(backend.requests.filter(request => request.path.endsWith("/dispatch")).at(-1).body.target).toEqual({ kind: "new" });
-  await detail(page).getByRole("button", { name: "关闭", exact: true }).click();
+  await detail(page).getByRole("button", { name: "收起任务详情" }).click();
   await expect(page.getByTestId("task-row-TASK-1")).toBeVisible();
   await page.getByRole("button", { name: "看板", exact: true }).click();
   await expect(page.getByTestId("task-column-in_progress").getByTestId("task-card-TASK-1")).toBeVisible();
@@ -96,8 +98,9 @@ test("filters, edits, polling failures and dispatch error states", async ({ page
   await page.getByRole("button", { name: "清除筛选", exact: true }).click();
   await page.getByLabel("搜索任务").fill("比较两批");
   await page.getByRole("button", { name: "TASK-1 比较两批耀斑预报的误差", exact: true }).click();
-  await detail(page).getByRole("button", { name: "编辑标题与描述" }).click();
-  await page.getByRole("dialog").getByLabel("描述", { exact: true }).fill("更新的研究范围");
+  await detail(page).getByRole("button", { name: "更多任务操作" }).click();
+  await page.getByRole("menuitem", { name: "编辑标题与描述" }).click();
+  await detail(page).getByLabel("描述", { exact: true }).fill("更新的研究范围");
   await page.getByRole("button", { name: "保存修改", exact: true }).click();
   await expect(detail(page).getByText("更新的研究范围")).toBeVisible();
   await detail(page).getByLabel("添加评论", { exact: true }).fill("补充人工检查说明");
@@ -111,7 +114,7 @@ test("filters, edits, polling failures and dispatch error states", async ({ page
   backend.setDispatch(backend.tasks[0].id, "unknown");
   await expect(detail(page).getByText("启动状态未知", { exact: true })).toBeVisible();
   await expect(detail(page).getByRole("button", { name: "派发给会话" })).toBeDisabled();
-  await detail(page).getByRole("button", { name: "关闭", exact: true }).click();
+  await detail(page).getByRole("button", { name: "收起任务详情" }).click();
   backend.failPolling(true);
   await expect(page.locator(".task-page-error")).toContainText("任务服务暂时不可用", { timeout: 10000 });
   await expect(page.getByTestId("task-row-TASK-1")).toBeVisible();
@@ -135,6 +138,7 @@ test("comment attachments follow the selected conversation", async ({ page }) =>
   await expect(attachment.getByLabel("文件相对路径")).toHaveValue("");
   await attachment.getByRole("button", { name: "选择已有文件" }).click();
   await attachment.getByRole("button", { name: /exports\/summary\.csv/ }).click();
+  await expect(attachment.getByLabel("文件相对路径")).toHaveValue("exports/summary.csv");
   await taskDetail.getByLabel("添加评论", { exact: true }).fill("附上整理后的数据摘要。");
   await taskDetail.getByRole("button", { name: "发表评论" }).click();
   await expect(taskDetail.getByText("附上整理后的数据摘要。")).toBeVisible();

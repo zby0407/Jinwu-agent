@@ -1,18 +1,22 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useQueryState } from "nuqs";
 import { ArrowLeft, ClipboardList, Layers as Columns, ListTodo, MessageSquare, Plus, RefreshCw, Search } from "@/components/kubai-icons";
 import type { DeploymentConfig } from "@/lib/config";
 import { createTaskClient, isTaskClosed, taskPriorities, taskStatuses, type TaskFilters, type TaskResponse, type TaskStatus, type WorkspaceTask } from "@/lib/tasks";
 import { useWorkspaceTasks } from "@/app/hooks/useWorkspaceTasks";
 import { ChatSurface } from "@/app/components/ChatDotBackground";
+import type { SidebarSize } from "@/app/components/SidebarResizeHandle";
 import { CreateTaskDialog, TaskActionDialog, type TaskAction } from "./TaskDialogs";
-import { TaskDetail } from "./TaskDetail";
+import { TaskDetail, TaskPanel } from "./TaskDetail";
 import { PriorityMark, priorityNames, StatusMark, statusNames, TaskTime } from "./TaskElements";
 import "./tasks.css";
 
-export function TaskWorkspace({ config, onOpenThread, onBack }: { config: DeploymentConfig; onOpenThread: (id: string) => void; onBack: () => void }) {
+export const taskPanelSlotId = "task-detail-slot";
+
+export function TaskWorkspace({ config, panelSize, onOpenThread, onBack }: { config: DeploymentConfig; panelSize?: SidebarSize; onOpenThread: (id: string) => void; onBack: () => void }) {
   const client = useMemo(() => createTaskClient(config), [config]);
   const [selectedId, setSelectedId] = useQueryState("taskId");
   const [view, setView] = useState<"list" | "kanban">("list");
@@ -24,6 +28,11 @@ export function TaskWorkspace({ config, onOpenThread, onBack }: { config: Deploy
   const [busyTask, setBusyTask] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<TaskStatus | null>(null);
   const workspace = useWorkspaceTasks(client, filters, selectedId);
+  const [panelSlot, setPanelSlot] = useState<HTMLElement | null>(null);
+  const focusPanel = useRef(false);
+  const claimPanelFocus = useCallback(() => { const claim = focusPanel.current; focusPanel.current = false; return claim; }, []);
+  const openTask = (id: string) => { focusPanel.current = true; void setSelectedId(id); };
+  useEffect(() => setPanelSlot(document.getElementById(taskPanelSlotId)), []);
 
   useEffect(() => {
     try { if (localStorage.getItem("jw-tasks-view") === "kanban") setView("kanban"); } catch { setView("list"); }
@@ -32,6 +41,13 @@ export function TaskWorkspace({ config, onOpenThread, onBack }: { config: Deploy
     const timer = window.setTimeout(() => setFilters(current => ({ ...current, q: search.trim() })), 250);
     return () => window.clearTimeout(timer);
   }, [search]);
+
+  function closeDetail() {
+    const id = selectedId;
+    focusPanel.current = false;
+    void setSelectedId(null);
+    window.requestAnimationFrame(() => (document.querySelector<HTMLElement>(`[data-task-open="${id}"]`) ?? document.querySelector<HTMLElement>("[data-create-task]"))?.focus());
+  }
 
   function changeView(next: "list" | "kanban") {
     setView(next);
@@ -76,7 +92,7 @@ export function TaskWorkspace({ config, onOpenThread, onBack }: { config: Deploy
 
   function taskRow(task: WorkspaceTask) {
     return <div key={task.id} className="task-list-row" data-testid={`task-row-${task.code}`}>
-      <button type="button" className="task-row-open" onClick={() => void setSelectedId(task.id)} aria-label={`${task.code} ${task.title}`}>
+      <button type="button" className="task-row-open" data-task-open={task.id} aria-current={selectedId === task.id ? "true" : undefined} onClick={() => openTask(task.id)} aria-label={`${task.code} ${task.title}`}>
         <PriorityMark priority={task.priority} /><span className="task-code">{task.code}</span><StatusMark status={task.status} /><span className="task-row-title">{task.title}</span>
         <span className="task-row-assignee">{task.assigned_thread_id && <><MessageSquare size={13} /><span>{conversationNames.get(task.assigned_thread_id) ?? "研究会话"}</span></>}</span>
         {task.comment_count > 0 && <span className="task-row-comments"><MessageSquare size={12} />{task.comment_count}</span>}<TaskTime value={task.updated_at} />
@@ -115,15 +131,17 @@ export function TaskWorkspace({ config, onOpenThread, onBack }: { config: Deploy
           }}>
             <h2><StatusMark status={status} />{statusNames[status]}<span>{tasks.length}</span></h2>
             <div className="task-board-stack">{tasks.map(task => <article key={task.id} className="task-board-card" draggable={!busyTask} data-testid={`task-card-${task.code}`} onDragStart={event => { event.dataTransfer.setData("text/plain", task.id); event.dataTransfer.effectAllowed = "move"; }} onDragEnd={() => setDropTarget(null)}>
-              <button type="button" className="task-card-open" onClick={() => void setSelectedId(task.id)} aria-label={`${task.code} ${task.title}`}><span className="task-code">{task.code}</span><h3>{task.title}</h3>{task.result && <p className="task-card-result">{task.result.conclusion || `${task.result.artifacts.length} 个交付产物`}</p>}{task.latest_dispatch && !isTaskClosed(task.status) && <span className="task-card-dispatch" data-state={task.latest_dispatch.state}>{task.latest_dispatch.state === "failed" ? "派发失败" : task.latest_dispatch.state === "unknown" ? "启动状态未知" : task.latest_dispatch.state === "running" ? "会话运行中" : task.latest_dispatch.state === "finished" ? "等待提交结果" : task.latest_dispatch.state === "superseded" ? "派发已失效" : "正在派发"}</span>}</button>
+              <button type="button" className="task-card-open" data-task-open={task.id} aria-current={selectedId === task.id ? "true" : undefined} onClick={() => openTask(task.id)} aria-label={`${task.code} ${task.title}`}><span className="task-code">{task.code}</span><h3>{task.title}</h3>{task.result && <p className="task-card-result">{task.result.conclusion || `${task.result.artifacts.length} 个交付产物`}</p>}{task.latest_dispatch && !isTaskClosed(task.status) && <span className="task-card-dispatch" data-state={task.latest_dispatch.state}>{task.latest_dispatch.state === "failed" ? "派发失败" : task.latest_dispatch.state === "unknown" ? "启动状态未知" : task.latest_dispatch.state === "running" ? "会话运行中" : task.latest_dispatch.state === "finished" ? "等待提交结果" : task.latest_dispatch.state === "superseded" ? "派发已失效" : "正在派发"}</span>}</button>
               <div className="task-card-footer"><PriorityMark priority={task.priority} /><span className="task-card-assignee" title={task.assigned_thread_id ? conversationNames.get(task.assigned_thread_id) ?? task.assigned_thread_id : "未指派"}>{task.assigned_thread_id ? <><MessageSquare size={12} />{conversationNames.get(task.assigned_thread_id) ?? "研究会话"}</> : "未指派"}</span><select aria-label={`移动 ${task.code}`} value={task.status} disabled={Boolean(busyTask)} onChange={event => void changeStatus(task, event.target.value as TaskStatus)}>{taskStatuses.map(next => <option key={next} value={next}>{statusNames[next]}</option>)}</select></div>
             </article>)}{!tasks.length && <div className="task-column-empty">暂无任务</div>}</div>
           </section>;
         })}
       </div>}
     </div>
-    {selectedId && <TaskDetail key={selectedId} data={workspace.detail} loading={workspace.loading} error={error} client={client} conversations={workspace.conversations} onClose={() => void setSelectedId(null)} onAction={(kind, task) => setAction({ kind, task })} onStatus={(task, status) => void changeStatus(task, status)} onSaved={accept} onRefresh={workspace.refresh} onOpenThread={onOpenThread} />}
-    {creating && <CreateTaskDialog client={client} onClose={() => setCreating(false)} onSaved={response => { accept(response); setCreating(false); void setSelectedId(response.task.id); }} />}
+    {panelSlot && createPortal(<TaskPanel open={Boolean(selectedId)} label={workspace.detail?.task.title ?? "任务详情"} code={workspace.detail?.task.code} status={workspace.detail?.task.status} size={panelSize} onClose={closeDetail}>
+      {selectedId && <TaskDetail key={selectedId} data={workspace.detail} loading={workspace.loading} error={error} client={client} conversations={workspace.conversations} claimFocus={claimPanelFocus} onAction={(kind, task) => setAction({ kind, task })} onStatus={(task, status) => void changeStatus(task, status)} onSaved={accept} onRefresh={workspace.refresh} onOpenThread={onOpenThread} />}
+    </TaskPanel>, panelSlot)}
+    {creating && <CreateTaskDialog client={client} onClose={() => setCreating(false)} onSaved={response => { accept(response); setCreating(false); openTask(response.task.id); }} />}
     {action && <TaskActionDialog key={`${action.kind}-${action.task.id}`} action={action.kind} task={action.task} client={client} conversations={workspace.conversations} onSaved={accept} onRefresh={workspace.refresh} onClose={() => setAction(null)} />}
   </main></ChatSurface>;
 }
