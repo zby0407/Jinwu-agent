@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { v4 as uuidv4 } from "uuid";
-import type { Message } from "@langchain/langgraph-sdk";
+import type { ChatMessage as Message } from "@/lib/chatMessage";
 import type { TodoItem } from "@/app/types/types";
 import { bindThreadWorkspace } from "@/lib/workspaceBinding.js";
 import { getThreadAutoApprove } from "@/lib/autoApprove";

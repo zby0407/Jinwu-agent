@@ -5,7 +5,7 @@ import {
   type ExternalThreadQueueAdapter,
   type ThreadMessageLike,
 } from "@assistant-ui/react";
-import type { Message } from "@langchain/langgraph-sdk";
+import type { ChatMessage as Message } from "@/lib/chatMessage";
 import { codexItemsToThreadMessages } from "@/lib/codexAssistantMessages";
 
 export function getAppendMessageText(message: AppendMessage): string {

@@ -1,4 +1,4 @@
-import type { Message } from "@langchain/langgraph-sdk";
+import type { ChatMessage as Message } from "@/lib/chatMessage";
 
 export function stringifyUnknown(value: unknown, space = 2): string {
   if (typeof value === "string") return value;

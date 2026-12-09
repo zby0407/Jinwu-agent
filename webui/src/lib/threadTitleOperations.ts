@@ -1,4 +1,4 @@
-export type ThreadTitleRuntime = "codex" | "deepagents";
+export type ThreadTitleRuntime = "codex";
 
 export interface ThreadTitleSnapshot {
   title?: string;

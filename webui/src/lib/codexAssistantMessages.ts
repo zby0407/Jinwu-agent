@@ -1,4 +1,4 @@
-import type { Message } from "@langchain/langgraph-sdk";
+import type { ChatMessage as Message } from "@/lib/chatMessage";
 import type { ThreadMessageLike } from "@assistant-ui/react";
 
 type CodexItem = Record<string, unknown>;

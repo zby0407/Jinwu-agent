@@ -19,7 +19,7 @@ import type {
   ActionRequest,
   ReviewConfig,
 } from "@/app/types/types";
-import { Message } from "@langchain/langgraph-sdk";
+import type { ChatMessage as Message } from "@/lib/chatMessage";
 import type { SubAgentStep } from "@/lib/subAgentActivity";
 import { isAsyncUpdateMessage } from "@/lib/asyncAgents";
 import { Bell, Brain, Check, ChevronLeft, ChevronRight, Copy, Pencil, RotateCcw, TriangleAlert as AlertTriangle } from "@/components/kubai-icons";
@@ -52,10 +52,7 @@ interface ChatMessageProps {
   submittedActionRequestKeys?: Set<string>;
   onActionRequestSubmitted?: (key: string) => void;
   reviewConfigsMap?: Map<string, ReviewConfig>;
-  ui?: any[];
-  stream?: any;
   onResumeInterrupt?: (value: any) => Promise<boolean>;
-  graphId?: string;
   onEditMessage?: (content: string) => void;
   canEditMessage?: boolean;
   onRegenerate?: () => void;
@@ -108,10 +105,7 @@ export const ChatMessage = React.memo<ChatMessageProps>(
     submittedActionRequestKeys,
     onActionRequestSubmitted,
     reviewConfigsMap,
-    ui,
-    stream,
     onResumeInterrupt,
-    graphId,
     onEditMessage,
     canEditMessage = false,
     onRegenerate,
@@ -643,9 +637,6 @@ export const ChatMessage = React.memo<ChatMessageProps>(
                 submittedActionRequestKeys={submittedActionRequestKeys}
                 onActionRequestSubmitted={onActionRequestSubmitted}
                 reviewConfigsMap={reviewConfigsMap}
-                ui={ui}
-                stream={stream}
-                graphId={graphId}
                 onResumeInterrupt={onResumeInterrupt}
                 isLoading={isLoading}
                 autoApprove={autoApprove}

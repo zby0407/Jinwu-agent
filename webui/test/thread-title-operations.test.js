@@ -89,8 +89,8 @@ test("automatic title generation is claimed once and skips user-owned titles", a
   const { adapter, state } = fixture;
   const manager = createThreadTitleManager(adapter);
   const [first, duplicate] = await Promise.all([
-    manager.automatic("thread-1", "分析太阳活动", "deepagents"),
-    manager.automatic("thread-1", "分析太阳活动", "deepagents"),
+    manager.automatic("thread-1", "分析太阳活动", "codex"),
+    manager.automatic("thread-1", "分析太阳活动", "codex"),
   ]);
   assert.equal(first, true);
   assert.equal(duplicate, false);
@@ -104,7 +104,7 @@ test("automatic title generation is claimed once and skips user-owned titles", a
   await createThreadTitleManager(custom.adapter).automatic(
     "thread-2",
     "新的请求",
-    "deepagents"
+    "codex"
   );
   assert.equal(custom.generateCalls, 0);
   assert.equal(custom.state.title, "我自己命名的会话");
@@ -125,10 +125,10 @@ test("a rename queued behind an in-flight title generation remains authoritative
   const automatic = manager.automatic(
     "thread-3",
     "自动标题请求",
-    "deepagents"
+    "codex"
   );
   await new Promise((resolve) => setImmediate(resolve));
-  const rename = manager.rename("thread-3", "deepagents", "稍后手动标题");
+  const rename = manager.rename("thread-3", "codex", "稍后手动标题");
   releaseGeneration();
   await Promise.all([automatic, rename]);
   assert.equal(fixture.state.title, "稍后手动标题");
@@ -188,12 +188,12 @@ test("cross-tab rename waits for automatic title generation and remains authorit
     const automatic = managerOne.automatic(
       "thread-cross-tab",
       "首条用户请求",
-      "deepagents"
+      "codex"
     );
     await started;
     const rename = managerTwo.rename(
       "thread-cross-tab",
-      "deepagents",
+      "codex",
       "第二标签页手动标题"
     );
     finishGeneration();
@@ -220,11 +220,11 @@ test("unsupported browsers skip automatic generation and reject manual regenerat
     const manager = createThreadTitleManager(fixture.adapter);
 
     assert.equal(
-      await manager.automatic("thread-no-locks", "首条用户请求", "deepagents"),
+      await manager.automatic("thread-no-locks", "首条用户请求", "codex"),
       false
     );
     await assert.rejects(
-      manager.regenerate("thread-no-locks", "deepagents"),
+      manager.regenerate("thread-no-locks", "codex"),
       ThreadTitleCoordinationUnavailableError
     );
     assert.equal(fixture.generateCalls, 0);
@@ -246,7 +246,7 @@ test("failed manual generation preserves the prior title and can be retried", as
   });
   const manager = createThreadTitleManager(fixture.adapter);
   await assert.rejects(
-    manager.regenerate("thread-4", "deepagents"),
+    manager.regenerate("thread-4", "codex"),
     /provider unavailable/
   );
   assert.equal(fixture.state.title, "用户请求预览");
@@ -262,7 +262,7 @@ test("empty threads are rejected before a title request and double-clicks are de
   const empty = fakeAdapter({ async readMessages() { return []; } });
   const emptyManager = createThreadTitleManager(empty.adapter);
   await assert.rejects(
-    emptyManager.regenerate("empty", "deepagents"),
+    emptyManager.regenerate("empty", "codex"),
     EmptyThreadTitleContextError
   );
   assert.equal(empty.generateCalls, 0);
@@ -275,9 +275,9 @@ test("empty threads are rejected before a title request and double-clicks are de
     },
   });
   const manager = createThreadTitleManager(fixture.adapter);
-  const first = manager.regenerate("thread-5", "deepagents");
+  const first = manager.regenerate("thread-5", "codex");
   await new Promise((resolve) => setImmediate(resolve));
-  const second = manager.regenerate("thread-5", "deepagents");
+  const second = manager.regenerate("thread-5", "codex");
   releaseGeneration();
   const results = await Promise.all([first, second]);
   assert.deepEqual(results, [true, false]);

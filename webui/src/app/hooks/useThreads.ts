@@ -1,5 +1,4 @@
 import useSWRInfinite from "swr/infinite";
-import type { Thread } from "@langchain/langgraph-sdk";
 import { getConfig } from "@/lib/config";
 import { useRuntimeStatus } from "@/providers/ClientProvider";
 import {
@@ -12,7 +11,7 @@ import {
 export interface ThreadItem {
   id: string;
   updatedAt: Date;
-  status: Thread["status"];
+  status: ThreadStatus;
   title: string;
   description: string;
   assistantId?: string;
@@ -26,11 +25,13 @@ export interface ThreadItem {
   needsUserInput: boolean;
 }
 
+type ThreadStatus = "idle" | "busy" | "interrupted" | "error";
+
 const DEFAULT_PAGE_SIZE = 20;
 
 export function useThreads(props: {
   enabled?: boolean;
-  status?: Thread["status"];
+  status?: ThreadStatus;
   limit?: number;
   runtime?: string;
 }) {
@@ -43,11 +44,6 @@ export function useThreads(props: {
       if (props.enabled === false || effectiveRuntime !== "codex") return null;
 
       const config = getConfig();
-      const apiKey =
-        config?.langsmithApiKey ||
-        process.env.NEXT_PUBLIC_LANGSMITH_API_KEY ||
-        "";
-
       if (!config) {
         return null;
       }
@@ -63,7 +59,6 @@ export function useThreads(props: {
         pageSize,
         deploymentUrl: config.deploymentUrl,
         assistantId: config.assistantId,
-        apiKey,
         status: props?.status,
         runtime: effectiveRuntime,
       };
@@ -71,51 +66,44 @@ export function useThreads(props: {
     async ({
       deploymentUrl,
       assistantId,
-      apiKey,
       status,
       pageIndex,
       pageSize,
-      runtime,
     }: {
       kind: "threads";
       pageIndex: number;
       pageSize: number;
       deploymentUrl: string;
       assistantId: string;
-      apiKey: string;
-      status?: Thread["status"];
+      status?: ThreadStatus;
       runtime?: string;
     }) => {
-      if (runtime === "codex") {
-        const params = new URLSearchParams({
-          limit: String(pageSize),
-          offset: String(pageIndex * pageSize),
-        });
-        if (status) params.set("status", status);
-        const response = await fetch(
-          `${deploymentUrl.replace(/\/+$/, "")}/api/codex/threads/list?${params}`,
-          { cache: "no-store" }
-        );
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const payload = (await response.json()) as { threads?: any[] };
-        return (payload.threads ?? []).map((row): ThreadItem => ({
-          id: String(row.id),
-          updatedAt: new Date(Number(row.updatedAt || 0) * 1000),
-          status: (row.status || "idle") as Thread["status"],
-          title: String(row.title || `任务 ${String(row.id).slice(0, 8)}`),
-          description: String(row.description || ""),
-          assistantId,
-          pinned: row.pinned === true,
-          titleSource: typeof row.titleSource === "string" ? row.titleSource : undefined,
-          titleGenerationStatus:
-            typeof row.titleGenerationStatus === "string"
-              ? row.titleGenerationStatus
-              : undefined,
-          needsUserInput: row.needsUserInput === true,
-        }));
-      }
-
-      return [];
+      const params = new URLSearchParams({
+        limit: String(pageSize),
+        offset: String(pageIndex * pageSize),
+      });
+      if (status) params.set("status", status);
+      const response = await fetch(
+        `${deploymentUrl.replace(/\/+$/, "")}/api/codex/threads/list?${params}`,
+        { cache: "no-store" }
+      );
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const payload = (await response.json()) as { threads?: any[] };
+      return (payload.threads ?? []).map((row): ThreadItem => ({
+        id: String(row.id),
+        updatedAt: new Date(Number(row.updatedAt || 0) * 1000),
+        status: (row.status || "idle") as ThreadStatus,
+        title: String(row.title || `任务 ${String(row.id).slice(0, 8)}`),
+        description: String(row.description || ""),
+        assistantId,
+        pinned: row.pinned === true,
+        titleSource: typeof row.titleSource === "string" ? row.titleSource : undefined,
+        titleGenerationStatus:
+          typeof row.titleGenerationStatus === "string"
+            ? row.titleGenerationStatus
+            : undefined,
+        needsUserInput: row.needsUserInput === true,
+      }));
     },
     {
       revalidateFirstPage: true,
@@ -167,11 +155,9 @@ function titleRuntimeName(_runtime: string): ThreadTitleRuntime {
 }
 
 function titleModelOverride(
-  metadata: Record<string, unknown>,
-  runtime: ThreadTitleRuntime
+  metadata: Record<string, unknown>
 ): ThreadTitleSnapshot["modelOverride"] {
-  const raw =
-    runtime === "codex" ? metadata.modelOverride : metadata.model_override;
+  const raw = metadata.modelOverride;
   if (raw && typeof raw === "object") {
     const override = raw as { model?: unknown; model_provider?: unknown };
     if (typeof override.model === "string") {
@@ -184,7 +170,7 @@ function titleModelOverride(
       };
     }
   }
-  if (runtime === "codex" && typeof metadata.model === "string") {
+  if (typeof metadata.model === "string") {
     return {
       model: metadata.model,
       model_provider:
@@ -194,59 +180,33 @@ function titleModelOverride(
   return null;
 }
 
-function mapTitleMetadata(
-  raw: Record<string, unknown>,
-  runtime: ThreadTitleRuntime
-): ThreadTitleSnapshot {
-  if (runtime === "codex") {
-    return {
-      title: typeof raw.title === "string" ? raw.title : undefined,
-      source: typeof raw.titleSource === "string" ? raw.titleSource : undefined,
-      status:
-        typeof raw.titleGenerationStatus === "string"
-          ? raw.titleGenerationStatus
-          : undefined,
-      operationId:
-        typeof raw.titleOperationId === "string"
-          ? raw.titleOperationId
-          : undefined,
-      modelOverride: titleModelOverride(raw, runtime),
-    };
-  }
+function mapTitleMetadata(raw: Record<string, unknown>): ThreadTitleSnapshot {
   return {
     title: typeof raw.title === "string" ? raw.title : undefined,
-    source:
-      typeof raw.title_source === "string" ? raw.title_source : undefined,
+    source: typeof raw.titleSource === "string" ? raw.titleSource : undefined,
     status:
-      typeof raw.title_generation_status === "string"
-        ? raw.title_generation_status
+      typeof raw.titleGenerationStatus === "string"
+        ? raw.titleGenerationStatus
         : undefined,
     operationId:
-      typeof raw.title_operation_id === "string"
-        ? raw.title_operation_id
+      typeof raw.titleOperationId === "string"
+        ? raw.titleOperationId
         : undefined,
-    modelOverride: titleModelOverride(raw, runtime),
+    modelOverride: titleModelOverride(raw),
   };
 }
 
-function mapTitlePatch(
-  patch: ThreadTitlePatch,
-  runtime: ThreadTitleRuntime
-): Record<string, unknown> {
+function mapTitlePatch(patch: ThreadTitlePatch): Record<string, unknown> {
   const result: Record<string, unknown> = {};
   if ("title" in patch) result.title = patch.title;
   if ("source" in patch) {
-    result[runtime === "codex" ? "titleSource" : "title_source"] =
-      patch.source;
+    result.titleSource = patch.source;
   }
   if ("status" in patch) {
-    result[
-      runtime === "codex" ? "titleGenerationStatus" : "title_generation_status"
-    ] = patch.status;
+    result.titleGenerationStatus = patch.status;
   }
   if ("operationId" in patch) {
-    result[runtime === "codex" ? "titleOperationId" : "title_operation_id"] =
-      patch.operationId;
+    result.titleOperationId = patch.operationId;
   }
   return result;
 }
@@ -269,8 +229,8 @@ async function codexTitleMetadata(id: string) {
 
 const threadTitleManager = createThreadTitleManager({
   requireCrossContextLock: true,
-  async readMetadata(id, runtime) {
-    return mapTitleMetadata(await codexTitleMetadata(id), runtime);
+  async readMetadata(id) {
+    return mapTitleMetadata(await codexTitleMetadata(id));
   },
   async readMessages(id, runtime) {
     if (runtime === "codex") {
@@ -286,10 +246,10 @@ const threadTitleManager = createThreadTitleManager({
       }
       return Array.isArray(payload.messages) ? payload.messages : [];
     }
-    throw new Error("旧版历史仅支持只读浏览。");
+    throw new Error("仅支持读取 Codex 会话消息。");
   },
   async update(id, runtime, patch, options) {
-    const mapped = mapTitlePatch(patch, runtime);
+    const mapped = mapTitlePatch(patch);
     if (runtime === "codex") {
       const body = {
         ...mapped,
@@ -318,7 +278,7 @@ const threadTitleManager = createThreadTitleManager({
       return applied;
     }
 
-    throw new Error("旧版历史仅支持只读浏览。");
+    throw new Error("仅支持更新 Codex 会话元数据。");
   },
   async generate(context, runtime, modelOverride) {
     const response = await fetch("/be/api/thread-titles/generate", {
@@ -380,9 +340,7 @@ export async function regenerateThreadTitle(
 }
 
 /**
- * Rename a thread by storing a custom title in its metadata. The LangGraph
- * thread PATCH replaces metadata, so read + merge first to preserve graph_id /
- * assistant_id filter keys.
+ * Rename a thread by storing a custom title in its Codex metadata.
  */
 export async function renameThread(
   id: string,

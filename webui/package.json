@@ -1,7 +1,7 @@
 {
   "name": "@jw/webui",
   "version": "0.1.9",
-  "description": "Web UI for 金乌 (JW) — an autonomous AI research assistant built on DeepAgents/LangGraph.",
+  "description": "Web UI for 金乌 (JW) — an autonomous AI research assistant powered by Codex.",
   "author": "Xi Zhang <zacharyzhang2022@gmail.com>",
   "type": "module",
   "license": "Apache-2.0",
@@ -10,8 +10,7 @@
     "金乌",
     "ai-scientist",
     "research",
-    "deepagents",
-    "langgraph",
+    "codex",
     "chat-ui",
     "webui"
   ],
@@ -60,8 +59,6 @@
     "@deepseek-ai/dsh-client-ui-primitives": "^0.2.2-alpha.2",
     "@deepseek-ai/dsh-util-code-language": "^0.2.2-alpha.2",
     "@deepseek-ai/dsh-util-workspace-path": "^0.2.2-alpha.2",
-    "@langchain/core": "1.1.19",
-    "@langchain/langgraph-sdk": "1.0.3",
     "@radix-ui/react-collapsible": "^1.2.1",
     "@radix-ui/react-dialog": "^1.1.15",
     "@radix-ui/react-dropdown-menu": "^2.2.1",

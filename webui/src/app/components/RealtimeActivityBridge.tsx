@@ -3,7 +3,7 @@
 import { useEffect, useMemo } from "react";
 import { useChatContext } from "@/providers/ChatProvider";
 import { useRealtimeActivity } from "@/providers/RealtimeActivityProvider";
-import type { Message } from "@langchain/langgraph-sdk";
+import type { ChatMessage as Message } from "@/lib/chatMessage";
 import type {
   ActiveToolCall,
   ActiveSubAgent,

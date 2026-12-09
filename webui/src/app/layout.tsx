@@ -8,7 +8,7 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "金乌科研助手",
   description:
-    "金乌科研助手 WebUI — 基于 DeepAgents/LangGraph 的自主科研智能体界面。",
+    "金乌科研助手 WebUI — 基于 Codex 的自主科研智能体界面。",
   icons: {
     icon: [
       {

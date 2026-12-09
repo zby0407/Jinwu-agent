@@ -29,7 +29,7 @@
 // `{body}` is the LLM-authored summary (## SESSION INTENT / ## SUMMARY /
 // ## ARTIFACTS / ## NEXT STEPS).
 
-import type { Message } from "@langchain/langgraph-sdk";
+import type { ChatMessage as Message } from "@/lib/chatMessage";
 import { extractStringFromMessageContent } from "@/app/utils/utils";
 
 export interface SummarizationEvent {

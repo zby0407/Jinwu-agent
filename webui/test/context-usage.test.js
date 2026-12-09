@@ -51,7 +51,7 @@ test("uses real Codex tokenUsage breakdown and modelContextWindow when available
   assert.equal(formatContextPercent(usage.percent), "82%");
 });
 
-test("uses LangGraph usage_metadata when Codex usage is absent", async () => {
+test("uses message usage_metadata when Codex usage is absent", async () => {
   const { computeContextUsage } = await loadModule();
   const usage = computeContextUsage({
     messages: [
@@ -72,7 +72,7 @@ test("uses LangGraph usage_metadata when Codex usage is absent", async () => {
   });
 
   assert.equal(usage.estimated, false);
-  assert.equal(usage.source, "langgraph");
+  assert.equal(usage.source, "message");
   assert.equal(usage.usedTokens, 45_000);
   assert.equal(usage.contextWindow, 1_000_000);
   assert.equal(usage.cachedInputTokens, 12_000);

@@ -523,7 +523,7 @@ export function ThreadList({
       await renameThread(
         renameTarget.id,
         title,
-        agentRuntime ?? "deepagents"
+        agentRuntime ?? "codex"
       );
       setRenameTarget(null);
       mutateFn();
@@ -600,7 +600,7 @@ export function ThreadList({
     try {
       const updated = await regenerateThreadTitle(
         thread.id,
-        agentRuntime ?? "deepagents"
+        agentRuntime ?? "codex"
       );
       if (updated) {
         toast.success("标题已重新生成。");

@@ -1138,7 +1138,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         if (threadId === null && !pendingAutoTitleRef.current) {
           pendingAutoTitleRef.current = {
             context: messageText,
-            runtime: runtime.agentRuntime ?? "deepagents",
+            runtime: runtime.agentRuntime ?? "codex",
             modelOverride,
           };
         }

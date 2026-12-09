@@ -1,4 +1,4 @@
-import type { Message } from "@langchain/langgraph-sdk";
+import type { ChatMessage as Message } from "@/lib/chatMessage";
 
 export interface TokenUsageBreakdown {
   totalTokens?: number;
@@ -20,7 +20,7 @@ export interface ContextUsageSnapshot {
   contextWindow: number;
   percent: number;
   estimated: boolean;
-  source: "codex" | "langgraph" | "estimated";
+  source: "codex" | "message" | "estimated";
   modelName?: string | null;
   inputTokens?: number;
   cachedInputTokens?: number;
@@ -182,7 +182,7 @@ export function estimateTokensFromConversation(
   return tokens;
 }
 
-function extractLangGraphUsage(
+function extractMessageUsage(
   messages: readonly Message[]
 ): {
   usedTokens: number;
@@ -285,27 +285,27 @@ export function computeContextUsage(params: {
     }
   }
 
-  const lgUsage = extractLangGraphUsage(messages);
-  if (lgUsage) {
-    const lgContextWindow = resolveModelContextWindow(
+  const messageUsage = extractMessageUsage(messages);
+  if (messageUsage) {
+    const messageContextWindow = resolveModelContextWindow(
       modelName,
-      lgUsage.contextWindow ?? codexTokenUsage?.modelContextWindow
+      messageUsage.contextWindow ?? codexTokenUsage?.modelContextWindow
     );
     const percent = Math.max(
       0,
-      Math.min(100, (lgUsage.usedTokens / lgContextWindow) * 100)
+      Math.min(100, (messageUsage.usedTokens / messageContextWindow) * 100)
     );
     return {
-      usedTokens: lgUsage.usedTokens,
-      contextWindow: lgContextWindow,
+      usedTokens: messageUsage.usedTokens,
+      contextWindow: messageContextWindow,
       percent,
       estimated: false,
-      source: "langgraph",
+      source: "message",
       modelName,
-      inputTokens: lgUsage.inputTokens,
-      outputTokens: lgUsage.outputTokens,
-      cachedInputTokens: lgUsage.cachedInputTokens,
-      reasoningOutputTokens: lgUsage.reasoningOutputTokens,
+      inputTokens: messageUsage.inputTokens,
+      outputTokens: messageUsage.outputTokens,
+      cachedInputTokens: messageUsage.cachedInputTokens,
+      reasoningOutputTokens: messageUsage.reasoningOutputTokens,
       compacted,
     };
   }
