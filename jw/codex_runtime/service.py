@@ -179,6 +179,10 @@ class CodexRuntimeService:
             for message in messages:
                 if isinstance(message, dict):
                     message.pop("withdrawn", None)
+        for thread_id in self._threads:
+            relation = self._branch_relation(thread_id)
+            if relation:
+                relation.setdefault("rootThreadId", self._branch_path(thread_id)[-1])
 
     def _build_state_payload(self) -> dict[str, Any]:
         return {
@@ -824,15 +828,169 @@ class CodexRuntimeService:
         provider: str | None,
         approval_mode: str = "manual",
     ) -> dict[str, Any]:
-        reverted = await self.revert_message(thread_id, message_id)
-        started = await self.start_turn(
-            thread_id, text, cwd, model, provider, approval_mode
+        if thread_id in self._active_turns or thread_id in self._starting_turns:
+            raise CodexRuntimeError("Cannot edit while this thread has an active turn.")
+        record = self._threads.get(thread_id)
+        if record is None:
+            raise CodexRuntimeError("Unknown Codex thread.")
+        if (
+            Path(cwd).expanduser().resolve()
+            != Path(record["cwd"]).expanduser().resolve()
+        ):
+            raise CodexRuntimeError("The edit workspace differs from this thread.")
+        items = self._items.get(thread_id, [])
+        index = next(
+            (
+                i
+                for i, item in enumerate(items)
+                if item.get("id") == message_id and item.get("type") == "userMessage"
+            ),
+            None,
         )
+        if index is None:
+            raise CodexRuntimeError("Unknown user message.")
+        turn_id = items[index].get("turnId")
+        if not isinstance(turn_id, str) or not turn_id:
+            raise CodexRuntimeError("This message has no safe Codex turn checkpoint.")
+        cutoff = next(
+            i for i, item in enumerate(items) if item.get("turnId") == turn_id
+        )
+        previous_turn = next(
+            (
+                item["turnId"]
+                for item in reversed(items[:cutoff])
+                if isinstance(item.get("turnId"), str)
+            ),
+            None,
+        )
+        child = await self._create_fork_record(thread_id, previous_turn, items[:cutoff])
+        child["branch"] = {
+            "sourceThreadId": thread_id,
+            "rootThreadId": self._branch_path(thread_id)[-1],
+            "messageId": message_id,
+            "sourceTurnId": turn_id,
+            "kind": "edit",
+        }
+        self._save_state()
+        try:
+            started = await self.start_turn(
+                child["threadId"], text, cwd, model, provider, approval_mode
+            )
+        except Exception:
+            await self.delete_thread(child["threadId"])
+            raise
         return {
+            "threadId": child["threadId"],
             **started,
-            "revertedTurnId": reverted["turnId"],
+            "revertedTurnId": turn_id,
             "editedMessageId": message_id,
         }
+
+    def _branch_relation(self, thread_id: str) -> dict[str, Any]:
+        record = self._threads.get(thread_id) or {}
+        branch = record.get("branch") or record.get("regeneration")
+        return branch if isinstance(branch, dict) else {}
+
+    def _branch_path(self, thread_id: str) -> list[str]:
+        path = [thread_id]
+        while parent := self._branch_relation(path[-1]).get("sourceThreadId"):
+            if not isinstance(parent, str) or parent in path:
+                break
+            path.append(parent)
+        root = self._branch_relation(thread_id).get("rootThreadId")
+        if isinstance(root, str) and root not in path:
+            path.append(root)
+        return path
+
+    def branches(self, thread_id: str) -> dict[str, Any]:
+        if thread_id not in self._threads:
+            raise CodexRuntimeError("Unknown Codex thread.")
+        active_path = self._branch_path(thread_id)
+        root = active_path[-1]
+        rows = []
+        groups: dict[tuple[str, str], list[str]] = {}
+        for candidate, record in self._threads.items():
+            if self._branch_path(candidate)[-1] != root:
+                continue
+            relation = self._branch_relation(candidate)
+            parent = relation.get("sourceThreadId")
+            message_id = relation.get("messageId")
+            rows.append(
+                {
+                    "branchId": candidate,
+                    "threadId": candidate,
+                    "parentThreadId": parent,
+                    "messageId": message_id,
+                    "kind": relation.get("kind", "regenerate")
+                    if parent
+                    else "original",
+                    "createdAt": record.get("createdAt"),
+                }
+            )
+            if parent in self._threads and isinstance(message_id, str):
+                groups.setdefault((parent, message_id), [parent]).append(candidate)
+        metadata = []
+        current_items = self._items.get(thread_id, [])
+        for (parent, source_id), options in groups.items():
+            branch = next((value for value in active_path if value in options), None)
+            if branch is None:
+                continue
+            source_items = self._items.get(parent, [])
+            source_index = next(
+                (
+                    i
+                    for i, item in enumerate(source_items)
+                    if item.get("id") == source_id
+                ),
+                None,
+            )
+            if source_index is None:
+                continue
+            source_item = source_items[source_index]
+            cutoff = next(
+                i
+                for i, item in enumerate(source_items)
+                if item.get("turnId") == source_item.get("turnId")
+            )
+            if [item.get("id") for item in current_items[:cutoff]] != [
+                item.get("id") for item in source_items[:cutoff]
+            ] or len(current_items) <= cutoff:
+                continue
+            current_turn = current_items[cutoff].get("turnId")
+            candidates = [
+                item
+                for item in current_items[cutoff:]
+                if item.get("turnId") == current_turn
+                and item.get("type") == source_item.get("type")
+            ]
+            if not candidates:
+                continue
+            selected = candidates[-1]
+            if branch == parent and selected.get("id") != source_id:
+                continue
+            metadata.append(
+                {
+                    "messageId": selected["id"],
+                    "branch": branch,
+                    "branchOptions": options,
+                }
+            )
+        return {
+            "threadId": thread_id,
+            "rootThreadId": root,
+            "branches": rows,
+            "messageBranches": metadata,
+        }
+
+    def select_branch(self, thread_id: str, branch_id: str) -> dict[str, Any]:
+        family = self.branches(thread_id)
+        if branch_id not in {row["branchId"] for row in family["branches"]}:
+            raise CodexRuntimeError("Unknown branch in this conversation.")
+        if thread_id in self._active_turns or thread_id in self._starting_turns:
+            raise CodexRuntimeError(
+                "Cannot switch branches while this thread has an active turn."
+            )
+        return {"threadId": branch_id, "snapshot": self.snapshot(branch_id)}
 
     async def _create_fork_record(
         self,
@@ -844,7 +1002,10 @@ class CodexRuntimeService:
         source = self._threads.get(source_thread_id)
         if source is None:
             raise CodexRuntimeError("Unknown Codex thread.")
-        if source_thread_id in self._active_turns:
+        if (
+            source_thread_id in self._active_turns
+            or source_thread_id in self._starting_turns
+        ):
             raise CodexRuntimeError("Cannot fork while this thread has an active turn.")
 
         cwd = str(source.get("cwd") or "")
@@ -1083,6 +1244,7 @@ class CodexRuntimeService:
             items[:user_index],
             regeneration={
                 "sourceThreadId": thread_id,
+                "rootThreadId": self._branch_path(thread_id)[-1],
                 "messageId": message_id,
                 "sourceTurnId": turn_id,
             },
@@ -1597,6 +1759,11 @@ class CodexRuntimeService:
                 for value in self._pending_approvals.values()
                 if value.get("jwThreadId") == thread_id
             ],
+            **(
+                self.branches(thread_id)
+                if record
+                else {"branches": [], "messageBranches": []}
+            ),
         }
 
     async def events(self, thread_id: str, after: int = 0):

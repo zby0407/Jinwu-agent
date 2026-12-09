@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -27,8 +26,7 @@ logger = logging.getLogger(__name__)
 class RuntimeAdapter:
     def __init__(self, base):
         self.base = base
-        runtime = os.getenv("JW_AGENT_RUNTIME", "codex")
-        self.runtime = "codex" if runtime == "codex" else "langgraph"
+        self.runtime = "codex"
 
     def _codex(self):
         from jw.codex_runtime.service import codex_runtime_service
@@ -45,20 +43,7 @@ class RuntimeAdapter:
         return get_langgraph_async_client(url=url)
 
     async def conversations(self):
-        if self.runtime == "codex":
-            rows = self._codex().list_threads(limit=1000000)
-        else:
-            client = await self._langgraph()
-            rows = []
-            offset = 0
-            while True:
-                batch = await client.threads.search(
-                    limit=100, offset=offset, sort_by="updated_at", sort_order="desc"
-                )
-                rows.extend(batch)
-                if len(batch) < 100:
-                    break
-                offset += len(batch)
+        rows = self._codex().list_threads(limit=1000000)
         return await asyncio.to_thread(self._conversations, rows)
 
     def _conversations(self, rows):
@@ -161,11 +146,11 @@ class RuntimeAdapter:
         }
 
     async def start(self, dispatch):
+        if dispatch["runtime"] == "langgraph":
+            return await self._start_langgraph(dispatch)
         if dispatch["runtime"] != self.runtime:
             raise TaskError("runtime_mismatch", "部署运行时已改变", 409)
-        if self.runtime == "codex":
-            return await self._start_codex(dispatch)
-        return await self._start_langgraph(dispatch)
+        return await self._start_codex(dispatch)
 
     async def _start_codex(self, dispatch):
         from jw.codex_runtime.service import CodexRuntimeError
@@ -206,6 +191,7 @@ class RuntimeAdapter:
         return response["turnId"]
 
     async def _start_langgraph(self, dispatch):
+        """Resume dispatches persisted by the legacy runtime before migration."""
         from jw.langgraph_dev.sdk import messages_input
 
         client = await self._langgraph()
@@ -259,9 +245,9 @@ class RuntimeAdapter:
         return run["run_id"]
 
     async def status(self, dispatch):
-        if dispatch["runtime"] != self.runtime:
+        if dispatch["runtime"] not in ("codex", "langgraph"):
             return "unknown", dispatch["run_id"]
-        if self.runtime == "codex":
+        if dispatch["runtime"] == "codex":
             service = self._codex()
             thread_id = dispatch["thread_id"]
             run_id = dispatch["run_id"]

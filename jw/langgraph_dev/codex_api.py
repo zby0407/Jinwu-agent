@@ -194,6 +194,31 @@ async def post_codex_message_edit(request: Request) -> JSONResponse:
         return _error(exc)
 
 
+async def get_codex_branches(request: Request) -> JSONResponse:
+    try:
+        return JSONResponse(
+            codex_runtime_service().branches(
+                request.query_params.get("threadId") or ""
+            ),
+            headers={"Cache-Control": "no-store"},
+        )
+    except Exception as exc:
+        return _error(exc)
+
+
+async def post_codex_branch_select(request: Request) -> JSONResponse:
+    body = await _json_body(request)
+    if isinstance(body, JSONResponse):
+        return body
+    try:
+        result = codex_runtime_service().select_branch(
+            _string(body, "threadId") or "", _string(body, "branchId") or ""
+        )
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    except Exception as exc:
+        return _error(exc)
+
+
 async def post_codex_thread_fork(request: Request) -> JSONResponse:
     body = await _json_body(request)
     if isinstance(body, JSONResponse):
@@ -377,6 +402,8 @@ async def post_codex_thread_delete(request: Request) -> JSONResponse:
 
 CODEX_ROUTES = [
     Route("/api/codex/status", get_codex_status, methods=["GET"]),
+    Route("/api/codex/branches", get_codex_branches, methods=["GET"]),
+    Route("/api/codex/branches/select", post_codex_branch_select, methods=["POST"]),
     Route("/api/codex/threads", post_codex_thread, methods=["POST"]),
     Route("/api/codex/threads/list", get_codex_thread_list, methods=["GET"]),
     Route("/api/codex/threads/{thread_id}", get_codex_thread, methods=["GET"]),

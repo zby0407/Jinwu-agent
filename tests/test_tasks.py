@@ -742,8 +742,14 @@ async def test_langgraph_adapter_creates_persistent_thread_and_run(base, monkeyp
 
     monkeypatch.setattr(adapter, "_langgraph", client)
     prep = await adapter.prepare({"kind": "new"}, {"code": "TASK-2", "title": "lg"})
-    assert prep["runtime"] == "langgraph" and prep["new_thread"]
-    dispatch = {**prep, "id": "d2", "task_id": "t2", "prompt": "visible"}
+    assert prep["runtime"] == "codex" and prep["new_thread"]
+    dispatch = {
+        **prep,
+        "runtime": "langgraph",
+        "id": "d2",
+        "task_id": "t2",
+        "prompt": "visible",
+    }
     assert await adapter.start(dispatch) == "run-2"
     thread_kwargs = fake.created_threads[0]
     assert thread_kwargs["graph_id"] == "JW"
