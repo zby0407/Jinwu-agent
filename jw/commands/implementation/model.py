@@ -66,10 +66,10 @@ class ModelCommand(Command):
     ]
 
     async def execute(self, ctx: CommandContext, args: list[str]) -> None:
-        from ...agent import _ensure_config
+        from ...config import get_effective_config
         from ...llm.models import list_model_picker_entries
 
-        cfg = _ensure_config()
+        cfg = ctx.agent.config if ctx.agent is not None else get_effective_config()
         current_model = cfg.model
         current_provider = cfg.provider
 
@@ -133,49 +133,24 @@ class ModelCommand(Command):
         import copy
 
         from ...cli.agent import _load_agent
-        from ...agent import (
-            _build_chat_model,
-            _ensure_config,
-            set_active_config,
-            set_chat_model_instance,
-        )
+        from ...config import get_effective_config
+        from ...codex_runtime.service import map_jw_model
 
-        cfg = _ensure_config()
-
-        # Build a temporary config + its chat model and verify the agent can be
-        # built before committing anything. ``create_cli_agent(config=...,
-        # chat_model=...)`` is pure (issue #183) — it writes none of the cached
-        # config/model module globals — so a failure below leaves the session
-        # on the original model with no snapshot/restore needed.
+        cfg = ctx.agent.config if ctx.agent is not None else get_effective_config()
         temp_cfg = copy.copy(cfg)
         temp_cfg.model = model_name
         temp_cfg.provider = provider
 
         try:
-            new_chat_model = _build_chat_model(temp_cfg)
+            map_jw_model(provider, model_name)
             new_agent = _load_agent(
                 workspace_dir=ctx.workspace_dir,
-                checkpointer=ctx.checkpointer,
                 config=temp_cfg,
-                chat_model=new_chat_model,
             )
         except Exception as e:
             ctx.ui.append_system(f"Failed to switch model: {e}", style="red")
             return
 
-        # Agent built with no global mutation — commit the switch atomically.
-        # These are pure assignments and cannot fail, so the session can never
-        # be left half-switched. Apply the switch to the LIVE ``cfg`` in place
-        # (the active config object) instead of rebinding ``_config`` to the
-        # fresh ``temp_cfg`` — callers that hold the active config by reference
-        # (e.g. serve's ``agent_holder["config"]`` and its workspace-changing
-        # ``/resume`` reload) must observe the new model/provider. The verify
-        # build above used the ``temp_cfg`` copy, so a failed build never reaches
-        # here and the live ``cfg`` stays untouched (failure still no-ops).
-        cfg.model = model_name
-        cfg.provider = provider
-        set_active_config(cfg)
-        set_chat_model_instance(new_chat_model, (model_name, provider))
         ctx.agent = new_agent
 
         # Persist to config file if --save was given

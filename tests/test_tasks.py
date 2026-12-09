@@ -704,68 +704,12 @@ async def test_codex_adapter_dispatches_visible_manual_turn(base, monkeypatch):
     assert caught.value.code == "workspace_mismatch"
 
 
-class FakeLangGraph:
-    def __init__(self):
-        self.created_threads = []
-        self.created_runs = []
-        client = self
-
-        class Threads:
-            async def create(self, **kwargs):
-                client.created_threads.append(kwargs)
-
-            async def get(self, thread_id):
-                return {"metadata": {"model_override": {"model": "m2"}}}
-
-            async def search(self, **kwargs):
-                return []
-
-        class Runs:
-            async def create(self, *args, **kwargs):
-                client.created_runs.append((args, kwargs))
-                return {"run_id": "run-2"}
-
-            async def get(self, thread_id, run_id):
-                return {"run_id": run_id, "status": "success"}
-
-        self.threads = Threads()
-        self.runs = Runs()
-
-
-async def test_langgraph_adapter_creates_persistent_thread_and_run(base, monkeypatch):
-    monkeypatch.setenv("JW_AGENT_RUNTIME", "langgraph")
-    fake = FakeLangGraph()
+async def test_legacy_langgraph_dispatch_status_is_unknown(base):
     adapter = RuntimeAdapter(base)
 
-    async def client():
-        return fake
-
-    monkeypatch.setattr(adapter, "_langgraph", client)
-    prep = await adapter.prepare({"kind": "new"}, {"code": "TASK-2", "title": "lg"})
-    assert prep["runtime"] == "codex" and prep["new_thread"]
-    dispatch = {
-        **prep,
-        "runtime": "langgraph",
-        "id": "d2",
-        "task_id": "t2",
-        "prompt": "visible",
-    }
-    assert await adapter.start(dispatch) == "run-2"
-    thread_kwargs = fake.created_threads[0]
-    assert thread_kwargs["graph_id"] == "JW"
-    assert thread_kwargs["metadata"]["title"] == "TASK-2 lg"
-    args, kwargs = fake.created_runs[0]
-    assert args == (prep["thread_id"], "JW")
-    assert kwargs["input"] == {"messages": [{"role": "user", "content": "visible"}]}
-    assert kwargs["multitask_strategy"] == "reject"
-    configurable = kwargs["config"]["configurable"]
-    assert (
-        configurable["model"] == "m2" and configurable["thread_id"] == prep["thread_id"]
-    )
-    assert configurable["base_workspace_dir"] == str(base.resolve())
-    assert await adapter.status({**dispatch, "run_id": "run-2"}) == (
-        "finished",
-        "run-2",
+    assert await adapter.status({"runtime": "langgraph", "run_id": "legacy-run"}) == (
+        "unknown",
+        "legacy-run",
     )
 
 

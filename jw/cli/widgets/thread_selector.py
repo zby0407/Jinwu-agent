@@ -202,7 +202,7 @@ def build_row_text(
     indented: bool = False,
 ) -> Text:
     """Thread row.  *indented* adds extra leading space for L2-grouped rows."""
-    from ...sessions import _format_relative_time, short_thread_id
+    from ..session_format import _format_relative_time, short_thread_id
 
     tid = short_thread_id(thread["thread_id"])
     preview = thread.get("preview", "") or ""

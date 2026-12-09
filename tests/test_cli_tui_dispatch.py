@@ -86,12 +86,12 @@ def test_background_agent_server_starts_even_when_async_subagents_disabled(
 
     calls = []
 
-    def fake_ensure(config, *, workspace_dir):
+    def fake_reconcile(config, *, workspace_dir):
         calls.append((config, workspace_dir))
 
     monkeypatch.setattr(
-        "jw.langgraph_dev.manager.ensure_langgraph_dev",
-        fake_ensure,
+        "jw.memory.autoskills.schedule.reconcile_autoskill_schedule",
+        fake_reconcile,
     )
 
     config = SimpleNamespace(enable_async_subagents=False)
@@ -100,19 +100,19 @@ def test_background_agent_server_starts_even_when_async_subagents_disabled(
     assert calls == [(config, "/tmp/workspace")]
 
 
-async def test_resume_workspace_sync_runs_even_when_async_subagents_disabled(
+async def test_resume_reconciles_codex_memory_schedule(
     monkeypatch,
 ):
     import jw.cli.commands as cmds
 
     calls = []
 
-    def fake_ensure(config, *, workspace_dir):
+    def fake_reconcile(config, *, workspace_dir):
         calls.append((config, workspace_dir))
 
     monkeypatch.setattr(
-        "jw.langgraph_dev.manager.ensure_langgraph_dev",
-        fake_ensure,
+        "jw.memory.autoskills.schedule.reconcile_autoskill_schedule",
+        fake_reconcile,
     )
 
     config = SimpleNamespace(enable_async_subagents=False)

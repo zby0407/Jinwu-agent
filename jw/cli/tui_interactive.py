@@ -11,10 +11,11 @@ import logging
 import queue
 import random
 import sys
+from contextlib import asynccontextmanager
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import Any, ClassVar
 
 from rich.console import Group
 from rich.text import Text
@@ -32,7 +33,6 @@ from ..gateway import (
     create_runtime_gateways,
 )
 from ..paths import DATA_DIR
-from ..sessions import get_checkpointer
 from ..stream.state import ResearchPhase, StreamState
 from ._agent_loader import BackgroundAgentLoader, MCPProgressTracker
 from ._constants import (
@@ -79,8 +79,10 @@ from .status_bar import (
 
 _channel_logger = logging.getLogger(__name__)
 
-if TYPE_CHECKING:
-    from langgraph.graph.state import CompiledStateGraph
+
+@asynccontextmanager
+async def _codex_context():
+    yield None
 
 
 def _shorten_path(path: str) -> str:
@@ -222,10 +224,8 @@ async def _sync_tui_command_completion(
     """Adopt successful command-side state changes back into the TUI app."""
     agent_swapped = ctx.agent is not None and ctx.agent is not original_agent
     if agent_swapped:
-        from ..agent import _ensure_config
-
         app._agent_loader.adopt(ctx.agent)
-        cfg = _ensure_config()
+        cfg = ctx.agent.config
         update_model = getattr(app, "update_status_after_model_change", None)
         if callable(update_model):
             update_model(cfg.model, cfg.provider)
@@ -553,7 +553,7 @@ def run_textual_interactive(
             if widget.dismissed:
                 self._mcp_loader_widget = None
 
-        async def _await_agent_ready(self) -> CompiledStateGraph:
+        async def _await_agent_ready(self) -> Any:
             """Await the agent load, auto-retrying on cold-start or failure."""
             if self._agent_loader.needs_restart:
                 self._start_background_agent_load(self._workspace_dir)
@@ -697,56 +697,6 @@ def run_textual_interactive(
             self, thread_id: str, workspace_dir: str | None = None
         ) -> None:
             if workspace_dir:
-                # Mirror the Rich CLI fix: when a /resume restores a thread
-                # whose workspace differs from the one the langgraph dev
-                # subprocess was launched with, background workers and
-                # deployed sub-agents would otherwise keep operating on the
-                # previous workspace. Sync the subprocess to the new workspace;
-                # the manager auto-detects the change and restarts when needed.
-                # Run in a worker thread so the Textual event loop keeps
-                # refreshing the UI during the up-to-60s wait, and show a live
-                # timer widget (like /compact) so the user sees progress
-                # instead of a frozen static line.
-                #
-                # ``self._workspace_dir`` is mutated AFTER mismatch checks so
-                # WorkspaceMismatchError leaves the session pointing at the
-                # existing workspace. Other sync failures resume locally in
-                # the TUI while background workers may be unavailable.
-                from ..langgraph_dev.manager import WorkspaceMismatchError
-                from .commands import _sync_background_agent_server_workspace
-                from .widgets.workspace_sync_widget import WorkspaceSyncWidget
-
-                sync_widget = WorkspaceSyncWidget()
-                container = self.query_one("#chat", VerticalScroll)
-                await container.mount(sync_widget)
-                container.scroll_end(animate=False)
-                try:
-                    await _sync_background_agent_server_workspace(
-                        config,
-                        workspace_dir=workspace_dir,
-                    )
-                except WorkspaceMismatchError as exc:
-                    # Another jw process owns the langgraph dev for a
-                    # different workspace. Abort the resume without mutating
-                    # session state. Raise so command UIs, including channel
-                    # UI, report failure instead of continuing with
-                    # success/history output.
-                    raise RuntimeError(str(exc)) from exc
-                except Exception:
-                    _channel_logger.warning(
-                        "Failed to sync background agent server for resumed "
-                        "workspace %s; continuing resume in degraded mode",
-                        workspace_dir,
-                        exc_info=True,
-                    )
-                    self.append_system(
-                        "Background agent server sync failed; resumed local "
-                        "session, but async subagents and JWMemory workers "
-                        "may be unavailable.",
-                        style="yellow",
-                    )
-                finally:
-                    await sync_widget.cleanup()
                 self._workspace_dir = workspace_dir
 
             if thread_id != self._conversation_tid:
@@ -1364,7 +1314,9 @@ def run_textual_interactive(
             _media_sent: set[str] = set()
             _MIN_THINKING_LEN = 200
 
-            metadata = build_metadata(self._workspace_dir, self._current_model)
+            metadata = build_metadata(
+                self._workspace_dir, self._current_model, self._current_provider
+            )
             response = ""
             agent = await self._await_agent_ready()
 
@@ -1878,11 +1830,7 @@ def run_textual_interactive(
                                     except Exception:
                                         pass
                                     _prompt.disabled = False
-                                from langgraph.types import (
-                                    Command,  # type: ignore[import-untyped]
-                                )
-
-                                _stream_input = Command(resume=result)
+                                _stream_input = {"resume": result}
                                 _hitl_resuming = True
                                 break  # re-enter outer HITL loop
 
@@ -1892,17 +1840,13 @@ def run_textual_interactive(
 
                             # HITL: check session auto-approve first
                             if self._hitl_auto_approve:
-                                from langgraph.types import (
-                                    Command,  # type: ignore[import-untyped]
-                                )
-
-                                _stream_input = Command(
-                                    resume={
+                                _stream_input = {
+                                    "resume": {
                                         "decisions": [
                                             {"type": "approve"} for _ in range(n)
                                         ]
                                     }
-                                )
+                                }
                                 _hitl_resuming = True
                                 break  # re-enter outer HITL loop
 
@@ -1921,16 +1865,18 @@ def run_textual_interactive(
                                     response = await _mark_cancelled_response()
                                     break
                                 if decisions is not None:
-                                    from langgraph.types import (
-                                        Command,  # type: ignore[import-untyped]
-                                    )
-
-                                    _stream_input = Command(
-                                        resume={"decisions": decisions}
-                                    )
+                                    _stream_input = {"resume": {"decisions": decisions}}
                                     _hitl_resuming = True
                                     break  # re-enter outer HITL loop
                                 else:
+                                    _stream_input = {
+                                        "resume": {
+                                            "decisions": [
+                                                {"type": "reject"} for _ in range(n)
+                                            ]
+                                        }
+                                    }
+                                    _hitl_resuming = True
                                     state.pending_interrupt = None
                                     for tw in tool_widgets.values():
                                         if tw._status == "running":
@@ -1955,16 +1901,20 @@ def run_textual_interactive(
                             if decided_event and decided_event.decisions is not None:
                                 if decided_event.auto_approve_session:
                                     self._hitl_auto_approve = True
-                                from langgraph.types import (
-                                    Command,  # type: ignore[import-untyped]
-                                )
-
-                                _stream_input = Command(
-                                    resume={"decisions": decided_event.decisions}
-                                )
+                                _stream_input = {
+                                    "resume": {"decisions": decided_event.decisions}
+                                }
                                 _hitl_resuming = True
                                 break  # re-enter outer HITL loop with resume
                             else:
+                                _stream_input = {
+                                    "resume": {
+                                        "decisions": [
+                                            {"type": "reject"} for _ in range(n)
+                                        ]
+                                    }
+                                }
+                                _hitl_resuming = True
                                 state.pending_interrupt = None
                                 for tw in tool_widgets.values():
                                     if tw._status == "running":
@@ -3259,7 +3209,7 @@ def run_textual_interactive(
     # ── Entry point ─────────────────────────────────────────
 
     async def _amain() -> None:
-        async with get_checkpointer() as checkpointer:
+        async with _codex_context() as checkpointer:
             effective_workspace = workspace_dir
             effective_thread_id: str | None = None
             resumed = False
@@ -3272,48 +3222,6 @@ def run_textual_interactive(
                     mismatch_aborted = False
                     if ws:
                         effective_workspace = ws
-                        # Sync langgraph dev subprocess to the resumed
-                        # workspace BEFORE the Textual app takes over the
-                        # terminal. Mirrors interactive.py's Rich-CLI fix.
-                        # Without this, --resume against a thread from a
-                        # different workspace would leave background workers
-                        # and deployed sub-agents operating on the launch
-                        # directory's files.
-                        from ..stream.console import console as _resume_console
-
-                        try:
-                            from ..langgraph_dev.manager import WorkspaceMismatchError
-                            from .commands import (
-                                _sync_background_agent_server_workspace,
-                            )
-
-                            await _sync_background_agent_server_workspace(
-                                config,
-                                workspace_dir=ws,
-                            )
-                        except WorkspaceMismatchError as _ws_mismatch_exc:
-                            # Surface the user-actionable message via the
-                            # Rich console (TUI hasn't taken over the terminal
-                            # yet) and abort the resume so the TUI doesn't
-                            # start up pointing at the conflicting workspace
-                            # with background work routed at a server pinned to
-                            # a different workspace.
-                            _resume_console.print(f"[red]{_ws_mismatch_exc}[/red]")
-                            mismatch_aborted = True
-                        except Exception as _ws_sync_exc:
-                            # Non-fatal at startup — async sub-agents fall back
-                            # to sync via the manager's own availability flag,
-                            # and memory workers skip while the server is down.
-                            # Surface the exception so unexpected failures
-                            # (import errors, regressions in
-                            # ensure_langgraph_dev, etc.) don't hide silently.
-                            logging.getLogger(__name__).warning(
-                                "TUI startup workspace sync to langgraph dev "
-                                "failed: %s. Async sub-agents will fall back "
-                                "to in-process sync delegation and JWMemory "
-                                "workers will skip for this session.",
-                                _ws_sync_exc,
-                            )
                     if mismatch_aborted:
                         # Revert the workspace mutation and fall through to the
                         # ``effective_thread_id is None`` branch below, which

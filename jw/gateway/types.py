@@ -4,15 +4,10 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Protocol, TypeAlias
-
-from langgraph.types import Command
-
-if TYPE_CHECKING:
-    from langgraph.graph.state import CompiledStateGraph
+from typing import Any, Protocol, TypeAlias
 
 GraphEvent: TypeAlias = dict[str, Any]
-GraphRunInput: TypeAlias = str | Command
+GraphRunInput: TypeAlias = str | dict[str, Any]
 GraphStateValues: TypeAlias = dict[str, Any]
 DEFAULT_GRAPH_ID = "JW"
 
@@ -27,7 +22,7 @@ class GraphTarget:
 
     graph_id: str = DEFAULT_GRAPH_ID
     workspace_dir: str | None = None
-    local_graph: CompiledStateGraph | None = None
+    local_graph: Any = None
 
 
 @dataclass(frozen=True, slots=True)

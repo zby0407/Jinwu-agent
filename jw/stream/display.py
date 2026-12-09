@@ -12,7 +12,7 @@ import os
 import re
 import threading
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from rich.console import Group  # type: ignore[import-untyped]
 from rich.live import Live  # type: ignore[import-untyped]
@@ -40,9 +40,6 @@ from .utils import (
     is_success,
 )
 
-if TYPE_CHECKING:
-    from langgraph.graph.state import CompiledStateGraph
-
 # ---------------------------------------------------------------------------
 # Shared globals
 # ---------------------------------------------------------------------------
@@ -52,7 +49,7 @@ _MEDIA_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", "
 
 
 def _graph_target_for_local_agent(
-    agent: "CompiledStateGraph",
+    agent: Any,
     metadata: dict[str, object] | None = None,
 ) -> GraphTarget:
     workspace = None
@@ -1280,7 +1277,7 @@ def _resolve_ask_user_prompt(ask_user_data: dict) -> dict:
 
 
 def _run_streaming(
-    agent: "CompiledStateGraph",
+    agent: Any,
     message: GraphRunInput,
     thread_id: str,
     show_thinking: bool,
@@ -1570,15 +1567,13 @@ def _run_streaming(
                 result = ask_user_prompt_fn(state.pending_ask_user)
             else:
                 result = _resolve_ask_user_prompt(state.pending_ask_user)
-            from langgraph.types import Command  # type: ignore[import-untyped]
-
             state.pending_ask_user = None
             state.thinking_text = ""  # reset accumulation for fresh round
             if is_stream_cancel_requested(cancel_scope):
                 return _stopped_response()
             return _run_streaming(
                 agent=agent,
-                message=Command(resume=result),
+                message={"resume": result},
                 thread_id=thread_id,
                 show_thinking=show_thinking,
                 interactive=interactive,
@@ -1608,34 +1603,34 @@ def _run_streaming(
             )
             if is_stream_cancel_requested(cancel_scope):
                 return _stopped_response()
-            if decisions is not None:
-                from langgraph.types import Command  # type: ignore[import-untyped]
-
-                state.pending_interrupt = None
-                state.thinking_text = ""  # reset accumulation for fresh round
-                if is_stream_cancel_requested(cancel_scope):
-                    return _stopped_response()
-                return _run_streaming(
-                    agent=agent,
-                    message=Command(resume={"decisions": decisions}),
-                    thread_id=thread_id,
-                    show_thinking=show_thinking,
-                    interactive=interactive,
-                    on_thinking=on_thinking,
-                    on_todo=on_todo,
-                    on_file_write=on_file_write,
-                    on_stream_event=on_stream_event,
-                    status_footer_builder=status_footer_builder,
-                    metadata=metadata,
-                    hitl_prompt_fn=hitl_prompt_fn,
-                    ask_user_prompt_fn=ask_user_prompt_fn,
-                    cancel_scope=cancel_scope,
-                    gateway=gateway,
-                    _state=state,
-                    _hitl_depth=_hitl_depth + 1,
-                    _media_sent=_media_sent,
-                    _sent_thinking_text=_sent_thinking_text,
-                )
+            if decisions is None:
+                count = len(state.pending_interrupt.get("action_requests", [])) or 1
+                decisions = [{"type": "reject"} for _ in range(count)]
+            state.pending_interrupt = None
+            state.thinking_text = ""  # reset accumulation for fresh round
+            if is_stream_cancel_requested(cancel_scope):
+                return _stopped_response()
+            return _run_streaming(
+                agent=agent,
+                message={"resume": {"decisions": decisions}},
+                thread_id=thread_id,
+                show_thinking=show_thinking,
+                interactive=interactive,
+                on_thinking=on_thinking,
+                on_todo=on_todo,
+                on_file_write=on_file_write,
+                on_stream_event=on_stream_event,
+                status_footer_builder=status_footer_builder,
+                metadata=metadata,
+                hitl_prompt_fn=hitl_prompt_fn,
+                ask_user_prompt_fn=ask_user_prompt_fn,
+                cancel_scope=cancel_scope,
+                gateway=gateway,
+                _state=state,
+                _hitl_depth=_hitl_depth + 1,
+                _media_sent=_media_sent,
+                _sent_thinking_text=_sent_thinking_text,
+            )
         elif state.pending_interrupt is not None:
             _logger.warning(
                 "HITL loop reached max iterations (%d), stopping",
@@ -1656,7 +1651,7 @@ def _run_streaming(
 
 
 async def _astream_to_console(
-    agent: "CompiledStateGraph",
+    agent: Any,
     message: str,
     thread_id: str,
     show_thinking: bool = True,

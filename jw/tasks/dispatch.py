@@ -33,15 +33,6 @@ class RuntimeAdapter:
 
         return codex_runtime_service()
 
-    async def _langgraph(self):
-        from jw.langgraph_dev.sdk import (
-            configured_langgraph_dev_url,
-            get_langgraph_async_client,
-        )
-
-        url = await asyncio.to_thread(configured_langgraph_dev_url)
-        return get_langgraph_async_client(url=url)
-
     async def conversations(self):
         rows = self._codex().list_threads(limit=1000000)
         return await asyncio.to_thread(self._conversations, rows)
@@ -146,8 +137,6 @@ class RuntimeAdapter:
         }
 
     async def start(self, dispatch):
-        if dispatch["runtime"] == "langgraph":
-            return await self._start_langgraph(dispatch)
         if dispatch["runtime"] != self.runtime:
             raise TaskError("runtime_mismatch", "部署运行时已改变", 409)
         return await self._start_codex(dispatch)
@@ -190,62 +179,8 @@ class RuntimeAdapter:
             )
         return response["turnId"]
 
-    async def _start_langgraph(self, dispatch):
-        """Resume dispatches persisted by the legacy runtime before migration."""
-        from jw.langgraph_dev.sdk import messages_input
-
-        client = await self._langgraph()
-        metadata = {"task_id": dispatch["task_id"], "dispatch_id": dispatch["id"]}
-        project_id = dispatch.get("project_id") or "default"
-        if dispatch["new_thread"]:
-            await client.threads.create(
-                thread_id=dispatch["thread_id"],
-                graph_id="JW",
-                if_exists="do_nothing",
-                metadata={
-                    "title": dispatch["title"],
-                    "project_id": project_id,
-                    "graph_id": "JW",
-                    "assistant_id": "JW",
-                },
-            )
-        thread = await client.threads.get(dispatch["thread_id"])
-        thread_metadata = thread.get("metadata") or {}
-        binding = await asyncio.to_thread(
-            read_binding, dispatch["thread_id"], self.base
-        )
-        if binding is None or str(binding.workspace) != dispatch["workspace"]:
-            raise TaskError("workspace_mismatch", "会话工作区不匹配", 403)
-        configurable = {
-            "project_id": project_id,
-            "thread_id": dispatch["thread_id"],
-            "base_workspace_dir": str(self.base),
-            **metadata,
-        }
-        override = thread_metadata.get("model_override")
-        if (
-            isinstance(override, dict)
-            and isinstance(override.get("model"), str)
-            and override["model"]
-        ):
-            configurable["model"] = override["model"]
-            if (
-                isinstance(override.get("model_provider"), str)
-                and override["model_provider"]
-            ):
-                configurable["model_provider"] = override["model_provider"]
-        run = await client.runs.create(
-            dispatch["thread_id"],
-            "JW",
-            input=messages_input(dispatch["prompt"]),
-            config={"configurable": configurable},
-            metadata=metadata,
-            multitask_strategy="reject",
-        )
-        return run["run_id"]
-
     async def status(self, dispatch):
-        if dispatch["runtime"] not in ("codex", "langgraph"):
+        if dispatch["runtime"] != "codex":
             return "unknown", dispatch["run_id"]
         if dispatch["runtime"] == "codex":
             service = self._codex()
@@ -269,29 +204,7 @@ class RuntimeAdapter:
             if service._active_turns.get(thread_id) == run_id:
                 return "running", run_id
             return "unknown", run_id
-        client = await self._langgraph()
-        run_id = dispatch["run_id"]
-        if run_id:
-            run = await client.runs.get(dispatch["thread_id"], run_id)
-        else:
-            runs = await client.runs.list(dispatch["thread_id"], limit=100)
-            run = next(
-                (
-                    r
-                    for r in runs
-                    if (r.get("metadata") or {}).get("dispatch_id") == dispatch["id"]
-                ),
-                None,
-            )
-        if run is None:
-            return "unknown", None
-        state = {
-            "success": "finished",
-            "error": "failed",
-            "timeout": "failed",
-            "interrupted": "failed",
-        }.get(run["status"], "running")
-        return state, run["run_id"]
+        return "unknown", dispatch["run_id"]
 
 
 def _unavailable(exc):

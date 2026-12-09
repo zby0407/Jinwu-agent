@@ -5,10 +5,11 @@ import logging
 import queue
 import random
 import sys
+from contextlib import asynccontextmanager
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import typer  # type: ignore[import-untyped]
 from prompt_toolkit import PromptSession  # type: ignore[import-untyped]
@@ -40,7 +41,6 @@ from ..gateway import (
     RuntimeGateways,
     create_runtime_gateways,
 )
-from ..sessions import get_checkpointer, short_thread_id
 from ..stream.console import console
 from ..stream.display import _fix_markdown_heading_spacing
 from . import async_notifier
@@ -94,8 +94,14 @@ _channel_logger = logging.getLogger(__name__)
 # Keeps references to fire-and-forget coroutines so they aren't GC'd mid-flight.
 _background_tasks: set[asyncio.Task] = set()
 
-if TYPE_CHECKING:
-    from langgraph.graph.state import CompiledStateGraph
+
+@asynccontextmanager
+async def _codex_context():
+    yield None
+
+
+def short_thread_id(thread_id: str) -> str:
+    return thread_id[:8]
 
 
 @dataclass(frozen=True, slots=True)
@@ -303,19 +309,6 @@ async def _resolve_startup_session(
     resolved_thread_id = resolution.thread_id
     metadata = await graph_gateway.get_thread_metadata(resolved_thread_id)
     resolved_workspace = (metadata or {}).get("workspace_dir") or workspace_dir
-    if resolved_workspace:
-        from ..langgraph_dev.manager import WorkspaceMismatchError
-        from .commands import _sync_background_agent_server_workspace
-
-        try:
-            await _sync_background_agent_server_workspace(
-                config,
-                workspace_dir=resolved_workspace,
-            )
-        except WorkspaceMismatchError as exc:
-            console.print(f"[red]{exc}[/red]")
-            raise typer.Exit(1) from exc
-
     return _StartupSession(
         thread_id=resolved_thread_id,
         workspace_dir=resolved_workspace,
@@ -488,7 +481,7 @@ def cmd_interactive(
             config=config,
         )
 
-    async def _await_agent_ready() -> "CompiledStateGraph":
+    async def _await_agent_ready() -> Any:
         """Await the agent load and apply CLI-side post-load side effects.
 
         Raises when called before ``_start_agent_load``: reloading here
@@ -694,7 +687,7 @@ def cmd_interactive(
     async def _async_main_loop():
         """Async main loop with prompt_async and channel queue checking."""
         nonlocal model
-        async with get_checkpointer() as checkpointer:
+        async with _codex_context() as checkpointer:
             startup = await _resolve_startup_session(
                 requested_thread_id,
                 workspace_dir=state["workspace_dir"],
@@ -752,33 +745,6 @@ def cmd_interactive(
                 callback mutates REPL state, reloads the agent, and
                 renders conversation history."""
                 if workspace_dir:
-                    # Sync the langgraph dev subprocess to the resumed
-                    # workspace so background workers and deployed sub-agents
-                    # don't operate on the previous workspace's files. The
-                    # manager auto-detects the change and restarts when needed.
-                    # Restart can take 10-15s — show a spinner so the user
-                    # doesn't think the CLI is frozen, and run the sync call
-                    # in a worker thread so the asyncio event loop keeps
-                    # serving channel polls / MCP heartbeats during the wait.
-                    #
-                    # State mutation happens AFTER this sync succeeds so a
-                    # WorkspaceMismatchError leaves the session's existing
-                    # workspace_dir / thread_id untouched.
-                    from ..langgraph_dev.manager import WorkspaceMismatchError
-                    from .commands import _sync_background_agent_server_workspace
-
-                    try:
-                        await _sync_background_agent_server_workspace(
-                            config,
-                            workspace_dir=workspace_dir,
-                        )
-                    except WorkspaceMismatchError as exc:
-                        # Another jw process owns the langgraph dev
-                        # server for a different workspace. Abort the
-                        # resume without mutating session state. Raise so
-                        # command UIs, including channel UI, report failure
-                        # instead of continuing with success/history output.
-                        raise RuntimeError(str(exc)) from exc
                     state["workspace_dir"] = workspace_dir
                 if thread_id != state.get("thread_id"):
                     # Only drop the origin on a real thread change — resuming
@@ -970,10 +936,8 @@ def cmd_interactive(
                             ctx.agent is not None and ctx.agent is not original_agent
                         )
                         if agent_swapped:
-                            from ..agent import _ensure_config
-
                             agent_loader.adopt(ctx.agent)
-                            cfg = _ensure_config()
+                            cfg = ctx.agent.config
                             model = cfg.model
                             state["status_base_snapshot"] = make_empty_status_snapshot(
                                 model
@@ -1032,7 +996,7 @@ def cmd_interactive(
 
                     try:
                         ready_agent = await _await_agent_ready()
-                        meta = build_metadata(state["workspace_dir"], model)
+                        meta = build_metadata(state["workspace_dir"], model, provider)
                         await _refresh_status_snapshot(
                             msg.content, reset_streaming_text=True
                         )
@@ -1091,7 +1055,7 @@ def cmd_interactive(
 
                 for line_text, line_style in format_notification_lines(notifs):
                     console.print(line_text, style=line_style, markup=False)
-                meta = build_metadata(state["workspace_dir"], model)
+                meta = build_metadata(state["workspace_dir"], model, provider)
                 await _refresh_status_snapshot(text, reset_streaming_text=True)
                 ready_agent = await _await_agent_ready()
                 response = run_streaming(
@@ -1334,10 +1298,8 @@ def cmd_interactive(
                                 and ctx.agent is not _agent_for_ctx
                             )
                             if agent_swapped:
-                                from ..agent import _ensure_config
-
                                 agent_loader.adopt(ctx.agent)
-                                cfg = _ensure_config()
+                                cfg = ctx.agent.config
                                 model = cfg.model
                                 state["status_base_snapshot"] = (
                                     make_empty_status_snapshot(model)
@@ -1396,7 +1358,7 @@ def cmd_interactive(
                             console.print(f"[yellow]⚠ {escape(w)}[/yellow]")
                         console.print()
                         ready_agent = await _await_agent_ready()
-                        meta = build_metadata(state["workspace_dir"], model)
+                        meta = build_metadata(state["workspace_dir"], model, provider)
                         await _refresh_status_snapshot(
                             message_to_send, reset_streaming_text=True
                         )
@@ -1473,12 +1435,13 @@ def cmd_interactive(
 
 
 def cmd_run(
-    agent: "CompiledStateGraph",
+    agent: Any,
     prompt: str,
     thread_id: str,
     show_thinking: bool = True,
     workspace_dir: str | None = None,
     model: str | None = None,
+    provider: str | None = None,
     ui_backend: str = "cli",
     *,
     runtime_gateways: RuntimeGateways,
@@ -1504,7 +1467,7 @@ def cmd_run(
         console.print(f"[dim]Workspace: {_shorten_path(workspace_dir)}[/dim]")
     console.print()
 
-    meta = build_metadata(workspace_dir, model)
+    meta = build_metadata(workspace_dir, model, provider)
     try:
         run_streaming(
             ui_backend=resolve_ui_backend(ui_backend, warn_fallback=True),

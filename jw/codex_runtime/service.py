@@ -57,7 +57,7 @@ def map_jw_model(provider: str | None, model: str | None) -> tuple[str, str] | N
     if normalized in {"openai", "codex"}:
         return "openai", model
     raise UnsupportedCodexModelError(
-        f"Codex runtime does not support JW model provider '{provider}'. Select an OpenAI-compatible custom provider or switch back to the DeepAgents runtime."
+        f"Codex runtime does not support JW model provider '{provider}'. Select an OpenAI-compatible custom model or an OpenAI model."
     )
 
 

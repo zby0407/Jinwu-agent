@@ -20,9 +20,9 @@ _dispatchers: dict[str, Dispatcher] = {}
 
 
 async def get_dispatcher():
-    from jw.sessions import _api_workspace_dir_async
+    from jw.paths import WORKSPACE_ROOT
 
-    base = await _api_workspace_dir_async()
+    base = str(WORKSPACE_ROOT)
     if base not in _dispatchers:
         service = await asyncio.to_thread(TaskService, base)
         _dispatchers.setdefault(base, Dispatcher(service))

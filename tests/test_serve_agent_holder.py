@@ -266,15 +266,12 @@ async def test_hook_skips_resume_warning_when_thread_unchanged():
     ctx.ui.flush.assert_not_called()
 
 
-async def test_hook_emits_resume_warning_when_thread_changed():
-    """``/resume <tid>`` that actually changes thread_id must surface
-    the in-memory-state warning via ``ctx.ui``."""
+async def test_hook_resumes_thread_without_legacy_state_warning():
     agent = _agent("a")
     state = _runtime_state(agent=agent, thread_id="original-tid")
     hook = _make_serve_cmd_completed_hook(state)
 
     ctx = MagicMock()
-    # Mock out async flush so the test can synchronously run the hook.
     ctx.ui.flush = AsyncMock()
     ctx.agent = agent
     ctx.thread_id = "abc12345-resumed-tid"
@@ -284,15 +281,8 @@ async def test_hook_emits_resume_warning_when_thread_changed():
 
     await hook(ctx, agent, cmd)
 
-    ctx.ui.append_system.assert_called_once()
-    warn_text, warn_kwargs = (
-        ctx.ui.append_system.call_args.args,
-        ctx.ui.append_system.call_args.kwargs,
-    )
-    assert "in-memory state" in warn_text[0]
-    assert "abc12345" in warn_text[0]
-    assert warn_kwargs.get("style") == "yellow"
-    ctx.ui.flush.assert_awaited_once()
+    ctx.ui.append_system.assert_not_called()
+    ctx.ui.flush.assert_not_awaited()
 
 
 async def test_start_new_session_cb_rotates_thread_id():
@@ -375,7 +365,7 @@ async def test_serve_resume_callback_syncs_reloads_and_adopts_workspace():
     assert runtime.agent is reloaded_agent
 
 
-async def test_hook_emits_resume_warning_after_resume_callback_adopts_thread():
+async def test_hook_accepts_native_resume_callback_thread():
     cfg = _config()
     old_agent = _agent("old-agent")
     reloaded_agent = _agent("reloaded-agent")
@@ -411,9 +401,8 @@ async def test_hook_emits_resume_warning_after_resume_callback_adopts_thread():
 
     await hook(ctx, reloaded_agent, cmd)
 
-    ctx.ui.append_system.assert_called_once()
-    assert "in-memory state" in ctx.ui.append_system.call_args.args[0]
-    ctx.ui.flush.assert_awaited_once()
+    ctx.ui.append_system.assert_not_called()
+    ctx.ui.flush.assert_not_awaited()
 
 
 async def test_serve_resume_callback_preserves_state_when_sync_fails():
@@ -446,7 +435,6 @@ async def test_serve_resume_callback_preserves_state_when_sync_fails():
     load_agent.assert_called_once_with(workspace_dir="/new-ws", config=cfg)
     set_active.assert_called_once_with("/old-ws")
     assert state.agent is old_agent
-    assert state.resume_warning_thread_id is None
     assert state.thread_id == "old-tid"
     assert state.workspace_dir == "/old-ws"
     assert state.config is cfg
@@ -483,7 +471,6 @@ async def test_serve_resume_callback_load_failure_does_not_sync_or_adopt():
     load_agent.assert_called_once_with(workspace_dir="/new-ws", config=cfg)
     set_active.assert_called_once_with("/old-ws")
     sync_server.assert_not_awaited()
-    assert state.resume_warning_thread_id is None
     assert state.agent is old_agent
     assert state.thread_id == "old-tid"
     assert state.workspace_dir == "/old-ws"
@@ -583,7 +570,9 @@ def test_serve_process_message_uses_runtime_workspace_from_state():
         captured["slash_workspace"] = kwargs["workspace_dir"]
         return False
 
-    def _fake_build_metadata(workspace_dir: str, _model: str | None):
+    def _fake_build_metadata(
+        workspace_dir: str, _model: str | None, _provider: str | None = None
+    ):
         captured["meta_workspace"] = workspace_dir
         return {}
 

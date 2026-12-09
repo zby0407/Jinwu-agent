@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from importlib.metadata import version as _pkg_version
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, cast
+from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
 from rich.markup import escape
@@ -62,8 +62,6 @@ from .mcp_ui import (
 )
 
 if TYPE_CHECKING:
-    from langgraph.graph.state import CompiledStateGraph
-
     from ..config import JWConfig
 
 # =============================================================================
@@ -451,31 +449,8 @@ class CompactSummaryRenderable:
 
 
 def _ensure_async_subagent_server(config: Any, *, workspace_dir: str) -> None:
-    """Start the langgraph dev subprocess for background agent work.
-
-    Shared by both the interactive entry and the serve entry so the
-    user-visible status message and workspace-mismatch handling stay in one
-    place.
-
-    Raises ``typer.Exit(1)`` (after surfacing a red error) when an
-    externally-managed langgraph dev is already running for a different
-    workspace — e.g., ``jw deploy --workdir /A`` is up and the user
-    is starting ``jw`` / ``jw serve`` in /B. Continuing in that
-    state would route async sub-agent calls to a process pinned to /A
-    while the main agent runs in /B.
-    """
-    from ..langgraph_dev.manager import WorkspaceMismatchError, ensure_langgraph_dev
-
-    try:
-        with console.status(
-            "[dim]Starting background agent server (langgraph dev)...[/dim]",
-            spinner="dots",
-        ):
-            ensure_langgraph_dev(config, workspace_dir=workspace_dir)
-            _reconcile_autoskill_schedule(config, workspace_dir=workspace_dir)
-    except WorkspaceMismatchError as exc:
-        console.print(f"[red]{exc}[/red]")
-        raise typer.Exit(1) from exc
+    """Reconcile native Codex background state for a workspace."""
+    _reconcile_autoskill_schedule(config, workspace_dir=workspace_dir)
 
 
 def _reconcile_autoskill_schedule(config: Any, *, workspace_dir: str) -> None:
@@ -520,28 +495,10 @@ async def _sync_background_agent_server_workspace(
         "[dim]Syncing background agent server to resumed workspace...[/dim]"
     ),
 ) -> None:
-    """Sync langgraph dev to a resumed workspace for background agent work.
-
-    ``ensure_langgraph_dev`` is intentionally always called: JWMemory
-    background workers require the server even when async subagents are disabled.
-    WorkspaceMismatchError is left for callers to handle according to their UI
-    flow.
-    """
-    import asyncio
-
-    from ..langgraph_dev.manager import ensure_langgraph_dev
-
-    with console.status(status_message, spinner="dots"):
-        await asyncio.to_thread(
-            ensure_langgraph_dev,
-            config,
-            workspace_dir=workspace_dir,
-        )
-        await asyncio.to_thread(
-            _reconcile_autoskill_schedule,
-            config,
-            workspace_dir=workspace_dir,
-        )
+    """Reconcile native Codex background state for a resumed workspace."""
+    await asyncio.to_thread(
+        _reconcile_autoskill_schedule, config, workspace_dir=workspace_dir
+    )
 
 
 def _resolve_context_window(
@@ -657,205 +614,19 @@ async def compact_conversation(
     *,
     input_tokens_hint: int | None = None,
 ) -> CompactResult:
-    """Compact the conversation by summarizing old messages.
-
-    Reads the graph's checkpointed state, creates a temporary
-    ``SummarizationMiddleware``, generates a summary, and writes
-    the compacted state back through ``GraphGateway``.
-
-    ``input_tokens_hint`` is the real LLM input token count from the last
-    ``usage_metadata`` (includes system prompt + tool schemas).  When
-    provided it is used for the display values in ``CompactResult`` so the
-    panel stays in sync with the status bar; the internal compact logic
-    (cutoff determination) still uses message-level token counts.
-
-    Returns a structured ``CompactResult``.
-    """
-    from langchain_core.messages.utils import count_tokens_approximately
-    from langchain_core.runnables import RunnableConfig
-
-    config: RunnableConfig = {"configurable": {"thread_id": thread_id}}
-
+    """Ask the native Codex runtime to compact the current conversation."""
+    service = getattr(graph_gateway, "service", None)
+    compact = getattr(service, "compact_thread", None)
+    if not callable(compact):
+        return CompactResult("error", "Conversation compaction requires Codex.")
     try:
-        state_values = await graph_gateway.get_state_values(target, thread_id)
+        await compact(thread_id)
     except Exception as exc:
-        return CompactResult("error", f"Failed to read state: {exc}")
-
-    messages = state_values.get("messages", [])
-    if not messages:
-        return CompactResult(
-            "noop", "Nothing to compact — no messages in conversation."
-        )
-
-    from deepagents.middleware.summarization import (
-        SummarizationEvent,
-        SummarizationMiddleware,
-        compute_summarization_defaults,
-    )
-
-    from ..agent import _ensure_chat_model, _get_default_backend
-
-    try:
-        model = _ensure_chat_model()
-    except Exception as exc:
-        return CompactResult(
-            "error", f"Compaction requires a working model configuration: {exc}"
-        )
-
-    backend = _get_default_backend()
-    context_window = _resolve_context_window(model)
-
-    defaults = compute_summarization_defaults(model)
-    middleware = SummarizationMiddleware(
-        model=model,
-        backend=backend,
-        keep=defaults["keep"],
-        trim_tokens_to_summarize=None,
-    )
-
-    # Rebuild effective message list accounting for prior compaction
-    event = state_values.get("_summarization_event")
-    effective = middleware._apply_event_to_messages(messages, event)
-    effective_tokens = count_tokens_approximately(effective)
-
-    # For display and threshold we prefer the real LLM input token count
-    # (includes system prompt + tool schemas) so the panel stays in sync with
-    # the status bar.  The internal compact logic (cutoff, partition, savings)
-    # still uses effective_tokens (message-level) because compact only reduces
-    # messages, not the constant system/tool overhead.
-    display_tokens = (
-        input_tokens_hint
-        if input_tokens_hint is not None and input_tokens_hint > 0
-        else effective_tokens
-    )
-    display_percent = _percent_used(display_tokens, context_window)
-
-    if display_percent < _MANUAL_COMPACT_MIN_PERCENT:
-        return CompactResult(
-            "noop",
-            "Conversation is below the manual compact threshold "
-            f"({display_percent}% < {_MANUAL_COMPACT_MIN_PERCENT}%).",
-            tokens_before=display_tokens,
-            context_window=context_window,
-            context_percent=display_percent,
-        )
-
-    cutoff = middleware._determine_cutoff_index(effective)
-    if cutoff == 0:
-        return CompactResult(
-            "noop",
-            f"Conversation (~{display_tokens:,} tokens) is within the retention budget.",
-            tokens_before=display_tokens,
-            context_window=context_window,
-            context_percent=display_percent,
-        )
-
-    to_summarize, to_keep = middleware._partition_messages(effective, cutoff)
-
-    tokens_summarized = count_tokens_approximately(to_summarize)
-    tokens_kept = count_tokens_approximately(to_keep)
-    tokens_before = tokens_summarized + tokens_kept
-
-    # Skip if savings would be negligible — compacting ≤2 messages with
-    # <2% of total tokens prevents the infinite 1-message-at-a-time loop
-    # that occurs when the conversation sits just above the keep budget.
-    _MIN_COMPACT_MESSAGES = 3
-    _MIN_COMPACT_TOKEN_FRACTION = 0.02
-    if (
-        len(to_summarize) < _MIN_COMPACT_MESSAGES
-        and tokens_summarized < tokens_before * _MIN_COMPACT_TOKEN_FRACTION
-    ):
-        return CompactResult(
-            "noop",
-            f"Nothing to compact — only {len(to_summarize)} message(s) "
-            f"({tokens_summarized:,} tokens) would be summarized, "
-            f"not worth the overhead.",
-            tokens_before=display_tokens,
-            context_window=context_window,
-            context_percent=display_percent,
-        )
-
-    # Generate summary (LLM call)
-    summary = await middleware._acreate_summary(to_summarize)
-
-    # Inject thread_id into LangGraph contextvar so _get_thread_id() finds it
-    # (compact runs outside a runnable context, so get_config() would fail
-    # and the middleware would generate a random "session_xxx" filename instead
-    # of reusing the real thread_id).
-    from langgraph.config import var_child_runnable_config
-
-    _token = var_child_runnable_config.set(config)
-
-    # Offload old messages to backend
-    file_path: str | None = None
-    try:
-        file_path = await middleware._aoffload_to_backend(backend, to_summarize)
-    except Exception:
-        pass  # non-fatal — proceed without offloaded history
-    finally:
-        var_child_runnable_config.reset(_token)
-
-    from langchain_core.messages import HumanMessage
-
-    summary_msg = cast(
-        HumanMessage,
-        middleware._build_new_messages_with_path(summary, file_path)[0],
-    )
-
-    # Compute token savings (message-level, used for pct calculation)
-    tokens_summary = count_tokens_approximately([summary_msg])
-    tokens_after = tokens_summary + tokens_kept
-    pct = (
-        round((tokens_before - tokens_after) / tokens_before * 100)
-        if tokens_before > 0
-        else 0
-    )
-
-    # Adjust display totals: preserve real overhead (system + tools) by
-    # offsetting from input_tokens_hint rather than using bare message counts.
-    msg_reduction = tokens_before - tokens_after  # how many message tokens saved
-    display_before = display_tokens
-    display_after = max(0, display_tokens - msg_reduction)
-    display_after_percent = _percent_used(display_after, context_window)
-
-    # Append savings note to summary message for model awareness
-    savings_note = (
-        f"\n\n{len(to_summarize)} messages were compacted "
-        f"({tokens_summarized:,} → {tokens_summary:,} tokens). "
-        f"Total context: {display_before:,} → {display_after:,} tokens "
-        f"({pct}% decrease), "
-        f"{len(to_keep)} messages unchanged."
-    )
-    summary_msg.content += savings_note
-
-    state_cutoff = middleware._compute_state_cutoff(event, cutoff)
-
-    new_event: SummarizationEvent = {
-        "cutoff_index": state_cutoff,
-        "summary_message": summary_msg,
-        "file_path": file_path,
-    }
-
-    await graph_gateway.update_state_values(
-        target,
-        thread_id,
-        {"_summarization_event": new_event},
-    )
-
+        return CompactResult("error", f"Failed to compact conversation: {exc}")
     return CompactResult(
         "ok",
-        f"Compacted {len(to_summarize)} messages "
-        f"({display_before:,} → {display_after:,} tokens, {pct}% decrease)",
-        messages_compacted=len(to_summarize),
-        messages_kept=len(to_keep),
-        tokens_before=display_before,
-        tokens_after=display_after,
-        tokens_summarized=tokens_summarized,
-        tokens_summary=tokens_summary,
-        pct_decrease=pct,
-        context_window=context_window,
-        context_percent=display_after_percent,
-        summary_text=summary,
+        "Codex is compacting the conversation.",
+        tokens_before=input_tokens_hint or 0,
     )
 
 
@@ -870,16 +641,15 @@ _serve_logger = logging.getLogger(__name__)
 class ServeRuntimeState:
     """Mutable serve-mode runtime shared by the poll loop and slash callbacks."""
 
-    agent: "CompiledStateGraph"
+    agent: Any
     thread_id: str
     workspace_dir: str | None
     config: "JWConfig | None"
     runtime_gateways: RuntimeGateways
-    resume_warning_thread_id: str | None = None
 
     def set_agent(
         self,
-        agent: "CompiledStateGraph",
+        agent: Any,
         channel_runtime: ChannelRuntime | None,
     ) -> None:
         self.agent = agent
@@ -955,7 +725,7 @@ async def _apply_serve_resume_state(
     new_workspace = (
         workspace_dir if workspace_dir and workspace_dir != old_workspace else None
     )
-    workspace_update: tuple[str, CompiledStateGraph] | None = None
+    workspace_update: tuple[str, Any] | None = None
 
     if new_workspace is not None:
         effective_config = _serve_resume_config(runtime_state, config)
@@ -1000,7 +770,6 @@ def _make_serve_handle_session_resume_cb(
     """Build the ChannelCommandUI resume callback for serve mode."""
 
     async def _cb(thread_id: str, workspace_dir: str | None = None) -> None:
-        old_thread_id = runtime_state.thread_id
         await _apply_serve_resume_state(
             runtime_state,
             channel_runtime,
@@ -1008,8 +777,6 @@ def _make_serve_handle_session_resume_cb(
             workspace_dir=workspace_dir,
             config=config,
         )
-        if thread_id != old_thread_id:
-            runtime_state.resume_warning_thread_id = thread_id
 
     return _cb
 
@@ -1040,24 +807,15 @@ def _make_serve_cmd_completed_hook(
 
     async def _hook(
         ctx: CommandContext,
-        original_agent: "CompiledStateGraph",
+        original_agent: Any,
         cmd: Command,
     ) -> None:
         if ctx.agent is not None and ctx.agent is not original_agent:
             runtime_state.set_agent(ctx.agent, channel_runtime)
 
         old_thread_id = runtime_state.thread_id
-        resume_warning_thread_id = runtime_state.resume_warning_thread_id
-        runtime_state.resume_warning_thread_id = None
-
-        # ``/resume`` mutates ``ctx.thread_id`` directly (its UI callback
-        # is a no-op in serve mode since there's no REPL to reset).  Pick
-        # up the new id here so subsequent messages run on the resumed
-        # thread instead of the one captured at serve startup.  A bare
-        # ``/resume`` with no argument just prints usage and leaves
-        # ``ctx.thread_id`` unchanged — ``thread_changed`` gates both
-        # the adoption and the user-facing warning so neither fires in
-        # that case.
+        # ``/resume`` mutates ``ctx.thread_id`` directly. Pick up the new id
+        # here so subsequent messages use the resumed native thread.
         new_tid = ctx.thread_id
         if cmd.name == "/resume":
             await _apply_serve_resume_state(
@@ -1071,25 +829,6 @@ def _make_serve_cmd_completed_hook(
             thread_changed = new_tid != old_thread_id
             if thread_changed:
                 runtime_state.set_thread_id(new_tid, channel_runtime)
-
-        thread_changed = new_tid != old_thread_id
-
-        # Surface the in-memory-state limitation to the channel user
-        # for ``/resume`` so the missing history isn't silent.  Flush
-        # is required because ``cmd_manager.execute`` already flushed
-        # the command's own output before calling this hook.
-        if cmd.name == "/resume" and (
-            thread_changed or resume_warning_thread_id == new_tid
-        ):
-            try:
-                ctx.ui.append_system(
-                    "Note: serve mode uses in-memory state — "
-                    f"thread {new_tid[:8]} starts without prior history.",
-                    style="yellow",
-                )
-                await ctx.ui.flush()
-            except Exception:  # pragma: no cover — defensive
-                pass
 
     return _hook
 
@@ -1270,7 +1009,9 @@ def _serve_process_message(
             console.print(f"[dim][{msg.channel_type}] Replied to {msg.sender}[/dim]")
             return
 
-        meta = build_metadata(runtime_workspace, model)
+        meta = build_metadata(
+            runtime_workspace, model, getattr(runtime_state.config, "provider", None)
+        )
         try:
             response = run_streaming(
                 ui_backend="cli",
@@ -1329,7 +1070,9 @@ def _serve_drain_notifications(
         # Use the current workspace from runtime_state (updated by /resume's
         # session-rebind callback), falling back to the startup value.
         runtime_workspace = runtime_state.workspace_dir or workspace_dir
-        meta = build_metadata(runtime_workspace, model)
+        meta = build_metadata(
+            runtime_workspace, model, getattr(runtime_state.config, "provider", None)
+        )
         tid = runtime_state.thread_id
         try:
             response = run_streaming(
@@ -1483,8 +1226,7 @@ def serve(
     set_workspace_root(ws)
     ensure_dirs()
 
-    # Auto-start langgraph dev (after workspace resolution, so deployed
-    # async sub-agents inherit the CLI's workspace via JW_WORKSPACE_DIR).
+    # Reconcile Codex-backed scheduled memory maintenance for this workspace.
     _ensure_async_subagent_server(config, workspace_dir=ws)
 
     if config.dangerous_mode:
@@ -1959,33 +1701,15 @@ def sessions_callback(ctx: typer.Context):
 
 @sessions_app.command("stats")
 def sessions_stats():
-    """Show DB size, thread count, total checkpoints, top heaviest threads."""
-    import asyncio
+    """Show native Codex conversation count without opening the legacy DB."""
+    from ..codex_runtime.service import codex_runtime_service
 
-    from ..sessions import db_stats
-
-    try:
-        stats = asyncio.get_event_loop().run_until_complete(db_stats())
-    except RuntimeError:
-        stats = asyncio.new_event_loop().run_until_complete(db_stats())
-
-    table = Table(title="JW sessions DB", show_header=True)
+    rows = codex_runtime_service().list_threads(limit=1_000_000)
+    table = Table(title="Codex conversations", show_header=True)
     table.add_column("Metric", style="cyan")
     table.add_column("Value")
-    table.add_row("Path", stats["db_path"])
-    table.add_row("Size", _format_bytes(int(stats["size_bytes"])))
-    table.add_row("Threads", str(stats["thread_count"]))
-    table.add_row("Checkpoints", str(stats["checkpoint_count"]))
-    table.add_row("Writes", str(stats["write_count"]))
+    table.add_row("Threads", str(len(rows)))
     console.print(table)
-
-    if stats["top_threads"]:
-        top = Table(title="Heaviest threads (checkpoints per thread)")
-        top.add_column("thread_id", style="yellow")
-        top.add_column("checkpoints", justify="right")
-        for row in stats["top_threads"]:
-            top.add_row(str(row["thread_id"]), str(row["count"]))
-        console.print(top)
 
 
 # =============================================================================
@@ -2319,7 +2043,7 @@ def _main_callback(
         # Single-shot mode: wrap in persistent checkpointer
         import asyncio
 
-        from ..sessions import get_checkpointer
+        from .interactive import _codex_context
         from ..stream.json_sink import stream_json
         from .interactive import _wait_for_memory_workers_before_exit, cmd_run
         from .resume_hint import print_resume_hint
@@ -2328,7 +2052,7 @@ def _main_callback(
         graph_gateway = runtime_gateways.graph_gateway
 
         async def _single_shot():
-            async with get_checkpointer() as checkpointer:
+            async with _codex_context() as checkpointer:
                 # Resolve resume target first so a bad --resume/--thread-id
                 # exits before the slow _load_agent() provider setup.
                 if thread_id:
@@ -2364,7 +2088,9 @@ def _main_callback(
                         request = RunRequest(
                             message=prompt,
                             thread_id=tid,
-                            metadata=build_metadata(workspace_dir, config.model),
+                            metadata=build_metadata(
+                                workspace_dir, config.model, config.provider
+                            ),
                             target=GraphTarget(
                                 local_graph=agent, workspace_dir=workspace_dir
                             ),
@@ -2389,6 +2115,7 @@ def _main_callback(
                             show_thinking=show_thinking,
                             workspace_dir=workspace_dir,
                             model=config.model,
+                            provider=config.provider,
                             ui_backend=config.ui_backend,
                             runtime_gateways=runtime_gateways,
                         )
