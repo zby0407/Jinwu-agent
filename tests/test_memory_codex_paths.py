@@ -149,4 +149,4 @@ def test_memory_shell_compatibility_is_context_local(monkeypatch, tmp_path):
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert list(pool.map(inspect_setting, [True, False])) == [True, False]
-    assert not _is_windows()
+    assert _is_windows() == (sys.platform == "win32")

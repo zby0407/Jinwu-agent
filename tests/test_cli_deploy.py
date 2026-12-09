@@ -307,6 +307,7 @@ def test_deploy_workdir_falls_back_to_cwd(monkeypatch, tmp_path):
 @pytest.mark.parametrize("source", ["cli", "config"])
 def test_deploy_expands_home_in_workspace(monkeypatch, tmp_path, source):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     config = _make_config(default_workdir="~/workspace" if source == "config" else "")
     captured = _run_deploy_once(
         monkeypatch,
