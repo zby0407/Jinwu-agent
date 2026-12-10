@@ -184,6 +184,7 @@ function HomePageInner({
             execId?: string;
           }
         | { view: "schedule" }
+        | { view: "tasks" }
         | { view: "workspace" }
     ) => {
       if (target.view === "memory") {
@@ -193,6 +194,8 @@ function HomePageInner({
         setView("memory");
       } else if (target.view === "schedule") {
         setView("schedule");
+      } else if (target.view === "tasks") {
+        setView("tasks");
       } else {
         openWorkspace();
       }
@@ -331,6 +334,7 @@ function HomePageInner({
                         onOpenThread={selectThread}
                         onToggleWorkspace={toggleInspector}
                         workspaceOpen={inspectorOpen}
+                        visible={showChat}
                       />
                       <RealtimeActivityBridge />
                     </ChatProvider>

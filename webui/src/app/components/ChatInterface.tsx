@@ -119,6 +119,7 @@ type DashboardNavTarget =
       execId?: string;
     }
   | { view: "schedule" }
+  | { view: "tasks" }
   | { view: "workspace" };
 
 interface ChatInterfaceProps {
@@ -132,6 +133,11 @@ interface ChatInterfaceProps {
   // Toggle the file browser in the right workspace drawer.
   onToggleWorkspace?: () => void;
   workspaceOpen?: boolean;
+  // Mirrors ChatSurface visibility: false while another view (e.g. the task
+  // workspace) covers the canvas. The welcome dashboard pauses its fetches
+  // while hidden and refreshes when the chat becomes visible again, so task
+  // counts reflect edits made in the other view.
+  visible?: boolean;
   // Register a "submit a message on THIS (main) thread" function up to page so
   // the Agents board can loop an async result back to the main agent. Returns
   // false if the main chat is mid-run (can't take a turn). Cleared on unmount.
@@ -238,24 +244,6 @@ function ComposerSendButton({
   );
 }
 
-const SUGGESTED_PROMPTS = [
-  {
-    label: "调研某个主题的最新论文",
-    prompt:
-      "请调研太阳耀斑预测近三年的研究论文，优先阅读原论文，比较数据、预测窗口、评估方法与主要局限，给出带来源链接的综述。",
-  },
-  {
-    label: "设计一份实验方案",
-    prompt:
-      "请针对工作区当前研究项目设计一份可复现的实验方案，明确研究问题、输入数据、对照、评估指标和资源上限。先检查已有材料；缺少关键项目背景时向我询问，暂不执行实验。",
-  },
-  {
-    label: "预测24h内耀斑爆发情况",
-    prompt:
-      "请获取最新合格SHARP磁场数据，预测从本次真实签发时刻起未来24小时内全太阳发生C1.0+和M1.0+耀斑的概率，生成包含全样本图表、基线比较、样本数量和主要限制的完整预测报告，并提供HTML下载入口。",
-  },
-];
-
 interface UploadedWorkspaceFile {
   name: string;
   path: string;
@@ -321,6 +309,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     onOpenThread,
     onToggleWorkspace,
     workspaceOpen,
+    visible,
   }) => {
     useThreadListRefresh();
     const [metaOpen, setMetaOpen] = useState<"tasks" | "files" | null>(null);
@@ -1998,28 +1987,14 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
               <>
                 {messages.length === 0 && !isLoading && (
                   <div className="flex min-h-[42vh] flex-col items-center justify-center px-3 pt-12 text-center sm:pt-16">
-                    <h2 className="text-pretty text-lg font-semibold sm:text-xl">
-                      开启你的科研探索
+                    <h2 className="text-pretty text-xl font-semibold tracking-tight sm:text-2xl">
+                      今天想做点什么？
                     </h2>
-                    <p className="mt-2 max-w-lg text-sm text-muted-foreground">
-                      金乌是你的 AI 科研伙伴 —— 阅读文献、运行实验、沉淀知识。
-                    </p>
-                    <div className="mt-4 flex max-w-2xl flex-wrap justify-center gap-2">
-                      {SUGGESTED_PROMPTS.map(({ label, prompt }) => (
-                        <button
-                          key={label}
-                          type="button"
-                          onClick={() => handleSuggestedPrompt(prompt)}
-                          className="max-w-full rounded-full border border-border bg-card px-2.5 py-1.5 text-xs text-foreground shadow-sm transition-colors hover:border-[var(--color-border)] hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring sm:text-sm"
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
                     {onNavigate && onOpenThread && (
                       <ResearchDashboard
                         onNavigate={onNavigate}
                         onOpenThread={onOpenThread}
+                        visible={visible}
                       />
                     )}
                   </div>
