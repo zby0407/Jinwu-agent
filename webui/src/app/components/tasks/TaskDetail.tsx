@@ -93,9 +93,20 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
 
   useEffect(() => {
     const title = titleRef.current;
-    if (!task || !title || focused.current || title.closest("[aria-hidden=true]") || !claimFocus()) return;
-    focused.current = true;
-    title.focus({ preventScroll: true });
+    if (!task || !title || focused.current) return;
+    let frame: number;
+    function focusTitle() {
+      if (!title || title.closest("[aria-hidden=true]")) return;
+      if (window.getComputedStyle(title).visibility !== "visible" || !title.getClientRects().length) {
+        frame = window.requestAnimationFrame(focusTitle);
+        return;
+      }
+      if (!claimFocus()) return;
+      title.focus({ preventScroll: true });
+      focused.current = document.activeElement === title;
+    }
+    frame = window.requestAnimationFrame(focusTitle);
+    return () => window.cancelAnimationFrame(frame);
   }, [task, claimFocus]);
 
   async function mutate(operation: () => Promise<TaskResponse>, after?: () => void) {
