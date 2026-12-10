@@ -4392,3 +4392,8 @@ form:has(textarea[aria-label]) {
     grid-column: 1 / -1;
   }
 }
+.usage-share-footnote {
+  margin: 10px 0 0;
+  font-size: 11px;
+  color: light-dark(#8b9aa5, var(--color-text-tertiary));
+}

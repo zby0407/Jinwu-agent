@@ -377,15 +377,21 @@ function ShareBarCard({
       <ul className="usage-legend-list">
         {rows.map((row) => {
           const value = metricValue(metric, row);
+          const unpricedOnly =
+            metric === "usd" && (row.costUsd === null || row.costUsd === undefined);
+          const incomplete = metric === "usd" && !unpricedOnly && !row.priced;
           return (
             <li key={row.id}>
               <span className="usage-legend-swatch" style={{ background: row.color }} aria-hidden="true" />
               <span className="usage-legend-name">{row.label}</span>
-              {metric === "usd" && !row.priced ? (
+              {unpricedOnly ? (
                 <span className="usage-legend-unpriced">未配置单价</span>
               ) : (
                 <>
-                  <span className="usage-legend-value">{formatMetricValue(metric, value)}</span>
+                  <span className="usage-legend-value">
+                    {formatMetricValue(metric, value)}
+                    {incomplete ? " *" : ""}
+                  </span>
                   <span className="usage-legend-share">
                     {total > 0 && value ? `${((value / total) * 100).toFixed(1)}%` : "—"}
                   </span>
@@ -395,6 +401,9 @@ function ShareBarCard({
           );
         })}
       </ul>
+      {metric === "usd" && rows.some((row) => row.costUsd !== null && !row.priced) ? (
+        <p className="usage-share-footnote">* 含未配置单价的模型，只统计已计价部分。</p>
+      ) : null}
     </div>
   );
 }
@@ -747,6 +756,11 @@ export function UsageStatistics() {
                 <code>{data.prices.file}</code> 中按模型配置
                 <code>{`{"inputUsdPerMTokens":1,"outputUsdPerMTokens":4}`}</code>
                 格式的单价后刷新即可估算费用。
+              </p>
+            ) : null}
+            {(data.skippedCompressedRollouts ?? 0) > 0 ? (
+              <p className="usage-price-note">
+                有 {data.skippedCompressedRollouts} 个压缩的会话记录（.jsonl.zst）无法解码，统计未包含它们。
               </p>
             ) : null}
 

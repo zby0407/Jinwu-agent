@@ -190,12 +190,13 @@ def test_build_usage_stats_aggregates_models_days_and_cost(tmp_path):
 
     assert stats["rangeStart"] == "2026-12-04"
     assert stats["rangeEnd"] == "2026-12-10"
-    # model-a: 2M input + 1M output = $6; model-b unpriced.
+    # model-a: 2M input + 1M output = $6; model-b unpriced, so the totals keep
+    # the priced subtotal while the unpriced model is reported separately.
     assert stats["totals"]["totalTokens"] == 3_000_165
     assert stats["totals"]["requests"] == 4
     assert stats["totals"]["turns"] == 3
     assert stats["totals"]["unpricedModels"] == ["test/model-b"]
-    assert stats["totals"]["costUsd"] is None
+    assert round(stats["totals"]["costUsd"], 4) == 6.0
 
     model_a = next(row for row in stats["byModel"] if row["model"] == "test/model-a")
     assert model_a["totalTokens"] == 3_000_015
@@ -204,10 +205,22 @@ def test_build_usage_stats_aggregates_models_days_and_cost(tmp_path):
     assert model_b["costUsd"] is None
     assert model_b["priced"] is False
 
+    # The chat source mixes priced and unpriced models: keep the priced
+    # subtotal and flag the row as incomplete instead of hiding the $6.
+    chat_source = next(row for row in stats["bySource"] if row["kind"] == "chat")
+    assert round(chat_source["costUsd"], 4) == 6.0
+    assert chat_source["priced"] is False
+
     by_date = {day["date"]: day for day in stats["daily"]}
     assert by_date["2026-12-09"]["totalTokens"] == 1_500_165
     assert by_date["2026-12-08"]["totalTokens"] == 1_500_000
     assert by_date["2026-12-04"]["totalTokens"] == 0
+    # Mixed day: priced subtotal kept, priced flag marks incompleteness.
+    assert round(by_date["2026-12-09"]["costUsd"], 4) == 3.0
+    assert by_date["2026-12-09"]["priced"] is False
+    assert by_date["2026-12-08"]["costUsd"] == 3.0
+    assert by_date["2026-12-08"]["priced"] is True
+    assert by_date["2026-12-04"]["costUsd"] is None
     assert by_date["2026-12-09"]["byModel"] == {
         "test/model-a": 1_500_015,
         "test/model-b": 150,
@@ -246,3 +259,63 @@ def test_build_usage_stats_empty_home(tmp_path):
     assert stats["summary"]["peakHour"] is None
     assert stats["byModel"] == []
     assert len(stats["daily"]) == 7
+
+
+def test_collect_usage_events_deduplicates_inherited_fork_records(tmp_path):
+    # A forked thread can copy its parent's history into a second rollout.
+    # The same record then appears twice and must count once.
+    record = _usage_record(
+        "2026-12-09T02:30:00.000Z", "turn-1", input_tokens=1_000, output_tokens=100
+    )
+    _write_rollout(
+        tmp_path,
+        "parent",
+        session_id="parent-1",
+        source="vscode",
+        model="test/model-a",
+        records=[record],
+    )
+    _write_rollout(
+        tmp_path,
+        "fork",
+        session_id="fork-1",
+        source="vscode",
+        model="test/model-a",
+        records=[record],
+    )
+
+    events = collect_usage_events(tmp_path, registry={})
+    assert len(events) == 1
+    assert events[0].total_tokens == 1_100
+
+
+def test_build_usage_stats_reports_undecodable_compressed_rollouts(tmp_path):
+    _write_rollout(
+        tmp_path,
+        "plain",
+        session_id="chat-1",
+        source="vscode",
+        model="test/model-a",
+        records=[
+            _usage_record(
+                "2026-12-09T02:30:00.000Z",
+                "turn-1",
+                input_tokens=100,
+                output_tokens=10,
+            )
+        ],
+    )
+    # An unreadable compressed rollout must be surfaced, not silently dropped.
+    day_dir = tmp_path / "sessions" / "2026" / "12" / "09"
+    (day_dir / "rollout-cold.jsonl.zst").write_bytes(b"not a zstd stream")
+
+    stats = build_usage_stats(
+        days=7,
+        tz="Asia/Shanghai",
+        codex_home=tmp_path,
+        registry={},
+        price_table={},
+        now=1_796_875_200,
+    )
+    assert stats["skippedCompressedRollouts"] == 1
+    assert stats["totals"]["requests"] == 1

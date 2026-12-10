@@ -22,13 +22,14 @@ Models without a price entry are reported as unpriced instead of guessing.
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 from zoneinfo import ZoneInfo
 
 from jw.codex_runtime.process import (
@@ -233,8 +234,14 @@ def collect_usage_events(
     codex_home: Path | None = None,
     *,
     registry: dict[str, dict[str, Any]] | None = None,
+    skipped_compressed: list[Path] | None = None,
 ) -> list[UsageEvent]:
-    """Parse every local rollout transcript into per-response usage events."""
+    """Parse every local rollout transcript into per-response usage events.
+
+    Compressed (``.jsonl.zst``) rollouts are decoded when a zstd library is
+    available; otherwise they are counted through ``skipped_compressed`` so
+    the caller can surface the omission instead of silently dropping usage.
+    """
     home = codex_home or isolated_codex_home(default_runtime_state_dir())
     sessions_dir = home / "sessions"
     if registry is None:
@@ -242,12 +249,51 @@ def collect_usage_events(
     events: list[UsageEvent] = []
     if not sessions_dir.is_dir():
         return events
-    for path in sorted(sessions_dir.rglob("rollout-*.jsonl")):
-        events.extend(_parse_rollout(path, registry))
+    paths = sorted(sessions_dir.rglob("rollout-*.jsonl")) + sorted(
+        sessions_dir.rglob("rollout-*.jsonl.zst")
+    )
+    # Forked threads can carry a copy of their parent's history; the same
+    # record then appears in more than one rollout. Identity = the record's
+    # own turn/timestamp/usage, so copies collapse while genuine retries
+    # (which get fresh timestamps) stay distinct.
+    seen_records: set[tuple[Any, ...]] = set()
+    for path in paths:
+        try:
+            file_events = _parse_rollout(path, registry, seen_records)
+        except Exception:
+            file_events = None
+        if file_events is None:
+            if skipped_compressed is not None:
+                skipped_compressed.append(path)
+            continue
+        events.extend(file_events)
     return events
 
 
-def _parse_rollout(path: Path, registry: dict[str, dict[str, Any]]) -> list[UsageEvent]:
+def _open_rollout_text(path: Path) -> TextIO | None:
+    if path.suffix != ".zst":
+        return path.open("r", encoding="utf-8", errors="replace")
+    try:
+        import zstandard  # type: ignore[import-not-found]
+    except ImportError:
+        try:
+            from compression import zstd  # type: ignore[import-not-found]
+        except ImportError:
+            return None
+        return io.TextIOWrapper(
+            io.BufferedReader(zstd.ZstdFile(path, "rb")),  # type: ignore[attr-defined]
+            encoding="utf-8",
+            errors="replace",
+        )
+    reader = zstandard.ZstdDecompressor().stream_reader(path.open("rb"))
+    return io.TextIOWrapper(reader, encoding="utf-8", errors="replace")
+
+
+def _parse_rollout(
+    path: Path,
+    registry: dict[str, dict[str, Any]],
+    seen_records: set[tuple[Any, ...]] | None = None,
+) -> list[UsageEvent] | None:
     session_id = ""
     codex_thread_id = ""
     source: Any = None
@@ -255,9 +301,11 @@ def _parse_rollout(path: Path, registry: dict[str, dict[str, Any]]) -> list[Usag
     turn_models: dict[str, str] = {}
     events: list[UsageEvent] = []
     try:
-        handle = path.open("r", encoding="utf-8", errors="replace")
+        handle = _open_rollout_text(path)
     except OSError:
         return events
+    if handle is None:
+        return None
     with handle:
         for line in handle:
             try:
@@ -293,6 +341,19 @@ def _parse_rollout(path: Path, registry: dict[str, dict[str, Any]]) -> list[Usag
                 ts = _parse_timestamp(timestamp)
                 if ts is None:
                     continue
+                if seen_records is not None:
+                    record_key = (
+                        turn_id,
+                        timestamp,
+                        fields["input_tokens"],
+                        fields["cached_input_tokens"],
+                        fields["cache_write_input_tokens"],
+                        fields["output_tokens"],
+                        fields["total_tokens"],
+                    )
+                    if record_key in seen_records:
+                        continue
+                    seen_records.add(record_key)
                 events.append(
                     UsageEvent(
                         ts=ts,
@@ -344,7 +405,10 @@ def _source_row(source: str, label: str) -> dict[str, Any]:
         "inputTokens": 0,
         "outputTokens": 0,
         "costUsd": 0.0,
+        # False once any event lacks a price (row is then incomplete), while
+        # costUsd keeps the priced subtotal so known charges stay visible.
         "priced": True,
+        "pricedSeen": False,
     }
 
 
@@ -361,7 +425,10 @@ def build_usage_stats(
     days = max(MIN_DAYS, min(MAX_DAYS, int(days)))
     timezone = _resolve_timezone(tz)
     prices = price_table if price_table is not None else load_price_table()
-    events = collect_usage_events(codex_home, registry=registry)
+    skipped_compressed: list[Path] = []
+    events = collect_usage_events(
+        codex_home, registry=registry, skipped_compressed=skipped_compressed
+    )
 
     now_ts = now if now is not None else time.time()
     now_local = datetime.fromtimestamp(now_ts, timezone)
@@ -392,6 +459,7 @@ def build_usage_stats(
             "outputTokens": 0,
             "costUsd": 0.0,
             "priced": True,
+            "pricedSeen": False,
             "byModel": {},
             "byModelCost": {},
         }
@@ -401,6 +469,7 @@ def build_usage_stats(
     hours_seen: set[int] = set()
     hour_totals: dict[int, int] = {}
     cost_total = 0.0
+    cost_priced = False
     unpriced_models: set[str] = set()
 
     for event in events:
@@ -422,6 +491,7 @@ def build_usage_stats(
                 "totalTokens": 0,
                 "costUsd": 0.0,
                 "priced": True,
+                "pricedSeen": False,
             },
         )
         source_key = (event.source, event.source_label)
@@ -475,9 +545,13 @@ def build_usage_stats(
             day["priced"] = False
         else:
             cost_total += cost
+            cost_priced = True
             model_row["costUsd"] += cost
+            model_row["pricedSeen"] = True
             source_row["costUsd"] += cost
+            source_row["pricedSeen"] = True
             day["costUsd"] += cost
+            day["pricedSeen"] = True
             day["byModelCost"][event.model] = (
                 day["byModelCost"].get(event.model, 0.0) + cost
             )
@@ -485,22 +559,20 @@ def build_usage_stats(
     model_rows = []
     for row in by_model.values():
         row["turns"] = len(row.pop("turns"))
-        if not row["priced"]:
-            row["costUsd"] = None
+        row["costUsd"] = round(row["costUsd"], 4) if row.pop("pricedSeen") else None
         model_rows.append(row)
     model_rows.sort(key=lambda row: row["totalTokens"], reverse=True)
 
     source_rows = []
     for row in by_source.values():
         row["turns"] = len(row.pop("turns"))
-        if not row["priced"]:
-            row["costUsd"] = None
+        # Keep the priced subtotal for mixed rows; `priced` marks incompleteness.
+        row["costUsd"] = round(row["costUsd"], 4) if row.pop("pricedSeen") else None
         source_rows.append(row)
     source_rows.sort(key=lambda row: row["totalTokens"], reverse=True)
 
     for day in daily.values():
-        if not day["priced"]:
-            day["costUsd"] = None
+        day["costUsd"] = round(day["costUsd"], 4) if day.pop("pricedSeen") else None
 
     active_dates = [date for date in dates if daily[date]["totalTokens"] > 0]
     streak = _longest_streak(active_dates)
@@ -534,7 +606,8 @@ def build_usage_stats(
             **totals,
             "turns": len(turns),
             "threads": len(threads),
-            "costUsd": None if unpriced_models else round(cost_total, 4),
+            # Priced subtotal; None only when nothing at all could be priced.
+            "costUsd": round(cost_total, 4) if cost_priced else None,
             "unpricedModels": sorted(unpriced_models),
         },
         "summary": summary,
@@ -546,6 +619,8 @@ def build_usage_stats(
             "file": str(price_table_path()),
             "configuredModels": sorted(prices),
         },
+        # Compressed rollouts we could not decode (no zstd library available).
+        "skippedCompressedRollouts": len(skipped_compressed),
     }
 
 

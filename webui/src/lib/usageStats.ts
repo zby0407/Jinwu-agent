@@ -84,6 +84,7 @@ export interface UsageStatsResponse {
   daily: UsageDaily[];
   heatmap: UsageHeatmapRow[];
   prices: { file: string; configuredModels: string[] };
+  skippedCompressedRollouts?: number;
 }
 
 function apiBase(): string {
