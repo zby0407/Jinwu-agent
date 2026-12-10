@@ -321,15 +321,12 @@ body {
 .platform-health-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--color-error); }
 .platform-health-dot[data-connected="true"] { background: var(--color-success); }
 
-/* Gateway account controls sit below connection status in multi-user deployments. */
-.gateway-user-panel { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; border-radius: 8px; padding: 4px 6px; }
+.gateway-user-panel { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; border-radius: 8px; padding: 4px 6px; text-align: start; }
+.gateway-user-panel:is(:hover, [data-state="open"], [data-settings-active="true"]) { background: hsl(var(--accent)); }
 .gateway-user-avatar { display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; flex-shrink: 0; border-radius: 9999px; background: light-dark(#e0e9f2, var(--color-border-light)); color: light-dark(#36516e, var(--color-text-secondary)); font-size: 13px; font-weight: 600; }
 .gateway-user-text { display: flex; flex-direction: column; min-width: 0; flex: 1; line-height: 1.25; }
 .gateway-user-name { overflow: hidden; font-size: 12px; font-weight: 600; color: light-dark(#17232f, var(--color-text-primary)); white-space: nowrap; text-overflow: ellipsis; }
-.gateway-user-email { overflow: hidden; font-size: 11px; color: light-dark(#8296a8, var(--color-text-tertiary)); white-space: nowrap; text-overflow: ellipsis; }
 .gateway-user-dev-badge { display: inline-block; margin-left: 5px; border-radius: 4px; background: light-dark(#fef3c7, #44403c); padding: 0 4px; font-size: 10px; font-weight: 600; color: light-dark(#92400e, #fbbf24); vertical-align: 1px; }
-.gateway-user-logout { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; border-radius: 6px; padding: 4px 6px; font-size: 11px; color: light-dark(#64748b, var(--color-text-tertiary)); }
-.gateway-user-logout:hover { background: light-dark(#f1f5f9, var(--color-surface)); color: light-dark(#b91c1c, var(--color-error)); }
 .platform-primary-sidebar[data-compact="true"] .platform-sidebar-brand { justify-content: center; padding-inline: 0; }
 .platform-primary-sidebar[data-compact="true"] .platform-sidebar-brand-text { display: none; }
 .platform-primary-sidebar[data-compact="true"] .platform-sidebar-footer { align-items: center; padding-inline: 0; }
@@ -340,9 +337,8 @@ body {
   .platform-history-sidebar, .platform-brand-toggle img, .platform-brand-toggle-icon { transition: none; }
 }
 .platform-primary-sidebar[data-compact="true"] .platform-sidebar-brand-row { flex-direction: column; padding-right: 0; gap: 0; }
-.platform-primary-sidebar[data-compact="true"] .gateway-user-panel { flex-direction: column; gap: 4px; padding-inline: 0; }
+.platform-primary-sidebar[data-compact="true"] .gateway-user-panel { justify-content: center; width: 36px; margin-inline: auto; padding-inline: 0; }
 .platform-primary-sidebar[data-compact="true"] .gateway-user-text { display: none; }
-.platform-primary-sidebar[data-compact="true"] .gateway-user-logout-text { display: none; }
 
 @media (min-width: 1280px) {
   .platform-primary-sidebar:not([data-compact="true"]) {

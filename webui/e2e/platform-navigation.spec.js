@@ -56,6 +56,14 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript((value) => localStorage.setItem("jw-config", JSON.stringify(value)), config);
 });
 
+const settingsSections = ["模型管理", "连接", "技能", "金乌记忆", "定时任务"];
+
+async function openSettings(page) {
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await page.getByRole("menuitem", { name: "设置", exact: true }).click();
+  return page.getByRole("navigation", { name: "设置分类" });
+}
+
 test("workbench navigation preserves research entry points", async ({ page }) => {
   await page.goto("/?view=home");
   await expect(page.getByRole("heading", { name: "科研工作台" })).toBeVisible();
@@ -82,11 +90,13 @@ test("workbench navigation preserves research entry points", async ({ page }) =>
   await expect(page.getByRole("heading", { name: "观测设施" })).toBeVisible();
   await expect(page.getByText("仪器实时遥测与设施控制尚未接入。")).toBeVisible();
   await expect(page.getByRole("navigation", { name: "平台导航" }).getByRole("button", { name: "科研工作流" })).toHaveCount(0);
-  await page.getByRole("navigation", { name: "平台导航" }).getByRole("button", { name: "定时任务" }).click();
+  const settings = await openSettings(page);
+  await settings.getByRole("button", { name: "定时任务" }).click();
   await expect(page).toHaveURL(/view=schedule/);
   await expect(page.getByRole("heading", { name: "定时任务", level: 1 })).toBeVisible();
   await page.goto("/?view=workflow");
   await expect(page).toHaveURL(/view=workflow/);
+  await expect(settings.getByRole("button", { name: "定时任务" })).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("heading", { name: "定时任务", level: 1 })).toBeVisible();
   await page.getByRole("navigation", { name: "平台导航" }).getByRole("button", { name: "金乌科研助手" }).click();
   await expect(page).not.toHaveURL(/view=(workflow|schedule)/);
@@ -94,12 +104,6 @@ test("workbench navigation preserves research entry points", async ({ page }) =>
   await page.getByRole("navigation", { name: "平台导航" }).getByRole("button", { name: "知识库" }).click();
   await expect(page).toHaveURL(/view=wiki/);
   await expect(page.getByRole("complementary", { name: "研究会话" })).toBeHidden();
-  await page.getByRole("navigation", { name: "平台导航" }).getByRole("button", { name: "定时任务" }).click();
-  await expect(page).toHaveURL(/view=schedule/);
-  await page.getByRole("navigation", { name: "平台导航" }).getByRole("button", { name: "技能", exact: true }).click();
-  await expect(page).toHaveURL(/view=skills/);
-  await page.getByRole("navigation", { name: "平台导航" }).getByRole("button", { name: "金乌记忆" }).click();
-  await expect(page).toHaveURL(/view=memory/);
   await page.getByRole("navigation", { name: "平台导航" }).getByRole("button", { name: "工作台" }).click();
   await page.getByRole("button", { name: "新建研究任务" }).click();
   await expect(page).not.toHaveURL(/view=home/);
@@ -159,11 +163,12 @@ test("workbench empty state opens a draft without submitting a research task", a
   expect(submitted).toBe(false);
 });
 
-test("views with section navigation reuse compact desktop navigation", async ({ page }) => {
+test("settings groups five sections and preserves their addresses on refresh", async ({ page }) => {
+  test.slow();
   await page.goto("/?view=home");
   const navigation = page.getByRole("navigation", { name: "平台导航" });
   await expect(navigation).toHaveAttribute("data-compact", "false");
-  for (const name of ["太阳活动", "知识库", "金乌记忆", "定时任务"]) {
+  for (const name of ["太阳活动", "知识库"]) {
     const destination = navigation.getByRole("button", { name, exact: true });
     await destination.click();
     await expect(navigation).toHaveAttribute("data-compact", "true");
@@ -171,6 +176,95 @@ test("views with section navigation reuse compact desktop navigation", async ({ 
   }
   await navigation.getByRole("button", { name: "工作台" }).click();
   await expect(navigation).toHaveAttribute("data-compact", "false");
+  for (const name of settingsSections) {
+    await expect(navigation.getByRole("button", { name, exact: true })).toHaveCount(0);
+  }
+  await expect(navigation.getByText("协同与工具")).toHaveCount(0);
+
+  const settings = await openSettings(page);
+  await expect(navigation).toHaveAttribute("data-compact", "true");
+  await expect(settings.getByRole("button")).toHaveText(settingsSections);
+  await expect(settings.getByRole("button", { name: "模型管理" })).toHaveAttribute("aria-current", "page");
+  const views = ["models", "tools", "skills", "memory", "schedule"];
+  const content = [
+    page.getByRole("tab", { name: "模型与 API" }),
+    page.getByRole("main", { name: "连接" }),
+    page.getByRole("heading", { name: "JW Skills" }),
+    page.getByRole("heading", { name: "金乌记忆" }),
+    page.getByRole("heading", { name: "定时任务" }),
+  ];
+  for (const [index, name] of settingsSections.entries()) {
+    const section = settings.getByRole("button", { name, exact: true });
+    await section.click();
+    await expect(page).toHaveURL(new RegExp(`view=${views[index]}`));
+    await expect(section).toHaveAttribute("aria-current", "page");
+    await expect(content[index]).toBeVisible();
+    await page.reload();
+    await expect(section).toHaveAttribute("aria-current", "page");
+    await expect(content[index]).toBeVisible();
+  }
+});
+
+test("gateway avatar menu retains account details and logout", async ({ page }) => {
+  await page.route("**/auth/me", route => route.fulfill({ json: { authenticated: true, name: "研究员", email: "member@example.test" } }));
+  await page.route("**/auth/logout", route => route.fulfill({ body: "signed out" }));
+  await page.goto("/?view=home");
+
+  const avatar = page.getByRole("button", { name: "研究员的账号菜单" });
+  await avatar.focus();
+  await avatar.press("Enter");
+  const menu = page.getByRole("menu");
+  await expect(menu.getByText("member@example.test")).toBeVisible();
+  await menu.getByRole("menuitem", { name: "设置" }).click();
+  await expect(page.getByRole("tab", { name: "模型与 API" })).toBeVisible();
+  await avatar.click();
+  await menu.getByRole("menuitem", { name: "退出登录" }).click();
+  await expect(page).toHaveURL(/\/auth\/logout$/);
+});
+
+test("mobile navigation opens settings and uses a compact category selector", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/auth/me", route => route.fulfill({ json: { authenticated: true, name: "本地研究员", devMode: true } }));
+  await page.goto("/?view=home");
+  await page.getByRole("button", { name: "打开平台导航" }).click();
+  const drawer = page.getByRole("dialog", { name: "平台导航" });
+  const navigation = drawer.getByRole("navigation", { name: "平台导航" });
+  for (const name of settingsSections) {
+    await expect(navigation.getByRole("button", { name, exact: true })).toHaveCount(0);
+  }
+  await drawer.getByRole("button", { name: "本地研究员的账号菜单" }).click();
+  const menu = drawer.getByRole("menu");
+  await expect(menu.getByRole("menuitem", { name: "退出登录" })).toHaveCount(0);
+  await menu.getByRole("menuitem", { name: "设置", exact: true }).click();
+  await expect(drawer).toBeHidden();
+
+  const categories = page.getByRole("combobox", { name: "设置分类" });
+  await expect(categories).toBeVisible();
+  await expect(categories).toHaveValue("models");
+  await expect(page.getByRole("navigation", { name: "设置分类" })).toBeHidden();
+  await categories.selectOption("schedule");
+  await expect(page.getByRole("heading", { name: "定时任务" })).toBeVisible();
+});
+
+test("memory detail links open in the matching settings section", async ({ page }) => {
+  await page.goto("/?view=memory&memoryObs=observation-1");
+  await expect(page.getByRole("navigation", { name: "设置分类" }).getByRole("button", { name: "金乌记忆" })).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("tab", { name: "记忆图谱" })).toHaveAttribute("aria-selected", "true");
+  await page.goto("/?view=memory&memoryExec=execution-1");
+  await expect(page.getByRole("tab", { name: "历史记录" })).toHaveAttribute("aria-selected", "true");
+});
+
+test("chat activity opens the matching settings sections", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: /最近 7 天/ }).click();
+  await page.getByRole("button", { name: /打开金乌记忆图谱/ }).click();
+  const settings = page.getByRole("navigation", { name: "设置分类" });
+  await expect(settings.getByRole("button", { name: "金乌记忆" })).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("tab", { name: "记忆图谱" })).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("navigation", { name: "平台导航" }).getByRole("button", { name: "金乌科研助手" }).click();
+  await page.getByRole("button", { name: /最近 7 天/ }).click();
+  await page.getByRole("button", { name: /打开定时任务/ }).click();
+  await expect(settings.getByRole("button", { name: "定时任务" })).toHaveAttribute("aria-current", "page");
 });
 
 test("connections keeps only external tool services", async ({ page }) => {
@@ -219,11 +313,10 @@ test("model management hides agent collaboration and consolidates system setting
   await expect(page.getByRole("heading", { name: "科研工作台" })).toBeVisible();
   await expect(page.getByRole("button", { name: "智能体协同" })).toHaveCount(0);
 
-  await page.getByRole("navigation", { name: "平台导航" }).getByRole("button", { name: "模型管理" }).click();
-  await expect(page).toHaveURL(/view=models/);
+  const settings = await openSettings(page);
+  await expect(page).toHaveURL(/view=settings/);
   await expect(page.getByRole("tab", { name: "模型与 API" })).toBeVisible();
   await expect(page.getByRole("button", { name: "连接设置" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "设置", exact: true })).toHaveCount(0);
   await expect(page.getByText("自定义 OpenAI 兼容接口")).toBeVisible();
   await page.getByRole("button", { name: /Ollama（本机）/ }).click();
   await expect(page.getByText("连接本机或局域网内的 Ollama 服务")).toBeVisible();
@@ -263,7 +356,7 @@ test("model management hides agent collaboration and consolidates system setting
   await page.getByRole("tab", { name: "界面偏好" }).click();
   await expect(page.getByLabel("默认折叠 Agent 操作")).toBeVisible();
 
-  await page.getByRole("navigation", { name: "平台导航" }).getByRole("button", { name: "连接" }).click();
+  await settings.getByRole("button", { name: "连接" }).click();
   await expect(page).toHaveURL(/view=tools/);
   await expect(page.getByRole("heading", { name: "MCP 工具", exact: true })).toBeVisible();
   await expect(page.getByRole("tab", { name: "数据源" })).toHaveCount(0);

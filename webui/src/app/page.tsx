@@ -32,6 +32,7 @@ import { setThreadAutoApprove } from "@/lib/autoApprove";
 import { InspectorPanel, type InspectorTab } from "@/app/components/InspectorPanel";
 import { SidebarResizeHandle } from "@/app/components/SidebarResizeHandle";
 import { PlatformNavigation, ResearchWorkbench, PlatformPlaceholder } from "@/app/components/ResearchPlatform";
+import { PlatformSettings, resolveSettingsSection } from "@/app/components/PlatformSettings";
 import { Connections } from "@/app/components/Connections";
 import { ModelManagement } from "@/app/components/ModelManagement";
 import { DataCenter } from "@/app/components/DataCenter";
@@ -77,8 +78,9 @@ function HomePageInner({
   const [inspectorTab, setInspectorTab] = useQueryState("inspectorTab");
   const legacyInspectorTab = view === "workspace" ? "workspace" : view === "artifacts" ? "git" : null;
   const showChat = view === null || legacyInspectorTab !== null;
-  const navigationView = showChat ? null : view === "workflow" ? "schedule" : view;
-  const compactNavigation = showChat || navigationView === "tasks" || navigationView === "solar" || navigationView === "wiki" || navigationView === "papers" || navigationView === "memory" || navigationView === "schedule";
+  const settingsSection = resolveSettingsSection(view);
+  const navigationView = showChat ? null : view;
+  const compactNavigation = showChat || Boolean(settingsSection) || navigationView === "tasks" || navigationView === "solar" || navigationView === "wiki" || navigationView === "papers";
   const sessionsSidebarVisible = showChat || view === "tasks";
   const inspectorOpen = showChat && (inspector === "1" || legacyInspectorTab !== null);
   const activeInspectorTab: InspectorTab = legacyInspectorTab ?? (
@@ -146,8 +148,8 @@ function HomePageInner({
   }, [closeMobileSidebar]);
 
   useEffect(() => {
-    if (view === "memory") markMemorySeen();
-  }, [markMemorySeen, view]);
+    if (settingsSection === "memory") markMemorySeen();
+  }, [markMemorySeen, settingsSection]);
 
   useEffect(() => {
     if (!legacyInspectorTab) return;
@@ -223,7 +225,12 @@ function HomePageInner({
     [setThreadId, setView, threadId]
   );
 
-  const connectionIndicator = <HealthIndicator deploymentUrl={config.deploymentUrl} onReconnect={(url) => handleSaveConfig({ ...config, deploymentUrl: url })} />;
+  const sidebarFooter = (
+    <div className="platform-sidebar-footer">
+      <HealthIndicator deploymentUrl={config.deploymentUrl} onReconnect={(url) => handleSaveConfig({ ...config, deploymentUrl: url })} />
+      <GatewayUserChip me={gatewayMe} settingsActive={Boolean(settingsSection)} onSettings={() => navigate("settings")} />
+    </div>
+  );
 
   return (
     <>
@@ -237,7 +244,7 @@ function HomePageInner({
               <DialogContent className="platform-mobile-drawer" aria-describedby={undefined}>
                 <DialogTitle className="shrink-0 px-4 pb-2 pt-5">平台导航</DialogTitle>
                 <PlatformNavigation view={navigationView} onView={navigate} onClose={closeMobileSidebar} />
-                <div className="platform-sidebar-footer">{connectionIndicator}</div>
+                {sidebarFooter}
               </DialogContent>
             </Dialog>
             <button
@@ -296,10 +303,7 @@ function HomePageInner({
                       </button>
                     </div>
                     <PlatformNavigation view={navigationView} compact={compactNavigation} onView={navigate} />
-                    <div className="platform-sidebar-footer">
-                      {connectionIndicator}
-                      {gatewayMe && <GatewayUserChip me={gatewayMe} />}
-                    </div>
+                    {sidebarFooter}
                   </aside>
                   <aside
                     id={historySidebarId}
@@ -361,22 +365,20 @@ function HomePageInner({
                   range: solarTarget.solarRange ?? undefined,
                 }} />}
                 {view === "data" && <main className="research-page h-full overflow-y-auto [scrollbar-gutter:stable]" aria-label="数据中心"><div className="research-page-inner"><DataCenter /></div></main>}
-                {view === "models" && <main className="h-full overflow-y-auto" aria-label="模型管理"><ModelManagement /></main>}
-                {view === "tools" && <Connections />}
-                {view === "skills" && <SkillsMarketplace />}
-                {view === "memory" && (
-                  <MemoryPanel
-                    initialTab={
-                      memoryTab as
-                        | "identity"
-                        | "knowledge"
-                        | "history"
-                        | null
-                        | undefined
-                    }
-                    initialObsId={memoryObs}
-                    initialExecId={memoryExec}
-                  />
+                {settingsSection && (
+                  <PlatformSettings active={settingsSection} onSelect={navigate}>
+                    {settingsSection === "models" && <main className="h-full overflow-y-auto" aria-label="模型管理"><ModelManagement /></main>}
+                    {settingsSection === "tools" && <Connections />}
+                    {settingsSection === "skills" && <SkillsMarketplace />}
+                    {settingsSection === "memory" && (
+                      <MemoryPanel
+                        initialTab={memoryTab as "identity" | "knowledge" | "history" | null}
+                        initialObsId={memoryObs}
+                        initialExecId={memoryExec}
+                      />
+                    )}
+                    {settingsSection === "schedule" && <ScheduledTasksPanel />}
+                  </PlatformSettings>
                 )}
                 {view === "wiki" && (
                   <KnowledgePanel onAskJinwu={openResearchDraft} />
@@ -387,7 +389,6 @@ function HomePageInner({
                     onOpenWiki={() => navigate("wiki")}
                   />
                 )}
-                {(view === "schedule" || view === "workflow") && <ScheduledTasksPanel />}
               </ResizablePanel>
 
               </ResizablePanelGroup>
