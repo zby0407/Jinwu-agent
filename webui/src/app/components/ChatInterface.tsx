@@ -90,7 +90,10 @@ import { PendingAnnotationsBar } from "@/app/components/PendingAnnotationsBar";
 import { ImageLightbox } from "@/app/components/ImageLightbox";
 import {
   buildFeedbackMessage,
+  buildFileFeedbackPrompt,
+  FILE_FEEDBACK_EVENT,
   hasPendingFeedback,
+  type FileFeedbackDetail,
   type FeedbackSubmitResult,
 } from "@/lib/chatFeedback";
 
@@ -344,6 +347,14 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     const [threadId, setThreadId] = useQueryState("threadId");
 
     const [input, setInput] = useState("");
+    const composerThreadRef = useRef(threadId);
+    useEffect(() => {
+      const previousThreadId = composerThreadRef.current;
+      composerThreadRef.current = threadId;
+      if (previousThreadId !== null && previousThreadId !== threadId) {
+        setComposerText("");
+      }
+    }, [setComposerText, threadId]);
     const [composerHeight, setComposerHeight] = useState(44);
     const [composerCaret, setComposerCaret] = useState(0);
     const [commandMenuIndex, setCommandMenuIndex] = useState(0);
@@ -1185,6 +1196,24 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     const focusComposerTextarea = useCallback(() => {
       requestAnimationFrame(() => textareaRef.current?.focus());
     }, []);
+
+    useEffect(() => {
+      const stageFileAnnotation = (event: Event) => {
+        const detail = (event as CustomEvent<FileFeedbackDetail>).detail;
+        if (!detail || detail.threadId !== threadId || !detail.quote.trim()) return;
+        const draft = textareaRef.current?.value ?? input;
+        const prompt = buildFileFeedbackPrompt(detail);
+        setComposerText(draft ? `${draft}\n\n${prompt}` : prompt);
+        setComposerHeight(height => Math.max(height, Math.min(260, window.innerHeight * 0.35)));
+        if (workspaceOpen && window.matchMedia("(max-width: 767px)").matches) {
+          onToggleWorkspace?.();
+        }
+        event.preventDefault();
+        focusComposerTextarea();
+      };
+      window.addEventListener(FILE_FEEDBACK_EVENT, stageFileAnnotation);
+      return () => window.removeEventListener(FILE_FEEDBACK_EVENT, stageFileAnnotation);
+    }, [focusComposerTextarea, input, onToggleWorkspace, setComposerText, threadId, workspaceOpen]);
 
     // Pull a queued message back into the composer to edit it (also restores its
     // attached files), removing it from the queue. Only ever touches the unsent

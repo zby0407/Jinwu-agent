@@ -601,12 +601,19 @@ body {
   inset: 0 0 0 auto;
   z-index: 20;
   width: 0;
-  transition-property: width;
+  overflow: clip;
+  visibility: hidden;
+  transition-property: width, margin-left, visibility;
+  transition-duration: var(--workspace-slide-duration, 240ms), var(--workspace-slide-duration, 240ms), 0s;
+  transition-delay: 0s, 0s, var(--workspace-slide-duration, 240ms);
   transition-timing-function: cubic-bezier(0.22, 0.68, 0.28, 1);
 }
 
 .chat-workspace-dock[data-open="true"] {
   width: var(--workspace-drawer-width);
+  overflow: visible;
+  visibility: visible;
+  transition-delay: 0s;
 }
 
 .chat-workspace-dock[data-open="true"] .chat-workspace-drawer {
@@ -649,6 +656,7 @@ body {
 
 @media (prefers-reduced-motion: reduce) {
   .chat-workspace-dock {
+    --workspace-slide-duration: 0ms !important;
     transition-duration: 0ms !important;
   }
 }

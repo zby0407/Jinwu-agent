@@ -100,7 +100,7 @@ def compute_next_run_at(
     if not job.get("enabled", True) or job.get("archived"):
         return None
     try:
-        cron = CronExpression(str(job.get("schedule") or ""))
+        cron = CronExpression(str(job.get("cron_expr") or job.get("schedule") or ""))
     except CronExpressionError:
         return None
     moment = after or _utcnow()

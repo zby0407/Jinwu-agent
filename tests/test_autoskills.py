@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
 
 from jw import paths
 from jw.config import (
@@ -21,11 +20,9 @@ from jw.memory.autoskills.proposals import (
     submit_autoskill_proposal,
 )
 from jw.memory.autoskills.schedule import (
-    AUTOSKILL_GRAPH_ID,
-    AUTOSKILL_RUN_KIND,
-    AUTOSKILL_SCHEDULE_SEARCH_LIMIT,
     alist_autoskill_schedules,
     autoskill_cron,
+    list_autoskill_schedules,
     reconcile_autoskill_schedule,
 )
 from jw.memory.autoskills.tools import create_submit_autoskill_proposal_tool
@@ -877,78 +874,34 @@ def test_reject_skill_proposal_marks_processed(tmp_path):
     assert (memory_dir / "autoskills" / "processed" / "cluster-rejected.json").exists()
 
 
-class _FakeCrons:
-    def __init__(self):
-        self.rows: list[dict] = []
-        self.created: list[dict] = []
-        self.deleted: list[str] = []
-        self.searches: list[dict] = []
-
-    def search(self, **kwargs):
-        self.searches.append(kwargs)
-        return list(self.rows)
-
-    def create(self, **kwargs):
-        row = {
-            "cron_id": f"cron-{len(self.rows) + 1}",
-            "assistant_id": kwargs["assistant_id"],
-            "schedule": kwargs["schedule"],
-            "input": kwargs["input"],
-            "metadata": kwargs["metadata"],
-            "timezone": kwargs["timezone"],
-            "enabled": True,
-        }
-        self.rows.append(row)
-        self.created.append(row)
-        return row
-
-    def delete(self, cron_id: str):
-        self.deleted.append(cron_id)
-        self.rows = [row for row in self.rows if row["cron_id"] != cron_id]
-
-
-class _AsyncFakeCrons:
-    def __init__(self):
-        self.searches: list[dict] = []
-
-    async def search(self, **kwargs):
-        self.searches.append(kwargs)
-        return [{"cron_id": "cron-async"}]
-
-
-async def test_alist_autoskill_schedules_uses_async_client_and_explicit_limit(
+async def test_alist_autoskill_schedules_uses_local_store_and_explicit_limit(
     monkeypatch,
+    tmp_path,
 ):
-    crons = _AsyncFakeCrons()
-    client = SimpleNamespace(crons=crons)
-    monkeypatch.setattr("langgraph_sdk.get_client", lambda **_kwargs: client)
+    import json
+    from jw.memory.runtime import connect
+
+    monkeypatch.setenv("JW_MEMORY_QUEUE", str(tmp_path / "queue.sqlite"))
+    with connect() as db:
+        for index in range(4):
+            db.execute(
+                "INSERT INTO schedules(id,payload) VALUES (?,?)",
+                (str(index), json.dumps({"cron_id": str(index)})),
+            )
 
     rows = await alist_autoskill_schedules(
         JWConfig(),
         limit=3,
     )
 
-    assert rows == [{"cron_id": "cron-async"}]
-    assert crons.searches == [
-        {
-            "metadata": {"run_kind": AUTOSKILL_RUN_KIND},
-            "limit": 3,
-        }
-    ]
+    assert rows == [{"cron_id": str(index)} for index in range(3)]
 
 
 def test_reconcile_autoskill_schedule_creates_updates_and_disables(
     tmp_path,
     monkeypatch,
 ):
-    crons = _FakeCrons()
-    client = SimpleNamespace(crons=crons)
-    monkeypatch.setattr(
-        "jw.langgraph_dev.manager.is_langgraph_dev_running",
-        lambda **_kwargs: True,
-    )
-    monkeypatch.setattr("langgraph_sdk.get_sync_client", lambda **_kwargs: client)
-
+    monkeypatch.setenv("JW_MEMORY_QUEUE", str(tmp_path / "queue.sqlite"))
     cfg = JWConfig(
         memory_skill_synthesis_enabled=True,
         memory_skill_synthesis_cadence=MemorySkillSynthesisCadence.WEEKLY,
@@ -958,6 +911,12 @@ def test_reconcile_autoskill_schedule_creates_updates_and_disables(
 
     created = reconcile_autoskill_schedule(cfg, workspace_dir=tmp_path)
     unchanged = reconcile_autoskill_schedule(cfg, workspace_dir=tmp_path)
+    stored = list_autoskill_schedules(cfg)
+    assert len(stored) == 1
+    assert stored[0]["cron_id"] == created["cron_id"]
+    assert stored[0]["next_at"] > 0
+    assert stored[0]["job"]["kind"] == "autoskills"
+
     updated = reconcile_autoskill_schedule(
         JWConfig(
             memory_skill_synthesis_enabled=True,
@@ -976,15 +935,94 @@ def test_reconcile_autoskill_schedule_creates_updates_and_disables(
     assert unchanged["status"] == "unchanged"
     assert updated["status"] == "created"
     assert disabled == {"status": "disabled", "deleted": 1}
-    assert crons.deleted == ["cron-1", "cron-1"]
-    assert crons.rows == []
+    assert list_autoskill_schedules(cfg) == []
     assert created["schedule"] == "0 3 * * 0"
     assert updated["schedule"] == "0 3 * * *"
-    assert created["cron_id"] == "cron-1"
-    assert all(
-        search["limit"] == AUTOSKILL_SCHEDULE_SEARCH_LIMIT for search in crons.searches
+    assert created["cron_id"] == updated["cron_id"]
+
+
+def test_reconcile_restores_local_schedule_snapshots_and_preserves_existing_jobs(
+    monkeypatch, tmp_path
+):
+    from jw.memory.runtime import _tick_schedules, connect
+
+    monkeypatch.setenv("JW_MEMORY_QUEUE", str(tmp_path / "queue.sqlite"))
+    config = JWConfig(
+        memory_skill_synthesis_enabled=True,
+        scheduler_default_timezone="UTC",
     )
-    assert [row["assistant_id"] for row in crons.created] == [
-        AUTOSKILL_GRAPH_ID,
-        AUTOSKILL_GRAPH_ID,
+    created = reconcile_autoskill_schedule(config, workspace_dir=tmp_path)
+    existing = list_autoskill_schedules(config)[0]
+    snapshots = [
+        {
+            "cron_id": "stored-enabled",
+            "schedule": "0 3 * * *",
+            "timezone": "UTC",
+            "enabled": True,
+            "metadata": {"workspace_dir": str(tmp_path / "other")},
+        },
+        {
+            "cron_id": "stored-disabled",
+            "schedule": "0 3 * * *",
+            "timezone": "UTC",
+            "enabled": False,
+            "metadata": {"workspace_dir": str(tmp_path / "disabled")},
+        },
+        {**existing, "schedule": "invalid"},
     ]
+    with connect() as db:
+        db.execute(
+            "CREATE TABLE legacy_autoskills(id TEXT PRIMARY KEY,payload TEXT NOT NULL,migrated INTEGER NOT NULL DEFAULT 0)"
+        )
+        db.executemany(
+            "INSERT INTO legacy_autoskills(id,payload) VALUES (?,?)",
+            [(row["cron_id"], json.dumps(row)) for row in snapshots],
+        )
+
+    assert reconcile_autoskill_schedule(config, workspace_dir=tmp_path) == {
+        "status": "unchanged",
+        "cron_id": created["cron_id"],
+    }
+    records = {row["cron_id"]: row for row in list_autoskill_schedules(config)}
+    assert records[created["cron_id"]] == existing
+    for snapshot in snapshots[:2]:
+        restored = records[snapshot["cron_id"]]
+        assert restored["legacy_record"] == snapshot
+        assert restored["enabled"] == snapshot["enabled"]
+        assert restored["job"]["workspace_dir"] == snapshot["metadata"]["workspace_dir"]
+        assert restored["job"]["metadata"] == snapshot["metadata"]
+        assert restored["next_at"] > 0
+    with connect() as db:
+        assert [
+            row["migrated"]
+            for row in db.execute("SELECT migrated FROM legacy_autoskills")
+        ] == [1, 1, 1]
+        for cron_id in ("stored-enabled", "stored-disabled"):
+            record = dict(records[cron_id], next_at=0)
+            db.execute(
+                "UPDATE schedules SET payload=? WHERE id=?",
+                (json.dumps(record), cron_id),
+            )
+
+    _tick_schedules()
+    _tick_schedules()
+
+    with connect() as db:
+        jobs = [
+            json.loads(row["payload"]) for row in db.execute("SELECT payload FROM jobs")
+        ]
+    assert len(jobs) == 1
+    assert jobs[0]["kind"] == "autoskills"
+    assert jobs[0]["workspace_dir"] == str(tmp_path / "other")
+    persisted = {row["cron_id"]: row for row in list_autoskill_schedules(config)}
+    assert persisted["stored-enabled"]["next_at"] > 0
+    assert persisted["stored-disabled"]["next_at"] == 0
+
+    reconcile_autoskill_schedule(
+        JWConfig(memory_skill_synthesis_enabled=False),
+        workspace_dir=tmp_path,
+    )
+    assert {row["cron_id"] for row in list_autoskill_schedules(config)} == {
+        "stored-enabled",
+        "stored-disabled",
+    }

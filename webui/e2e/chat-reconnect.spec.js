@@ -738,6 +738,8 @@ async function installBackend(
         return json({ executions: [], total: 0 });
       if (method === "GET" && path === "/api/workspace")
         return json({ dir: "/isolated-fixture", entries: [] });
+      if (method === "GET" && path === "/api/workspace/git")
+        return json({ enabled: false });
       if (method === "GET" && path === "/api/workspace/artifacts")
         return json({ artifacts: [], truncated: false });
       if (method === "GET" && path === "/api/research-review/status")
@@ -1234,11 +1236,11 @@ test("research workspace slides both ways and stays in the current conversation"
   await expect(drawer).toHaveAttribute("data-last-slide", "out");
   await expect(close).toHaveAttribute("aria-expanded", "true");
   expect((await close.boundingBox()).x).toBeLessThan(closedButton.x - 200);
-  await expect(tabs.getByRole("tab")).toHaveText(["工作区", "产物", "实时活动", "资源监控"]);
+  await expect(tabs.getByRole("tab")).toHaveText(["工作区", "git", "实时活动", "资源监控"]);
   await expect(page.getByRole("tabpanel", { name: "工作区" }).getByText("目录树")).toBeVisible();
-  await tabs.getByRole("tab", { name: "产物" }).click();
-  await expect(page.getByRole("tabpanel", { name: "产物" }).getByText("暂无交付文件")).toBeVisible();
-  await tabs.getByRole("tab", { name: "产物" }).press("ArrowRight");
+  await tabs.getByRole("tab", { name: "git", exact: true }).click();
+  await expect(page.getByRole("tabpanel", { name: "git", exact: true }).getByTestId("git-graph-panel")).toBeVisible();
+  await tabs.getByRole("tab", { name: "git", exact: true }).press("ArrowRight");
   await expect(page.getByRole("tabpanel", { name: "实时活动" }).getByText("空闲")).toBeVisible();
   await expect(page.getByText(HUMAN.content, { exact: true })).toBeVisible();
   await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_ID}`));
@@ -1299,7 +1301,7 @@ test("mobile keeps the workspace arrow reachable and can open an old artifacts l
   await page.setViewportSize({ width: 390, height: 844 });
   await installBackend(page, baseURL, { projectPreview: true });
   await page.goto(`/?view=artifacts&threadId=${THREAD_ID}`);
-  await expect(page.getByRole("tabpanel", { name: "产物" })).toBeVisible();
+  await expect(page.getByRole("tabpanel", { name: "git", exact: true })).toBeVisible();
   await expect(page.getByRole("separator", { name: "调整右侧工作区宽度" })).toBeHidden();
   await expect(page).not.toHaveURL(/view=artifacts/);
   // On phones the drawer covers the conversation, so it carries its own close

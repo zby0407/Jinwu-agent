@@ -34,16 +34,7 @@ class ScheduleCommand(Command):
             )
             return
 
-        from ...cron import schedule as crons
-
-        # Cron SDK calls are sync HTTP; offload to a thread so backend latency
-        # can never freeze the interactive event loop.
-        if not await asyncio.to_thread(crons.is_available):
-            ctx.ui.append_system(
-                "Scheduler unavailable: the langgraph dev backend is not running.",
-                style="yellow",
-            )
-            return
+        from ...codex_runtime import cron_scheduler as crons
 
         if not args or args[0].lower() == "list":
             await self._list(ctx, crons)
@@ -90,13 +81,16 @@ class ScheduleCommand(Command):
         name = re.sub(r"[^a-z0-9]+", "-", raw).strip("-")[:32] or "task"
         try:
             rec = await asyncio.to_thread(
-                crons.create_schedule, name=name, schedule=schedule, prompt=prompt
+                crons.create_job,
+                name=name,
+                schedule=schedule,
+                prompt=prompt,
             )
         except Exception as exc:
             ctx.ui.append_system(f"Error: {exc}", style="red")
             return
         ctx.ui.append_system(
-            f"Scheduled '{name}' [{schedule}] — id {rec.get('cron_id')}. "
+            f"Scheduled '{name}' [{schedule}] — id {rec.get('jobId')}. "
             "Runs unattended in the background.",
             style="green",
         )
@@ -104,7 +98,7 @@ class ScheduleCommand(Command):
     async def _list(self, ctx: CommandContext, crons) -> None:
         # B1: guard SDK call — backend may die after the is_available() check.
         try:
-            rows = await asyncio.to_thread(crons.list_schedules)
+            rows = await asyncio.to_thread(crons.list_jobs)
         except Exception as exc:
             ctx.ui.append_system(f"Error: {exc}", style="red")
             return
@@ -120,30 +114,29 @@ class ScheduleCommand(Command):
         table.add_column("Enabled", style="yellow")
         table.add_column("Next run (UTC)", style="white")
         for r in rows:
-            meta = r.get("metadata") or {}
             table.add_row(
-                str(r.get("cron_id", ""))[:8],
-                str(meta.get("name", "")),
+                str(r.get("jobId", ""))[:8],
+                str(r.get("name", "")),
                 str(r.get("schedule", "")),
                 "yes" if r.get("enabled", True) else "no",
-                str(r.get("next_run_date", "")),
+                str(r.get("nextRunAt", "")),
             )
         ctx.ui.mount_renderable(table)
 
     _AMBIGUOUS = object()  # B2: sentinel returned when multiple crons match a prefix
-    _BACKEND_ERROR = object()  # sentinel returned when list_schedules() raises
+    _BACKEND_ERROR = object()
 
     async def _resolve(self, crons, prefix: str):
         """Return the unique matching record, _AMBIGUOUS if >1 match, _BACKEND_ERROR on error, or None."""
         # B1: guard SDK call — backend may die after is_available() check.
         try:
-            all_rows = await asyncio.to_thread(crons.list_schedules)
+            all_rows = await asyncio.to_thread(crons.list_jobs)
         except Exception as exc:
             # Store the exception text so _resolve_or_report can surface it.
             self._last_backend_exc = exc
             return self._BACKEND_ERROR
         # B2: collect ALL matches; ambiguous prefix → sentinel so callers can warn.
-        matches = [r for r in all_rows if str(r.get("cron_id", "")).startswith(prefix)]
+        matches = [r for r in all_rows if str(r.get("jobId", "")).startswith(prefix)]
         if len(matches) > 1:
             return self._AMBIGUOUS
         return matches[0] if matches else None
@@ -176,9 +169,9 @@ class ScheduleCommand(Command):
         match = await self._resolve_or_report(ctx, crons, prefix)
         if match is None:
             return
-        cron_id = str(match.get("cron_id", ""))
+        cron_id = str(match.get("jobId", ""))
         try:
-            await asyncio.to_thread(crons.delete_schedule, cron_id)
+            await asyncio.to_thread(crons.delete_job, cron_id)
         except Exception as exc:
             ctx.ui.append_system(f"Error: {exc}", style="red")
             return
@@ -191,7 +184,7 @@ class ScheduleCommand(Command):
         match = await self._resolve_or_report(ctx, crons, prefix)
         if match is None:
             return
-        prompt = (match.get("metadata") or {}).get("prompt", "")
+        prompt = match.get("prompt", "")
         if not str(prompt).strip():
             ctx.ui.append_system(
                 f"Schedule {prefix} has no stored prompt — cannot run it.",
@@ -199,13 +192,13 @@ class ScheduleCommand(Command):
             )
             return
         try:
-            rec = await asyncio.to_thread(crons.run_now, prompt)
+            rec = await crons.run_job_now(str(match["jobId"]))
         except Exception as exc:
             ctx.ui.append_system(f"Error: {exc}", style="red")
             return
         # Don't promise a location; the task's own prompt decides where output goes.
         ctx.ui.append_system(
-            f"Fired schedule {prefix} once now (run {rec.get('run_id')}). "
+            f"Fired schedule {prefix} once now (run {rec.get('runId')}). "
             "Any output goes wherever the task's instruction specifies.",
             style="green",
         )
@@ -219,9 +212,9 @@ class ScheduleCommand(Command):
         match = await self._resolve_or_report(ctx, crons, prefix)
         if match is None:
             return
-        cron_id = str(match.get("cron_id", ""))
+        cron_id = str(match.get("jobId", ""))
         try:
-            await asyncio.to_thread(crons.set_enabled, cron_id, enabled)
+            await asyncio.to_thread(crons.update_job, cron_id, {"enabled": enabled})
         except Exception as exc:
             ctx.ui.append_system(f"Error: {exc}", style="red")
             return

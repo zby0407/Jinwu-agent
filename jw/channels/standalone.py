@@ -106,18 +106,15 @@ async def _async_main(
 
     consumer: InboundConsumer | None = None
     if use_agent:
-        logger.info("Loading JW agent...")
-        from ..agent import create_cli_agent
         from ..gateway import create_runtime_gateways
 
-        agent = create_cli_agent()
+        logger.info("Starting Codex message consumer...")
         runtime_gateways = create_runtime_gateways()
-        logger.info("Agent loaded")
 
         consumer = InboundConsumer(
             bus=bus,
             manager=manager,
-            agent=agent,
+            agent=None,
             thread_id="",
             graph_gateway=runtime_gateways.graph_gateway,
             send_thinking=send_thinking,

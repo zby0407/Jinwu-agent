@@ -1,15 +1,13 @@
 """Agent loading and workspace helpers."""
 
 import os
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
 
+from ..config import JWConfig, get_effective_config
+from ..codex_runtime.service import map_jw_model
 from ..paths import new_run_dir
-from ..pi_bridge.graph import PiAgentGraph
-
-if TYPE_CHECKING:
-    from langgraph.graph.state import CompiledStateGraph
 
 
 def _shorten_path(path: str) -> str:
@@ -63,6 +61,12 @@ def _create_session_workspace(name: str | None = None) -> str:
     return workspace_dir
 
 
+@dataclass(frozen=True)
+class CodexAgentHandle:
+    workspace_dir: str
+    config: JWConfig
+
+
 def _load_agent(
     workspace_dir: str | None = None,
     checkpointer=None,
@@ -70,38 +74,8 @@ def _load_agent(
     chat_model=None,
     *,
     on_mcp_progress=None,
-) -> "CompiledStateGraph":
-    """Load the CLI agent with optional persistent checkpointer.
-
-    Args:
-        workspace_dir: Optional per-session workspace directory.
-        checkpointer: Optional LangGraph checkpointer (e.g. ``AsyncSqliteSaver``).
-            Falls back to ``InMemorySaver`` when ``None``.
-        config: Optional pre-loaded ``JWConfig``.  Forwarded to
-            ``create_cli_agent`` to avoid double config loading.
-        chat_model: Optional pre-built chat model.  Forwarded to
-            ``create_cli_agent``; combined with an explicit ``config`` it
-            selects the pure (no module-global write) build path.
-        on_mcp_progress: Optional per-server MCP progress callback.
-            Signature ``(event, server_name, detail) -> None``.
-    """
-    if config is None:
-        from ..config import get_effective_config
-
-        config = get_effective_config()
-
-    if config.agent_engine == "pi":
-        return PiAgentGraph(
-            config,
-            workspace_dir=workspace_dir or str(os.getcwd()),
-        )
-
-    from ..agent import create_cli_agent
-
-    return create_cli_agent(
-        workspace_dir=workspace_dir,
-        checkpointer=checkpointer,
-        config=config,
-        chat_model=chat_model,
-        on_mcp_progress=on_mcp_progress,
-    )
+) -> CodexAgentHandle:
+    """Validate the model selection and retain the native execution context."""
+    config = config or get_effective_config()
+    map_jw_model(config.provider, config.model)
+    return CodexAgentHandle(workspace_dir or os.getcwd(), config)

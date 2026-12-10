@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
-
-import pytest
 
 from jw import runtime_layout
 
@@ -74,36 +71,6 @@ def test_node_binary_falls_back_to_path(monkeypatch) -> None:
     )
 
     assert runtime_layout.node_binary() == "/fake/node"
-
-
-def test_langgraph_command_reads_explicit_json(monkeypatch) -> None:
-    command = [sys.executable, "-m", "langgraph_cli"]
-    monkeypatch.setenv("JW_LANGGRAPH_COMMAND_JSON", json.dumps(command))
-
-    assert runtime_layout.langgraph_command() == command
-
-
-@pytest.mark.parametrize(
-    "raw",
-    [
-        "not json",
-        "{}",
-        "[]",
-        '["python", 3]',
-        '[""]',
-    ],
-)
-def test_langgraph_command_rejects_malformed_overrides(monkeypatch, raw) -> None:
-    monkeypatch.setenv("JW_LANGGRAPH_COMMAND_JSON", raw)
-
-    with pytest.raises(ValueError, match="JW_LANGGRAPH_COMMAND_JSON"):
-        runtime_layout.langgraph_command()
-
-
-def test_langgraph_command_is_none_without_override(monkeypatch) -> None:
-    monkeypatch.delenv("JW_LANGGRAPH_COMMAND_JSON", raising=False)
-
-    assert runtime_layout.langgraph_command() is None
 
 
 def test_wheel_skill_registry_accepts_posix_and_windows_layouts(tmp_path) -> None:

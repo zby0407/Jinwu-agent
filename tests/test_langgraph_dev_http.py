@@ -160,7 +160,9 @@ def test_ollama_discovery_skipped_when_base_url_absent():
     ]
 
 
-def test_runtime_retry_invokes_main_graph_factory_and_returns_status():
+def test_runtime_retry_initializes_codex_and_returns_status(monkeypatch):
+    import jw.codex_runtime.service as codex_service_module
+
     status = {
         "version": 1,
         "backendReady": True,
@@ -172,23 +174,30 @@ def test_runtime_retry_invokes_main_graph_factory_and_returns_status():
     }
     calls = []
 
-    def fake_agent():
-        calls.append("agent")
-        return object()
+    class FakeService:
+        async def ensure_ready(self):
+            calls.append("ensure_ready")
+            return True
 
     with (
-        patch("jw.langgraph_dev.main_graph.jw_agent", new=fake_agent),
+        patch.object(
+            codex_service_module,
+            "codex_runtime_service",
+            return_value=FakeService(),
+        ),
         patch("jw.langgraph_dev.http.runtime_status", return_value=status),
     ):
         resp = client.post("/api/runtime/retry")
 
-    assert calls == ["agent"]
+    assert calls == ["ensure_ready"]
     assert resp.status_code == 200
     assert resp.json() == {"ok": True, **status}
     assert resp.headers["cache-control"] == "no-store"
 
 
 def test_runtime_retry_failure_stays_secret_free():
+    import jw.codex_runtime.service as codex_service_module
+
     status = {
         "version": 1,
         "backendReady": True,
@@ -204,11 +213,16 @@ def test_runtime_retry_failure_stays_secret_free():
         "modelConnectivity": "untested",
     }
 
-    def failing_agent():
-        raise ValueError("secret-bearing provider detail must not cross the API")
+    class FailingService:
+        async def ensure_ready(self):
+            return False
 
     with (
-        patch("jw.langgraph_dev.main_graph.jw_agent", new=failing_agent),
+        patch.object(
+            codex_service_module,
+            "codex_runtime_service",
+            return_value=FailingService(),
+        ),
         patch("jw.langgraph_dev.http.runtime_status", return_value=status),
     ):
         resp = client.post("/api/runtime/retry")

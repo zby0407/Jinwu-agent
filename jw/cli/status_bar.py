@@ -62,9 +62,9 @@ def _percent_from_context(context_tokens: int, context_window: int) -> int:
 
 def _get_default_chat_model() -> Any:
     """Resolve the default chat model lazily to avoid import cycles."""
-    from ..agent import _ensure_chat_model
+    from types import SimpleNamespace
 
-    return _ensure_chat_model()
+    return SimpleNamespace(model=_get_configured_model_name())
 
 
 def _get_configured_model_name() -> str:

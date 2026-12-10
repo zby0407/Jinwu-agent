@@ -1,21 +1,10 @@
-"""Graph/thread gateway abstractions.
+"""Thread and stream gateway abstractions."""
 
-The gateway package is the migration seam between UI surfaces and graph
-execution. CLI, TUI, channels, and future frontends should depend on this
-package for thread/run operations instead of reaching directly into
-``sessions.py``, ``stream.events``, or the LangGraph SDK.
-"""
-
-from . import background_runs
-from .local import LocalGraphGateway, LocalThreadStore
+from .codex import CodexGateway
 from .runtime import (
     RuntimeGatewayBackend,
     RuntimeGateways,
     create_runtime_gateways,
-)
-from .server import (
-    LangGraphServerGateway,
-    LangGraphServerThreadStore,
 )
 from .types import (
     DEFAULT_GRAPH_ID,
@@ -36,15 +25,11 @@ __all__ = [
     "GraphRunInput",
     "GraphStateValues",
     "GraphTarget",
-    "LangGraphServerGateway",
-    "LangGraphServerThreadStore",
-    "LocalGraphGateway",
-    "LocalThreadStore",
+    "CodexGateway",
     "RunRequest",
     "RuntimeGatewayBackend",
     "RuntimeGateways",
     "ThreadResolution",
     "ThreadStore",
-    "background_runs",
     "create_runtime_gateways",
 ]

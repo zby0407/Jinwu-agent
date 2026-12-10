@@ -1,4 +1,4 @@
-"""LLM model configuration based on LangChain init_chat_model.
+"""LLM model configuration using provider-specific LangChain integrations.
 
 This module provides a unified interface for creating chat model instances
 with support for multiple providers (Anthropic, OpenAI, Google GenAI, MiniMax
@@ -15,7 +15,6 @@ from math import isfinite
 from typing import Any
 
 import httpx
-from langchain.chat_models import init_chat_model
 
 from .context_window import apply_known_context_window
 from .patches import (
@@ -521,6 +520,35 @@ def _apply_auto_config(
         kwargs["reasoning"] = True
 
 
+def _create_chat_model(*, model: str, model_provider: str, **kwargs: Any) -> Any:
+    provider = model_provider.replace("-", "_").lower()
+    if provider == "openai":
+        from langchain_openai import ChatOpenAI
+
+        return ChatOpenAI(model=model, **kwargs)
+    if provider == "anthropic":
+        from langchain_anthropic import ChatAnthropic
+
+        return ChatAnthropic(model=model, **kwargs)
+    if provider == "google_genai":
+        from langchain_google_genai import ChatGoogleGenerativeAI
+
+        return ChatGoogleGenerativeAI(model=model, **kwargs)
+    if provider == "nvidia":
+        from langchain_nvidia_ai_endpoints import ChatNVIDIA
+
+        return ChatNVIDIA(model=model, **kwargs)
+    if provider == "ollama":
+        from langchain_ollama import ChatOllama
+
+        return ChatOllama(model=model, **kwargs)
+    if provider == "openrouter":
+        from langchain_openrouter import ChatOpenRouter
+
+        return ChatOpenRouter(model=model, **kwargs)
+    raise ValueError(f"Unsupported model provider: {model_provider!r}")
+
+
 def get_chat_model(
     model: str | None = None,
     provider: str | None = None,
@@ -533,7 +561,7 @@ def get_chat_model(
                like 'claude-sonnet-4-6-20250929'). Defaults to DEFAULT_MODEL.
         provider: Override the provider (e.g., 'anthropic', 'openai').
                   If not specified, inferred from model name or defaults to 'anthropic'.
-        **kwargs: Additional arguments passed to init_chat_model (e.g., temperature).
+        **kwargs: Additional arguments passed to the provider (e.g., temperature).
 
     Returns:
         A LangChain chat model instance.
@@ -670,7 +698,7 @@ def get_chat_model(
             kwargs.setdefault("extra_body", {})["thinking"] = {"type": "disabled"}
         provider = "openai"
 
-    # OpenRouter → native ChatOpenRouter via init_chat_model.
+    # OpenRouter → native ChatOpenRouter.
     elif provider == "openrouter":
         _is_third_party = True
         api_key = os.environ.get("OPENROUTER_API_KEY", "")
@@ -744,7 +772,7 @@ def get_chat_model(
         elif _responses_api_setting == "true":
             kwargs["use_responses_api"] = True
 
-    chat_model = init_chat_model(model=model_id, model_provider=provider, **kwargs)
+    chat_model = _create_chat_model(model=model_id, model_provider=provider, **kwargs)
 
     # Flatten list content to strings for strict OpenAI-compatible providers
     # (DeepSeek, SiliconFlow, OpenRouter, custom-openai, etc.) and

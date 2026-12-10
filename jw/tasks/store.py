@@ -1,0 +1,95 @@
+"""Transactional storage shared by HTTP, LangGraph, and Codex MCP."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import contextmanager
+from pathlib import Path
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+class TaskStore:
+    def __init__(self, base: str | Path):
+        self.base = Path(base).expanduser().resolve()
+        self.root = self.base / ".jw-tasks"
+        self.root.mkdir(parents=True, exist_ok=True)
+        if self.root.is_symlink() or not self.root.is_dir():
+            raise OSError("Task storage cannot be a symbolic link")
+        self.path = self.root / "tasks.sqlite3"
+        if self.path.is_symlink():
+            raise OSError("Task database cannot be a symbolic link")
+        artifacts = self.root / "artifacts"
+        artifacts.mkdir(exist_ok=True)
+        if artifacts.is_symlink() or not artifacts.is_dir():
+            raise OSError("Task artifact storage cannot be a symbolic link")
+        with self.transaction() as conn:
+            if conn.execute("PRAGMA user_version").fetchone()[0] > 1:
+                raise OSError("Task database was created by a newer version")
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value INTEGER NOT NULL)"
+            )
+            conn.executemany(
+                "INSERT OR IGNORE INTO meta VALUES (?,?)",
+                (("revision", 0), ("sequence", 0)),
+            )
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS tasks (
+                    id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE,
+                    document TEXT NOT NULL CHECK(json_valid(document)),
+                    CHECK(COALESCE(json_extract(document, '$.status'), '') != 'done' OR
+                        (COALESCE(json_type(document, '$.result'), '') = 'object' AND
+                         (COALESCE(json_type(document, '$.result.conclusion'), '') = 'text' AND
+                          length(trim(json_extract(document, '$.result.conclusion'))) > 0 OR
+                          COALESCE(json_type(document, '$.result.artifacts'), '') = 'array' AND
+                          json_array_length(document, '$.result.artifacts') > 0)))
+                )""")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS records (
+                    task_id TEXT NOT NULL REFERENCES tasks(id), kind TEXT NOT NULL, id TEXT NOT NULL,
+                    document TEXT NOT NULL CHECK(json_valid(document)), PRIMARY KEY(task_id, kind, id)
+                )""")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS dispatches (
+                    id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id),
+                    document TEXT NOT NULL CHECK(json_valid(document))
+                )""")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS mutations (
+                    scope TEXT NOT NULL, key TEXT NOT NULL, hash TEXT NOT NULL, response TEXT NOT NULL,
+                    PRIMARY KEY(scope, key)
+                )""")
+            conn.execute("PRAGMA user_version=1")
+
+    @contextmanager
+    def transaction(self, *, write=True):
+        conn = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA busy_timeout=10000")
+            conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            yield conn
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    @staticmethod
+    def revision(conn):
+        return conn.execute("SELECT value FROM meta WHERE name='revision'").fetchone()[
+            0
+        ]
+
+    @staticmethod
+    def next_value(conn, name):
+        conn.execute("UPDATE meta SET value=value+1 WHERE name=?", (name,))
+        return conn.execute("SELECT value FROM meta WHERE name=?", (name,)).fetchone()[
+            0
+        ]

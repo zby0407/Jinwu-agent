@@ -44,6 +44,7 @@ const compactNavigationWidth = 60;
 const historyMinWidth = 224;
 const workspaceMinWidth = 304;
 const chatMinWidthWithWorkspace = 260;
+const desktopCanvasSpacing = 24;
 const fitWidth = (width: number, min: number, max: number) => Math.max(min, Math.min(max, width));
 
 interface HomePageInnerProps {
@@ -74,13 +75,14 @@ function HomePageInner({
   }, [setSolarTarget]);
   const [inspector, setInspector] = useQueryState("inspector");
   const [inspectorTab, setInspectorTab] = useQueryState("inspectorTab");
-  const legacyInspectorTab = view === "workspace" || view === "artifacts" ? view : null;
+  const legacyInspectorTab = view === "workspace" ? "workspace" : view === "artifacts" ? "git" : null;
   const showChat = view === null || legacyInspectorTab !== null;
   const navigationView = showChat ? null : view === "workflow" ? "schedule" : view;
   const compactNavigation = showChat || navigationView === "tasks" || navigationView === "solar" || navigationView === "wiki" || navigationView === "papers" || navigationView === "memory" || navigationView === "schedule";
   const inspectorOpen = showChat && (inspector === "1" || legacyInspectorTab !== null);
   const activeInspectorTab: InspectorTab = legacyInspectorTab ?? (
-    inspectorTab === "artifacts" || inspectorTab === "activity" || inspectorTab === "resources" ? inspectorTab : "workspace"
+    inspectorTab === "artifacts" ? "git" :
+      inspectorTab === "git" || inspectorTab === "activity" || inspectorTab === "resources" ? inspectorTab : "workspace"
   );
   const [memoryTab, setMemoryTab] = useQueryState("memoryTab");
   const [memoryObs, setMemoryObs] = useQueryState("memoryObs");
@@ -118,7 +120,7 @@ function HomePageInner({
     historyMinWidth,
     historyMaxWidth
   );
-  const chatRoom = viewportWidth - compactNavigationWidth - historyWidth;
+  const chatRoom = viewportWidth - compactNavigationWidth - historyWidth - desktopCanvasSpacing;
   const workspaceMaxWidth = Math.min(560, Math.max(0,
     chatRoom - chatMinWidthWithWorkspace,
   ));

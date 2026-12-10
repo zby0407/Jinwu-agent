@@ -9,7 +9,7 @@ from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, Field
 
 from ...config import MemorySkillSynthesisMode, get_effective_config
-from ...tools.skills_manager import list_skills
+from ...skill_inventory import list_skills
 from .candidates import autoskill_candidates
 from .proposals import approve_skill_proposal, submit_autoskill_proposal
 

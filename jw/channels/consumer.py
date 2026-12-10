@@ -472,8 +472,6 @@ class InboundConsumer:
         session_key: str,
     ) -> None:
         """Stream agent events with HITL interrupt handling."""
-        from langgraph.types import Command
-
         stream_input: GraphRunInput = msg.content
 
         try:
@@ -606,7 +604,7 @@ class InboundConsumer:
                         session_key,
                     )
 
-                    stream_input = Command(resume=result)
+                    stream_input = {"resume": result}
                     continue
 
                 # HITL: resolve the interrupt
@@ -615,16 +613,16 @@ class InboundConsumer:
 
                 # Session auto-approve (user previously chose "Approve all")
                 if session_key in self._auto_approve_sessions:
-                    stream_input = Command(
-                        resume={"decisions": [{"type": "approve"} for _ in range(n)]}
-                    )
+                    stream_input = {
+                        "resume": {"decisions": [{"type": "approve"} for _ in range(n)]}
+                    }
                     continue
 
                 # Config auto-approve (auto_approve, non-execute, allow_list)
                 if _should_auto_approve(action_reqs):
-                    stream_input = Command(
-                        resume={"decisions": [{"type": "approve"} for _ in range(n)]}
-                    )
+                    stream_input = {
+                        "resume": {"decisions": [{"type": "approve"} for _ in range(n)]}
+                    }
                     continue
 
                 # Needs user approval — send prompt to channel
@@ -703,15 +701,17 @@ class InboundConsumer:
                             )
                         )
 
-                if decision == "reject":
-                    return
-
                 if decision == "auto":
                     self._auto_approve_sessions.add(session_key)
 
-                stream_input = Command(
-                    resume={"decisions": [{"type": "approve"} for _ in range(n)]}
-                )
+                stream_input = {
+                    "resume": {
+                        "decisions": [
+                            {"type": "reject" if decision == "reject" else "approve"}
+                            for _ in range(n)
+                        ]
+                    }
+                }
                 # continue to next HITL round
 
         except TimeoutError:

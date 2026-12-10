@@ -4,11 +4,7 @@ from datetime import UTC, datetime
 
 
 def _agent_name() -> str:
-    # Deferred import: ``sessions`` pulls in langgraph/aiosqlite (~300 ms)
-    # and is only needed when ``build_metadata`` is actually called.
-    from ..sessions import AGENT_NAME
-
-    return AGENT_NAME
+    return "JW"
 
 
 # Dangerous-mode warning banner — shared by Rich CLI, Textual TUI, and serve so
@@ -45,11 +41,14 @@ LOGO_LINES = (
 LOGO_GRADIENT = ["#1a237e", "#1565c0", "#1e88e5", "#42a5f5", "#64b5f6", "#90caf9"]
 
 
-def build_metadata(workspace_dir: str | None, model: str | None) -> dict:
-    """Build metadata dict for LangGraph checkpoint persistence."""
+def build_metadata(
+    workspace_dir: str | None, model: str | None, provider: str | None = None
+) -> dict:
+    """Build metadata for the native Codex thread."""
     return {
         "agent_name": _agent_name(),
         "updated_at": datetime.now(UTC).isoformat(),
         "workspace_dir": workspace_dir or "",
         "model": model or "",
+        "provider": provider or "",
     }

@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { oneDark } from "react-syntax-highlighter/dist/esm/styles/prism";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
+import { SelectionActionMenu } from "@/app/components/SelectionActionMenu";
 import { useQueryState } from "nuqs";
 import { toast } from "sonner";
 
@@ -107,6 +108,7 @@ export const WorkspaceFileDialog = React.memo<{
   inline?: boolean;
 }>(({ path, size, onClose, onChanged, readOnly = false, inline = false }) => {
   const [threadId] = useQueryState("threadId");
+  const previewRef = useRef<HTMLDivElement | null>(null);
   const [content, setContent] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -292,13 +294,21 @@ export const WorkspaceFileDialog = React.memo<{
               tabIndex: -1,
               "aria-label": `文件预览 ${path}`,
               onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
-                if (event.key !== "Escape") return;
+                if (event.key !== "Escape" || event.defaultPrevented) return;
+                if (previewRef.current?.querySelector("[data-jw-selection-popover]")) return;
                 event.preventDefault();
                 event.stopPropagation();
                 requestClose();
               },
             }
-          : { "aria-describedby": undefined })}
+          : {
+              "aria-describedby": undefined,
+              onEscapeKeyDown: (event: KeyboardEvent) => {
+                if (previewRef.current?.querySelector("[data-jw-selection-popover]")) {
+                  event.preventDefault();
+                }
+              },
+            })}
         className={
           inline
             ? "flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-border/70 bg-background/45 p-3"
@@ -514,7 +524,15 @@ export const WorkspaceFileDialog = React.memo<{
             </p>
           )}
 
-          <div className="min-h-0 flex-1 overflow-hidden">
+          <div ref={previewRef} tabIndex={-1} className="relative min-h-0 flex-1 overflow-hidden outline-none">
+            {threadId && isMarkdown && !showEditing && !loading && !error && content && (
+              <SelectionActionMenu
+                key={`${threadId}:${path}:${reloadKey}`}
+                containerRef={previewRef}
+                fileSource={{ threadId, path }}
+                onStaged={inline ? undefined : onClose}
+              />
+            )}
             {showEditing ? (
               <textarea
                 value={draft}
@@ -622,7 +640,7 @@ export const WorkspaceFileDialog = React.memo<{
                 <div className="min-w-full p-4">
                   {content && content.length > 0 ? (
                     isMarkdown ? (
-                      <div className="rounded-md p-6">
+                      <div data-jw-file-selectable="true" className="rounded-md p-2 sm:p-4">
                         <MarkdownContent
                           content={content}
                           workspaceDocumentPath={path}

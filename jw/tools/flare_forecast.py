@@ -4,9 +4,12 @@ import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Annotated, Any
+from uuid import uuid4
 
-from langchain.tools import ToolRuntime
-from langchain_core.tools import tool
+from langchain_core.messages import HumanMessage
+from langchain_core.runnables import RunnableConfig
+from langchain_core.tools import InjectedToolArg, tool
 
 from jw.flare_forecast.assets import assets_root, child, sha
 from jw.flare_forecast.chat import bounded_tool_model, is_live_request, latest_request
@@ -262,15 +265,28 @@ def render_delivery(result):
 
 
 @tool
-def forecast_flare_24h(runtime: ToolRuntime) -> str:
-    """For an explicit user request, fetch the latest qualified SHARP input, obtain a real original solar-data review, issue with the frozen model and deliver a report. No fit, retries, future truth, or reuse of old forecasts. Takes no user-provided paths or probabilities."""
+def forecast_flare_24h(
+    runtime: Annotated[Any, InjectedToolArg] = None,
+    prompt: str = "",
+    config: RunnableConfig = None,
+) -> str:
+    """For an explicit user request, fetch the latest qualified SHARP input, obtain a real original solar-data review, issue with the frozen model and deliver a report. Codex callers provide the current request as prompt. No fit, retries, future truth, or reuse of old forecasts. Takes no user-provided paths or probabilities."""
     try:
-        root = workspace_root_from_config(runtime.config)
+        if runtime is not None:
+            config = runtime.config
+            messages = runtime.state.get("messages", [])
+            call_id = runtime.tool_call_id
+        else:
+            messages = [
+                HumanMessage(content=prompt, id=f"codex-flare-{uuid4().hex[:16]}")
+            ]
+            call_id = f"mcp-flare-{uuid4().hex[:24]}"
+        root = workspace_root_from_config(config)
         value = execute_forecast(
             root,
-            runtime.state.get("messages", []),
-            runtime.tool_call_id,
-            lambda: reviewer_model(runtime.config),
+            messages,
+            call_id,
+            lambda: reviewer_model(config),
             assets_root(),
         )
         return json.dumps(value, ensure_ascii=False)

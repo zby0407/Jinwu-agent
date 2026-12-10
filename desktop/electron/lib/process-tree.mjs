@@ -3,9 +3,9 @@
  *
  * 契约：
  * - macOS：`detached: true` 让子进程成为独立进程组组长；关闭时先对进程组发
- *   SIGTERM，等待宽限期后仍存活则 SIGKILL 整组（python → langgraph、node 子树）。
+ *   SIGTERM，等待宽限期后仍存活则 SIGKILL 整组（Python / Node 子树）。
  * - Windows：`windowsHide: true` 隐藏控制台窗口；清理用
- *   `taskkill /PID <pid> /T /F` 杀整棵树（包含 langgraph 子进程）。
+ *   `taskkill /PID <pid> /T /F` 杀整棵树。
  *
  * 终止逻辑接受依赖注入（signal / taskkill / isAlive / sleep），因此单元测试
  * 不需要真的启动进程。

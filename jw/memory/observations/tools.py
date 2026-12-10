@@ -7,9 +7,8 @@ import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any, Protocol
 
-from langchain.tools import ToolRuntime
 from langchain_core.tools import BaseTool, InjectedToolArg, StructuredTool
 from pydantic import BaseModel, Field
 
@@ -30,6 +29,18 @@ from .store import (
 
 logger = logging.getLogger(__name__)
 ObservationRecordedHook = Callable[[ObservationRecordResult], None]
+
+
+class _ToolRuntime(Protocol):
+    """Runtime fields used by observation tools.
+
+    The tool functions accept the runtime object injected by LangGraph and
+    also accept the lightweight runtime supplied by the Codex and PI bridges.
+    Keeping this protocol local avoids importing LangGraph's ``ToolRuntime``.
+    """
+
+    config: Any
+    execution_info: Any
 
 
 class RecordObservationArgs(BaseModel):
@@ -190,7 +201,7 @@ class _ObservationContext:
     source_agent: str
 
 
-def _runtime_config_value(runtime: ToolRuntime | None, key: str) -> str | None:
+def _runtime_config_value(runtime: _ToolRuntime | None, key: str) -> str | None:
     """Read one optional string override from runtime configurable config."""
     if runtime is None:
         return None
@@ -204,18 +215,19 @@ def _runtime_config_value(runtime: ToolRuntime | None, key: str) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-def _runtime_project_id(runtime: ToolRuntime | None, default_project_id: str) -> str:
+def _runtime_project_id(runtime: _ToolRuntime | None, default_project_id: str) -> str:
     return _runtime_config_value(runtime, "jwmemory_project_id") or default_project_id
 
 
-def _runtime_session_id(runtime: ToolRuntime | None) -> str | None:
+def _runtime_session_id(runtime: _ToolRuntime | None) -> str | None:
     """Extract the source thread id from tool runtime metadata when present."""
     source_session_id = _runtime_config_value(runtime, "jwmemory_source_session_id")
     if source_session_id:
         return source_session_id
+    execution_info = getattr(runtime, "execution_info", None)
+    if execution_info is not None and getattr(execution_info, "thread_id", None):
+        return str(execution_info.thread_id)
     if runtime is not None:
-        if runtime.execution_info and runtime.execution_info.thread_id:
-            return str(runtime.execution_info.thread_id)
         thread_id = _runtime_config_value(runtime, "thread_id")
         if thread_id:
             return thread_id
@@ -223,7 +235,7 @@ def _runtime_session_id(runtime: ToolRuntime | None) -> str | None:
 
 
 def _resolve_observation_context(
-    runtime: ToolRuntime | None,
+    runtime: _ToolRuntime | None,
     *,
     project_id: str,
     source_agent: str,
@@ -253,7 +265,7 @@ def create_search_observations_tool(
         scope: MemoryScope | None = None,
         memory_type: MemoryType | None = None,
         limit: int = 8,
-        runtime: Annotated[ToolRuntime | None, InjectedToolArg] = None,
+        runtime: Annotated[_ToolRuntime | None, InjectedToolArg] = None,
     ) -> str:
         search_mode = ObservationSearchMode(mode)
         results = search_observation_files(
@@ -298,7 +310,7 @@ def create_read_memory_tool(
 
     def _read_memory(
         observation_id: str,
-        runtime: Annotated[ToolRuntime | None, InjectedToolArg] = None,
+        runtime: Annotated[_ToolRuntime | None, InjectedToolArg] = None,
     ) -> str:
         requested_id = observation_id.strip()
         result = read_observation_file(
@@ -349,7 +361,7 @@ def create_record_observation_tool(
         why_it_matters: str,
         scope: MemoryScope,
         evidence: str | None = None,
-        runtime: Annotated[ToolRuntime | None, InjectedToolArg] = None,
+        runtime: Annotated[_ToolRuntime | None, InjectedToolArg] = None,
     ) -> str:
         context = _resolve_observation_context(
             runtime,
@@ -410,7 +422,7 @@ def create_link_observations_tool(
         reason: str,
         relation: ObservationRelation = ObservationRelation.COMPLEMENTS,
         bidirectional: bool = True,
-        runtime: Annotated[ToolRuntime | None, InjectedToolArg] = None,
+        runtime: Annotated[_ToolRuntime | None, InjectedToolArg] = None,
     ) -> str:
         result = link_observation_files(
             memory_dir=memory_dir,

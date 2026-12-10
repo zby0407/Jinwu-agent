@@ -110,6 +110,8 @@ def test_developer_instructions_route_research_work_to_builtin_subagents():
     assert "scientific-data" in joined
     assert "solar-data" in joined
     assert "jw_subagent_start" in joined
+    assert "bounded direct-dispatch compatibility path" in joined
+    assert "Do not call the legacy jw_subagent_start" not in joined
     assert "Do not delegate trivial shell commands" in joined
     assert "pass `agent_type` exactly" in joined
 

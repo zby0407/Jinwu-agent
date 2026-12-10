@@ -1,28 +1,16 @@
-"""``jw deploy`` — start a standalone langgraph dev server.
-
-Hosts the fully-equipped JW main agent (MCP + async sub-agents)
-for consumption by external LangChain-compatible UIs (deep-agents-ui,
-agent-chat-ui, LangSmith Studio) and SDK clients.
-
-Differs from ``jw`` / ``jw serve``: no in-process CLI agent,
-no session DB, no channel runtime, no TUI. The terminal only shows
-startup progress, the Ready banner, and then blocks until Ctrl+C.
-
-Mode dispatch happens via the ``JW_DEPLOY_MODE`` env var
-injected by ``start_langgraph_dev``: ``full`` for the deploy subprocess
-(this command), ``stripped`` for CLI/serve subprocesses, unset for the
-parent process. The subprocess reads this at module-load time
-(``langgraph_dev/manager.py``) to flip ``_ASYNC_SUBAGENTS_AVAILABLE``,
-and the agent build code (``agent.py:_get_default_agent``)
-loads or skips MCP based on the value.
-"""
+"""``jw deploy`` — start the standalone Codex runtime server."""
 
 from __future__ import annotations
 
 import atexit
 import os
+import re
+import shutil
 import signal
+import subprocess
 import threading
+import time
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -44,7 +32,7 @@ def deploy(
     port: int | None = typer.Option(
         None,
         "--port",
-        help="Port for langgraph dev (default: config.langgraph_dev_port = 6174)",
+        help="Backend port (default: config.langgraph_dev_port = 6174)",
     ),
     tunnel: bool = typer.Option(
         False,
@@ -58,25 +46,16 @@ def deploy(
         help="Enable debug logging",
     ),
 ):
-    """Deploy JW main agent as a standalone LangGraph dev server.
-
-    Starts ``langgraph dev`` in deploy mode (full MCP + async sub-agents).
-    Connect any LangChain-compatible UI or SDK client to the printed
-    endpoint. Press Ctrl+C to stop.
-    """
+    """Deploy the JW Codex runtime server. Press Ctrl+C to stop."""
     from ..config import apply_config_to_env, get_effective_config
-    from ..langgraph_dev.manager import (
-        _DEFAULT_PORT,
-        RUNTIME,
-        _is_port_occupied,
-        is_langgraph_dev_running,
-        read_tunnel_url,
-        start_langgraph_dev,
-        stop_langgraph_dev,
+    from ..codex_runtime.host import (
+        _port_occupied,
+        is_codex_runtime_running,
+        runtime_host_paths,
+        start_codex_runtime_server,
+        stop_codex_runtime_server,
     )
 
-    # 1. Load config (no CLI overrides here — deploy is opinionated about
-    # full MCP + async; user-facing flags are workspace/port/debug only).
     cli_overrides: dict[str, Any] = {}
     if debug:
         cli_overrides["log_level"] = "DEBUG"
@@ -87,14 +66,15 @@ def deploy(
 
         _configure_logging()
     apply_config_to_env(config)
-    agent_runtime = (
-        os.environ.get("JW_AGENT_RUNTIME", "codex").strip().lower() or "codex"
-    )
-    if agent_runtime not in {"codex", "deepagents"}:
-        console.print(
-            f"[red]Invalid JW_AGENT_RUNTIME '{agent_runtime}'. Use 'codex' or 'deepagents'.[/red]"
-        )
-        raise typer.Exit(1)
+    cloudflared = None
+    if tunnel:
+        cloudflared = shutil.which("cloudflared")
+        if cloudflared is None:
+            console.print(
+                "[red]--tunnel requires cloudflared on PATH. "
+                "Install cloudflared, then retry.[/red]"
+            )
+            raise typer.Exit(1)
 
     # 2. Resolve workspace (CLI > config.default_workdir > cwd)
     if workdir:
@@ -103,18 +83,10 @@ def deploy(
         ws = os.path.abspath(os.path.expanduser(config.default_workdir))
     else:
         ws = os.getcwd()
-    # Subprocess inherits this path via JW_WORKSPACE_DIR (set inside
-    # start_langgraph_dev). Ensure the dir exists; do NOT mutate the parent
-    # process's paths module state — the deploy parent has no in-process agent.
     os.makedirs(ws, exist_ok=True)
 
-    # 3. Resolve port (explicit None check — don't treat --port 0 as "unset"),
-    # then validate range so misconfigurations fail fast with a clear message
-    # instead of an opaque socket error from langgraph dev later.
     effective_port = (
-        int(getattr(config, "langgraph_dev_port", _DEFAULT_PORT))
-        if port is None
-        else port
+        int(getattr(config, "langgraph_dev_port", 6174)) if port is None else port
     )
     if not (1 <= effective_port <= 65535):
         console.print(
@@ -122,14 +94,10 @@ def deploy(
         )
         raise typer.Exit(1)
 
-    # 4. Pre-flight port check — refuse to start if a non-jw process is
-    # holding the port. If an existing jw langgraph dev is already up,
-    # also refuse (deploy is the "primary server" — running multiple on the
-    # same port is a configuration error).
-    if _is_port_occupied(effective_port):
-        if is_langgraph_dev_running(port=effective_port):
+    if _port_occupied(effective_port):
+        if is_codex_runtime_running(port=effective_port):
             console.print(
-                f"[red]Port {effective_port} is already serving a langgraph dev "
+                f"[red]Port {effective_port} is already serving a Codex runtime "
                 f"instance.[/red]"
             )
             console.print(
@@ -177,38 +145,38 @@ def deploy(
             "trust.[/bold red]"
         )
 
-    # 6. ccproxy lifecycle (only if any provider uses OAuth)
-    _ccproxy_proc = None
-    if config.anthropic_auth_mode == "oauth" or config.openai_auth_mode == "oauth":
+    shutdown_event = threading.Event()
+    startup_complete = False
+
+    def _handle_shutdown(signum: int, _frame: Any) -> None:
+        shutdown_event.set()
+        if signum == signal.SIGINT or not startup_complete:
+            signal.default_int_handler(signum, _frame)
+
+    with ExitStack() as cleanup:
+        orig_sigint = signal.signal(signal.SIGINT, _handle_shutdown)
+        cleanup.callback(signal.signal, signal.SIGINT, orig_sigint)
+        orig_sigterm = signal.signal(signal.SIGTERM, _handle_shutdown)
+        cleanup.callback(signal.signal, signal.SIGTERM, orig_sigterm)
+
+        if config.anthropic_auth_mode == "oauth" or config.openai_auth_mode == "oauth":
+            try:
+                from ..ccproxy_manager import maybe_start_ccproxy, stop_ccproxy
+
+                with console.status(
+                    "[dim]Starting ccproxy (OAuth proxy)...[/dim]", spinner="dots"
+                ):
+                    ccproxy_proc = maybe_start_ccproxy(config)
+                if ccproxy_proc:
+                    atexit.register(stop_ccproxy, ccproxy_proc)
+                    cleanup.callback(atexit.unregister, stop_ccproxy)
+                    cleanup.callback(stop_ccproxy, ccproxy_proc)
+                    console.print("[green]✓[/green] ccproxy started")
+            except RuntimeError as exc:
+                console.print(f"[red]ccproxy startup failed:[/red] {exc}")
+                raise typer.Exit(1) from exc
+
         try:
-            from ..ccproxy_manager import maybe_start_ccproxy, stop_ccproxy
-
-            with console.status(
-                "[dim]Starting ccproxy (OAuth proxy)...[/dim]", spinner="dots"
-            ):
-                _ccproxy_proc = maybe_start_ccproxy(config)
-            if _ccproxy_proc:
-                atexit.register(stop_ccproxy, _ccproxy_proc)
-                console.print("[green]✓[/green] ccproxy started")
-        except RuntimeError as exc:
-            console.print(f"[red]ccproxy startup failed:[/red] {exc}")
-            raise typer.Exit(1) from exc
-
-    # 7. Start the selected agent runtime. Codex is the default execution
-    # harness; the LangGraph server remains only as an explicit fallback.
-    if agent_runtime == "codex":
-        if tunnel:
-            console.print(
-                "[red]--tunnel is not supported by the standalone Codex runtime yet.[/red]"
-            )
-            raise typer.Exit(1)
-        try:
-            from ..codex_runtime.host import (
-                runtime_host_paths,
-                start_codex_runtime_server,
-                stop_codex_runtime_server,
-            )
-
             with console.status(
                 "[dim]Starting Codex runtime server...[/dim]", spinner="dots"
             ):
@@ -216,103 +184,126 @@ def deploy(
                     workspace_dir=Path(ws), port=effective_port
                 )
             atexit.register(stop_codex_runtime_server, proc)
+            cleanup.callback(atexit.unregister, stop_codex_runtime_server)
+            cleanup.callback(stop_codex_runtime_server, proc)
         except Exception as exc:
             console.print(f"[red]Codex runtime startup failed:[/red] {exc}")
             raise typer.Exit(1) from exc
         console.print("[green]✓[/green] Codex runtime ready")
+
         log_path = runtime_host_paths()["log"]
-        connect_label = "JW WebUI / Codex runtime API"
-    else:
-        jobs_per_worker = int(getattr(config, "langgraph_dev_jobs_per_worker", 10))
-        file_persistence = bool(getattr(config, "langgraph_dev_file_persistence", True))
-        try:
-            with console.status(
-                "[dim]Starting langgraph dev (deploy mode: MCP + async)...[/dim]",
-                spinner="dots",
-            ):
-                proc = start_langgraph_dev(
-                    workspace_dir=Path(ws),
-                    port=effective_port,
-                    file_persistence=file_persistence,
-                    jobs_per_worker=jobs_per_worker,
-                    deploy_mode=True,
-                    tunnel=tunnel,
+        public_url = None
+        tunnel_log_line = ""
+        if cloudflared:
+            tunnel_log = log_path.with_name(f"cloudflared_{effective_port}.log")
+            try:
+                with console.status(
+                    "[dim]Waiting for Cloudflare tunnel URL...[/dim]", spinner="dots"
+                ):
+                    tunnel_proc, public_url = _start_cloudflare_tunnel(
+                        cloudflared, effective_port, tunnel_log
+                    )
+                atexit.register(_stop_cloudflare_tunnel, tunnel_proc)
+                cleanup.callback(atexit.unregister, _stop_cloudflare_tunnel)
+                cleanup.callback(_stop_cloudflare_tunnel, tunnel_proc)
+            except Exception as exc:
+                console.print(f"[red]Cloudflare tunnel startup failed:[/red] {exc}")
+                raise typer.Exit(1) from exc
+            tunnel_log_hint = _shorten(str(tunnel_log))
+            tunnel_log_line = f"[bold]Tunnel logs:[/bold]  {tunnel_log_hint}\n"
+            if public_url:
+                console.print("[green]✓[/green] tunnel up")
+            else:
+                console.print(
+                    "[yellow]⚠ Tunnel URL not detected within the wait window. "
+                    f"Check the log ({tunnel_log_hint}) for a "
+                    "trycloudflare.com URL.[/yellow]"
                 )
-            atexit.register(stop_langgraph_dev, proc)
-        except Exception as exc:
-            console.print(f"[red]langgraph dev startup failed:[/red] {exc}")
-            raise typer.Exit(1) from exc
 
-        # start_langgraph_dev already health-polled before returning; if we got
-        # here, the subprocess is up.
-        console.print("[green]✓[/green] langgraph dev ready")
-        log_path = RUNTIME.log_file
-        connect_label = "any LangChain SDK / LangGraph-compatible UI"
+        public_line = f"[bold]Public URL:[/bold]   {public_url}\n" if public_url else ""
+        console.print(
+            Panel(
+                Text.from_markup(
+                    f"[bold]Endpoint:[/bold]     "
+                    f"http://localhost:{effective_port}\n"
+                    f"{public_line}"
+                    f"[bold]Connect via:[/bold]  JW WebUI / Codex runtime API\n"
+                    f"[bold]Logs:[/bold]         {_shorten(str(log_path))}\n"
+                    f"{tunnel_log_line}\n"
+                    f"[dim]Press Ctrl+C to stop.[/dim]"
+                ),
+                title="[bold green]✓ Ready[/bold green]",
+                border_style="green",
+            )
+        )
 
-    # 8b. Cloudflare tunnel URL — the local server is healthy, but cloudflared
-    # establishes the public tunnel a few seconds later and prints the random
-    # URL into the log. Poll for it so we can surface it in the ready banner.
-    public_url: str | None = None
-    if tunnel:
-        with console.status(
-            "[dim]Waiting for Cloudflare tunnel URL...[/dim]", spinner="dots"
-        ):
-            public_url = read_tunnel_url()
-        if public_url:
-            console.print("[green]✓[/green] tunnel up")
-        else:
+        startup_complete = True
+        try:
+            while not shutdown_event.is_set():
+                shutdown_event.wait(timeout=0.5)
+        except KeyboardInterrupt:
+            shutdown_event.set()
+        finally:
             console.print(
-                "[yellow]⚠ Tunnel URL not detected within the wait window. "
-                f"Check the log ({_shorten(str(RUNTIME.log_file))}) for a "
-                "trycloudflare.com URL.[/yellow]"
+                "\n[dim]Shutting down (background cleanup may take a few seconds)...[/dim]"
             )
 
-    # 9. Ready banner
-    log_hint = _shorten(str(log_path))
-    public_line = f"[bold]Public URL:[/bold]   {public_url}\n" if public_url else ""
-    console.print(
-        Panel(
-            Text.from_markup(
-                f"[bold]Endpoint:[/bold]     "
-                f"http://localhost:{effective_port}\n"
-                f"{public_line}"
-                f"[bold]Assistant ID:[/bold] jw\n"
-                f"[bold]Connect via:[/bold]  {connect_label}\n"
-                f"[bold]Logs:[/bold]         {log_hint}\n\n"
-                f"[dim]Press Ctrl+C to stop.[/dim]"
-            ),
-            title="[bold green]✓ Ready[/bold green]",
-            border_style="green",
+
+def _start_cloudflare_tunnel(
+    executable: str,
+    port: int,
+    log_path: Path,
+    timeout: float = 35.0,
+    poll_interval: float = 0.5,
+) -> tuple[subprocess.Popen[bytes], str | None]:
+    """Start a local cloudflared quick tunnel and wait for its public URL."""
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("wb") as log_handle:
+        proc = subprocess.Popen(
+            [
+                executable,
+                "tunnel",
+                "--url",
+                f"http://127.0.0.1:{port}",
+                "--no-autoupdate",
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=log_handle,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
         )
-    )
-
-    # 10. Block on signal — mirror serve's dual-gate (threading.Event +
-    # explicit SIGINT/SIGTERM handlers) so SIGTERM (no default raise) also
-    # triggers clean shutdown.
-    shutdown_event = threading.Event()
-
-    def _handle_shutdown(signum: int, _frame: Any) -> None:
-        shutdown_event.set()
-        if signum == signal.SIGINT:
-            signal.default_int_handler(signum, _frame)
-
-    _orig_sigint = signal.signal(signal.SIGINT, _handle_shutdown)
-    _orig_sigterm = signal.signal(signal.SIGTERM, _handle_shutdown)
-
     try:
-        while not shutdown_event.is_set():
-            shutdown_event.wait(timeout=0.5)
-    except KeyboardInterrupt:
-        shutdown_event.set()
-    finally:
-        signal.signal(signal.SIGINT, _orig_sigint)
-        signal.signal(signal.SIGTERM, _orig_sigterm)
-        # stop_langgraph_dev + stop_ccproxy run via atexit during interpreter
-        # shutdown, so subprocess teardown happens AFTER this print returns.
-        # Don't claim "Stopped." here — that would be a lie until atexit fires.
-        console.print(
-            "\n[dim]Shutting down (background cleanup may take a few seconds)...[/dim]"
-        )
+        deadline = time.monotonic() + timeout
+        while True:
+            if proc.poll() is not None:
+                raise RuntimeError(
+                    f"cloudflared exited with code {proc.returncode}. Check {log_path}"
+                )
+            output = log_path.read_text(encoding="utf-8", errors="replace")
+            match = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com\b", output)
+            if match:
+                return proc, match.group(0)
+            if time.monotonic() >= deadline:
+                return proc, None
+            time.sleep(poll_interval)
+    except BaseException:
+        _stop_cloudflare_tunnel(proc)
+        raise
+
+
+def _stop_cloudflare_tunnel(proc: subprocess.Popen[bytes]) -> None:
+    """Stop and reap the cloudflared child owned by this deploy invocation."""
+    if proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+    except ProcessLookupError:
+        pass
 
 
 def _describe_auth(config: Any) -> str:

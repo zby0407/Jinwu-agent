@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
-from ..gateway.background_runs import BackgroundRun
+from ..gateway.background_types import BackgroundRun
 from .observations import read_observation_id_from_path
 from .worker_activity import (
     MemoryOutputDelta,

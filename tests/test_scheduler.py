@@ -13,18 +13,18 @@ def _mw():
 
 
 def test_schedules_block_lists_active_crons(monkeypatch):
-    from jw.cron import schedule as crons
+    from jw.codex_runtime import cron_scheduler as crons
 
-    monkeypatch.setattr(crons, "is_available", lambda: True)
     monkeypatch.setattr(
         crons,
-        "list_schedules",
+        "list_jobs",
         lambda: [
             {
-                "cron_id": "abc12345-xyz",
+                "jobId": "abc12345-xyz",
+                "name": "weather",
+                "prompt": "search uk weather",
                 "schedule": "*/10 * * * *",
                 "enabled": True,
-                "metadata": {"name": "weather", "prompt": "search uk weather"},
             }
         ],
     )
@@ -36,22 +36,20 @@ def test_schedules_block_lists_active_crons(monkeypatch):
     assert "abc12345" in block
 
 
-def test_schedules_block_empty_when_unavailable(monkeypatch):
-    from jw.cron import schedule as crons
+def test_schedules_block_empty_without_jobs(monkeypatch):
+    from jw.codex_runtime import cron_scheduler as crons
 
-    monkeypatch.setattr(crons, "is_available", lambda: False)
+    monkeypatch.setattr(crons, "list_jobs", lambda: [])
     assert _mw()._schedules_block() == ""
 
 
 def test_schedules_block_empty_on_error(monkeypatch):
-    from jw.cron import schedule as crons
-
-    monkeypatch.setattr(crons, "is_available", lambda: True)
+    from jw.codex_runtime import cron_scheduler as crons
 
     def _boom():
         raise RuntimeError("backend died")
 
-    monkeypatch.setattr(crons, "list_schedules", _boom)
+    monkeypatch.setattr(crons, "list_jobs", _boom)
     assert _mw()._schedules_block() == ""
 
 

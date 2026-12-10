@@ -66,7 +66,7 @@ def test_monthly_tool_returns_terminal_factual_receipt(tmp_path, monkeypatch):
 
     monkeypatch.setattr(tools, "_workspace", lambda config: tmp_path)
     assert tools.sci_data_solar_monthly.return_direct
-    command = tools.sci_data_solar_monthly.invoke(
+    message = tools.sci_data_solar_monthly.invoke(
         {
             "name": "sci_data_solar_monthly",
             "type": "tool_call",
@@ -74,7 +74,8 @@ def test_monthly_tool_returns_terminal_factual_receipt(tmp_path, monkeypatch):
             "args": {"start_month": "2010-01", "end_month": "2010-03"},
         }
     )
-    result = command.update["structured_response"]
+    assert message.tool_call_id == "monthly-1"
+    result = json.loads(message.content)
     assert result["kind"] == "solar_monthly_integration"
     assert result["status"] == "acquisition_failed"
     assert "未完成" in result["summary"]
@@ -95,70 +96,72 @@ def test_download_failure_is_not_empty_success(tmp_path):
     assert (tmp_path / "acquisition.json").is_file()
 
 
-def test_terminal_receipt_survives_deepagents_delegation(tmp_path, monkeypatch):
-    from deepagents import create_deep_agent
-    from langchain_core.language_models.fake_chat_models import (
-        FakeMessagesListChatModel,
-    )
-    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allow_network", [False, True])
+async def test_terminal_receipt_survives_codex_bridge(
+    tmp_path, monkeypatch, allow_network
+):
+    from pathlib import Path
 
+    from jw.codex_runtime import mcp_bridge
+    from jw.scientific_data import solar_monthly
     from jw.tools import scientific_data as tools
 
-    class ToolModel(FakeMessagesListChatModel):
-        def bind_tools(self, tools, **kwargs):
-            return self
+    fetcher = PublicSources()
+    integrate = solar_monthly.integrate_solar_monthly
 
-    monkeypatch.setattr(tools, "_workspace", lambda config: tmp_path)
-    specialist = ToolModel(
-        responses=[
-            AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "name": "sci_data_solar_monthly",
-                        "id": "monthly-graph",
-                        "args": {"start_month": "2010-01", "end_month": "2010-03"},
-                    }
-                ],
-            )
-        ]
+    def integrate_with_public_sources(directory, start, end, *, allow_network):
+        return integrate(
+            directory, start, end, allow_network=allow_network, fetcher=fetcher
+        )
+
+    monkeypatch.setattr(
+        solar_monthly, "integrate_solar_monthly", integrate_with_public_sources
     )
-    parent = ToolModel(
-        responses=[
-            AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "name": "task",
-                        "id": "delegate-graph",
-                        "args": {
-                            "subagent_type": "scientific-data",
-                            "description": "monthly data",
-                        },
-                    }
-                ],
-            ),
-            AIMessage(content="done"),
-        ]
+    monkeypatch.setattr(mcp_bridge, "_SUBAGENT_SPEC_CACHE", {})
+    arguments = {
+        "start_month": "2010-01",
+        "end_month": "2010-03",
+        "allow_network": allow_network,
+    }
+    with monkeypatch.context() as direct_workspace:
+        direct_workspace.setattr(tools, "_workspace", lambda config: tmp_path)
+        direct = tools.sci_data_solar_monthly.invoke(
+            {**arguments, "output_dir": "direct"}
+        )
+    assert isinstance(direct, str)
+    direct_receipt = json.loads(direct)
+    assert direct_receipt["kind"] == "solar_monthly_integration"
+    assert "tool_call_id" not in tools.sci_data_solar_monthly.args
+
+    rendered = await mcp_bridge.jw_specialist_tool_call(
+        agent="scientific-data",
+        tool_name="sci_data_solar_monthly",
+        arguments={**arguments, "output_dir": "bridged"},
+        workspace=str(tmp_path),
     )
-    graph = create_deep_agent(
-        model=parent,
-        subagents=[
-            {
-                "name": "scientific-data",
-                "description": "monthly integration",
-                "system_prompt": "integrate",
-                "model": specialist,
-                "tools": [tools.sci_data_solar_monthly],
-            }
-        ],
-    )
-    state = graph.invoke({"messages": [HumanMessage("integrate")]})
-    message = next(m for m in state["messages"] if isinstance(m, ToolMessage))
-    receipt = json.loads(message.content)
-    assert receipt["kind"] == "solar_monthly_integration"
-    assert receipt["status"] == "acquisition_failed"
-    assert "未完成" in receipt["summary"]
+    receipt = json.loads(rendered)
+    assert receipt["kind"] == direct_receipt["kind"]
+    assert receipt["status"] == direct_receipt["status"]
+    assert receipt["directory"] == str(tmp_path / "bridged")
+    assert receipt["summary"] == solar_monthly.describe_result(receipt)
+    acquisition = json.loads((tmp_path / "bridged/acquisition.json").read_text())
+    assert len(acquisition["results"]) == 2
+    if allow_network:
+        assert receipt["status"] == "completed_with_missing"
+        quality = json.loads((tmp_path / "bridged/quality_report.json").read_text())
+        assert all(receipt[key] == value for key, value in quality.items())
+        assert receipt["rows"] == 3
+        assert receipt["missing"] == {"sunspot_number": 2, "f107_sfu": 2}
+        for name in receipt["files"]:
+            assert (Path(receipt["directory"]) / name).is_file()
+        assert len(fetcher.calls) == 4
+    else:
+        assert receipt["status"] == "acquisition_failed"
+        assert receipt["sources"] == acquisition["results"]
+        assert "未完成" in receipt["summary"]
+        assert not (tmp_path / "bridged/merged_monthly.csv").exists()
+        assert not fetcher.calls
 
 
 def test_conflicting_month_is_not_silently_selected(tmp_path):

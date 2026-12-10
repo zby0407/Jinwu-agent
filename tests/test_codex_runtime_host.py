@@ -12,6 +12,7 @@ from jw.config import JWConfig
 from jw.langgraph_dev import codex_api as codex_api_module
 from jw.codex_runtime import process as process_module
 from jw.codex_runtime import server as server_module
+from jw.codex_runtime import host as host_module
 from jw.codex_runtime.host import _write_workspace_sidecar, runtime_host_paths
 from jw.codex_runtime.process import (
     CodexAppServerError,
@@ -27,6 +28,27 @@ from jw.codex_runtime.process import (
 from jw.codex_runtime.server import codex_root_app
 
 
+def test_runtime_start_interrupt_stops_owned_process(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    process = SimpleNamespace(pid=12345, poll=lambda: None)
+    stopped = []
+    monkeypatch.setattr(host_module, "_port_occupied", lambda _port: False)
+    monkeypatch.setattr(
+        host_module.subprocess, "Popen", lambda *args, **kwargs: process
+    )
+    monkeypatch.setattr(host_module, "is_codex_runtime_running", lambda _port: False)
+    monkeypatch.setattr(host_module, "stop_codex_runtime_server", stopped.append)
+
+    def interrupt(_seconds):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(host_module.time, "sleep", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        host_module.start_codex_runtime_server(tmp_path, 65231)
+
+    assert stopped == [process]
+
+
 def test_codex_version_check_accepts_supported_version(monkeypatch):
     def fake_run(*args, **kwargs):
         return subprocess.CompletedProcess(args[0], 0, stdout="codex-cli 0.172.0\n")
@@ -35,7 +57,8 @@ def test_codex_version_check_accepts_supported_version(monkeypatch):
     assert check_codex_cli_version() == "codex-cli 0.172.0"
 
 
-def test_standalone_server_applies_effective_provider_config(monkeypatch):
+def test_standalone_server_applies_effective_provider_config(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     monkeypatch.setattr(
         "jw.config.get_effective_config",
         lambda: JWConfig(

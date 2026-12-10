@@ -25,6 +25,9 @@ def project_root() -> Path:
     checkout_root = Path(__file__).resolve().parents[2]
     if (checkout_root / "research").is_dir() and (checkout_root / "src").is_dir():
         return checkout_root
+    installed_root = Path(__file__).resolve().parent.parent
+    if (installed_root / "research" / "planner" / "specs").is_dir():
+        return installed_root
     return Path.cwd().resolve()
 
 

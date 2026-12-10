@@ -23,10 +23,10 @@ from langchain.agents.middleware.types import (
     ModelResponse,
 )
 
-logger = logging.getLogger(__name__)
+from ..ui_callbacks import emit_ui as _emit
+from ..ui_callbacks import set_ui_emit as set_ui_emit
 
-_ui_emit_fn: Callable[[str, str], None] | None = None
-"""UI callback registered by the CLI/TUI entrypoint.  ``None`` until set."""
+logger = logging.getLogger(__name__)
 
 _fallback_chain_lock = threading.Lock()
 _fallback_chain: list[tuple[str, str]] = []
@@ -60,40 +60,6 @@ _AUTH_ERROR_PATTERNS: list[str] = [
 
 These are intentionally *not* treated as non-fallbackable because a different
 provider in the chain may have valid credentials."""
-
-
-def set_ui_emit(fn: Callable[[str, str], None] | None) -> None:
-    """Register (or clear) the UI callback for fallback status messages.
-
-    Args:
-        fn: Callable with signature ``fn(text, style)`` where *style* is a
-            Rich style string (``"yellow"``, ``"red"``, ``"green"``).
-            Pass ``None`` to unregister.
-    """
-    global _ui_emit_fn
-    _ui_emit_fn = fn
-
-
-def _emit(text: str, style: str = "yellow") -> None:
-    """Surface a fallback status message to the user.
-
-    Dispatches to the registered UI callback when available (TUI mode),
-    otherwise falls back to the shared Rich console on stdout (CLI mode).
-
-    Args:
-        text: Plain-text message to display.
-        style: Rich style string applied to the message.
-    """
-    if _ui_emit_fn is not None:
-        try:
-            _ui_emit_fn(text, style)
-            return
-        except Exception:
-            pass
-
-    from ..stream.console import console
-
-    console.print(text, style=style)
 
 
 def get_fallback_chain() -> list[tuple[str, str]]:

@@ -621,7 +621,7 @@ def install_python_packages(
         label="install JW wheel",
     )
     run(
-        [interpreter, "-I", "-c", "import jw, langgraph_cli; print('imports-ok')"],
+        [interpreter, "-I", "-c", "import jw; print('imports-ok')"],
         cwd=staging,
         env=env,
         label="verify private Python imports",
@@ -988,7 +988,6 @@ def write_manifest(
         "arch": args.arch,
         "python": python_rel,
         "node": node_rel,
-        "langgraph": {"executable": python_rel, "args": ["-m", "langgraph_cli"]},
         "webui": "webui/dist/server.js",
         "projectRoot": "project",
         "pythonVersion": versions["pythonVersion"],

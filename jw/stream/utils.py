@@ -123,7 +123,7 @@ def _is_memory_path(path: str) -> bool:
 @lru_cache(maxsize=1)
 def _profile_memory_headings() -> tuple[str, ...]:
     """Return profile headings from the canonical profile templates."""
-    from jw.middleware.memory import PROFILE_TEMPLATES
+    from jw.memory.context import PROFILE_TEMPLATES
 
     return tuple(
         template.strip().splitlines()[0].strip()

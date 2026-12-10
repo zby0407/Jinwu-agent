@@ -20,7 +20,10 @@ def main(argv=None):
 
     from ._winloop import ensure_proactor_event_loop_policy
     from .config import apply_config_to_env, get_effective_config
-    from .langgraph_dev.manager import start_langgraph_dev, stop_langgraph_dev
+    from .codex_runtime.host import (
+        start_codex_runtime_server,
+        stop_codex_runtime_server,
+    )
 
     ensure_proactor_event_loop_policy()
     workspace = Path(args.workdir).resolve()
@@ -41,21 +44,14 @@ def main(argv=None):
             from .ccproxy_manager import maybe_start_ccproxy
 
             proxy = maybe_start_ccproxy(config)
-        proc = start_langgraph_dev(
-            workspace_dir=workspace,
-            port=args.port,
-            deploy_mode=True,
-            tunnel=False,
-            file_persistence=config.langgraph_dev_file_persistence,
-            jobs_per_worker=config.langgraph_dev_jobs_per_worker,
-        )
+        proc = start_codex_runtime_server(workspace_dir=workspace, port=args.port)
         while not shutdown.wait(0.5):
             if proc.poll() is not None:
                 return proc.returncode or 1
         return 0
     finally:
         if proc is not None:
-            stop_langgraph_dev(proc)
+            stop_codex_runtime_server(proc)
         if proxy is not None:
             from .ccproxy_manager import stop_ccproxy
 
