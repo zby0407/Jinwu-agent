@@ -4,13 +4,15 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, Copy, MessageSquarePlus, Quote, X } from "@/components/kubai-icons";
 import { copyText } from "@/lib/clipboard";
-import { normalizeSelectionText, truncateExcerpt } from "@/lib/chatFeedback";
+import { normalizeSelectionText, stageFileFeedback, truncateExcerpt, type FileFeedbackSource } from "@/lib/chatFeedback";
 import { useChatFeedback } from "@/app/components/ChatFeedbackContext";
 import { toast } from "sonner";
 
 interface SelectionActionMenuProps {
   /** Ref to the scroll container holding the chat message list. */
   containerRef: React.RefObject<HTMLElement | null>;
+  fileSource?: FileFeedbackSource;
+  onStaged?: () => void;
 }
 
 function getContainerElement(
@@ -32,7 +34,7 @@ interface ActiveSelectionState {
   placement: "above" | "below";
 }
 
-function findAssistantScope(node: Node | null): HTMLElement | null {
+function findSelectionScope(node: Node | null, selector: string): HTMLElement | null {
   if (!node) return null;
   const el =
     node.nodeType === Node.ELEMENT_NODE
@@ -47,11 +49,13 @@ function findAssistantScope(node: Node | null): HTMLElement | null {
   ) {
     return null;
   }
-  return el.closest<HTMLElement>("[data-jw-assistant-selectable='true']");
+  return el.closest<HTMLElement>(selector);
 }
 
 export function SelectionActionMenu({
   containerRef,
+  fileSource,
+  onStaged,
 }: SelectionActionMenuProps) {
   const feedback = useChatFeedback();
   const [selectionState, setSelectionState] =
@@ -93,9 +97,12 @@ export function SelectionActionMenu({
     }
 
     const range = sel.getRangeAt(0);
-    const startScope = findAssistantScope(range.startContainer);
-    const endScope = findAssistantScope(range.endContainer);
-    const commonScope = findAssistantScope(range.commonAncestorContainer);
+    const selector = fileSource
+      ? "[data-jw-file-selectable='true']"
+      : "[data-jw-assistant-selectable='true']";
+    const startScope = findSelectionScope(range.startContainer, selector);
+    const endScope = findSelectionScope(range.endContainer, selector);
+    const commonScope = findSelectionScope(range.commonAncestorContainer, selector);
     const scope = commonScope || (startScope && endScope ? startScope : null);
     if (!scope || !container.contains(scope)) {
       setSelectionState(null);
@@ -116,7 +123,8 @@ export function SelectionActionMenu({
       140,
       Math.min(Math.max(140, viewportW - 140), desiredLeft)
     );
-    const showAbove = rect.top > 68 && rect.top <= viewportH;
+    const containerTop = fileSource ? Math.max(0, container.getBoundingClientRect().top) : 0;
+    const showAbove = rect.top > containerTop + 68 && rect.top <= viewportH;
     const rawTop = showAbove ? rect.top - margin : rect.bottom + margin;
     const top = showAbove
       ? Math.max(48, Math.min(viewportH - 12, rawTop))
@@ -135,7 +143,7 @@ export function SelectionActionMenu({
       left: clampedLeft,
       placement: showAbove ? "above" : "below",
     });
-  }, [containerRef]);
+  }, [containerRef, fileSource]);
 
   useEffect(() => {
     let rafId = 0;
@@ -172,6 +180,8 @@ export function SelectionActionMenu({
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed) {
         setSelectionState(null);
+      } else if (fileSource) {
+        scheduleRead();
       }
     };
 
@@ -190,7 +200,17 @@ export function SelectionActionMenu({
 
     const container = getContainerElement(containerRef);
     const handleScroll = (event: Event) => {
-      if (modeRef.current !== "toolbar") return;
+      if (event.target instanceof Node && popoverRef.current?.contains(event.target)) return;
+      if (modeRef.current !== "toolbar") {
+        if (fileSource && event.type === "resize") {
+          setSelectionState(previous => previous ? { ...previous } : previous);
+        }
+        return;
+      }
+      if (fileSource) {
+        dismiss();
+        return;
+      }
       if (Date.now() - openedAtRef.current < 400) return;
       const target = event.target;
       if (
@@ -212,22 +232,24 @@ export function SelectionActionMenu({
     };
 
     document.addEventListener("mouseup", handleMouseUp);
+    document.addEventListener("touchend", scheduleRead);
     document.addEventListener("keyup", handleKeyUp);
     document.addEventListener("selectionchange", handleSelectionChange);
     document.addEventListener("pointerdown", handlePointerDown);
-    container?.addEventListener("scroll", handleScroll, { passive: true });
+    container?.addEventListener("scroll", handleScroll, { passive: true, capture: true });
     window.addEventListener("resize", handleScroll);
 
     return () => {
       cancelAnimationFrame(rafId);
       document.removeEventListener("mouseup", handleMouseUp);
+      document.removeEventListener("touchend", scheduleRead);
       document.removeEventListener("keyup", handleKeyUp);
       document.removeEventListener("selectionchange", handleSelectionChange);
       document.removeEventListener("pointerdown", handlePointerDown);
-      container?.removeEventListener("scroll", handleScroll);
+      container?.removeEventListener("scroll", handleScroll, true);
       window.removeEventListener("resize", handleScroll);
     };
-  }, [containerRef, dismiss, readCurrentSelection]);
+  }, [containerRef, dismiss, fileSource, readCurrentSelection]);
 
   useEffect(() => {
     if (mode === "annotate") {
@@ -250,12 +272,21 @@ export function SelectionActionMenu({
   }, [dismiss, selectionState]);
 
   const handleQuote = useCallback(() => {
-    if (!selectionState || !feedback) return;
-    feedback.addQuote(selectionState.text, selectionState.messageId);
+    if (!selectionState) return;
+    if (fileSource) {
+      if (!stageFileFeedback({ ...fileSource, quote: selectionState.text })) {
+        toast.error("请先打开对应会话的输入框");
+        return;
+      }
+      onStaged?.();
+    } else {
+      if (!feedback) return;
+      feedback.addQuote(selectionState.text, selectionState.messageId);
+    }
     window.getSelection()?.removeAllRanges();
-    toast.success("已添加到引用");
+    toast.success(fileSource ? "文件引用已放入输入框" : "已添加到引用");
     dismiss();
-  }, [dismiss, feedback, selectionState]);
+  }, [dismiss, feedback, fileSource, onStaged, selectionState]);
 
   const handleStartAnnotate = useCallback(() => {
     if (!selectionState) return;
@@ -264,27 +295,47 @@ export function SelectionActionMenu({
   }, [selectionState]);
 
   const handleSubmitAnnotation = useCallback(() => {
-    if (!selectionState || !feedback) return;
+    if (!selectionState) return;
     const trimmed = comment.trim();
     if (!trimmed) return;
-    feedback.addTextAnnotation(
-      selectionState.text,
-      trimmed,
-      selectionState.messageId
-    );
+    if (fileSource) {
+      if (!stageFileFeedback({ ...fileSource, quote: selectionState.text, comment: trimmed })) {
+        toast.error("请先打开对应会话的输入框");
+        return;
+      }
+      onStaged?.();
+    } else {
+      if (!feedback) return;
+      feedback.addTextAnnotation(selectionState.text, trimmed, selectionState.messageId);
+    }
     window.getSelection()?.removeAllRanges();
-    toast.success("已加入待发批注");
+    toast.success(fileSource ? "文件批注已放入输入框" : "已加入待发批注");
     dismiss();
-  }, [comment, dismiss, feedback, selectionState]);
+  }, [comment, dismiss, feedback, fileSource, onStaged, selectionState]);
 
-  if (!selectionState || !feedback || typeof document === "undefined") {
+  if (!selectionState || (!feedback && !fileSource) || typeof document === "undefined") {
     return null;
   }
 
   const transform =
-    selectionState.placement === "above"
+    mode !== "annotate" && selectionState.placement === "above"
       ? "translate(-50%, -100%)"
       : "translate(-50%, 0)";
+  const fileBounds = fileSource ? containerRef.current?.getBoundingClientRect() : null;
+  const bounds = {
+    left: Math.max(0, fileBounds?.left ?? 0),
+    right: Math.min(window.innerWidth, fileBounds?.right ?? window.innerWidth),
+    top: Math.max(0, fileBounds?.top ?? 0),
+    bottom: Math.min(window.innerHeight, fileBounds?.bottom ?? window.innerHeight),
+  };
+  const annotationWidth = Math.min(352, bounds.right - bounds.left - 32);
+  const toolbarWidth = Math.min(280, bounds.right - bounds.left - 32);
+  const compactFileToolbar = Boolean(fileBounds && bounds.right - bounds.left < 240);
+  const halfWidth = mode === "annotate" ? annotationWidth / 2 : toolbarWidth / 2;
+  const left = Math.max(bounds.left + halfWidth + 16, Math.min(bounds.right - halfWidth - 16, selectionState.left));
+  const top = mode === "annotate"
+    ? Math.max(bounds.top + 12, Math.min(bounds.bottom - 300, selectionState.top - 100))
+    : Math.max(bounds.top + (selectionState.placement === "above" ? 48 : 12), Math.min(bounds.bottom - 48, selectionState.top));
 
   return createPortal(
     <div
@@ -293,11 +344,20 @@ export function SelectionActionMenu({
       role="dialog"
       aria-label={mode === "annotate" ? "添加文本批注" : "选中文本操作"}
       style={{
-        position: "fixed",
-        top: selectionState.top,
-        left: selectionState.left,
+        position: fileBounds ? "absolute" : "fixed",
+        top: top - (fileBounds?.top ?? 0),
+        left: left - (fileBounds?.left ?? 0),
+        width: mode === "toolbar" ? "max-content" : undefined,
+        maxWidth: mode === "toolbar" ? toolbarWidth : undefined,
         transform,
         zIndex: 60,
+      }}
+      onKeyDown={event => {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation();
+        dismiss();
+        getContainerElement(containerRef)?.focus({ preventScroll: true });
       }}
       onMouseDown={(event) => {
         // Keep selection intact when clicking toolbar buttons; allow focus inside textarea in annotate mode.
@@ -321,7 +381,7 @@ export function SelectionActionMenu({
       className="pointer-events-auto"
     >
       {mode === "toolbar" ? (
-        <div className="flex items-center gap-0.5 rounded-full border border-border bg-popover/95 px-1.5 py-1 text-xs text-popover-foreground shadow-lg backdrop-blur-md">
+        <div className="flex flex-wrap items-center justify-center gap-0.5 rounded-full border border-border bg-popover/95 px-1.5 py-1 text-xs text-popover-foreground shadow-lg backdrop-blur-md">
           <button
             type="button"
             onClick={() => void handleCopy()}
@@ -333,7 +393,7 @@ export function SelectionActionMenu({
             ) : (
               <Copy className="size-3.5" aria-hidden="true" />
             )}
-            <span>{copied ? "已复制" : "复制"}</span>
+            <span className={compactFileToolbar ? "sr-only" : undefined}>{copied ? "已复制" : "复制"}</span>
           </button>
           <span className="h-3.5 w-px bg-border" aria-hidden="true" />
           <button
@@ -343,7 +403,7 @@ export function SelectionActionMenu({
             className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-medium transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <Quote className="size-3.5" aria-hidden="true" />
-            <span>引用</span>
+            <span className={compactFileToolbar ? "sr-only" : undefined}>引用</span>
           </button>
           <span className="h-3.5 w-px bg-border" aria-hidden="true" />
           <button
@@ -353,18 +413,23 @@ export function SelectionActionMenu({
             className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-medium text-[var(--brand)] transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <MessageSquarePlus className="size-3.5" aria-hidden="true" />
-            <span>批注</span>
+            <span className={compactFileToolbar ? "sr-only" : undefined}>批注</span>
           </button>
         </div>
       ) : (
-        <div className="w-[min(22rem,calc(100vw-2rem))] rounded-xl border border-border bg-popover p-3 text-popover-foreground shadow-xl">
+        <div
+          className="overflow-y-auto rounded-xl border border-border bg-popover p-3 text-popover-foreground shadow-xl"
+          style={{ width: annotationWidth, maxHeight: bounds.bottom - bounds.top - 24 }}
+        >
           <div className="mb-2 flex items-start justify-between gap-2">
             <div className="min-w-0 flex-1">
               <div className="text-[11px] font-medium text-muted-foreground">
-                针对选中片段添加批注
+                {fileSource ? fileSource.path : "针对选中片段添加批注"}
               </div>
-              <p className="mt-1 line-clamp-2 rounded-md border-l-2 border-[var(--brand)] bg-muted/60 px-2 py-1 text-xs text-foreground">
-                {truncateExcerpt(selectionState.text, 140)}
+              <p className="mt-1 line-clamp-2 break-words text-xs leading-relaxed text-foreground">
+                <span className="box-decoration-clone rounded-sm bg-muted/70 px-1 py-0.5">
+                  {truncateExcerpt(selectionState.text, 140)}
+                </span>
               </p>
             </div>
             <button
@@ -384,7 +449,9 @@ export function SelectionActionMenu({
               if (event.nativeEvent.isComposing || event.keyCode === 229) return;
               if (event.key === "Escape") {
                 event.preventDefault();
+                event.stopPropagation();
                 dismiss();
+                getContainerElement(containerRef)?.focus({ preventScroll: true });
               } else if (
                 event.key === "Enter" &&
                 (event.metaKey || event.ctrlKey || !event.shiftKey)
@@ -398,11 +465,13 @@ export function SelectionActionMenu({
             aria-label="批注内容"
             className="w-full resize-none rounded-lg border border-border bg-background px-2.5 py-2 text-xs leading-relaxed text-foreground outline-none focus:border-[var(--brand)] focus:ring-2 focus:ring-[var(--brand)]/20"
           />
-          <div className="mt-2 flex items-center justify-between gap-2">
-            <span className="text-[11px] text-muted-foreground">
-              支持连续添加多条批注后统一交还 Agent
-            </span>
-            <div className="flex items-center gap-1.5">
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+            {!fileSource && (
+              <span className="text-[11px] text-muted-foreground">
+                支持连续添加多条批注后统一交还 Agent
+              </span>
+            )}
+            <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
               <button
                 type="button"
                 onClick={dismiss}
@@ -417,13 +486,13 @@ export function SelectionActionMenu({
                 data-jw-annotation-submit="true"
                 className="rounded-md bg-[var(--brand-solid)] px-2.5 py-1 text-xs font-medium text-[var(--brand-foreground)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
               >
-                添加批注
+                {fileSource ? "放入输入框" : "添加批注"}
               </button>
             </div>
           </div>
         </div>
       )}
     </div>,
-    document.body
+    fileSource ? containerRef.current ?? document.body : document.body
   );
 }

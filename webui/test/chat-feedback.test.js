@@ -20,6 +20,21 @@ test("normalizeSelectionText trims and collapses excess blank lines", async () =
   assert.equal(normalizeSelectionText("   "), "");
 });
 
+test("file feedback keeps the original excerpt, annotation, and file source in editable prompt text", async () => {
+  const { buildFileFeedbackPrompt } = await loadModule("../src/lib/chatFeedback.ts");
+  assert.equal(buildFileFeedbackPrompt({
+    threadId: "thread-1",
+    path: "reports/summary.md",
+    quote: "First line\nSecond line",
+    comment: "Explain the uncertainty.",
+  }), "文件批注（reports/summary.md）\n\n原文\n> First line\n> Second line\n\n批注\nExplain the uncertainty.");
+  assert.equal(buildFileFeedbackPrompt({
+    threadId: "thread-1",
+    path: "/project/inputs/reference.markdown",
+    quote: "Original text",
+  }), "文件引用（/project/inputs/reference.markdown）\n\n原文\n> Original text");
+});
+
 test("normalizeBoxCoords clamps to [0, 1] and handles reverse drag direction", async () => {
   const { normalizeBoxCoords } = await loadModule("../src/lib/chatFeedback.ts");
   const box = normalizeBoxCoords(0.8, 0.9, 0.2, 0.15);

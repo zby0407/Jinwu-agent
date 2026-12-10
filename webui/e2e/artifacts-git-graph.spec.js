@@ -206,24 +206,19 @@ test.beforeEach(async ({ page }) => {
   );
 });
 
-test("artifacts sidebar switches to Git Graph, filters branches, and previews commit diff", async ({
+test("git sidebar filters branches and previews commit diff from a legacy link", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(
-    `/?threadId=${THREAD_ID}&inspector=1&inspectorTab=artifacts`
+    `/?threadId=${THREAD_ID}&inspector=1&inspectorTab=artifacts&artifactsView=git-graph`
   );
 
-  // Default sub-view shows deliverables
-  await expect(page.getByRole("tab", { name: "交付文件" })).toHaveAttribute(
+  await expect(page.getByRole("tab", { name: "git", exact: true })).toHaveAttribute(
     "aria-selected",
     "true"
   );
-  await expect(page.getByText("report.md")).toBeVisible();
-
-  // Switch to Git Graph sub-view
-  await page.getByRole("tab", { name: "Git Graph" }).click();
-  await expect(page).toHaveURL(/artifactsView=git-graph/);
+  await expect(page.getByRole("tab", { name: "交付文件" })).toHaveCount(0);
   await expect(page.getByTestId("git-graph-panel")).toBeVisible();
   await expect(page.getByText("Merge exp/solar-model into main")).toBeVisible();
   await expect(page.getByText("2 处未提交")).toBeVisible();
@@ -238,9 +233,11 @@ test("artifacts sidebar switches to Git Graph, filters branches, and previews co
 
   // Capture verification screenshot when requested by env
   if (process.env.GIT_GRAPH_SCREENSHOT) {
+    await page.evaluate(() => document.documentElement.classList.add("dark"));
     await page.screenshot({
       path: process.env.GIT_GRAPH_SCREENSHOT,
       fullPage: false,
+      animations: "disabled",
     });
   }
 
@@ -261,4 +258,36 @@ test("artifacts sidebar switches to Git Graph, filters branches, and previews co
     page.getByText("Checkpoint after turn turn-02 (completed)")
   ).toHaveCount(0);
   await searchInput.fill("");
+});
+
+test("git is the direct view for new and legacy sidebar links without artifact fetching", async ({ page }) => {
+  const artifactRequests = [];
+  page.on("request", request => {
+    if (new URL(request.url()).pathname === "/api/workspace/artifacts") artifactRequests.push(request.url());
+  });
+  for (const query of ["inspector=1&inspectorTab=git", "inspector=1&inspectorTab=artifacts", "view=artifacts"]) {
+    await page.goto(`/?threadId=${THREAD_ID}&${query}`);
+    await expect(page.getByRole("tabpanel", { name: "git", exact: true })).toBeVisible();
+    await expect(page.getByTestId("git-graph-panel")).toBeVisible();
+    await expect(page.getByText("Merge exp/solar-model into main")).toBeVisible();
+    await expect(page.getByRole("tab", { name: "交付文件" })).toHaveCount(0);
+  }
+  expect(artifactRequests).toEqual([]);
+});
+
+test("mobile git keeps commit navigation, status, and diff usable", async ({ page }) => {
+  await page.clock.setFixedTime(new Date("2026-12-08T12:00:00+08:00"));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/?threadId=${THREAD_ID}&inspector=1&inspectorTab=git`);
+  await expect(page.getByText("2 处未提交")).toBeVisible();
+  await page.getByTestId("git-commit-c2d8f01").click();
+  const detail = page.getByTestId("git-commit-detail");
+  await expect(detail).toBeVisible();
+  await detail.getByRole("button", { name: /deliverables\/report\.md/ }).click();
+  await expect(detail.getByText("+Peak SSN: 138 +/- 12")).toBeVisible();
+  if (process.env.SW015_SCREENSHOTS) {
+    await page.screenshot({ path: `${process.env.SW015_SCREENSHOTS}/git-mobile-light.png`, animations: "disabled" });
+    await page.evaluate(() => document.documentElement.classList.add("dark"));
+    await page.screenshot({ path: `${process.env.SW015_SCREENSHOTS}/git-mobile-dark.png`, animations: "disabled" });
+  }
 });

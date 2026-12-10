@@ -12,6 +12,36 @@ export interface TextAnnotationItem {
   createdAt: number;
 }
 
+export interface FileFeedbackSource {
+  threadId: string;
+  path: string;
+}
+
+export interface FileFeedbackDetail extends FileFeedbackSource {
+  quote: string;
+  comment?: string;
+}
+
+export const FILE_FEEDBACK_EVENT = "jw:stage-file-feedback";
+
+export function stageFileFeedback(detail: FileFeedbackDetail): boolean {
+  return !window.dispatchEvent(
+    new CustomEvent<FileFeedbackDetail>(FILE_FEEDBACK_EVENT, {
+      detail,
+      cancelable: true,
+    })
+  );
+}
+
+export function buildFileFeedbackPrompt({ path, quote, comment }: FileFeedbackDetail): string {
+  const sections = [
+    `文件${comment ? "批注" : "引用"}（${path}）`,
+    `原文\n${formatBlockquote(quote.trim())}`,
+  ];
+  if (comment?.trim()) sections.push(`批注\n${comment.trim()}`);
+  return sections.join("\n\n");
+}
+
 export interface ImageAnnotationBox {
   id: string;
   index: number;
