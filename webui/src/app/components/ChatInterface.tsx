@@ -133,6 +133,11 @@ interface ChatInterfaceProps {
   // Toggle the file browser in the right workspace drawer.
   onToggleWorkspace?: () => void;
   workspaceOpen?: boolean;
+  // Mirrors ChatSurface visibility: false while another view (e.g. the task
+  // workspace) covers the canvas. The welcome dashboard pauses its fetches
+  // while hidden and refreshes when the chat becomes visible again, so task
+  // counts reflect edits made in the other view.
+  visible?: boolean;
   // Register a "submit a message on THIS (main) thread" function up to page so
   // the Agents board can loop an async result back to the main agent. Returns
   // false if the main chat is mid-run (can't take a turn). Cleared on unmount.
@@ -304,6 +309,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     onOpenThread,
     onToggleWorkspace,
     workspaceOpen,
+    visible,
   }) => {
     useThreadListRefresh();
     const [metaOpen, setMetaOpen] = useState<"tasks" | "files" | null>(null);
@@ -1988,6 +1994,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                       <ResearchDashboard
                         onNavigate={onNavigate}
                         onOpenThread={onOpenThread}
+                        visible={visible}
                       />
                     )}
                   </div>

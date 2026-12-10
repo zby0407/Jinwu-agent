@@ -334,6 +334,7 @@ function HomePageInner({
                         onOpenThread={selectThread}
                         onToggleWorkspace={toggleInspector}
                         workspaceOpen={inspectorOpen}
+                        visible={showChat}
                       />
                       <RealtimeActivityBridge />
                     </ChatProvider>

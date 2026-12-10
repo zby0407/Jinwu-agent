@@ -38,6 +38,9 @@ type RangeKey = "now" | "week";
 interface ResearchDashboardProps {
   onNavigate: (target: NavTarget) => void;
   onOpenThread: (id: string) => void;
+  // False while another view (e.g. the task workspace) covers the mounted
+  // chat: pause fetches, then refresh once the chat is visible again.
+  visible?: boolean;
 }
 
 interface ExecEntry {
@@ -473,6 +476,7 @@ function PartnersCard({
 export function ResearchDashboard({
   onNavigate,
   onOpenThread,
+  visible = true,
 }: ResearchDashboardProps) {
   const { agentRuntime } = useRuntimeStatus();
   const { data: threadPages, isLoading: threadsLoading } = useThreads({
@@ -484,6 +488,9 @@ export function ResearchDashboard({
   const reqRef = useRef(0);
 
   useEffect(() => {
+    // The chat surface stays mounted (display:none) under other views, so
+    // counts would go stale after task edits there; refetch on return.
+    if (!visible) return;
     const reqId = ++reqRef.current;
     (async () => {
       try {
@@ -527,7 +534,7 @@ export function ResearchDashboard({
         }
       }
     })();
-  }, [agentRuntime]);
+  }, [agentRuntime, visible]);
 
   const threads = useMemo(() => (threadPages ?? []).flat(), [threadPages]);
   const waiting = useMemo(
