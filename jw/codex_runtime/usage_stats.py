@@ -466,6 +466,13 @@ def build_usage_stats(
         for date in dates
     }
     heat: dict[str, list[float | None]] = {date: [None] * 24 for date in dates}
+    # Per-hour, per-model tokens for the trend chart: {date: [{model: n}] * 24}.
+    hourly_models: dict[str, list[dict[str, int]]] = {
+        date: [{} for _ in range(24)] for date in dates
+    }
+    hourly_model_cost: dict[str, list[dict[str, float]]] = {
+        date: [{} for _ in range(24)] for date in dates
+    }
     hours_seen: set[int] = set()
     hour_totals: dict[int, int] = {}
     cost_total = 0.0
@@ -535,6 +542,11 @@ def build_usage_stats(
         if heat[date_key][hour] is None:
             heat[date_key][hour] = 0
         heat[date_key][hour] += tokens  # type: ignore[operator]
+        bucket = hourly_models[date_key][hour]
+        bucket[event.model] = bucket.get(event.model, 0) + tokens
+        if cost is not None:
+            cost_bucket = hourly_model_cost[date_key][hour]
+            cost_bucket[event.model] = cost_bucket.get(event.model, 0.0) + cost
         hours_seen.add(hour)
         hour_totals[hour] = hour_totals.get(hour, 0) + tokens
 
@@ -579,6 +591,18 @@ def build_usage_stats(
     peak_hour = (
         max(hour_totals, key=lambda hour: hour_totals[hour]) if hour_totals else None
     )
+    # Slot = one (date, hour) cell. Peak/active/streak counted over the
+    # chronological sequence of all slots in range, like the reference card.
+    slot_values = [
+        (date, hour, heat[date][hour] or 0) for date in dates for hour in range(24)
+    ]
+    active_slots = sum(1 for _, _, value in slot_values if value > 0)
+    peak_slot = max(slot_values, key=lambda slot: slot[2]) if active_slots else None
+    slot_streak = 0
+    run = 0
+    for _, _, value in slot_values:
+        run = run + 1 if value > 0 else 0
+        slot_streak = max(slot_streak, run)
 
     summary = {
         "totalTokens": totals["totalTokens"],
@@ -593,6 +617,17 @@ def build_usage_stats(
         "activeHours": len(hours_seen),
         "activeDays": len(active_dates),
         "longestStreakDays": streak,
+        "totalSlots": len(slot_values),
+        "activeSlots": active_slots,
+        "avgTokensPerActiveSlot": (
+            round(totals["totalTokens"] / active_slots) if active_slots else 0
+        ),
+        "peakSlot": (
+            {"date": peak_slot[0], "hour": peak_slot[1], "tokens": peak_slot[2]}
+            if peak_slot
+            else None
+        ),
+        "longestStreakSlots": slot_streak,
     }
 
     return {
@@ -615,6 +650,19 @@ def build_usage_stats(
         "bySource": source_rows,
         "daily": [daily[date] for date in dates],
         "heatmap": [{"date": date, "hours": heat[date]} for date in dates],
+        "hourly": [
+            {
+                "date": date,
+                "hour": hour,
+                "byModel": hourly_models[date][hour],
+                "byModelCost": {
+                    model: round(value, 6)
+                    for model, value in hourly_model_cost[date][hour].items()
+                },
+            }
+            for date in dates
+            for hour in range(24)
+        ],
         "prices": {
             "file": str(price_table_path()),
             "configuredModels": sorted(prices),

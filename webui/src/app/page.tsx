@@ -379,7 +379,7 @@ function HomePageInner({
                       />
                     )}
                     {settingsSection === "schedule" && <ScheduledTasksPanel />}
-                    {settingsSection === "usage" && <main className="h-full overflow-y-auto" aria-label="用量统计"><div className="mx-auto max-w-7xl px-4 py-5 sm:px-7 sm:py-7"><UsageStatistics /></div></main>}
+                    {settingsSection === "usage" && <main className="h-full overflow-y-auto" aria-label="用量统计"><div className="mx-auto max-w-6xl px-4 py-6 sm:px-8 sm:py-8"><UsageStatistics /></div></main>}
                   </PlatformSettings>
                 )}
                 {view === "wiki" && (

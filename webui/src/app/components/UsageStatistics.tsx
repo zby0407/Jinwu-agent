@@ -7,572 +7,350 @@ import {
   fetchUsageStats,
   formatTokens,
   formatUsd,
-  type UsageByModel,
-  type UsageBySource,
   type UsageStatsResponse,
 } from "@/lib/usageStats";
 
 type Metric = "tokens" | "usd";
 
 const RANGE_OPTIONS = [
-  { days: 7, label: "最近 7 天" },
-  { days: 30, label: "最近 30 天" },
+  { days: 7, label: "7 天" },
+  { days: 30, label: "30 天" },
 ] as const;
 
-// Categorical palette in the same family as the solar dashboards' series
-// colors; chosen to stay readable on the light research-page background.
-const MODEL_COLORS = [
-  "#145775",
-  "#0ea5e9",
-  "#15803d",
-  "#c026d3",
-  "#ea580c",
-  "#1d4ed8",
-  "#0d9488",
-  "#a16207",
-  "#be185d",
-  "#4d7c0f",
-];
+// Model palette: one cohesive cool-to-warm set that reads on light and dark.
+const MODEL_COLORS = ["#4f7de0", "#1f9d6b", "#c4a33a", "#9b6ad6", "#e07a4f", "#3fb3c4", "#d0558b", "#7a8899"];
+const SOURCE_COLORS: Record<string, string> = { chat: "#4f7de0", cron: "#c4a33a", subagent: "#1f9d6b" };
+const OTHER_COLOR = "#a3acb9";
+const MAX_TREND_LINES = 6;
 
-const SOURCE_COLORS: Record<string, string> = {
-  chat: "#145775",
-  cron: "#ea580c",
-  subagent: "#15803d",
-};
+const modelColor = (index: number) => MODEL_COLORS[index % MODEL_COLORS.length];
 
-const OTHERS_COLOR = "#94a3b8";
-
-function modelColor(model: string, index: number): string {
-  return MODEL_COLORS[index % MODEL_COLORS.length];
+function pad(value: number) {
+  return String(value).padStart(2, "0");
 }
 
-function sourceColor(source: UsageBySource): string {
-  return SOURCE_COLORS[source.kind] ?? OTHERS_COLOR;
-}
-
-function hourLabel(hour: number): string {
-  return `${String(hour).padStart(2, "0")}`;
-}
-
-function rangeLabel(hour: number | null): string {
-  if (hour === null || !Number.isFinite(hour)) return "—";
-  return `${hourLabel(hour)}:00–${hourLabel((hour + 1) % 24)}:00`;
-}
-
-function dateLabel(date: string): string {
+function shortDate(date: string) {
   const [, month, day] = date.split("-");
   return `${Number(month)}月${Number(day)}日`;
 }
 
-function weekdayLabel(date: string): string {
-  const weekday = new Date(`${date}T00:00:00`).getDay();
-  return `周${["日", "一", "二", "三", "四", "五", "六"][weekday]}`;
+function weekday(date: string) {
+  return `周${"日一二三四五六"[new Date(`${date}T00:00:00`).getDay()]}`;
 }
 
-function metricValue(
-  metric: Metric,
-  row: { totalTokens: number; costUsd: number | null },
-): number | null {
-  return metric === "tokens" ? row.totalTokens : row.costUsd;
-}
-
-function formatMetricValue(metric: Metric, value: number | null): string {
-  if (value === null) return "—";
+function formatValue(metric: Metric, value: number | null | undefined) {
+  if (value === null || value === undefined) return "—";
   return metric === "tokens" ? formatTokens(value) : formatUsd(value);
 }
 
-function metricUnitLabel(metric: Metric): string {
-  return metric === "tokens" ? "Token" : "USD";
+function formatAxisUsd(value: number) {
+  if (value === 0) return "$0";
+  return `$${parseFloat(value.toFixed(value >= 100 ? 0 : value >= 1 ? 1 : 3))}`;
 }
 
-function StatTile({
+function percent(value: number, total: number) {
+  if (total <= 0) return "0%";
+  const share = (value / total) * 100;
+  return share > 0 && share < 1 ? "<1%" : `${Math.round(share)}%`;
+}
+
+function Segmented<T extends string | number>({
   label,
   value,
-  detail,
+  options,
+  onChange,
 }: {
   label: string;
-  value: string;
-  detail?: string;
+  value: T;
+  options: ReadonlyArray<{ value: T; label: string }>;
+  onChange: (value: T) => void;
 }) {
   return (
-    <div className="usage-stat-tile">
-      <span className="usage-stat-label">{label}</span>
-      <span className="usage-stat-value">{value}</span>
-      {detail ? <span className="usage-stat-detail">{detail}</span> : null}
-    </div>
-  );
-}
-
-function Segment({
-  active,
-  label,
-  onClick,
-}: {
-  active: boolean;
-  label: string;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      aria-pressed={active}
-      onClick={onClick}
-      className={cn(
-        "rounded-md px-3 py-1.5 text-[13px] font-medium transition",
-        active
-          ? "bg-[#145775] text-white shadow-sm"
-          : "text-muted-foreground hover:bg-black/5 hover:text-foreground dark:hover:bg-white/10",
-      )}
-    >
-      {label}
-    </button>
-  );
-}
-
-function piePath(
-  cx: number,
-  cy: number,
-  radius: number,
-  startAngle: number,
-  endAngle: number,
-): string {
-  // Draw the arc forward (startAngle -> endAngle, clockwise), so largeArc
-  // matches the real sweep. Swapping the endpoints here once flipped the arc
-  // direction and rendered every wedge as a lens instead of a pie slice.
-  const start = polar(cx, cy, radius, startAngle);
-  const end = polar(cx, cy, radius, endAngle);
-  const largeArc = endAngle - startAngle > Math.PI ? 1 : 0;
-  return `M ${cx} ${cy} L ${start.x} ${start.y} A ${radius} ${radius} 0 ${largeArc} 1 ${end.x} ${end.y} Z`;
-}
-
-function polar(cx: number, cy: number, r: number, angle: number) {
-  return {
-    x: cx + r * Math.sin(angle),
-    y: cy - r * Math.cos(angle),
-  };
-}
-
-function ModelDonut({
-  rows,
-  metric,
-}: {
-  rows: UsageByModel[];
-  metric: Metric;
-}) {
-  const size = 200;
-  const center = size / 2;
-  const outer = 84;
-  const inner = 57;
-  const segments = rows
-    .map((row, index) => ({
-      row,
-      color: modelColor(row.model, index),
-      value: metricValue(metric, row),
-    }))
-    .filter((segment) => (segment.value ?? 0) > 0);
-  const total = segments.reduce((sum, segment) => sum + (segment.value ?? 0), 0);
-  const centerValue =
-    metric === "tokens"
-      ? rows.reduce((sum, row) => sum + row.totalTokens, 0)
-      : rows.some((row) => row.priced)
-        ? rows.reduce((sum, row) => sum + (row.costUsd ?? 0), 0)
-        : null;
-  const centerLabel = metric === "tokens" ? "总用量" : "预估费用";
-
-  if (total <= 0) {
-    return (
-      <p className="usage-chart-empty">
-        {metric === "usd"
-          ? "所选范围内没有可计费用的用量（模型未配置单价）。"
-          : "所选范围内没有模型调用。"}
-      </p>
-    );
-  }
-  let angle = 0;
-  const gap = segments.length > 1 ? 0.03 : 0;
-  const arcs = segments.map((segment) => {
-    const sweep = ((segment.value ?? 0) / total) * Math.PI * 2;
-    const isFull = sweep >= Math.PI * 2 - 0.02;
-    const path = isFull
-      ? ""
-      : piePath(center, center, outer, angle + gap / 2, angle + sweep - gap / 2);
-    angle += sweep;
-    return { ...segment, path, isFull };
-  });
-
-  return (
-    <div className="usage-donut">
-      <svg viewBox={`0 0 ${size} ${size}`} className="usage-donut-svg" role="img" aria-label="按模型占比环形图">
-        {arcs.map((arc) =>
-          arc.isFull ? (
-            <circle key={arc.row.model} cx={center} cy={center} r={outer} fill={arc.color}>
-              <title>{`${arc.row.model} · ${formatMetricValue(metric, arc.value)}`}</title>
-            </circle>
-          ) : (
-            <path key={arc.row.model} d={arc.path} fill={arc.color}>
-              <title>
-                {`${arc.row.model} · ${formatMetricValue(metric, arc.value)} · ${(((arc.value ?? 0) / total) * 100).toFixed(1)}%`}
-              </title>
-            </path>
-          ),
-        )}
-        <circle cx={center} cy={center} r={inner} fill="hsl(var(--card))" />
-        <circle cx={center} cy={center} r={inner} fill="none" stroke="currentColor" strokeOpacity={0.1} />
-        <text x={center} y={center - 6} textAnchor="middle" className="usage-donut-center-value">
-          {formatMetricValue(metric, centerValue)}
-        </text>
-        <text x={center} y={center + 14} textAnchor="middle" className="usage-donut-center-label">
-          {centerLabel}（{metricUnitLabel(metric)}）
-        </text>
-      </svg>
-      <ul className="usage-legend-list">
-        {arcs.map((arc) => (
-          <li key={arc.row.model}>
-            <span className="usage-legend-swatch" style={{ background: arc.color }} aria-hidden="true" />
-            <span className="usage-legend-name">{arc.row.model}</span>
-            <span className="usage-legend-value">{formatMetricValue(metric, arc.value)}</span>
-            <span className="usage-legend-share">{(((arc.value ?? 0) / total) * 100).toFixed(1)}%</span>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-function UsageHeatmap({ rows }: { rows: UsageStatsResponse["heatmap"] }) {
-  const hourCount = 24;
-  // Wide enough for "周五 12月10日" at 10.5px with a comfortable gutter.
-  const labelWidth = 96;
-  const topAxisHeight = 20;
-  const bottomAxisHeight = 20;
-  const rowHeight = 26;
-  const cellStep = 22;
-  const width = labelWidth + hourCount * cellStep + 8;
-  const height = topAxisHeight + rows.length * rowHeight + bottomAxisHeight;
-  const max = rows.reduce(
-    (best, row) => Math.max(best, ...row.hours.map((value) => value ?? 0)),
-    0,
-  );
-  const maxRadius = 8.5;
-
-  if (max <= 0) {
-    return <p className="usage-chart-empty">所选范围内没有会话活动。</p>;
-  }
-
-  return (
-    <svg
-      viewBox={`0 0 ${width} ${height}`}
-      className="usage-heatmap-svg"
-      role="img"
-      aria-label="按天与小时的用量热力图"
-    >
-      {Array.from({ length: hourCount }, (_, hour) => (
-        <text
-          key={hour}
-          x={labelWidth + hour * cellStep + cellStep / 2}
-          y={12}
-          textAnchor="middle"
-          className="usage-heatmap-hour-label"
+    <div className="usage-segmented" role="group" aria-label={label}>
+      {options.map((option) => (
+        <button
+          key={String(option.value)}
+          type="button"
+          aria-pressed={value === option.value}
+          className={cn("usage-segmented-item", value === option.value && "is-active")}
+          onClick={() => onChange(option.value)}
         >
-          {hour % 3 === 0 ? hourLabel(hour) : ""}
-        </text>
+          {option.label}
+        </button>
       ))}
-      {rows.map((row, dayIndex) => {
-        const y = topAxisHeight + dayIndex * rowHeight + rowHeight / 2;
+    </div>
+  );
+}
+
+type Slice = { id: string; label: string; color: string; value: number; unpriced?: boolean };
+
+function sliceMeta(slice: Slice, total: number) {
+  return slice.unpriced ? "未计价" : percent(slice.value, total);
+}
+
+function Donut({ slices, center, unit }: { slices: Slice[]; center: string; unit: string }) {
+  const size = 200;
+  const c = size / 2;
+  const radius = 76;
+  const stroke = 24;
+  const circumference = 2 * Math.PI * radius;
+  const visible = slices.filter((slice) => slice.value > 0);
+  const total = visible.reduce((sum, slice) => sum + slice.value, 0);
+  // A visible gap between slices; tiny slices keep a minimum sliver so they show.
+  const gap = visible.length > 1 ? 2.5 : 0;
+  let offset = 0;
+
+  return (
+    <svg viewBox={`0 0 ${size} ${size}`} className="usage-donut" role="img" aria-label="按模型占比环形图">
+      <circle cx={c} cy={c} r={radius} fill="none" className="usage-donut-track" strokeWidth={stroke} />
+      {total <= 0 ? (
+        <text x={c} y={c + 4} textAnchor="middle" className="usage-donut-unit">
+          暂无可计价数据
+        </text>
+      ) : null}
+      {total > 0 &&
+        visible.map((slice) => {
+          const length = (slice.value / total) * circumference;
+          const dash = Math.max(length - gap, 1.5);
+          const node = (
+            <circle
+              key={slice.id}
+              cx={c}
+              cy={c}
+              r={radius}
+              fill="none"
+              stroke={slice.color}
+              strokeWidth={stroke}
+              strokeDasharray={`${dash} ${circumference - dash}`}
+              strokeDashoffset={-(offset + gap / 2)}
+              transform={`rotate(-90 ${c} ${c})`}
+            >
+              <title>{`${slice.label} · ${percent(slice.value, total)}`}</title>
+            </circle>
+          );
+          offset += length;
+          return node;
+        })}
+      <text x={c} y={c + 4} textAnchor="middle" className="usage-donut-value" style={{ fontSize: center.length > 6 ? 22 : 28 }}>
+        {total > 0 ? center : ""}
+      </text>
+      <text x={c} y={c + 28} textAnchor="middle" className="usage-donut-unit">
+        {total > 0 ? unit : ""}
+      </text>
+    </svg>
+  );
+}
+
+function Heatmap({ rows }: { rows: UsageStatsResponse["heatmap"] }) {
+  const max = Math.max(0, ...rows.flatMap((row) => row.hours.map((value) => value ?? 0)));
+  const dense = rows.length > 14;
+  const rowHeight = dense ? 16 : 34;
+  const step = 26;
+  const labelWidth = 62;
+  const width = labelWidth + 24 * step;
+  const height = rows.length * rowHeight + 26;
+  const maxRadius = dense ? 6.5 : 11;
+
+  return (
+    <svg viewBox={`0 0 ${width} ${height}`} className="usage-heatmap" role="img" aria-label="按天与小时的用量气泡图">
+      {rows.map((row, rowIndex) => {
+        const y = rowIndex * rowHeight + rowHeight / 2;
+        const showLabel = !dense || rowIndex % 3 === 0 || rowIndex === rows.length - 1;
         return (
           <g key={row.date}>
-            <text x={labelWidth - 10} y={y + 4} textAnchor="end" className="usage-heatmap-day-label">
-              {`${weekdayLabel(row.date)} ${dateLabel(row.date)}`}
-            </text>
-            {row.hours.map((_, hour) => (
-              <rect
-                key={`cell-${hour}`}
-                x={labelWidth + hour * cellStep + 1.5}
-                y={y - rowHeight / 2 + 2.5}
-                width={cellStep - 3}
-                height={rowHeight - 5}
-                rx={4}
-                fill="currentColor"
-                fillOpacity={0.035}
-              />
-            ))}
+            {showLabel ? (
+              <text x={labelWidth - 12} y={y + 4} textAnchor="end" className="usage-axis-label">
+                <tspan className="usage-axis-strong">{weekday(row.date)}</tspan>
+                {` ${Number(row.date.slice(8))}日`}
+              </text>
+            ) : null}
             {row.hours.map((value, hour) => {
-              if (value === null || value <= 0) return null;
-              const radius = Math.max(2.4, Math.sqrt(value / max) * maxRadius);
-              const opacity = 0.35 + 0.65 * Math.sqrt(value / max);
+              const cx = labelWidth + hour * step + step / 2;
+              const amount = value ?? 0;
+              if (amount <= 0) {
+                return <circle key={hour} cx={cx} cy={y} r={1.6} className="usage-heat-empty" />;
+              }
+              const ratio = Math.sqrt(amount / max);
               return (
                 <circle
                   key={hour}
-                  cx={labelWidth + hour * cellStep + cellStep / 2}
+                  cx={cx}
                   cy={y}
-                  r={radius}
-                  fill="#0e7490"
-                  fillOpacity={opacity}
+                  r={Math.max(3, ratio * maxRadius)}
+                  fill="#4f7de0"
+                  fillOpacity={0.3 + 0.7 * ratio}
                 >
-                  <title>{`${row.date} ${hourLabel(hour)}:00 · ${formatTokens(value)} token`}</title>
+                  <title>{`${shortDate(row.date)} ${pad(hour)}:00 · ${formatTokens(amount)} token`}</title>
                 </circle>
               );
             })}
           </g>
         );
       })}
-      {Array.from({ length: hourCount }, (_, hour) => (
-        <line
-          key={`tick-${hour}`}
-          x1={labelWidth + hour * cellStep}
-          x2={labelWidth + hour * cellStep}
-          y1={topAxisHeight - 4}
-          y2={height - bottomAxisHeight + 2}
-          stroke="currentColor"
-          strokeOpacity={0.06}
-        />
+      {[0, 3, 6, 9, 12, 15, 18, 21].map((hour) => (
+        <text
+          key={hour}
+          x={labelWidth + hour * step + step / 2}
+          y={height - 6}
+          textAnchor="middle"
+          className="usage-axis-label"
+        >
+          {pad(hour)}
+        </text>
       ))}
     </svg>
   );
 }
 
-function ShareBarCard({
-  title,
-  metric,
-  rows,
-}: {
-  title: string;
-  metric: Metric;
-  rows: Array<{
-    id: string;
-    label: string;
-    color: string;
-    totalTokens: number;
-    costUsd: number | null;
-    priced: boolean;
-  }>;
-}) {
-  const segments = rows
-    .map((row) => ({ ...row, value: metricValue(metric, row) }))
-    .filter((row) => (row.value ?? 0) > 0);
-  const total = segments.reduce((sum, segment) => sum + (segment.value ?? 0), 0);
-
+function ShareBar({ title, slices, total, metric }: { title: string; slices: Slice[]; total: number; metric: Metric }) {
+  const visible = slices.filter((slice) => slice.value > 0);
   return (
-    <div className="usage-share-card">
-      <h4 className="usage-block-title">{title}</h4>
-      {total > 0 ? (
-        <div className="usage-share-track" role="img" aria-label={`${title}占比`}>
-          {segments.map((segment) => (
-            <span
-              key={segment.id}
-              className="usage-share-segment"
-              style={{
-                width: `${(((segment.value ?? 0) / total) * 100).toFixed(2)}%`,
-                background: segment.color,
-              }}
-              title={`${segment.label} · ${formatMetricValue(metric, segment.value)} · ${(((segment.value ?? 0) / total) * 100).toFixed(1)}%`}
-            />
-          ))}
-        </div>
-      ) : (
-        <p className="usage-chart-empty">
-          {metric === "usd" ? "暂无已计费用的用量。" : "所选范围内没有模型调用。"}
-        </p>
-      )}
-      <ul className="usage-legend-list">
-        {rows.map((row) => {
-          const value = metricValue(metric, row);
-          const unpricedOnly =
-            metric === "usd" && (row.costUsd === null || row.costUsd === undefined);
-          const incomplete = metric === "usd" && !unpricedOnly && !row.priced;
-          return (
-            <li key={row.id}>
-              <span className="usage-legend-swatch" style={{ background: row.color }} aria-hidden="true" />
-              <span className="usage-legend-name">{row.label}</span>
-              {unpricedOnly ? (
-                <span className="usage-legend-unpriced">未配置单价</span>
-              ) : (
-                <>
-                  <span className="usage-legend-value">
-                    {formatMetricValue(metric, value)}
-                    {incomplete ? " *" : ""}
-                  </span>
-                  <span className="usage-legend-share">
-                    {total > 0 && value ? `${((value / total) * 100).toFixed(1)}%` : "—"}
-                  </span>
-                </>
-              )}
-            </li>
-          );
-        })}
+    <div className="usage-share">
+      <div className="usage-section-label">{title}</div>
+      <div className="usage-share-bar" role="img" aria-label={`${title}占比`}>
+        {visible.map((slice) => (
+          <span
+            key={slice.id}
+            style={{ flexGrow: slice.value, background: slice.color }}
+            title={`${slice.label} · ${formatValue(metric, slice.value)} · ${percent(slice.value, total)}`}
+          />
+        ))}
+      </div>
+      <ul className="usage-legend">
+        {slices.map((slice) => (
+          <li key={slice.id} title={`${slice.label} · ${formatValue(metric, slice.value)}`}>
+            <span className="usage-dot" style={{ background: slice.color }} />
+            <span className="usage-legend-name">{slice.label}</span>
+            <span className="usage-legend-meta">{sliceMeta(slice, total)}</span>
+          </li>
+        ))}
       </ul>
-      {metric === "usd" && rows.some((row) => row.costUsd !== null && !row.priced) ? (
-        <p className="usage-share-footnote">* 含未配置单价的模型，只统计已计价部分。</p>
-      ) : null}
     </div>
   );
 }
 
-function niceCeiling(value: number): number {
-  if (value <= 0) return 0;
-  const exponent = Math.floor(Math.log10(value));
-  const base = 10 ** exponent;
-  for (const multiple of [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]) {
-    if (multiple * base >= value) return multiple * base;
+// Monotone cubic interpolation: smooth like the reference, never overshoots below 0.
+function smoothPath(points: Array<[number, number]>) {
+  if (points.length < 2) return "";
+  const n = points.length;
+  const dx: number[] = [];
+  const slope: number[] = [];
+  for (let i = 0; i < n - 1; i++) {
+    dx.push(points[i + 1][0] - points[i][0]);
+    slope.push((points[i + 1][1] - points[i][1]) / dx[i]);
+  }
+  const tangent = [slope[0]];
+  for (let i = 1; i < n - 1; i++) {
+    tangent.push(slope[i - 1] * slope[i] <= 0 ? 0 : (slope[i - 1] + slope[i]) / 2);
+  }
+  tangent.push(slope[n - 2]);
+  let d = `M ${points[0][0]} ${points[0][1]}`;
+  for (let i = 0; i < n - 1; i++) {
+    const [x0, y0] = points[i];
+    const [x1, y1] = points[i + 1];
+    const h = dx[i] / 3;
+    d += ` C ${x0 + h} ${y0 + tangent[i] * h} ${x1 - h} ${y1 - tangent[i + 1] * h} ${x1} ${y1}`;
+  }
+  return d;
+}
+
+function niceMax(value: number) {
+  if (value <= 0) return 1;
+  // Steps divisible by 4 so the quarter gridlines land on round numbers.
+  const base = 10 ** Math.floor(Math.log10(value));
+  for (const step of [1, 1.2, 1.6, 2, 2.4, 3.2, 4, 6, 8, 10]) {
+    if (step * base >= value) return step * base;
   }
   return 10 * base;
 }
 
-const TREND_MAX_LINES = 8;
+type TrendSeries = { id: string; label: string; color: string; values: number[]; total: number };
 
-function UsageTrendChart({
-  daily,
-  byModel,
+function TrendChart({
+  buckets,
+  series,
   metric,
 }: {
-  daily: UsageStatsResponse["daily"];
-  byModel: UsageByModel[];
+  buckets: Array<{ date: string; hour: number }>;
+  series: TrendSeries[];
   metric: Metric;
 }) {
-  const width = 720;
-  const height = 240;
-  const padL = 54;
-  const padR = 14;
-  const padT = 14;
-  const padB = 30;
-  const innerW = width - padL - padR;
-  const innerH = height - padT - padB;
-  const count = daily.length;
-
-  const candidates = byModel
-    .map((row, index) => ({ row, index }))
-    .filter(({ row }) => metric === "tokens" || row.priced)
-    .slice(0, TREND_MAX_LINES);
-  const lines = candidates.map(({ row, index }) => {
-    const points = daily.map((day) =>
-      metric === "tokens"
-        ? (day.byModel[row.model] ?? 0)
-        : (day.byModelCost[row.model] ?? 0),
-    );
-    return {
-      row,
-      color: modelColor(row.model, index),
-      points,
-      peak: Math.max(...points, 0),
-    };
-  });
-  const hidden = byModel.length - candidates.length;
-  const max = Math.max(...lines.map((line) => line.peak), 0);
-  const ceil = niceCeiling(max);
-
-  if (count === 0 || lines.length === 0 || ceil <= 0) {
-    return (
-      <p className="usage-chart-empty">
-        {metric === "usd"
-          ? "所选范围内没有可计费用的用量（模型未配置单价）。"
-          : "所选范围内没有模型调用。"}
-      </p>
-    );
-  }
-
-  const x = (index: number) =>
-    count === 1 ? padL + innerW / 2 : padL + (index * innerW) / (count - 1);
-  const y = (value: number) => padT + innerH * (1 - value / ceil);
-  const gridValues = [ceil, ceil / 2, 0];
-  const labelStep = Math.max(1, Math.ceil(count / 8));
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const [measured, setMeasured] = useState(960);
+  useEffect(() => {
+    const node = wrapRef.current;
+    if (!node) return;
+    const observer = new ResizeObserver(([entry]) => setMeasured(Math.max(320, Math.round(entry.contentRect.width))));
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  // Draw at the container's real pixel width so axis text stays 11px at any size.
+  const width = measured;
+  const height = measured < 640 ? 220 : 280;
+  const pad = { top: 16, right: 16, bottom: 30, left: 60 };
+  const innerW = width - pad.left - pad.right;
+  const innerH = height - pad.top - pad.bottom;
+  const peak = Math.max(0, ...series.flatMap((line) => line.values));
+  const top = niceMax(peak);
+  const x = (index: number) => pad.left + (buckets.length <= 1 ? innerW / 2 : (index * innerW) / (buckets.length - 1));
+  const y = (value: number) => pad.top + innerH * (1 - value / top);
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map((ratio) => ratio * top);
+  // One label per day, centred on that day's noon; thinned for long ranges.
+  const dayNoons = buckets.map((bucket, index) => ({ ...bucket, index })).filter((bucket) => bucket.hour === 12);
+  const labelEvery = Math.max(1, Math.ceil(dayNoons.length / Math.max(2, Math.floor(innerW / 90))));
+  const xLabels = dayNoons.filter((_, i) => i % labelEvery === 0);
+  const dayBounds = buckets.map((bucket, index) => ({ ...bucket, index })).filter((bucket) => bucket.hour === 0 && bucket.index > 0);
 
   return (
-    <div>
-      <svg
-        viewBox={`0 0 ${width} ${height}`}
-        className="usage-trend-svg"
-        role="img"
-        aria-label="按模型随时间变化折线图"
-      >
-        {gridValues.map((value) => (
-          <g key={value}>
-            <line
-              x1={padL}
-              x2={width - padR}
-              y1={y(value)}
-              y2={y(value)}
-              stroke="currentColor"
-              strokeOpacity={value === 0 ? 0.18 : 0.07}
-            />
-            <text x={padL - 8} y={y(value) + 3.5} textAnchor="end" className="usage-heatmap-hour-label">
-              {formatMetricValue(metric, value)}
-            </text>
+    <div ref={wrapRef}>
+    <svg viewBox={`0 0 ${width} ${height}`} className="usage-trend" role="img" aria-label="按模型随时间变化折线图">
+      <defs>
+        {series.map((line) => (
+          <linearGradient key={line.id} id={`usage-fill-${line.id.replace(/[^a-z0-9]/gi, "")}`} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={line.color} stopOpacity={0.22} />
+            <stop offset="100%" stopColor={line.color} stopOpacity={0} />
+          </linearGradient>
+        ))}
+      </defs>
+      {ticks.map((tick) => (
+        <g key={tick}>
+          <line x1={pad.left} x2={width - pad.right} y1={y(tick)} y2={y(tick)} className="usage-grid" />
+          <text x={pad.left - 10} y={y(tick) + 4} textAnchor="end" className="usage-axis-label">
+            {metric === "usd" ? formatAxisUsd(tick) : formatTokens(tick)}
+          </text>
+        </g>
+      ))}
+      {dayBounds.length <= 31 &&
+        dayBounds.map((bucket) => (
+          <line
+            key={`day-${bucket.index}`}
+            x1={x(bucket.index)}
+            x2={x(bucket.index)}
+            y1={pad.top}
+            y2={y(0)}
+            className="usage-grid usage-grid-day"
+          />
+        ))}
+      {xLabels.map((bucket) => (
+        <text key={bucket.index} x={x(bucket.index)} y={height - 8} textAnchor="middle" className="usage-axis-label">
+          {shortDate(bucket.date)}
+        </text>
+      ))}
+      {/* Largest series last so the dominant line sits on top of thin ones. */}
+      {[...series].reverse().map((line) => {
+        const points = line.values.map((value, index) => [x(index), y(value)] as [number, number]);
+        const path = smoothPath(points);
+        const area = `${path} L ${x(points.length - 1)} ${y(0)} L ${x(0)} ${y(0)} Z`;
+        return (
+          <g key={line.id}>
+            <path d={area} fill={`url(#usage-fill-${line.id.replace(/[^a-z0-9]/gi, "")})`} />
+            <path d={path} fill="none" stroke={line.color} strokeWidth={1.75} strokeLinejoin="round" />
           </g>
-        ))}
-        {daily.map((day, index) =>
-          index % labelStep === 0 || index === count - 1 ? (
-            <text
-              key={day.date}
-              x={x(index)}
-              y={height - 8}
-              textAnchor="middle"
-              className="usage-heatmap-hour-label"
-            >
-              {dateLabel(day.date)}
-            </text>
-          ) : null,
-        )}
-        {lines.map((line) => (
-          <g key={line.row.model}>
-            <polyline
-              points={line.points.map((value, index) => `${x(index)},${y(value)}`).join(" ")}
-              fill="none"
-              stroke={line.color}
-              strokeWidth={2}
-              strokeLinejoin="round"
-              strokeLinecap="round"
-            />
-            {line.points.map((value, index) => (
-              <circle key={index} cx={x(index)} cy={y(value)} r={2.4} fill={line.color}>
-                <title>{`${line.row.model} · ${daily[index].date} · ${formatMetricValue(metric, value)}`}</title>
-              </circle>
-            ))}
-            <circle
-              cx={x(count - 1)}
-              cy={y(line.points[count - 1])}
-              r={3.6}
-              fill={line.color}
-              stroke="hsl(var(--card))"
-              strokeWidth={1.5}
-            >
-              <title>{`${line.row.model} · ${daily[count - 1].date} · ${formatMetricValue(metric, line.points[count - 1])}`}</title>
-            </circle>
-          </g>
-        ))}
-      </svg>
-      <ul className="usage-trend-legend">
-        {lines.map((line) => (
-          <li key={line.row.model}>
-            <span className="usage-legend-swatch" style={{ background: line.color }} aria-hidden="true" />
-            <span className="usage-legend-name">{line.row.model}</span>
-            <span className="usage-legend-value">
-              {formatMetricValue(
-                metric,
-                metric === "tokens" ? line.row.totalTokens : line.row.costUsd,
-              )}
-            </span>
-          </li>
-        ))}
-        {hidden > 0 ? (
-          <li className="usage-trend-hidden-note">另有 {hidden} 个模型未在图中显示</li>
-        ) : null}
-      </ul>
+        );
+      })}
+    </svg>
     </div>
   );
-}
-
-function activeRangeLabel(summary: UsageStatsResponse["summary"]): string {
-  const from = summary.activeHourFrom;
-  const to = summary.activeHourTo;
-  if (from === null || to === null) return "—";
-  return `${hourLabel(from)}:00–${hourLabel(to)}:59`;
-}
-
-function generatedAtLabel(value: string | undefined): string {
-  if (!value) return "";
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return "";
-  return parsed.toLocaleString("zh-Hans-CN", { hour12: false });
 }
 
 export function UsageStatistics() {
@@ -591,11 +369,9 @@ export function UsageStatistics() {
     setError(null);
     try {
       const payload = await fetchUsageStats(days, controller.signal);
-      if (controller.signal.aborted) return;
-      setData(payload);
+      if (!controller.signal.aborted) setData(payload);
     } catch (err) {
       if (controller.signal.aborted) return;
-      if (err instanceof DOMException && err.name === "AbortError") return;
       setError(err instanceof Error ? err.message : "用量数据加载失败。");
     } finally {
       if (!controller.signal.aborted) setLoading(false);
@@ -607,228 +383,220 @@ export function UsageStatistics() {
     return () => abortRef.current?.abort();
   }, [load]);
 
-  const totals = data?.totals;
-  const summary = data?.summary;
-  const unpriced = totals?.unpricedModels ?? [];
-  const hasUsage = (totals?.totalTokens ?? 0) > 0;
-  // Cost basis shown everywhere (tiles, donut center, trend): the priced
-  // subtotal, so an unpriced model degrades the numbers instead of blanking
-  // them — the donut and trend already exclude unpriced models the same way.
-  const effectiveCostUsd = useMemo(() => {
+  const view = useMemo(() => {
     if (!data) return null;
-    if (totals?.costUsd !== null && totals?.costUsd !== undefined) return totals.costUsd;
-    const pricedSum = data.byModel.reduce(
-      (sum, row) => sum + (row.priced ? (row.costUsd ?? 0) : 0),
-      0,
-    );
-    return pricedSum > 0 ? pricedSum : null;
-  }, [data, totals?.costUsd]);
-
-  const statTiles = useMemo(() => {
-    if (!totals || !summary) return [];
-    const turns = summary.turns;
-    const costPerTurn =
-      metric === "usd"
-        ? effectiveCostUsd !== null && turns > 0
-          ? effectiveCostUsd / turns
-          : null
-        : summary.avgTokensPerTurn;
-    return [
-      {
-        label: "总计",
-        value: formatMetricValue(
-          metric,
-          metric === "tokens" ? totals.totalTokens : effectiveCostUsd,
+    const pick = (tokens: number, cost: number | null) => (metric === "tokens" ? tokens : (cost ?? 0));
+    const usd = metric === "usd";
+    const models: Slice[] = data.byModel.map((row, index) => ({
+      id: row.model,
+      label: row.model,
+      color: modelColor(index),
+      value: pick(row.totalTokens, row.costUsd),
+      unpriced: usd && row.costUsd === null,
+    }));
+    const sources: Slice[] = data.bySource.map((row) => ({
+      id: row.id,
+      label: row.label,
+      color: SOURCE_COLORS[row.kind] ?? OTHER_COLOR,
+      value: pick(row.totalTokens, row.costUsd),
+      unpriced: usd && row.costUsd === null,
+    }));
+    const modelTotal = models.reduce((sum, slice) => sum + slice.value, 0);
+    const sourceTotal = sources.reduce((sum, slice) => sum + slice.value, 0);
+    const series: TrendSeries[] = data.byModel
+      .map((row, index) => ({ row, index }))
+      .filter(({ row }) => !usd || row.costUsd !== null)
+      .slice(0, MAX_TREND_LINES)
+      .map(({ row, index }) => ({
+        id: row.model,
+        label: row.model,
+        color: modelColor(index),
+        values: data.hourly.map((bucket) =>
+          usd ? (bucket.byModelCost[row.model] ?? 0) : (bucket.byModel[row.model] ?? 0),
         ),
-        detail:
-          metric === "tokens"
-            ? `${totals.requests} 次请求 · ${totals.threads} 个会话`
-            : unpriced.length > 0
-              ? `${unpriced.length} 个模型未计价`
-              : `共 ${turns} 轮`,
-      },
-      {
-        label: "每轮平均",
-        value: `${formatMetricValue(metric, costPerTurn)} / 轮`,
-        detail: `共 ${turns} 轮对话`,
-      },
-      {
-        label: "峰值时段",
-        value: rangeLabel(summary.peakHour),
-        detail:
-          summary.peakHourTokens !== null
-            ? `${formatTokens(summary.peakHourTokens)} token`
-            : undefined,
-      },
-      {
-        label: "活跃时段",
-        value: activeRangeLabel(summary),
-        detail: `${summary.activeHours} 个小时有活动`,
-      },
-      {
-        label: "最长连续",
-        value: `${summary.longestStreakDays} 天`,
-        detail: `${summary.activeDays}/${data?.days ?? days} 天有活动`,
-      },
-    ];
-  }, [totals, summary, metric, unpriced.length, data?.days, days, effectiveCostUsd]);
+        total: pick(row.totalTokens, row.costUsd),
+      }));
+    const hiddenSeries = data.byModel.length - series.length;
+    return { models, sources, modelTotal, sourceTotal, series, hiddenSeries };
+  }, [data, metric]);
+
+  const summary = data?.summary;
+  const totals = data?.totals;
+  const hasUsage = (totals?.totalTokens ?? 0) > 0;
+  const unpriced = totals?.unpricedModels ?? [];
+  const totalValue = metric === "tokens" ? (totals?.totalTokens ?? 0) : (totals?.costUsd ?? null);
+  const perSlot =
+    metric === "tokens"
+      ? (summary?.avgTokensPerActiveSlot ?? 0)
+      : totals?.costUsd !== null && totals?.costUsd !== undefined && summary?.activeSlots
+        ? totals.costUsd / summary.activeSlots
+        : null;
+  const peak = summary?.peakSlot;
+  const rangeText = data ? `${shortDate(data.rangeStart)} – ${shortDate(data.rangeEnd)}` : "";
 
   return (
-    <section className="usage-page" aria-label="用量统计">
-      <header className="research-page-header">
+    <div className="usage-page">
+      <header className="usage-header">
         <div>
-          <h2>用量统计</h2>
+          <h2 className="usage-title">用量统计</h2>
+          {data ? <p className="usage-subtitle">{rangeText} · {data.tz}</p> : null}
         </div>
-        <div className="research-page-actions">
-          <div className="usage-metric-toggle" role="group" aria-label="统计范围">
-            {RANGE_OPTIONS.map((option) => (
-              <Segment
-                key={option.days}
-                active={days === option.days}
-                label={option.label}
-                onClick={() => setDays(option.days)}
-              />
-            ))}
-          </div>
-          <button
-            type="button"
-            className="research-action research-action-secondary"
-            onClick={() => void load()}
-            disabled={loading}
-          >
-            {loading ? (
-              <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-            ) : (
-              <RefreshCw className="size-4" aria-hidden="true" />
-            )}
-            {loading ? "正在刷新" : "刷新数据"}
+        <div className="usage-header-actions">
+          <Segmented
+            label="统计范围"
+            value={days}
+            options={RANGE_OPTIONS.map((option) => ({ value: option.days, label: option.label }))}
+            onChange={setDays}
+          />
+          <button type="button" className="usage-icon-button" onClick={() => void load()} disabled={loading} aria-label="刷新数据" title="刷新数据">
+            {loading ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
           </button>
         </div>
       </header>
 
       {loading && !data ? (
-        <div className="research-loading">
-          <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-          正在读取本机会话记录…
+        <div className="usage-card usage-state">
+          <Loader2 className="size-4 animate-spin" aria-hidden="true" /> 正在读取本机会话记录…
         </div>
       ) : error && !data ? (
-        <div className="usage-card">
-          <p className="usage-error-text">用量数据加载失败：{error}</p>
-          <button
-            type="button"
-            className="research-action research-action-secondary"
-            onClick={() => void load()}
-          >
+        <div className="usage-card usage-state">
+          用量数据加载失败：{error}
+          <button type="button" className="usage-link-button" onClick={() => void load()}>
             重试
           </button>
         </div>
-      ) : !data || !totals ? null : !hasUsage ? (
-        <div className="usage-card">
-          <p className="usage-chart-empty">
-            最近 {data.days} 天没有模型调用记录。发起一次会话后刷新即可看到统计。
-          </p>
-        </div>
+      ) : !data || !view || !summary || !totals ? null : !hasUsage ? (
+        <div className="usage-card usage-state">最近 {data.days} 天没有模型调用记录。</div>
       ) : (
         <>
           <section className="usage-card" aria-label="用量天际线">
-            <div className="usage-card-head">
-              <div>
-                <h3 className="usage-card-title">用量天际线</h3>
-                <p className="usage-card-sub">
-                  {data.rangeStart} – {data.rangeEnd} · 时区 {data.tz}
-                  {generatedAtLabel(data.generatedAt) ? ` · 生成于 ${generatedAtLabel(data.generatedAt)}` : ""}
-                </p>
-              </div>
-              <div className="usage-metric-toggle" role="group" aria-label="统计口径">
-                <Segment active={metric === "tokens"} label="Token" onClick={() => setMetric("tokens")} />
-                <Segment
-                  active={metric === "usd"}
-                  label="预估费用（USD）"
-                  onClick={() => setMetric("usd")}
+            <div className="usage-card-main">
+              <div className="usage-card-head">
+                <div>
+                  <h3 className="usage-card-title">用量天际线</h3>
+                  <p className="usage-card-hint">最近 {data.days} 天</p>
+                </div>
+                <Segmented
+                  label="统计口径"
+                  value={metric}
+                  options={[
+                    { value: "tokens", label: "Token" },
+                    { value: "usd", label: "预估费用（USD）" },
+                  ]}
+                  onChange={setMetric}
                 />
               </div>
-            </div>
 
-            {unpriced.length > 0 ? (
-              <p className="usage-price-note">
-                {unpriced.length} 个模型未配置单价，预估费用不含它们：
-                <span className="usage-price-models">{unpriced.join("、")}</span>。在
-                <code>{data.prices.file}</code> 中按模型配置
-                <code>{`{"inputUsdPerMTokens":1,"outputUsdPerMTokens":4}`}</code>
-                格式的单价后刷新即可估算费用。
-              </p>
-            ) : null}
-            {(data.skippedCompressedRollouts ?? 0) > 0 ? (
-              <p className="usage-price-note">
-                有 {data.skippedCompressedRollouts} 个压缩的会话记录（.jsonl.zst）无法解码，统计未包含它们。
-              </p>
-            ) : null}
+              {metric === "usd" && unpriced.length > 0 ? (
+                <p className="usage-note">
+                  {unpriced.length === data.byModel.length ? "所有模型都" : `${unpriced.length} 个模型`}
+                  未配置单价，费用只含已计价部分。在 <code>{data.prices.file}</code> 中配置后刷新。
+                </p>
+              ) : null}
+              {(data.skippedCompressedRollouts ?? 0) > 0 ? (
+                <p className="usage-note">{data.skippedCompressedRollouts} 个压缩会话记录无法解码，未计入。</p>
+              ) : null}
 
-            <div className="usage-stat-strip">
-              {statTiles.map((tile) => (
-                <StatTile key={tile.label} {...tile} />
-              ))}
-            </div>
-            <p className="usage-io-note">
-              Token 构成：输入 {formatTokens(totals.inputTokens)}
-              {totals.cachedInputTokens > 0
-                ? `（其中缓存命中 ${formatTokens(totals.cachedInputTokens)}，占 ${((totals.cachedInputTokens / Math.max(totals.inputTokens, 1)) * 100).toFixed(1)}%）`
-                : ""}
-              {" · "}输出 {formatTokens(totals.outputTokens)}
-            </p>
-
-            <div className="usage-donut-grid">
-              <div>
-                <h4 className="usage-block-title">按模型</h4>
-                <ModelDonut rows={data.byModel} metric={metric} />
+              <div className="usage-skyline">
+                <div className="usage-skyline-donut">
+                  <Donut
+                    slices={view.models}
+                    center={formatValue(metric, totalValue)}
+                    unit={metric === "tokens" ? "TOKEN" : "USD"}
+                  />
+                  <div className="usage-section-label">按模型</div>
+                  <ul className="usage-legend usage-legend-compact">
+                    {view.models.map((slice) => (
+                      <li key={slice.id} title={slice.label}>
+                        <span className="usage-dot" style={{ background: slice.color }} />
+                        <span className="usage-legend-name">{slice.label}</span>
+                        <span className="usage-legend-meta">{sliceMeta(slice, view.modelTotal)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+                <div className="usage-skyline-heat">
+                  <div className="usage-heat-caption">
+                    <span>
+                      活跃时段 <b>{summary.activeSlots}</b>/{summary.totalSlots}
+                    </span>
+                    {peak ? (
+                      <span>
+                        峰值 <b>{formatTokens(peak.tokens)}</b> token · {shortDate(peak.date)} {pad(peak.hour)}:00
+                      </span>
+                    ) : null}
+                    <span className="usage-scale" aria-hidden="true">
+                      少<i />多
+                    </span>
+                  </div>
+                  <Heatmap rows={data.heatmap} />
+                </div>
               </div>
-              <div>
-                <h4 className="usage-block-title">按天 × 小时（Token）</h4>
-                <UsageHeatmap rows={data.heatmap} />
-              </div>
             </div>
 
-            <div className="usage-share-grid">
-              <ShareBarCard
-                title="按模型"
-                metric={metric}
-                rows={data.byModel.map((row, index) => ({
-                  id: row.model,
-                  label: row.model,
-                  color: modelColor(row.model, index),
-                  totalTokens: row.totalTokens,
-                  costUsd: row.costUsd,
-                  priced: row.priced,
-                }))}
-              />
-              <ShareBarCard
-                title="按来源"
-                metric={metric}
-                rows={data.bySource.map((row) => ({
-                  id: row.id,
-                  label: row.label,
-                  color: sourceColor(row),
-                  totalTokens: row.totalTokens,
-                  costUsd: row.costUsd,
-                  priced: row.priced,
-                }))}
-              />
+            <div className="usage-card-foot">
+              <div className="usage-shares">
+                <ShareBar title="按模型" slices={view.models} total={view.modelTotal} metric={metric} />
+                <ShareBar title="按来源" slices={view.sources} total={view.sourceTotal} metric={metric} />
+              </div>
+              <dl className="usage-figures">
+                <div>
+                  <dt>总计</dt>
+                  <dd>{formatValue(metric, totalValue)}</dd>
+                  <span>{totals.requests} 次请求 · {totals.threads} 个会话</span>
+                </div>
+                <div>
+                  <dt>每段平均</dt>
+                  <dd>{formatValue(metric, perSlot)}</dd>
+                  <span>按活跃时段平均</span>
+                </div>
+                <div>
+                  <dt>峰值时段</dt>
+                  <dd>{peak ? formatTokens(peak.tokens) : "—"}</dd>
+                  <span>{peak ? `${shortDate(peak.date)} ${pad(peak.hour)}:00${metric === "usd" ? " · Token" : ""}` : ""}</span>
+                </div>
+                <div>
+                  <dt>活跃时段</dt>
+                  <dd>{summary.activeSlots}</dd>
+                  <span>最长连续 {summary.longestStreakSlots} 个时段</span>
+                </div>
+                <div>
+                  <dt>最长连续</dt>
+                  <dd>{summary.longestStreakDays} 天</dd>
+                  <span>{summary.activeDays}/{data.days} 天有用量</span>
+                </div>
+              </dl>
             </div>
           </section>
 
           <section className="usage-card" aria-label="按模型趋势">
-            <div className="usage-card-head">
-              <div>
-                <h3 className="usage-card-title">按模型趋势</h3>
-                <p className="usage-card-sub">
-                  按天汇总的{metric === "tokens" ? "Token 用量" : "预估费用"}随时间变化
-                </p>
-              </div>
+            <div className="usage-card-bar">按模型</div>
+            <div className="usage-trend-body">
+              {view.series.length > 0 ? (
+                <TrendChart buckets={data.hourly} series={view.series} metric={metric} />
+              ) : (
+                <p className="usage-empty">所选范围内没有已计价的模型。</p>
+              )}
             </div>
-            <UsageTrendChart daily={data.daily} byModel={data.byModel} metric={metric} />
+            <ul className="usage-trend-legend">
+              {view.series.map((line) => (
+                <li key={line.id}>
+                  <span className="usage-swatch" style={{ background: line.color }} />
+                  <span className="usage-legend-name">{line.label}</span>
+                  <b>{formatValue(metric, line.total)}</b>
+                </li>
+              ))}
+              {view.hiddenSeries > 0 ? (
+                <li className="usage-trend-more">
+                  {metric === "usd" && view.series.length + view.hiddenSeries <= MAX_TREND_LINES
+                    ? `${view.hiddenSeries} 个模型未计价`
+                    : `另有 ${view.hiddenSeries} 个模型未显示`}
+                </li>
+              ) : null}
+            </ul>
           </section>
         </>
       )}
-    </section>
+    </div>
   );
 }

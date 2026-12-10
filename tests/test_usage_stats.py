@@ -242,6 +242,22 @@ def test_build_usage_stats_aggregates_models_days_and_cost(tmp_path):
     assert summary["activeDays"] == 2
     assert summary["longestStreakDays"] == 2
     assert summary["threads"] == 2
+    # Slots = (date, hour) cells: 12-08 20:00, 12-09 10:00, 12-09 14:00.
+    assert summary["totalSlots"] == 7 * 24
+    assert summary["activeSlots"] == 3
+    assert summary["avgTokensPerActiveSlot"] == round(3_000_165 / 3)
+    assert summary["peakSlot"] == {
+        "date": "2026-12-09",
+        "hour": 10,
+        "tokens": 1_500_015,
+    }
+    assert summary["longestStreakSlots"] == 1
+
+    hourly = {(row["date"], row["hour"]): row for row in stats["hourly"]}
+    assert len(stats["hourly"]) == 7 * 24
+    assert hourly[("2026-12-09", 14)]["byModel"] == {"test/model-b": 150}
+    assert hourly[("2026-12-09", 14)]["byModelCost"] == {}
+    assert hourly[("2026-12-08", 20)]["byModelCost"] == {"test/model-a": 3.0}
 
 
 def test_build_usage_stats_empty_home(tmp_path):

@@ -27,6 +27,11 @@ export interface UsageSummary {
   activeHours: number;
   activeDays: number;
   longestStreakDays: number;
+  totalSlots: number;
+  activeSlots: number;
+  avgTokensPerActiveSlot: number;
+  peakSlot: { date: string; hour: number; tokens: number } | null;
+  longestStreakSlots: number;
 }
 
 export interface UsageByModel {
@@ -70,6 +75,13 @@ export interface UsageHeatmapRow {
   hours: Array<number | null>;
 }
 
+export interface UsageHourlyRow {
+  date: string;
+  hour: number;
+  byModel: Record<string, number>;
+  byModelCost: Record<string, number>;
+}
+
 export interface UsageStatsResponse {
   ok: boolean;
   generatedAt?: string;
@@ -83,6 +95,7 @@ export interface UsageStatsResponse {
   bySource: UsageBySource[];
   daily: UsageDaily[];
   heatmap: UsageHeatmapRow[];
+  hourly: UsageHourlyRow[];
   prices: { file: string; configuredModels: string[] };
   skippedCompressedRollouts?: number;
 }
@@ -109,12 +122,12 @@ export async function fetchUsageStats(
 
 export function formatTokens(tokens: number): string {
   if (!Number.isFinite(tokens)) return "—";
-  // Trim trailing zeros so tiles read 144K instead of 144.0K.
+  // Chinese magnitude units (万 / 亿), trimmed of trailing zeros: 2.1亿, 125.2万.
   const trim = (value: number, digits: number) => String(parseFloat(value.toFixed(digits)));
-  if (tokens >= 1_000_000_000) return `${trim(tokens / 1_000_000_000, 2)}B`;
-  if (tokens >= 1_000_000) return `${trim(tokens / 1_000_000, 2)}M`;
-  if (tokens >= 10_000) return `${trim(tokens / 1_000, 1)}K`;
-  return tokens.toLocaleString("zh-Hans-CN");
+  const abs = Math.abs(tokens);
+  if (abs >= 100_000_000) return `${trim(tokens / 100_000_000, 2)}亿`;
+  if (abs >= 10_000) return `${trim(tokens / 10_000, 1)}万`;
+  return Math.round(tokens).toLocaleString("zh-Hans-CN");
 }
 
 export function formatUsd(usd: number | null | undefined): string {
