@@ -376,6 +376,7 @@ function ActivityStatCard({
   cronWeek,
   daily,
   now,
+  onNavigate,
 }: {
   total: number;
   execWeek: number;
@@ -383,6 +384,7 @@ function ActivityStatCard({
   cronWeek: number;
   daily: Map<string, number>;
   now: Date;
+  onNavigate: ResearchDashboardProps["onNavigate"];
 }) {
   const mdFmt = new Intl.DateTimeFormat("zh-CN", {
     month: "numeric",
@@ -401,9 +403,17 @@ function ActivityStatCard({
           次
         </span>
       </p>
-      <p className="mt-1.5 text-xs text-muted-foreground">
-        执行 {execWeek} · 观察 {obsWeek} · 定时 {cronWeek}
-      </p>
+      <div className="mt-1.5 flex flex-wrap gap-x-2 gap-y-1 text-xs text-muted-foreground">
+        <button type="button" className="hover:text-foreground hover:underline" aria-label={`打开金乌记忆历史记录，执行 ${execWeek} 次`} onClick={() => onNavigate({ view: "memory", tab: "history" })}>
+          执行 {execWeek}
+        </button>
+        <button type="button" className="hover:text-foreground hover:underline" aria-label={`打开金乌记忆图谱，观察 ${obsWeek} 次`} onClick={() => onNavigate({ view: "memory", tab: "knowledge" })}>
+          观察 {obsWeek}
+        </button>
+        <button type="button" className="hover:text-foreground hover:underline" aria-label={`打开定时任务，执行 ${cronWeek} 次`} onClick={() => onNavigate({ view: "schedule" })}>
+          定时 {cronWeek}
+        </button>
+      </div>
       <p className="mt-3 text-[11px] text-muted-foreground/80">近 4 周每日活动</p>
       <div
         role="img"
@@ -783,6 +793,7 @@ export function ResearchDashboard({
                 cronWeek={cronWeekCount}
                 daily={dailyActivity}
                 now={now}
+                onNavigate={onNavigate}
               />
               <div className="flex flex-col gap-2.5">
                 <InfoCard title="用得最多的智能体" icon={Bot}>

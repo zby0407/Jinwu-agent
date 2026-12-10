@@ -4,7 +4,7 @@ import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import Image from "next/image";
 import useSWR from "swr";
-import { ArrowUpRight, Blocks, BookOpen, Bot, Brain as BrainCircuit, CalendarClock, ChevronRight, Database, FolderOpen, Home, Newspaper, Orbit, Pin, Plus, Search, Sun, Telescope, Wrench, Zap } from "@/components/kubai-icons";
+import { ArrowUpRight, BookOpen, Bot, ChevronRight, Database, FolderOpen, Home, Newspaper, Pin, Plus, Search, Sun, Telescope, Zap } from "@/components/kubai-icons";
 import { WorkbenchSolarBrief } from "@/app/components/WorkbenchSolarBrief";
 import {
   DeliverablePreview,
@@ -30,13 +30,6 @@ const groups: { title: string; items: Destination[] }[] = [
     { label: "数据中心", icon: Database, view: "data" },
     { label: "每日论文", icon: Newspaper, view: "papers" },
     { label: "知识库", icon: BookOpen, view: "wiki" },
-  ] },
-  { title: "协同与工具", items: [
-    { label: "模型管理", icon: Orbit, view: "models" },
-    { label: "连接", icon: Wrench, view: "tools" },
-    { label: "技能", icon: Blocks, view: "skills" },
-    { label: "金乌记忆", icon: BrainCircuit, view: "memory" },
-    { label: "定时任务", icon: CalendarClock, view: "schedule" },
   ] },
 ];
 
