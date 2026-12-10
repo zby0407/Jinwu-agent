@@ -5,13 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import signal
 import sys
 import uuid
 from pathlib import Path
 from typing import Any, get_args
 
 import yaml
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ToolAnnotations
 
 from jw.memory import (
@@ -441,7 +442,7 @@ def jw_lit_distill(
 )
 def jw_data_sources_list() -> str:
     try:
-        from jw.langgraph_dev.data_sources_api import _fetch_data_sources
+        from jw.http_api.data_sources_api import _fetch_data_sources
 
         return _dump(_fetch_data_sources())
     except Exception as exc:
@@ -891,8 +892,32 @@ async def _watch_subagent(
         await asyncio.wait_for(process.wait(), timeout=timeout_seconds)
     except TimeoutError:
         timed_out = True
-        process.kill()
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except (ProcessLookupError, OSError):
+            process.terminate()
+        try:
+            await asyncio.wait_for(process.wait(), timeout=3)
+        except TimeoutError:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except (ProcessLookupError, OSError):
+                process.kill()
         await process.wait()
+    except asyncio.CancelledError:
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except (ProcessLookupError, OSError):
+            process.terminate()
+        try:
+            await asyncio.wait_for(process.wait(), timeout=3)
+        except TimeoutError:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except (ProcessLookupError, OSError):
+                process.kill()
+            await process.wait()
+        raise
     final = await stdout_task
     stderr = await stderr_task
     job = _jobs[job_id]
@@ -1043,6 +1068,7 @@ async def jw_subagent_start(
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        start_new_session=True,
     )
     if process.stdin is not None:
         process.stdin.write(json.dumps(payload).encode("utf-8"))
@@ -1087,6 +1113,114 @@ def jw_subagent_status(job_id: str) -> str:
     if job is None:
         return _dump({"status": "error", "error": f"unknown job id: {job_id}"})
     return _dump({"status": "ok", "job_id": job_id, **job})
+
+
+def _task_caller_thread(ctx: Context) -> str:
+    from jw.codex_runtime.process import default_runtime_state_dir
+    from jw.tasks.service import TaskError
+
+    meta = ctx.request_context.meta
+    native_id = meta.model_dump().get("threadId") if meta is not None else None
+    if not isinstance(native_id, str) or not native_id:
+        raise TaskError("workspace_mismatch", "无法确认当前 Codex 会话", 403)
+    state_dir = Path(
+        os.environ.get("JW_CODEX_RUNTIME_STATE_DIR") or default_runtime_state_dir()
+    )
+    state = json.loads((state_dir / "runtime-state.json").read_text(encoding="utf-8"))
+    threads = state.get("threads") or {}
+    matches = [
+        thread_id
+        for thread_id, record in threads.items()
+        if isinstance(record, dict) and record.get("codexThreadId") == native_id
+    ]
+    if len(matches) != 1:
+        raise TaskError("workspace_mismatch", "无法确认当前 Codex 会话", 403)
+    return matches[0]
+
+
+async def _task_tool(operation: str, arguments: dict[str, Any], ctx: Context) -> str:
+    from jw.tasks.agent_tools import run_task_tool
+    from jw.tasks.service import TaskError
+
+    try:
+        thread_id = await asyncio.to_thread(_task_caller_thread, ctx)
+    except TaskError as exc:
+        return _dump(exc.response())
+    except (OSError, ValueError, TypeError, AttributeError):
+        return _dump(
+            TaskError("workspace_mismatch", "无法确认当前 Codex 会话", 403).response()
+        )
+    return _dump(
+        await asyncio.to_thread(
+            run_task_tool, operation, arguments, runtime="codex", thread_id=thread_id
+        )
+    )
+
+
+@mcp.tool(
+    annotations=_READ_ONLY,
+    description="Read the latest state of the task dispatched to this conversation. Pass task_id, dispatch_id and workspace exactly as given in the dispatch message.",
+)
+async def jw_task_get(
+    task_id: str, dispatch_id: str, workspace: str, ctx: Context
+) -> str:
+    return await _task_tool(
+        "get",
+        {"task_id": task_id, "dispatch_id": dispatch_id, "workspace": workspace},
+        ctx,
+    )
+
+
+@mcp.tool(
+    description="Post progress, a blocker, or workspace files to the dispatched task. Use a new UUID mutation_id per write and reuse it only to retry the same write. artifacts items are {path: workspace-relative path, label?: name}."
+)
+async def jw_task_comment(
+    task_id: str,
+    dispatch_id: str,
+    workspace: str,
+    mutation_id: str,
+    ctx: Context,
+    body: str = "",
+    artifacts: list[dict[str, str]] | None = None,
+) -> str:
+    return await _task_tool(
+        "comment",
+        {
+            "task_id": task_id,
+            "dispatch_id": dispatch_id,
+            "workspace": workspace,
+            "mutation_id": mutation_id,
+            "body": body,
+            "artifacts": artifacts,
+        },
+        ctx,
+    )
+
+
+@mcp.tool(
+    description="Mark the dispatched task Done. Provide a nonempty conclusion, at least one workspace file in artifacts, or both. Use a new UUID mutation_id per write and reuse it only to retry the same write."
+)
+async def jw_task_complete(
+    task_id: str,
+    dispatch_id: str,
+    workspace: str,
+    mutation_id: str,
+    ctx: Context,
+    conclusion: str = "",
+    artifacts: list[dict[str, str]] | None = None,
+) -> str:
+    return await _task_tool(
+        "complete",
+        {
+            "task_id": task_id,
+            "dispatch_id": dispatch_id,
+            "workspace": workspace,
+            "mutation_id": mutation_id,
+            "conclusion": conclusion,
+            "artifacts": artifacts,
+        },
+        ctx,
+    )
 
 
 if __name__ == "__main__":

@@ -274,7 +274,7 @@ def jw_custom_agent_config_overrides(codex_home: Path) -> list[str]:
 
 JW_CODEX_DEVELOPER_INSTRUCTIONS_TEMPLATE = """You are embedded in the Jinwu (JW) research system, not a standalone generic Codex installation. Use the JW MCP bridge when the task needs Jinwu memory, LLM-Wiki knowledge, literature evidence, or curated data sources.
 
-Use Codex native sub-agents for substantial specialist work. Do not call the legacy jw_subagent_start/jw_subagent_wait tools unless the user explicitly asks for the legacy compatibility path.
+Use Codex native sub-agents for substantial specialist work. The jw_subagent_start/jw_subagent_wait tools remain available as a bounded direct-dispatch compatibility path when a caller explicitly needs a standalone specialist job.
 
 Route substantial specialist work instead of doing everything inline:
 - scientific-data: multi-source scientific data discovery, acquisition, extraction, integration, provenance, and data-quality packages. This is the default specialist for data-collection tasks such as astronomical/photometric/light-curve or other observational dataset collection.
@@ -610,11 +610,13 @@ def sync_user_mcp_servers(codex_home: Path) -> dict[str, object]:
     }
 
 
-def jw_mcp_config_overrides(repo_root: Path | None = None) -> list[str]:
+def jw_mcp_config_overrides(
+    repo_root: Path | None = None, *, state_dir: Path | None = None
+) -> list[str]:
     """Return Codex CLI overrides that enable only JW's MCP bridge."""
     root = repo_root or jw_repository_root()
     python = sys.executable
-    return [
+    overrides = [
         "-c",
         f"mcp_servers.jw.command={json.dumps(python)}",
         "-c",
@@ -624,3 +626,12 @@ def jw_mcp_config_overrides(repo_root: Path | None = None) -> list[str]:
         "-c",
         'mcp_servers.jw.default_tools_approval_mode="approve"',
     ]
+    if state_dir is not None:
+        overrides.extend(
+            [
+                "-c",
+                "mcp_servers.jw.env.JW_CODEX_RUNTIME_STATE_DIR="
+                + json.dumps(str(state_dir.resolve())),
+            ]
+        )
+    return overrides

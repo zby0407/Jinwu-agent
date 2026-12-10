@@ -38,34 +38,19 @@ import shutil
 import subprocess
 import tempfile
 import time
-from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
 
 from .. import paths
+from ..skill_inventory import (
+    SkillInfo as SkillInfo,
+    _normalize_tags as _normalize_tags,
+    _parse_skill_md as _parse_skill_md,
+    _validate_skill_dir as _validate_skill_dir,
+)
 
 _logger = logging.getLogger(__name__)
-
-
-@dataclass
-class SkillInfo:
-    """Information about an installed skill."""
-
-    name: str
-    description: str
-    path: Path
-    source: str  # "workspace", "global", or "builtin"
-    tags: list[str] = field(default_factory=list)
-
-
-def _normalize_tags(raw: object) -> list[str]:
-    """Normalize a tags value to a list of strings."""
-    if isinstance(raw, list):
-        return [str(t).strip() for t in raw if str(t).strip()]
-    if isinstance(raw, str):
-        return [t.strip() for t in raw.split(",") if t.strip()]
-    return []
 
 
 _MANIFEST_FILENAME = ".installed.yaml"
@@ -205,64 +190,6 @@ def installed_provenance() -> dict[str, dict[str, str | None]]:
     return out
 
 
-def _parse_skill_md(skill_md_path: Path, *, source: str = "") -> SkillInfo:
-    """Parse SKILL.md frontmatter to extract name, description, and tags.
-
-    SKILL.md format:
-        ---
-        name: skill-name
-        description: A brief description...
-        tags: [tag1, tag2]
-        metadata:
-          tags: [tag1, tag2]   # fallback location
-        ---
-        # Skill Title
-        ...
-
-    Args:
-        skill_md_path: Path to the SKILL.md file.
-        source: Origin label (e.g. "workspace", "global", "builtin").
-
-    Returns:
-        SkillInfo with path set to the skill's parent directory.
-    """
-    parent = skill_md_path.parent
-    content = skill_md_path.read_text(encoding="utf-8")
-
-    def _info(name: str, description: str, tags: list[str] | None = None) -> SkillInfo:
-        return SkillInfo(
-            name=name,
-            description=description,
-            path=parent,
-            source=source,
-            tags=tags or [],
-        )
-
-    # Extract YAML frontmatter
-    frontmatter_match = re.match(r"^---\s*\n(.*?)\n---", content, re.DOTALL)
-    if not frontmatter_match:
-        # No frontmatter, use directory name
-        return _info(parent.name, "(no description)")
-
-    try:
-        frontmatter = yaml.safe_load(frontmatter_match.group(1))
-        if not isinstance(frontmatter, dict):
-            return _info(parent.name, "(empty frontmatter)")
-        # Tags: check top-level first, fall back to metadata.tags
-        tags = _normalize_tags(frontmatter.get("tags"))
-        if not tags:
-            metadata = frontmatter.get("metadata")
-            if isinstance(metadata, dict):
-                tags = _normalize_tags(metadata.get("tags"))
-        return _info(
-            frontmatter.get("name", parent.name),
-            frontmatter.get("description", "(no description)"),
-            tags,
-        )
-    except yaml.YAMLError:
-        return _info(parent.name, "(invalid frontmatter)")
-
-
 def _parse_github_url(url: str) -> tuple[str, str | None, str | None]:
     """Parse a GitHub URL into (repo, ref, path).
 
@@ -395,11 +322,6 @@ def _is_github_url(source: str) -> bool:
         if len(parts) == 2 and all(parts) and "." not in parts[0]:
             return True
     return False
-
-
-def _validate_skill_dir(path: Path) -> bool:
-    """Check if a directory contains a valid skill (has SKILL.md)."""
-    return (path / "SKILL.md").is_file()
 
 
 def _scan_skill_dirs(root: Path) -> list[Path]:
@@ -723,54 +645,14 @@ def _install_from_github(
 
 
 def list_skills(include_system: bool = False) -> list[SkillInfo]:
-    """List all installed skills across all tiers.
+    from ..skill_inventory import list_skills as inventory
 
-    Priority order: workspace > global > builtin.
-    Higher-priority skills shadow lower-priority skills with the same name.
-
-    Args:
-        include_system: If True, also include built-in (PyPI) skills.
-
-    Returns:
-        List of SkillInfo objects for each skill, deduplicated by name.
-    """
-    skills: list[SkillInfo] = []
-    seen: set[str] = set()  # dedup by parsed skill name (not directory name)
-
-    def _add_tier(skill_dir: Path, source: str, check_seen: bool = True) -> None:
-        if not skill_dir.exists():
-            return
-        for entry in sorted(skill_dir.iterdir()):
-            if entry.is_dir() and _validate_skill_dir(entry):
-                info = _parse_skill_md(entry / "SKILL.md", source=source)
-                if check_seen and info.name in seen:
-                    continue
-                skills.append(info)
-                seen.add(info.name)
-
-    # Tier 1: workspace-local skills (always highest priority, no dedup needed)
-    _add_tier(Path(paths.USER_SKILLS_DIR), source="workspace", check_seen=False)
-
-    # Tier 2: global skills (~/.jw/skills/)
-    _add_tier(Path(paths.GLOBAL_SKILLS_DIR), source="global")
-
-    # Tier 3: built-in skills (optional)
+    builtin_root = None
     if include_system:
         from ..agent import SKILLS_DIR
-        from ..backends import _builtin_skill_roots
 
         builtin_root = Path(SKILLS_DIR)
-        bundle_roots = _builtin_skill_roots(builtin_root)
-        # The runtime backend flattens bundle-owned skills (for example
-        # ``subagents/core/skills``) into the /skills namespace. Use the same
-        # roots for the UI/system listing, while retaining support for legacy
-        # skills placed directly under the built-in root.
-        for root in bundle_roots:
-            _add_tier(root, source="builtin")
-        if bundle_roots != (builtin_root,):
-            _add_tier(builtin_root, source="builtin")
-
-    return skills
+    return inventory(include_system=include_system, builtin_root=builtin_root)
 
 
 def uninstall_skill(name: str) -> dict:
@@ -824,7 +706,7 @@ def uninstall_skill(name: str) -> dict:
 
     # Check if it's a built-in skill (read-only, cannot be uninstalled)
     from ..agent import SKILLS_DIR
-    from ..backends import _builtin_skill_roots
+    from ..memory.shell import _builtin_skill_roots
 
     builtin_dir = Path(SKILLS_DIR)
     if builtin_dir.exists():

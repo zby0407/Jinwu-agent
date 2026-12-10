@@ -21,6 +21,51 @@ from jw.config.onboard.wizard import (
 )
 
 
+@pytest.mark.parametrize(
+    ("occupied", "codex_running", "raw", "accepted"),
+    [
+        (False, False, "", True),
+        (True, True, "", True),
+        (True, False, "", False),
+        (True, True, "6174", True),
+        (True, False, "6174", False),
+    ],
+)
+def test_backend_port_prompt_recognizes_codex_host(
+    monkeypatch, occupied, codex_running, raw, accepted
+):
+    from jw.codex_runtime import host
+    from jw.config.onboard import steps
+
+    monkeypatch.setattr(host, "_port_occupied", lambda _port: occupied)
+    monkeypatch.setattr(host, "is_codex_runtime_running", lambda *, port: codex_running)
+
+    def prompt(label, *, validate, **_kwargs):
+        assert validate(raw) is accepted
+        assert ("occupied" in label) is (occupied and not codex_running)
+        return Mock(ask=Mock(return_value="6175"))
+
+    monkeypatch.setattr(steps.questionary, "text", prompt)
+    assert steps._step_langgraph_dev_port(JWConfig()) == 6175
+
+
+def test_webui_port_prompt_uses_codex_host_port_check(monkeypatch):
+    from jw.codex_runtime import host
+    from jw.config.onboard import steps
+
+    monkeypatch.setattr(host, "_port_occupied", lambda port: port == 4716)
+
+    def prompt(_label, *, validate, **_kwargs):
+        assert validate("") is False
+        assert validate("4716") is False
+        assert validate("6174") is False
+        assert validate("4717") is True
+        return Mock(ask=Mock(return_value="4717"))
+
+    monkeypatch.setattr(steps.questionary, "text", prompt)
+    assert steps._step_webui_port(JWConfig()) == 4717
+
+
 @contextmanager
 def _patch_all_questionary(mock_q):
     """Patch ``questionary`` in every onboard submodule that imports it.

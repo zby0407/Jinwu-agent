@@ -1,124 +1,59 @@
-"""Tests for the natural-language scheduling tools."""
+"""Tests for the Codex-native natural-language scheduling tools."""
 
 from unittest.mock import patch
 
 
-def test_schedule_task_translates_and_creates():
+def test_schedule_task_creates_native_job():
     from jw.middleware.scheduler import schedule_task
 
-    with (
-        patch("jw.cron.schedule.is_available", return_value=True),
-        patch(
-            "jw.cron.schedule.create_schedule",
-            return_value={"cron_id": "c-7"},
-        ) as mk,
-    ):
-        out = schedule_task.invoke(
+    with patch(
+        "jw.codex_runtime.cron_scheduler.create_job",
+        return_value={"jobId": "job-7"},
+    ) as create:
+        result = schedule_task.invoke(
             {
                 "name": "weather",
                 "cron": "*/10 * * * *",
-                "prompt": "search uk weather and summarize",
-                "timezone": "",
+                "prompt": "search uk weather",
+                "timezone": "Europe/London",
             }
         )
-    assert "c-7" in out
-    assert mk.call_args.kwargs["schedule"] == "*/10 * * * *"
-    assert mk.call_args.kwargs["name"] == "weather"
+
+    assert "job-7" in result
+    assert create.call_args.kwargs["timezone"] == "Europe/London"
 
 
-def test_schedule_task_reports_backend_down():
-    from jw.middleware.scheduler import schedule_task
+def test_list_and_cancel_use_native_job_records():
+    from jw.middleware.scheduler import cancel_scheduled_task, list_scheduled_tasks
 
-    with patch("jw.cron.schedule.is_available", return_value=False):
-        out = schedule_task.invoke(
-            {"name": "x", "cron": "* * * * *", "prompt": "do x", "timezone": ""}
-        )
-    assert "unavailable" in out.lower()
+    rows = [
+        {
+            "jobId": "job-7-abc",
+            "name": "weather",
+            "schedule": "*/10 * * * *",
+            "enabled": True,
+        }
+    ]
+    with (
+        patch("jw.codex_runtime.cron_scheduler.list_jobs", return_value=rows),
+        patch("jw.codex_runtime.cron_scheduler.delete_job") as delete,
+    ):
+        assert "weather" in list_scheduled_tasks.invoke({})
+        result = cancel_scheduled_task.invoke({"cron_id": "job-7"})
+
+    delete.assert_called_once_with("job-7-abc")
+    assert "Cancelled" in result
 
 
-def test_cancel_scheduled_task():
+def test_cancel_refuses_ambiguous_or_empty_prefix():
     from jw.middleware.scheduler import cancel_scheduled_task
 
+    rows = [{"jobId": "abc-1"}, {"jobId": "abc-2"}]
     with (
-        patch("jw.cron.schedule.is_available", return_value=True),
-        patch("jw.cron.schedule.list_schedules", return_value=[]),
-        patch("jw.cron.schedule.delete_schedule") as mk,
+        patch("jw.codex_runtime.cron_scheduler.list_jobs", return_value=rows),
+        patch("jw.codex_runtime.cron_scheduler.delete_job") as delete,
     ):
-        out = cancel_scheduled_task.invoke({"cron_id": "c-7"})
-    mk.assert_not_called()
-    assert "No scheduled task matching" in out
+        assert "Multiple" in cancel_scheduled_task.invoke({"cron_id": "abc"})
+        assert "Provide" in cancel_scheduled_task.invoke({"cron_id": " "})
 
-
-def test_cancel_scheduled_task_prefix_match():
-    from jw.middleware.scheduler import cancel_scheduled_task
-
-    with (
-        patch("jw.cron.schedule.is_available", return_value=True),
-        patch(
-            "jw.cron.schedule.list_schedules",
-            return_value=[{"cron_id": "c-7-abc"}],
-        ),
-        patch("jw.cron.schedule.delete_schedule") as mk,
-    ):
-        out = cancel_scheduled_task.invoke({"cron_id": "c-7"})
-    mk.assert_called_once_with("c-7-abc")
-    assert "c-7-abc" in out
-
-
-def test_list_scheduled_tasks_formats_rows():
-    from jw.middleware.scheduler import list_scheduled_tasks
-
-    with (
-        patch("jw.cron.schedule.is_available", return_value=True),
-        patch(
-            "jw.cron.schedule.list_schedules",
-            return_value=[
-                {
-                    "cron_id": "c-1-xyz",
-                    "schedule": "0 9 * * *",
-                    "enabled": True,
-                    "metadata": {"name": "daily"},
-                }
-            ],
-        ),
-    ):
-        out = list_scheduled_tasks.invoke({})
-    assert "daily" in out
-    assert "0 9 * * *" in out
-
-
-# ---------------------------------------------------------------------------
-# B2: ambiguous prefix in cancel_scheduled_task tool
-# ---------------------------------------------------------------------------
-
-
-def test_cancel_ambiguous_prefix_aborts_without_deleting():
-    """B2: two crons sharing a prefix → returns ambiguity message, delete NOT called."""
-    from jw.middleware.scheduler import cancel_scheduled_task
-
-    rows = [{"cron_id": "abc-111"}, {"cron_id": "abc-222"}]
-    with (
-        patch("jw.cron.schedule.is_available", return_value=True),
-        patch("jw.cron.schedule.list_schedules", return_value=rows),
-        patch("jw.cron.schedule.delete_schedule") as mk,
-    ):
-        out = cancel_scheduled_task.invoke({"cron_id": "abc"})
-    mk.assert_not_called()
-    assert "Multiple" in out
-
-
-def test_cancel_empty_cron_id_refuses_without_deleting():
-    """Empty cron_id would match (and delete) the only cron — must refuse early."""
-    from jw.middleware.scheduler import cancel_scheduled_task
-
-    with (
-        patch("jw.cron.schedule.is_available", return_value=True),
-        patch(
-            "jw.cron.schedule.list_schedules",
-            return_value=[{"cron_id": "only-one"}],
-        ),
-        patch("jw.cron.schedule.delete_schedule") as mk,
-    ):
-        out = cancel_scheduled_task.invoke({"cron_id": "   "})
-    mk.assert_not_called()
-    assert "Provide" in out
+    delete.assert_not_called()

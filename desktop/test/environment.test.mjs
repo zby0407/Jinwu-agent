@@ -9,7 +9,6 @@ import {
   buildWebuiEnvironment,
   describeEnvironmentNames,
   isSecretEnvName,
-  serializeLanggraphCommand,
   stripSecrets,
 } from '../electron/lib/environment.mjs';
 
@@ -21,13 +20,6 @@ const RUNTIME = {
   pythonPath: path.join(RUNTIME_ROOT, 'python', 'bin', 'python3'),
   nodePath: path.join(RUNTIME_ROOT, 'node', 'bin', 'node'),
   webuiServerPath: path.join(RUNTIME_ROOT, 'webui', 'dist', 'server.js'),
-  langgraphExecutablePath: path.join(RUNTIME_ROOT, 'python', 'bin', 'python3'),
-  langgraphArgs: ['-m', 'langgraph_cli'],
-  langgraphCommand: [
-    path.join(RUNTIME_ROOT, 'python', 'bin', 'python3'),
-    '-m',
-    'langgraph_cli',
-  ],
 };
 
 const INHERITED_ENV = {
@@ -91,7 +83,6 @@ test('后端环境变量完整且保留模型密钥', () => {
   assert.equal(env.XDG_CONFIG_HOME, path.join(BASE_OPTIONS.userDataDir, 'config'));
   assert.equal(env.JW_WORKSPACE_DIR, BASE_OPTIONS.workspaceDir);
   assert.equal(env.JW_LANGGRAPH_DEV_PORT, '6174');
-  assert.equal(env.JW_LANGGRAPH_COMMAND_JSON, JSON.stringify(RUNTIME.langgraphCommand));
   // Windows 管道默认 ANSI 代码页，必须强制 UTF-8，否则中文/emoji 输出会崩溃。
   assert.equal(env.PYTHONUTF8, '1');
   assert.equal(env.PYTHONIOENCODING, 'utf-8');
@@ -120,21 +111,6 @@ test('前端提供 WebUI 侧 agent_* 兼容别名', () => {
   assert.equal(env.agent_LANGGRAPH_DEV_PORT, '6174');
   assert.equal(env.agent_DATA_DIR, path.join(BASE_OPTIONS.userDataDir, 'data'));
   assert.equal(env.agent_WORKSPACE_DIR, BASE_OPTIONS.workspaceDir);
-});
-
-test('langgraph command 序列化格式符合 Python 端契约', () => {
-  const serialized = serializeLanggraphCommand('/runtime/python/bin/python3', [
-    '-m',
-    'langgraph_cli',
-  ]);
-  assert.equal(serialized, JSON.stringify(['/runtime/python/bin/python3', '-m', 'langgraph_cli']));
-  assert.deepEqual(JSON.parse(serialized), ['/runtime/python/bin/python3', '-m', 'langgraph_cli']);
-});
-
-test('langgraph command 序列化拒绝非法输入', () => {
-  assert.throws(() => serializeLanggraphCommand('', []), /非空/);
-  assert.throws(() => serializeLanggraphCommand('/usr/bin/python3', 'not-array'), /字符串数组/);
-  assert.throws(() => serializeLanggraphCommand('/usr/bin/python3', ['']), /非空字符串数组/);
 });
 
 test('环境变量构造在关键字段缺失时快速失败', () => {

@@ -12,8 +12,7 @@ Checks performed (see ``runtime_contract.check_runtime``):
 * ``runtime-manifest.json`` exists, parses and matches the schema contract
 * every declared path exists, uses '/' separators and stays inside the runtime
 * ``python`` and ``node`` are executable files for the target platform
-* the private Python imports ``jw`` and ``langgraph_cli`` and runs
-  ``python -m jw --help`` / ``python -m langgraph_cli --help`` (no network)
+* the private Python imports ``jw`` and runs ``python -m jw --help`` (no network)
 * ``sys.prefix`` points inside ``runtime/python`` (the runtime is relocatable)
 * declared versions match the versions actually installed
 * the WebUI standalone server (``webui/dist/server.js``) is present and valid

@@ -1,24 +1,4 @@
-"""``jw`` WebUI mode — deploy-style LangGraph server + browser front-end.
-
-Selected via ``ui_backend = "webui"`` (onboard → "Select UI mode" → WebUI).
-Running ``jw`` then becomes, in ONE terminal:
-
-    jw deploy  +  local 金乌 WebUI build
-
-i.e. start a *full* langgraph dev server (MCP + async sub-agents, exactly like
-``jw deploy``) AND launch the local 金乌 Next.js front-end build, so the
-user never needs two terminals.
-
-Design boundary: this module deliberately REUSES the low-level
-``start_langgraph_dev`` primitive but does **not** import, call, or modify the
-``deploy`` command. ``jw deploy`` stays a clean, opinionated standalone
-server for *external* consumers (deep-agents-ui, agent-chat-ui, LangSmith
-Studio, SDK clients); WebUI mode is a separate, parallel launcher.
-
-The front-end is served from the repository's local build in ``webui/dist/``
-rather than fetched via npx, so changes to the forked UI are reflected
-immediately after rebuilding.
-"""
+"""Launch the Codex runtime and local WebUI together."""
 
 from __future__ import annotations
 
@@ -56,21 +36,17 @@ def run_webui(config: Any, workspace_dir: str | None = None) -> None:
     tears down both subprocesses. Never returns a value.
     """
     from ..config import apply_config_to_env
-    from ..langgraph_dev.manager import (
-        _DEFAULT_PORT,
-        RUNTIME,
-        _is_port_occupied,
-        _read_workspace_sidecar,
-        is_langgraph_dev_running,
-        start_langgraph_dev,
-        stop_langgraph_dev,
+    from ..codex_runtime.host import (
+        _port_occupied,
+        codex_runtime_info,
+        runtime_host_paths,
+        start_codex_runtime_server,
+        stop_codex_runtime_server,
     )
 
     apply_config_to_env(config)
 
-    # 1. Resolve workspace (CLI-resolved value > config.default_workdir > cwd),
-    # mirroring `jw deploy`. The langgraph dev subprocess inherits this via
-    # JW_WORKSPACE_DIR (set inside start_langgraph_dev).
+    # Resolve workspace (CLI-resolved value > config.default_workdir > cwd).
     if workspace_dir:
         ws = os.path.abspath(os.path.expanduser(workspace_dir))
     elif getattr(config, "default_workdir", ""):
@@ -79,11 +55,10 @@ def run_webui(config: Any, workspace_dir: str | None = None) -> None:
         ws = os.getcwd()
     os.makedirs(ws, exist_ok=True)
 
-    # 2. Resolve ports: backend = langgraph dev (browser connects here),
-    # webui_port = the local Next.js server the browser actually opens.
-    backend_port = int(getattr(config, "langgraph_dev_port", _DEFAULT_PORT))
+    # Resolve the backend and local Next.js server ports.
+    backend_port = int(getattr(config, "langgraph_dev_port", 6174))
     webui_port = int(getattr(config, "webui_port", _DEFAULT_WEBUI_PORT))
-    for label, p in (("langgraph dev", backend_port), ("WebUI", webui_port)):
+    for label, p in (("backend", backend_port), ("WebUI", webui_port)):
         if not (1 <= p <= 65535):
             console.print(
                 f"[red]Invalid {label} port {p}. Use an integer in [1, 65535].[/red]"
@@ -93,7 +68,7 @@ def run_webui(config: Any, workspace_dir: str | None = None) -> None:
         # Same port → the backend would claim it first and the WebUI server would
         # fail to bind. Catch it here with a clear message instead of a cryptic error.
         console.print(
-            f"[red]WebUI port and langgraph dev port must differ "
+            f"[red]WebUI port and backend port must differ "
             f"(both are {webui_port}).[/red]"
         )
         console.print(
@@ -139,34 +114,29 @@ def run_webui(config: Any, workspace_dir: str | None = None) -> None:
         )
         raise typer.Exit(1)
 
-    # 4. Backend (langgraph dev): reuse an jw server already on the port,
-    # else start a fresh deploy-mode one (full MCP + async). Refuse a foreign
-    # occupant — that's a configuration error, not something to silently share.
+    # Reuse an existing runtime for this workspace or start a fresh one.
     started_proc = None
-    if _is_port_occupied(backend_port):
-        if is_langgraph_dev_running(port=backend_port):
-            # Reuse an existing jw server only when it serves THIS workspace
-            # — mirror the sidecar guard in ensure_langgraph_dev so WebUI started
-            # from workspace B never silently binds to a server pinned to
-            # workspace A. No sidecar (older subprocess) → reuse, as before.
-            sidecar = _read_workspace_sidecar()
+    if _port_occupied(backend_port):
+        info = codex_runtime_info(port=backend_port)
+        if info is not None:
+            workspace = info.get("workspaceDir")
             if (
-                sidecar is not None
-                and Path(sidecar["workspace"]).resolve() != Path(ws).resolve()
+                isinstance(workspace, str)
+                and Path(workspace).resolve() != Path(ws).resolve()
             ):
                 console.print(
-                    f"[red]Port {backend_port} is already serving a langgraph "
-                    f"dev for a different workspace "
-                    f"({_shorten(sidecar['workspace'])}).[/red]"
+                    f"[red]Port {backend_port} is already serving a Codex runtime "
+                    f"for a different workspace "
+                    f"({_shorten(workspace)}).[/red]"
                 )
                 console.print(
                     f"[dim]Stop that jw session, or launch from that "
-                    f"workspace ([bold]--workdir {sidecar['workspace']}[/bold])."
+                    f"workspace ([bold]--workdir {workspace}[/bold])."
                     f"[/dim]"
                 )
                 raise typer.Exit(1)
             console.print(
-                f"[green]✓[/green] Reusing langgraph dev already serving "
+                f"[green]✓[/green] Reusing Codex runtime already serving "
                 f"port {backend_port}"
             )
         else:
@@ -179,27 +149,22 @@ def run_webui(config: Any, workspace_dir: str | None = None) -> None:
             )
             raise typer.Exit(1)
     else:
-        jobs_per_worker = int(getattr(config, "langgraph_dev_jobs_per_worker", 10))
-        file_persistence = bool(getattr(config, "langgraph_dev_file_persistence", True))
         try:
             with console.status(
-                "[dim]Starting langgraph dev (deploy mode: MCP + async)...[/dim]",
+                "[dim]Starting Codex runtime...[/dim]",
                 spinner="dots",
             ):
-                started_proc = start_langgraph_dev(
+                started_proc = start_codex_runtime_server(
                     workspace_dir=Path(ws),
                     port=backend_port,
-                    file_persistence=file_persistence,
-                    jobs_per_worker=jobs_per_worker,
-                    deploy_mode=True,
                 )
-            atexit.register(stop_langgraph_dev, started_proc)
+            atexit.register(stop_codex_runtime_server, started_proc)
         except Exception as exc:
-            console.print(f"[red]langgraph dev startup failed:[/red] {exc}")
+            console.print(f"[red]Codex runtime startup failed:[/red] {exc}")
             raise typer.Exit(1) from exc
-        console.print("[green]✓[/green] langgraph dev ready")
+        console.print("[green]✓[/green] Codex runtime ready")
 
-    if _is_port_occupied(webui_port):
+    if _port_occupied(webui_port):
         console.print(
             f"[yellow]⚠ Port {webui_port} is already in use; the WebUI server "
             f"may fail to start. Change it with "
@@ -225,11 +190,11 @@ def run_webui(config: Any, workspace_dir: str | None = None) -> None:
         Panel(
             Text.from_markup(
                 f"[bold]Backend:[/bold]  http://localhost:{backend_port}  "
-                f"[dim](langgraph dev — Assistant: 金乌)[/dim]\n"
+                f"[dim](Codex runtime — Assistant: 金乌)[/dim]\n"
                 f"[bold]WebUI:[/bold]    http://localhost:{webui_port}  "
                 f"[dim](opens in your browser)[/dim]\n"
                 f"[bold]Build:[/bold]    {_shorten(str(_WEBUI_DIST))}\n"
-                f"[bold]Logs:[/bold]     {_shorten(str(RUNTIME.log_file))}\n\n"
+                f"[bold]Logs:[/bold]     {_shorten(str(runtime_host_paths()['log']))}\n\n"
                 f"[dim]Serving local 金乌 WebUI build…  Press Ctrl+C to stop.[/dim]"
             ),
             title="[bold green]✓ 金乌 WebUI[/bold green]",
@@ -279,7 +244,7 @@ def run_webui(config: Any, workspace_dir: str | None = None) -> None:
         signal.signal(signal.SIGINT, _orig_sigint)
         signal.signal(signal.SIGTERM, _orig_sigterm)
         _stop_webui(webui_proc)
-        # stop_langgraph_dev (if we started it) runs via atexit during
+        # stop_codex_runtime_server (if we started it) runs via atexit during
         # interpreter shutdown — don't claim "Stopped." before that fires.
         console.print(
             "\n[dim]Shutting down (background cleanup may take a few seconds)...[/dim]"
@@ -314,7 +279,7 @@ def _stop_webui(proc: subprocess.Popen) -> None:
 def _scrubbed_env(extra: dict[str, str]) -> dict[str, str]:
     """Inherit the parent environment minus secrets, then apply ``extra``.
 
-    The WebUI is a browser client that only talks to the local langgraph server
+    The WebUI is a browser client that only talks to the local backend
     — it has no use for LLM provider API keys. Stripping credential-bearing
     variables keeps them out of the local front-end build process and runtime
     environment (defence-in-depth).

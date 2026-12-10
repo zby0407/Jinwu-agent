@@ -7,12 +7,14 @@ import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import NotRequired, TypedDict
+from typing import TYPE_CHECKING, NotRequired, TypedDict
 
-from langchain.agents.middleware.types import AgentState
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage, filter_messages
 from langchain_core.messages.tool import ToolCall
-from langgraph.runtime import Runtime
+
+if TYPE_CHECKING:
+    from langchain.agents.middleware.types import AgentState
+    from langgraph.runtime import Runtime
 
 from .types import MemorySourceType
 

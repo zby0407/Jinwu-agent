@@ -10,7 +10,6 @@
  *   "arch": "arm64" | "x64",
  *   "python": "python/bin/python3" | "python/python.exe",
  *   "node": "node/bin/node" | "node/node.exe",
- *   "langgraph": { "executable": "...", "args": ["-m", "langgraph_cli"] },
  *   "webui": "webui/dist/server.js",
  *   "projectRoot": "project",
  *   "pythonVersion": "...", "nodeVersion": "...",
@@ -201,29 +200,14 @@ export function validateRuntimeManifest(
     );
   }
 
-  const langgraph = raw.langgraph;
-  if (typeof langgraph !== 'object' || langgraph === null || Array.isArray(langgraph)) {
-    fail('运行时清单缺少 langgraph 对象');
-  }
-
   const requiredPaths = {
     python: raw.python,
     node: raw.node,
-    'langgraph.executable': langgraph.executable,
     webui: raw.webui,
     projectRoot: raw.projectRoot,
   };
   for (const [field, value] of Object.entries(requiredPaths)) {
     assertRelativeRuntimePath(value, field, fail);
-  }
-
-  if (!Array.isArray(langgraph.args) || langgraph.args.length === 0) {
-    fail('运行时清单 langgraph.args 必须是非空字符串数组');
-  }
-  for (const arg of langgraph.args) {
-    if (!isNonEmptyString(arg)) {
-      fail('运行时清单 langgraph.args 必须是非空字符串数组');
-    }
   }
 
   return {
@@ -232,10 +216,6 @@ export function validateRuntimeManifest(
     arch: raw.arch,
     python: normalizeRelative(raw.python),
     node: normalizeRelative(raw.node),
-    langgraph: {
-      executable: normalizeRelative(langgraph.executable),
-      args: langgraph.args.map((arg) => arg.trim()),
-    },
     webui: normalizeRelative(raw.webui),
     projectRoot: normalizeRelative(raw.projectRoot),
     pythonVersion: normalizeVersion(raw.pythonVersion),
@@ -273,22 +253,6 @@ export function resolveRuntimeManifest(raw, options = {}) {
     arch: manifest.arch,
     pythonPath: resolveWithinRoot(runtimeRoot, manifest.python, 'python', manifestPath),
     nodePath: resolveWithinRoot(runtimeRoot, manifest.node, 'node', manifestPath),
-    langgraphExecutablePath: resolveWithinRoot(
-      runtimeRoot,
-      manifest.langgraph.executable,
-      'langgraph.executable',
-      manifestPath,
-    ),
-    langgraphArgs: Object.freeze([...manifest.langgraph.args]),
-    langgraphCommand: Object.freeze([
-      resolveWithinRoot(
-        runtimeRoot,
-        manifest.langgraph.executable,
-        'langgraph.executable',
-        manifestPath,
-      ),
-      ...manifest.langgraph.args,
-    ]),
     webuiServerPath: resolveWithinRoot(runtimeRoot, manifest.webui, 'webui', manifestPath),
     projectRootPath: resolveWithinRoot(runtimeRoot, manifest.projectRoot, 'projectRoot', manifestPath),
     versions: Object.freeze({

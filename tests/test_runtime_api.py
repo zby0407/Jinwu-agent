@@ -1,7 +1,5 @@
 """Stable thread/turn/item runtime API tests."""
 
-import json
-
 import pytest
 
 from starlette.testclient import TestClient
@@ -76,28 +74,20 @@ def test_runtime_schema_endpoint():
     assert "turn.completed" in response.json()["event_types"]
 
 
-def test_runtime_turn_endpoint_streams_ndjson(monkeypatch):
-    async def fake_stream(agent, message, thread_id, metadata=None):
-        yield {"type": "text", "content": " streamed "}
-        yield {"type": "done", "response": "streamed"}
-
-    monkeypatch.setattr("jw.langgraph_dev.http._main_agent", lambda: object())
-    monkeypatch.setattr("jw.langgraph_dev.http._stream_agent_events", fake_stream)
-
+def test_runtime_turn_endpoint_is_retired():
     response = TestClient(app).post(
         "/api/runtime/turns",
         json={"thread_id": "thread-test", "message": "hello"},
     )
 
-    assert response.status_code == 200
-    events = [json.loads(line) for line in response.text.splitlines() if line]
-    assert events[0]["thread_id"] == "thread-test"
-    assert any(event["type"] == "item.delta" for event in events)
-    assert events[-1]["type"] == "turn.completed"
-    assert events[-1]["data"]["response"] == "streamed"
+    assert response.status_code == 410
+    assert response.json() == {
+        "error": "legacy_deepagents_runtime_disabled",
+        "message": "Use /api/codex/turns.",
+    }
 
 
 def test_runtime_turn_endpoint_rejects_empty_message():
     response = TestClient(app).post("/api/runtime/turns", json={"message": " "})
 
-    assert response.status_code == 400
+    assert response.status_code == 410

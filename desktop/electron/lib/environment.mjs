@@ -9,7 +9,6 @@
  *   JW_RUNTIME_ROOT=<runtime>
  *   JW_WEBUI_DIST=<runtime>/webui/dist/server.js
  *   JW_NODE_BIN=<runtime>/node...
- *   JW_LANGGRAPH_COMMAND_JSON=JSON.stringify([langgraph.executable, ...args])
  *   JW_DATA_DIR=<userData>/data
  *   XDG_CONFIG_HOME=<userData>/config
  *   JW_WORKSPACE_DIR=<Documents/Jinwu>
@@ -69,36 +68,6 @@ export function stripSecrets(env = process.env) {
     }
   }
   return result;
-}
-
-/**
- * 序列化 LangGraph CLI 调用方式，供 Python 端 `JW_LANGGRAPH_COMMAND_JSON` 消费。
- * 例如：`JSON.stringify(["/app/resources/runtime/python/bin/python3", "-m", "langgraph_cli"])`
- *
- * @param {string} executable 绝对路径
- * @param {string[]} args
- */
-export function serializeLanggraphCommand(executable, args = []) {
-  if (typeof executable !== 'string' || executable.trim().length === 0) {
-    throw new EnvironmentBuildError('JW_LANGGRAPH_COMMAND_JSON 需要非空的 langgraph 可执行文件路径', {
-      code: 'ENVIRONMENT_LANGGRAPH_COMMAND_INVALID',
-    });
-  }
-  if (!Array.isArray(args)) {
-    throw new EnvironmentBuildError('JW_LANGGRAPH_COMMAND_JSON 的 args 必须是字符串数组', {
-      code: 'ENVIRONMENT_LANGGRAPH_COMMAND_INVALID',
-    });
-  }
-  const command = [executable.trim(), ...args];
-  for (const part of command) {
-    if (typeof part !== 'string' || part.trim().length === 0) {
-      throw new EnvironmentBuildError(
-        'JW_LANGGRAPH_COMMAND_JSON 必须是非空字符串数组',
-        { code: 'ENVIRONMENT_LANGGRAPH_COMMAND_INVALID' },
-      );
-    }
-  }
-  return JSON.stringify(command);
 }
 
 /**
@@ -210,10 +179,6 @@ function buildSharedEnvironment({
     PYTHONUTF8: '1',
     PYTHONIOENCODING: 'utf-8',
     PYTHONDONTWRITEBYTECODE: '1',
-    JW_LANGGRAPH_COMMAND_JSON: serializeLanggraphCommand(
-      runtime.langgraphCommand?.[0] ?? runtime.langgraphExecutablePath,
-      runtime.langgraphCommand?.slice(1) ?? runtime.langgraphArgs ?? [],
-    ),
     JW_DATA_DIR: resolveDataDirectory(userDataDir),
     XDG_CONFIG_HOME: resolveConfigDirectory(userDataDir),
     JW_WORKSPACE_DIR: workspaceDir,

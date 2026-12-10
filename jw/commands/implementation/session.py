@@ -86,7 +86,7 @@ class ThreadsCommand(Command):
     category = "Session"
 
     async def execute(self, ctx: CommandContext, args: list[str]) -> None:
-        from ...sessions import _format_relative_time, short_thread_id
+        from ...cli.session_format import _format_relative_time, short_thread_id
 
         gateway = _graph_gateway(ctx)
         threads = await gateway.list_threads(

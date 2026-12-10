@@ -61,18 +61,16 @@ def schedule_task(name: str, cron: str, prompt: str, timezone: str = "") -> str:
         prompt: the full instruction the background scheduler runs each time.
         timezone: optional IANA tz (e.g. "Europe/London"); empty = host local zone.
     """
-    from ..cron import schedule as crons
+    from ..codex_runtime import cron_scheduler as crons
 
-    if not crons.is_available():
-        return "Scheduler unavailable: the langgraph dev backend is not running."
     try:
-        rec = crons.create_schedule(
-            name=name, schedule=cron, prompt=prompt, timezone=timezone or None
+        rec = crons.create_job(
+            name=name, schedule=cron, prompt=prompt, timezone=timezone
         )
     except Exception as e:
         return f"Error: {e}"
     return (
-        f"Scheduled '{name}' [{cron}] — id {rec.get('cron_id')}. It runs unattended in the "
+        f"Scheduled '{name}' [{cron}] — id {rec.get('jobId')}. It runs unattended in the "
         "background; output goes wherever the task's prompt specifies. Use list_scheduled_tasks to review."
     )
 
@@ -80,21 +78,18 @@ def schedule_task(name: str, cron: str, prompt: str, timezone: str = "") -> str:
 @tool
 def list_scheduled_tasks() -> str:
     """List the user's recurring scheduled tasks (id, name, schedule, enabled)."""
-    from ..cron import schedule as crons
+    from ..codex_runtime import cron_scheduler as crons
 
-    if not crons.is_available():
-        return "Scheduler unavailable: the langgraph dev backend is not running."
     try:
-        rows = crons.list_schedules()
+        rows = crons.list_jobs()
     except Exception as e:
         return f"Error: {e}"
     if not rows:
         return "No scheduled tasks."
     lines = []
     for r in rows:
-        meta = r.get("metadata") or {}
         lines.append(
-            f"- {str(r.get('cron_id', ''))[:8]} | {meta.get('name', '')} | "
+            f"- {str(r.get('jobId', ''))[:8]} | {r.get('name', '')} | "
             f"{r.get('schedule', '')} | {'on' if r.get('enabled', True) else 'off'}"
         )
     return "\n".join(lines)
@@ -103,28 +98,24 @@ def list_scheduled_tasks() -> str:
 @tool
 def cancel_scheduled_task(cron_id: str) -> str:
     """Cancel (delete) a scheduled task. Pass the id (or its prefix) shown by list_scheduled_tasks."""
-    from ..cron import schedule as crons
+    from ..codex_runtime import cron_scheduler as crons
 
-    if not crons.is_available():
-        return "Scheduler unavailable: the langgraph dev backend is not running."
     if not (requested_id := cron_id.strip()):
         # Empty prefix would match (and delete) the only cron — refuse it.
         return "Provide the id (or a prefix) of the task to cancel."
     try:
-        rows = crons.list_schedules()
+        rows = crons.list_jobs()
         # B2: collect ALL prefix matches before acting to detect ambiguity.
-        matches = [
-            r for r in rows if str(r.get("cron_id", "")).startswith(requested_id)
-        ]
+        matches = [r for r in rows if str(r.get("jobId", "")).startswith(requested_id)]
         if not matches:
             return f"No scheduled task matching '{requested_id}'."
         if len(matches) > 1:
-            ids = ", ".join(str(r.get("cron_id", ""))[:8] for r in matches)
+            ids = ", ".join(str(r.get("jobId", ""))[:8] for r in matches)
             return (
                 f"Multiple schedules match '{requested_id}' ({ids}) — use a longer id."
             )
-        target = str(matches[0]["cron_id"])
-        crons.delete_schedule(target)
+        target = str(matches[0]["jobId"])
+        crons.delete_job(target)
     except Exception as e:
         return f"Error: {e}"
     return f"Cancelled scheduled task {target}."
@@ -148,7 +139,7 @@ class SchedulerMiddleware(AgentMiddleware):
 
     def _schedules_block(self) -> str:
         """Build the dynamic ``<scheduled_tasks>`` block (empty if none / down)."""
-        from ..cron import schedule as crons
+        from ..codex_runtime import cron_scheduler as crons
 
         def _clean(value: object) -> str:
             # Flatten to one line + drop angle brackets so a task's own name or
@@ -156,9 +147,7 @@ class SchedulerMiddleware(AgentMiddleware):
             return " ".join(str(value).split()).replace("<", "").replace(">", "")
 
         try:
-            if not crons.is_available():
-                return ""
-            rows = crons.list_schedules()
+            rows = crons.list_jobs()
         except Exception:
             return ""
         if not rows:
@@ -170,12 +159,11 @@ class SchedulerMiddleware(AgentMiddleware):
             "questions about them or avoid creating duplicates):",
         ]
         for r in rows:
-            meta = r.get("metadata") or {}
             lines.append(
-                f"- id={str(r.get('cron_id', ''))[:8]} | {_clean(meta.get('name', ''))} | "
+                f"- id={str(r.get('jobId', ''))[:8]} | {_clean(r.get('name', ''))} | "
                 f"{_clean(r.get('schedule', ''))} | "
                 f"{'on' if r.get('enabled', True) else 'off'} | "
-                f"{_clean(meta.get('prompt', ''))[:80]}"
+                f"{_clean(r.get('prompt', ''))[:80]}"
             )
         lines.append("</scheduled_tasks>")
         return "\n".join(lines)

@@ -60,6 +60,9 @@ DEFAULT_ALWAYS_INCLUDE_TOOLS: frozenset[str] = frozenset(
         "read_memory",
         "record_observation",
         "search_observations",
+        "jw_task_get",
+        "jw_task_comment",
+        "jw_task_complete",
     }
 )
 

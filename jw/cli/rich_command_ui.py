@@ -127,7 +127,7 @@ class RichCLICommandUI(CommandUI):
             InquirerControl,
         )
 
-        from ..sessions import _format_relative_time
+        from .session_format import _format_relative_time
         from .widgets.thread_selector import PICKER_STYLE, _build_items
 
         choices: list[Any] = []

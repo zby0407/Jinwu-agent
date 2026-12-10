@@ -15,14 +15,12 @@ import io
 import json
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Any
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from langchain_core.messages import ToolMessage
 from langchain_core.runnables import RunnableConfig
-from langchain_core.tools import InjectedToolCallId, tool
-from langgraph.types import Command
+from langchain_core.tools import tool
 
 from jw.scientific_data.acquisition import acquire
 from jw.scientific_data.contracts import IssueCode, default_repair_mode
@@ -1496,11 +1494,10 @@ def sci_data_discover(
 def sci_data_solar_monthly(
     start_month: str,
     end_month: str,
-    tool_call_id: Annotated[str, InjectedToolCallId],
     allow_network: bool = False,
     output_dir: str = "",
     config: RunnableConfig = None,
-) -> Command:
+) -> str:
     """Acquire and integrate official SILSO and NOAA monthly solar observations.
 
     Use for monthly total sunspot number plus observed F10.7, with no preloaded
@@ -1514,7 +1511,6 @@ def sci_data_solar_monthly(
     Args:
         start_month: First month, YYYY-MM, inclusive.
         end_month: Last month, YYYY-MM, inclusive.
-        tool_call_id: Runtime-injected identifier for the tool receipt.
         allow_network: User has authorized downloading official public data.
         output_dir: Optional new directory relative to the task workspace.
         config: Runtime-injected task workspace configuration.
@@ -1542,14 +1538,7 @@ def sci_data_solar_monthly(
     receipt = dict(
         kind="solar_monthly_integration", summary=describe_result(result), **result
     )
-    return Command(
-        update={
-            "messages": [
-                ToolMessage(content=_result(**receipt), tool_call_id=tool_call_id)
-            ],
-            "structured_response": receipt,
-        }
-    )
+    return _result(**receipt)
 
 
 @tool(parse_docstring=True)

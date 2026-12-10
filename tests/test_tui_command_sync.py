@@ -44,30 +44,28 @@ class _StubApp:
 
 async def test_sync_tui_command_completion_adopts_agent_swap(monkeypatch):
     import jw.cli.tui_interactive as tui_mod
-    from jw import agent as jw_mod
+    from jw.cli.agent import CodexAgentHandle
 
     app = _StubApp()
+    new_agent = CodexAgentHandle(
+        "workspace", SimpleNamespace(model="gpt-5.5", provider="openai")
+    )
     ctx = CommandContext(
-        agent="new-agent",
+        agent=new_agent,
         thread_id="thread-1",
         ui=SimpleNamespace(),
     )
     cmd = SimpleNamespace(name="/model")
 
-    monkeypatch.setattr(
-        jw_mod,
-        "_ensure_config",
-        lambda: SimpleNamespace(model="gpt-5.5", provider="openai"),
-    )
     monkeypatch.setattr(tui_mod, "_channels_is_running", lambda: True)
     app._channel_runtime.bind("old-agent", "old-thread")
 
     await tui_mod._sync_tui_command_completion(app, ctx, "old-agent", cmd)
 
-    assert app._agent_loader.adopt_calls == ["new-agent"]
+    assert app._agent_loader.adopt_calls == [new_agent]
     assert app.model_updates == [("gpt-5.5", "openai")]
     assert app.refresh_calls == [True]
-    assert app._channel_runtime.agent == "new-agent"
+    assert app._channel_runtime.agent == new_agent
     assert app._channel_runtime.thread_id == "thread-1"
 
 

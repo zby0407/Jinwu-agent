@@ -14,7 +14,7 @@ def print_resume_hint(
     out = console or Console()
     out.print("[dim]Goodbye![/dim]")
     if thread_id:
-        from ..sessions import short_thread_id
+        from .session_format import short_thread_id
 
         out.print()
         out.print("[dim]Resume this session with:[/dim]")

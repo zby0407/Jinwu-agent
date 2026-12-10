@@ -38,6 +38,7 @@ from .solar_feature import (
     run_solar_cycle_26_historical_forecast,
     solar_data_open_context,
 )
+from .task_management import TASK_AGENT_TOOLS
 from .think import think_tool
 
 __all__ = [
@@ -55,6 +56,7 @@ __all__ = [
     "SCIENTIFIC_HYPOTHESIS_TOOLS",
     "SOLAR_ACQUISITION_TOOLS",
     "SOLAR_FEATURE_TOOLS",
+    "TASK_AGENT_TOOLS",
     "TOOL_BUNDLE_ENTRY_POINT_GROUP",
     "ToolBundle",
     "audit_solar_data_quality",

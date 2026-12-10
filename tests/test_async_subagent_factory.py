@@ -1,11 +1,4 @@
-"""Tests for ``JW.subagents._factory.build_async_subagent_graph``.
-
-Pins the integration contract that the factory must request middleware
-in async-safe mode (``for_async_subagent=True``). Without this, a future
-refactor that drops the keyword argument would silently re-introduce
-``AskUserMiddleware`` into the deployed graph and reproduce the
-``interrupt()``-based deadlock the flag was added to prevent.
-"""
+"""Tests for middleware used by sub-agent construction."""
 
 from __future__ import annotations
 
@@ -36,84 +29,6 @@ def _assert_subagent_memory_middleware(subagent: dict, *, source_agent: str) -> 
     assert lifecycle_middleware._source_type == MemorySourceType.SUBAGENT
     assert lifecycle_middleware._source_agent == source_agent
     assert lifecycle_middleware._project_id == memory_middleware.project_id
-
-
-@patch("deepagents.create_deep_agent")
-@patch("jw.agent._load_mcp_tools_cached", return_value={})
-@patch("jw.agent._get_default_middleware", return_value=[])
-@patch("jw.agent._get_scoped_backend_factory")
-@patch("jw.agent._ensure_chat_model")
-@patch("jw.agent._ensure_config")
-@patch("jw.utils.load_subagents")
-@patch("jw.config.apply_config_to_env")
-@patch("jw.config.get_effective_config")
-def test_factory_requests_async_safe_middleware(
-    mock_get_cfg,
-    mock_apply_env,
-    mock_load_subs,
-    mock_ensure_cfg,
-    mock_chat,
-    mock_backend,
-    mock_get_mw,
-    mock_mcp,
-    mock_create,
-):
-    """``build_async_subagent_graph`` must call ``_get_default_middleware``
-    with ``for_async_subagent=True``.
-
-    The bare argument call would silently include ``AskUserMiddleware`` in
-    the deployed graph, which deadlocks via ``interrupt()`` (no UI in the
-    langgraph dev subprocess to resume the interrupt).
-    """
-    # Minimal config stub so factory's `cfg.recursion_limit` access works.
-    cfg = MagicMock()
-    cfg.recursion_limit = 1_000_000
-    cfg.memory_profile_enabled = True
-    cfg.memory_observations_enabled = True
-    cfg.memory_observation_writer = MemoryObservationWriter.ALL
-    cfg.memory_workers_enabled = True
-    mock_get_cfg.return_value = cfg
-    # ``_inject_subagent_middleware`` falls back to the module-global
-    # ``_ensure_config()`` when no cfg is passed; without this patch it reads
-    # the user's real config.yaml and applies its keys into os.environ,
-    # making this test depend on machine state and leaking env vars.
-    mock_ensure_cfg.return_value = cfg
-    # Factory looks up the requested name in the loaded subagent specs;
-    # any matching name is fine.
-    mock_load_subs.return_value = [
-        {
-            "name": "writing-agent",
-            "system_prompt": "",
-            "tools": [],
-            "skills": None,
-            "_model_call_limit": 32,
-        }
-    ]
-    # ``create_deep_agent(...).with_config({...})`` chain — return something
-    # chainable so the factory's terminal ``.with_config(...)`` doesn't blow up.
-    mock_create.return_value.with_config.return_value = MagicMock()
-
-    from jw.subagents._factory import build_async_subagent_graph
-
-    build_async_subagent_graph("writing-agent")
-
-    # The contract: factory MUST pass async-safe mode and the source agent name.
-    mock_get_mw.assert_called_once_with(
-        for_async_subagent=True,
-        memory_source_agent="writing-agent",
-        backend_factory=mock_backend.return_value,
-        skills_backend=mock_backend.return_value,
-        skill_sources=None,
-        allowed_tools=None,
-        model_call_limit_override=32,
-    )
-    assert mock_create.call_args.kwargs["skills"] is None
-    subagents = mock_create.call_args.kwargs["subagents"]
-    assert subagents[0]["name"] == "general-purpose"
-    _assert_subagent_memory_middleware(
-        subagents[0],
-        source_agent="general-purpose",
-    )
 
 
 @patch("jw.agent._ensure_chat_model")

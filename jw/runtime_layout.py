@@ -18,15 +18,10 @@ Environment overrides (all optional in a source checkout):
     Absolute path to the Node.js executable bundled with the desktop app.
 ``JW_RUNTIME_ROOT``
     Root of the bundled runtime, used for diagnostics and manifests.
-``JW_LANGGRAPH_COMMAND_JSON``
-    JSON array describing how to invoke the LangGraph CLI, for example
-    ``[".../python3", "-m", "langgraph_cli"]``. This avoids relying on console
-    script shebangs after relocating a bundled interpreter.
 """
 
 from __future__ import annotations
 
-import json
 import os
 import shutil
 from pathlib import Path
@@ -82,32 +77,6 @@ def node_binary() -> str | None:
     if override is not None:
         return str(override) if _is_executable_file(override) else None
     return shutil.which("node")
-
-
-def langgraph_command() -> list[str] | None:
-    """Return an explicitly configured LangGraph command, if one is provided.
-
-    Raises:
-        ValueError: If the override is malformed. A packaged app with a broken
-            command override must fail actionably instead of silently falling
-            back to an unrelated system installation.
-    """
-    raw = os.environ.get("JW_LANGGRAPH_COMMAND_JSON")
-    if not raw:
-        return None
-    try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise ValueError("JW_LANGGRAPH_COMMAND_JSON must be valid JSON") from exc
-    if (
-        not isinstance(parsed, list)
-        or not parsed
-        or not all(isinstance(part, str) and part for part in parsed)
-    ):
-        raise ValueError(
-            "JW_LANGGRAPH_COMMAND_JSON must be a non-empty JSON array of strings"
-        )
-    return parsed
 
 
 # Resolved once for modules that historically exposed a module-level constant.

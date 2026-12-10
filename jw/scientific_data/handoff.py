@@ -9,12 +9,10 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from langchain_core.messages import ToolMessage
-from langgraph.types import Command
 
 from .contracts import utc_now
 from .discovery_support import write_receipt
@@ -85,6 +83,9 @@ def persist_reply(workspace: Path, call_id: str, result: Any) -> Any:
             "scientific_acceptance": "not_independently_reviewed",
             "read_more": "sci_data_runs(kind='handoff', receipt_path=..., content_offset=..., content_limit=...)",
         }
+        native = message.additional_kwargs.get("codex_native")
+        if isinstance(native, dict):
+            payload["codex_native"] = native
         if not receipt.exists():
             write_receipt(receipt, payload)
         else:
@@ -95,11 +96,85 @@ def persist_reply(workspace: Path, call_id: str, result: Any) -> Any:
 
     if isinstance(result, ToolMessage):
         return persist(result)
-    if isinstance(result, Command) and isinstance(result.update, dict):
-        update = dict(result.update)
-        update["messages"] = [persist(m) for m in update.get("messages", [])]
-        return replace(result, update=update)
     return result
+
+
+def persist_native_reply(payload: Mapping[str, Any]) -> ToolMessage | None:
+    """Save an available native scientific specialist final response."""
+    if payload.get("agent_type") != "scientific-data":
+        return None
+    agent_id = payload.get("agent_id")
+    workspace = payload.get("cwd")
+    if not isinstance(agent_id, str) or not agent_id:
+        return None
+    if not isinstance(workspace, str) or not Path(workspace).is_dir():
+        return None
+    content = payload.get("last_assistant_message")
+    message_id = None
+    transcript_content = None
+    transcript_path = payload.get("agent_transcript_path") or payload.get(
+        "transcript_path"
+    )
+    if isinstance(transcript_path, str) and transcript_path:
+        try:
+            with Path(transcript_path).open(encoding="utf-8") as stream:
+                for line in stream:
+                    try:
+                        record = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(record, dict):
+                        continue
+                    message = record.get("payload")
+                    if (
+                        not isinstance(message, dict)
+                        or message.get("type") != "message"
+                    ):
+                        continue
+                    if message.get("role") == "user":
+                        transcript_content = None
+                        message_id = None
+                        continue
+                    if (
+                        message.get("role") != "assistant"
+                        or message.get("phase") not in {None, "final_answer"}
+                        or message.get("tool_calls")
+                    ):
+                        continue
+                    parts = message.get("content")
+                    if not isinstance(parts, list):
+                        continue
+                    text = "".join(
+                        part["text"]
+                        for part in parts
+                        if isinstance(part, dict) and isinstance(part.get("text"), str)
+                    )
+                    if text.strip():
+                        transcript_content = text
+                        message_id = message.get("id")
+        except (OSError, UnicodeError):
+            pass
+    if not isinstance(content, str) or not content.strip():
+        content = transcript_content
+    elif content != transcript_content:
+        message_id = None
+    if not isinstance(content, str) or not content.strip():
+        return None
+    call_id = payload.get("tool_call_id") or agent_id
+    native = {"agent_id": agent_id}
+    if isinstance(payload.get("session_id"), str):
+        native["session_id"] = payload["session_id"]
+    return persist_reply(
+        Path(workspace),
+        str(call_id),
+        ToolMessage(
+            content,
+            tool_call_id=str(call_id),
+            id=message_id if isinstance(message_id, str) else None,
+            name="scientific-data",
+            additional_kwargs={"codex_native": native},
+        ),
+    )
 
 
 def read_reply(workspace: Path, receipt_path: str) -> tuple[dict, str]:

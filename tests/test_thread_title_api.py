@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
 from starlette.testclient import TestClient
 
 from jw.langgraph_dev.http import app
@@ -25,11 +26,12 @@ def test_generate_thread_title_uses_selected_model_without_agent_transcript(
     import jw.langgraph_dev.thread_title_api as title_api
 
     monkeypatch.setenv("JW_AGENT_RUNTIME", "deepagents")
-    selected: list[tuple[str, str | None]] = []
+    selected: list[tuple[str, str, str | None]] = []
+    model_options: list[dict[str, object]] = []
     invocations: list[list[object]] = []
 
     def selected_model(runtime, model, provider):
-        selected.append((model, provider))
+        selected.append((runtime, model, provider))
         return model, provider
 
     class FakeModel:
@@ -37,16 +39,20 @@ def test_generate_thread_title_uses_selected_model_without_agent_transcript(
             invocations.append(messages)
             return SimpleNamespace(content="**“太阳耀斑样本核对”**")
 
+    def get_chat_model(**kwargs):
+        model_options.append(kwargs)
+        return FakeModel()
+
     monkeypatch.setattr(title_api, "_selected_model", selected_model)
     monkeypatch.setattr(
         "jw.llm.models.get_chat_model",
-        lambda **kwargs: FakeModel(),
+        get_chat_model,
     )
 
     response = TestClient(app).post(
         "/api/thread-titles/generate",
         json={
-            "runtime": "deepagents",
+            "runtime": "codex",
             "model": "selected-model",
             "provider": "custom-openai",
             "context": "检查本地太阳耀斑样本的时间范围和质量。",
@@ -55,7 +61,11 @@ def test_generate_thread_title_uses_selected_model_without_agent_transcript(
 
     assert response.status_code == 200
     assert response.json() == {"title": "太阳耀斑样本核对"}
-    assert selected == [("selected-model", "custom-openai")]
+    assert selected == [("codex", "selected-model", "custom-openai")]
+    assert model_options == [
+        {"model": "selected-model", "provider": "custom-openai", "temperature": 0}
+    ]
+    assert response.headers["Cache-Control"] == "no-store"
     assert len(invocations) == 1
     assert "检查本地太阳耀斑样本" in invocations[0][1].content
     assert "thread_id" not in invocations[0][1].content
@@ -78,12 +88,12 @@ def test_generate_thread_title_rejects_empty_or_oversized_context(monkeypatch):
 
     empty = client.post(
         "/api/thread-titles/generate",
-        json={"runtime": "deepagents", "context": "  "},
+        json={"runtime": "codex", "context": "  "},
     )
     oversized = client.post(
         "/api/thread-titles/generate",
         json={
-            "runtime": "deepagents",
+            "runtime": "codex",
             "context": "x" * (MAX_TITLE_CONTEXT_CHARS + 1),
         },
     )
@@ -92,10 +102,11 @@ def test_generate_thread_title_rejects_empty_or_oversized_context(monkeypatch):
     assert oversized.status_code == 413
 
 
-def test_generate_thread_title_rejects_runtime_mismatch(monkeypatch):
+@pytest.mark.parametrize("runtime", ["deepagents", "unknown", None])
+def test_generate_thread_title_rejects_runtime_mismatch(monkeypatch, runtime):
     import jw.langgraph_dev.thread_title_api as title_api
 
-    monkeypatch.setenv("JW_AGENT_RUNTIME", "codex")
+    monkeypatch.setenv("JW_AGENT_RUNTIME", "deepagents")
     monkeypatch.setattr(
         title_api,
         "_selected_model",
@@ -104,7 +115,7 @@ def test_generate_thread_title_rejects_runtime_mismatch(monkeypatch):
 
     response = TestClient(app).post(
         "/api/thread-titles/generate",
-        json={"runtime": "deepagents", "context": "整理观测数据"},
+        json={"runtime": runtime, "context": "整理观测数据"},
     )
 
     assert response.status_code == 409

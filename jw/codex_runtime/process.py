@@ -451,7 +451,7 @@ class CodexAppServerProcess:
                 "--dangerously-bypass-hook-trust",
                 "app-server",
                 *codex_config_overrides(),
-                *jw_mcp_config_overrides(),
+                *jw_mcp_config_overrides(state_dir=self.state_dir),
                 *jw_custom_agent_config_overrides(self.codex_home),
                 *jw_developer_instruction_overrides(),
                 "--listen",

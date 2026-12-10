@@ -60,11 +60,18 @@ async def test_backend_provider_models_endpoint_uses_saved_credentials_server_si
 
 @pytest.mark.asyncio
 async def test_backend_model_config_save_does_not_require_desktop_bridge(monkeypatch):
+    import jw.codex_runtime.service as codex_service_module
     import jw.desktop_setup as desktop_setup
     import jw.langgraph_dev.http as http_module
 
-    monkeypatch.setattr(http_module, "_codex_runtime_active", lambda: False)
     seen = []
+
+    class FakeService:
+        def has_active_turns(self):
+            return False
+
+        async def restart_for_configuration(self):
+            pass
 
     def fake_configure(payload):
         seen.append(payload)
@@ -76,6 +83,9 @@ async def test_backend_model_config_save_does_not_require_desktop_bridge(monkeyp
         }
 
     monkeypatch.setattr(desktop_setup, "configure_from_payload", fake_configure)
+    monkeypatch.setattr(
+        codex_service_module, "codex_runtime_service", lambda: FakeService()
+    )
     transport = httpx.ASGITransport(app=http_module.app)
     async with httpx.AsyncClient(
         transport=transport, base_url="http://testserver"
@@ -112,7 +122,6 @@ async def test_backend_model_config_save_rejects_while_codex_turn_is_active(
             raise AssertionError("must not restart while a turn is active")
 
     configured = []
-    monkeypatch.setattr(http_module, "_codex_runtime_active", lambda: True)
     monkeypatch.setattr(
         codex_service_module, "codex_runtime_service", lambda: FakeService()
     )
@@ -149,7 +158,6 @@ async def test_backend_model_config_save_recycles_inactive_codex_runtime(monkeyp
         async def restart_for_configuration(self):
             restarted.append(True)
 
-    monkeypatch.setattr(http_module, "_codex_runtime_active", lambda: True)
     monkeypatch.setattr(
         codex_service_module, "codex_runtime_service", lambda: FakeService()
     )

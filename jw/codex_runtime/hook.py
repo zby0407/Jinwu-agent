@@ -130,6 +130,16 @@ def _runtime_context(workspace: Path | None) -> str:
         question = str(task.get("research_question") or "").strip()
         if question:
             lines.append(f"Research question: {question}")
+        thread_id, _ = _thread_run(task)
+        if thread_id:
+            try:
+                from jw.tasks.agent_tools import active_task_context, workspace_base
+
+                task_context = active_task_context(workspace_base(workspace), thread_id)
+            except Exception:
+                task_context = ""
+            if task_context:
+                lines.extend(task_context.lstrip("\n").split("\n"))
         manifest = _read_json(workspace / "input_manifest.json")
         direct_inputs = (
             manifest.get("inputs") if isinstance(manifest.get("inputs"), list) else []
@@ -185,18 +195,17 @@ def _memory_context(workspace: Path | None, agent: str) -> str:
     if workspace is None:
         return ""
     try:
-        from jw.middleware.memory import create_memory_middleware
-        from jw.memory.project import resolve_project_id
+        from jw.memory.context import MemoryContext
         from jw.paths import MEMORIES_DIR
 
-        project_id = resolve_project_id(workspace)
-        middleware = create_memory_middleware(
-            str(MEMORIES_DIR),
+        memory_context = MemoryContext(
+            memory_dir=MEMORIES_DIR,
             workspace_dir=workspace,
             source_agent=agent or "codex",
         )
-        observation_index = middleware._refresh_observation_index_context()
-        profile = middleware._read_profile_memory()
+        project_id = memory_context.project_id
+        observation_index = memory_context._refresh_observation_index_context()
+        profile = memory_context._read_profile_memory()
     except Exception:
         return ""
     instructions = f"""<memory_instructions>
@@ -399,7 +408,7 @@ def _native_data_preflight(
         pass
     try:
         from jw.codex_runtime.mcp_bridge import _task_execution_context
-        from jw.orchestration.review_driver import _open_data_context_preflight
+        from jw.orchestration.research_hooks import _open_data_context_preflight
         from jw.research_protocols import detect_analysis_protocol
 
         task = _task(workspace)
@@ -468,7 +477,7 @@ def _research_orchestration_context(
     directive = ""
     if stage:
         try:
-            from jw.orchestration.review_driver import _CANONICAL_CHECKPOINT_DIRECTIVE
+            from jw.orchestration.research_hooks import _CANONICAL_CHECKPOINT_DIRECTIVE
 
             directive = str(_CANONICAL_CHECKPOINT_DIRECTIVE.get(stage) or "")
         except Exception:
@@ -495,7 +504,7 @@ def _research_orchestration_context(
     }
     if data_context is not None:
         try:
-            from jw.orchestration.review_driver import _data_context_projection
+            from jw.orchestration.research_hooks import _data_context_projection
 
             payload_out["deterministic_data_context"] = _data_context_projection(
                 data_context
@@ -544,7 +553,7 @@ def _research_orchestration_context(
             "revision_review_id": bounded_action.get("revision_review_id"),
         }
         try:
-            from jw.orchestration.review_driver import (
+            from jw.orchestration.research_hooks import (
                 _bound_research_question,
                 _load_portfolio_ranking_capsule,
                 _upstream_context,
@@ -1512,6 +1521,9 @@ def _handle(payload: dict[str, Any]) -> dict[str, Any]:
     if event == "PostToolUse":
         return _posttool_result(payload)
     if event == "SubagentStop":
+        from jw.scientific_data.handoff import persist_native_reply
+
+        persist_native_reply(payload)
         _checkpoint_native_producer(payload)
         _launch_memory_worker(payload, source_type="subagent")
         return {}

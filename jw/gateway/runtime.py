@@ -1,20 +1,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
 
-from langgraph_sdk import get_client
-from langgraph_sdk.client import LangGraphClient
-
-from .local import LocalGraphGateway, LocalThreadStore
-from .server import (
-    DEFAULT_GRAPH_ID,
-    LangGraphServerGateway,
-    LangGraphServerThreadStore,
-)
+from .codex import CodexGateway
 from .types import GraphGateway, ThreadStore
 
-RuntimeGatewayBackend = Literal["local", "langgraph_server"]
+RuntimeGatewayBackend = str
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,39 +16,7 @@ class RuntimeGateways:
     graph_gateway: GraphGateway
 
 
-def create_runtime_gateways(
-    *,
-    backend: RuntimeGatewayBackend = "local",
-    base_url: str | None = None,
-    graph_id: str = DEFAULT_GRAPH_ID,
-    headers: dict[str, str] | None = None,
-    langgraph_client: LangGraphClient | None = None,
-) -> RuntimeGateways:
-    """Create gateway handles for CLI/TUI/serve execution."""
-    if backend == "langgraph_server":
-        if base_url is None and langgraph_client is None:
-            raise ValueError("base_url is required for langgraph_server gateways")
-        server_thread_store = LangGraphServerThreadStore(
-            client=langgraph_client
-            if langgraph_client is not None
-            else get_client(url=base_url, headers=headers),
-            graph_id=graph_id,
-        )
-
-        return RuntimeGateways(
-            thread_store=server_thread_store,
-            graph_gateway=LangGraphServerGateway(
-                server_thread_store,
-                graph_id=graph_id,
-            ),
-        )
-
-    if backend != "local":
-        raise ValueError(f"Unsupported runtime gateway backend: {backend}")
-
-    local_thread_store = LocalThreadStore()
-
-    return RuntimeGateways(
-        thread_store=local_thread_store,
-        graph_gateway=LocalGraphGateway(thread_store=local_thread_store),
-    )
+def create_runtime_gateways() -> RuntimeGateways:
+    """Create the native Codex gateway used by CLI, TUI, and channels."""
+    gateway = CodexGateway()
+    return RuntimeGateways(thread_store=gateway, graph_gateway=gateway)

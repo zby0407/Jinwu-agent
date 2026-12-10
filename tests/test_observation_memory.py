@@ -5,13 +5,11 @@ import re
 import threading
 from collections.abc import Sequence
 from datetime import datetime
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 import yaml
-from blockbuster import BlockBuster
 from langchain.agents.middleware.types import AgentState
 from langchain.tools import ToolRuntime
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -20,8 +18,8 @@ from langchain_core.tools import BaseTool
 from langgraph.runtime import ExecutionInfo, Runtime
 from pydantic import BaseModel
 
-from jw.config import JWConfig, MemoryObservationWriter
-from jw.gateway import background_runs
+from jw.config import JWConfig
+from jw.gateway import background_types
 from jw.memory import (
     launch as memory_launch,
 )
@@ -32,7 +30,7 @@ from jw.memory import (
     source_context,
     worker_activity,
 )
-from jw.memory.agents import memory_worker, observation_linker
+from jw.memory import agent_support
 from jw.memory.observations import (
     MemoryScope,
     MemorySourceType,
@@ -146,8 +144,8 @@ def _memory_worker_run(
     source_agent: str = "JW",
     source_session_id: str = "thread-1",
     trajectory_digest: str = "digest-1",
-) -> background_runs.BackgroundRun:
-    return background_runs.BackgroundRun(
+) -> background_types.BackgroundRun:
+    return background_types.BackgroundRun(
         name="JWMemory worker",
         url="http://x",
         graph_id=memory_launch.TURN_MEMORY_WORKER_GRAPH_ID,
@@ -168,8 +166,8 @@ def _observation_linker_run(
     *,
     thread_id: str = "linker-thread",
     run_id: str = "linker-run",
-) -> background_runs.BackgroundRun:
-    return background_runs.BackgroundRun(
+) -> background_types.BackgroundRun:
+    return background_types.BackgroundRun(
         name="JWMemory observation linker",
         url="http://x",
         graph_id=memory_launch.OBSERVATION_LINKER_GRAPH_ID,
@@ -266,15 +264,6 @@ def _tool_by_name(tools: Sequence[BaseTool], name: str) -> BaseTool:
     matches = [tool for tool in tools if tool.name == name]
     assert len(matches) == 1
     return matches[0]
-
-
-def _fast_watcher_config(
-    *, max_poll_failures: int = 3
-) -> background_runs.BackgroundRunWatcherConfig:
-    return background_runs.BackgroundRunWatcherConfig(
-        poll_interval_seconds=0,
-        max_poll_failures=max_poll_failures,
-    )
 
 
 @pytest.fixture(autouse=True)
@@ -1738,12 +1727,11 @@ async def test_lifecycle_schedules_turn_worker_without_awaiting(tmp_path, monkey
     launched: list[memory_scheduler.ObservationLinkerContext] = []
     coordinator = memory_scheduler.MemoryScheduler(launch_linker=launched.append)
 
-    async def fake_launch(request, **kwargs):
+    def fake_launch(request, **kwargs):
         calls.append((request, kwargs["hooks"]))
 
     monkeypatch.setattr(
-        memory_launch,
-        "alaunch_background_run",
+        "jw.memory.runtime.enqueue_worker",
         fake_launch,
     )
     middleware = memory_lifecycle.JWMemoryLifecycleMiddleware(
@@ -1771,8 +1759,8 @@ async def test_lifecycle_schedules_turn_worker_without_awaiting(tmp_path, monkey
 
     assert len(calls) == 1
     request, hooks = calls[0]
-    assert request.graph_id == memory_launch.TURN_MEMORY_WORKER_GRAPH_ID
-    assert request.name == "JWMemory worker"
+    assert request.source_type == MemorySourceType.TURN
+    assert request.source_agent == "JW"
     assert hooks.on_before_run is not None
     assert hooks.on_started is not None
     assert hooks.on_finished is not None
@@ -1809,36 +1797,22 @@ def test_lifecycle_skips_memory_worker_without_runtime_thread_id(tmp_path, monke
     )
 
 
-def test_subagent_summary_writer_uses_worker_metadata(tmp_path, monkeypatch):
+def test_subagent_summary_writer_uses_worker_metadata(tmp_path):
     summary = "Completed the analysis."
-    monkeypatch.setattr(
-        memory_worker,
-        "_current_configurable",
-        lambda: {
-            "jwmemory_source_session_id": "thread-1",
-            "jwmemory_source_agent": "writing-agent",
-            "jwmemory_project_id": "P-project",
-            "jwmemory_trajectory_digest": "digest-1",
-        },
-    )
-    middleware = memory_worker._SubagentSummaryWriterMiddleware(
-        memory_dir=tmp_path / "memories"
-    )
-
-    state: AgentState[object] = {
-        "messages": [],
-        "structured_response": memory_worker.SubagentMemoryDecision(summary=summary),
-    }
-    middleware.after_agent(
-        state,
-        _runtime(),
+    agent_support._write_subagent_summary(
+        memory_dir=tmp_path / "memories",
+        session_id="thread-1",
+        source_agent="writing-agent",
+        project_id="P-project",
+        trajectory_digest="digest-1",
+        summary=summary,
     )
 
     paths = list((tmp_path / "memories" / "executions" / "thread-1").glob("*.md"))
     assert len(paths) == 1
     metadata, body = _read_memory_document(paths[0])
     assert _stable_created_at(metadata) == {
-        "id": memory_worker._execution_summary_id(
+        "id": agent_support._execution_summary_id(
             session_id="thread-1",
             source_agent="writing-agent",
             trajectory_digest="digest-1",
@@ -2243,7 +2217,7 @@ def test_observation_linker_does_not_launch_when_observations_disabled(
         lambda: JWConfig(memory_observations_enabled=False),
     )
     launch_call = MagicMock()
-    monkeypatch.setattr(memory_launch, "launch_background_run", launch_call)
+    monkeypatch.setattr("jw.memory.runtime.enqueue_linker", launch_call)
 
     run = memory_launch.launch_observation_linker(context)
 
@@ -2266,7 +2240,7 @@ async def test_async_observation_linker_does_not_launch_when_observations_disabl
         lambda: JWConfig(memory_observations_enabled=False),
     )
     launch_call = MagicMock()
-    monkeypatch.setattr(memory_launch, "alaunch_background_run", launch_call)
+    monkeypatch.setattr("jw.memory.runtime.enqueue_linker", launch_call)
 
     run = await memory_launch.alaunch_observation_linker(context)
 
@@ -2288,7 +2262,7 @@ def test_observation_linker_launch_hooks_track_running_status(tmp_path):
 
 
 def test_observation_linker_uses_read_search_memory_and_link_tool(tmp_path):
-    tools = observation_linker._observation_linker_tools(
+    tools = agent_support._observation_linker_tools(
         memory_dir=tmp_path / "memories",
         workspace_dir=tmp_path / "workspace",
     )
@@ -2299,473 +2273,6 @@ def test_observation_linker_uses_read_search_memory_and_link_tool(tmp_path):
         "link_observations",
     ]
     assert "record_observation" not in {tool.name for tool in tools}
-
-
-def test_memory_worker_accepts_roots_at_build_time(tmp_path, monkeypatch):
-    calls = []
-
-    def fake_build(**kwargs):
-        calls.append(kwargs)
-        return MagicMock()
-
-    monkeypatch.setattr(memory_worker, "_build_memory_worker_agent", fake_build)
-
-    memory_worker.build_memory_worker_graph(
-        MemorySourceType.TURN,
-        memory_dir=tmp_path / "memories",
-        workspace_dir=tmp_path / "workspace",
-    )
-
-    assert calls[0]["memory_dir"] == tmp_path / "memories"
-    assert calls[0]["workspace_dir"] == tmp_path / "workspace"
-
-
-def test_structured_memory_worker_disables_thinking(monkeypatch, tmp_path):
-    import importlib
-
-    import deepagents
-    from langchain.agents.factory import ProviderStrategy
-
-    from jw.memory.agents import _factory
-
-    agent_module = importlib.import_module("jw.agent")
-
-    class FakeModel:
-        def __init__(self):
-            self.model_name = "qwen3.7-plus"
-            self.thinking = {"type": "enabled"}
-            self.reasoning = None
-            self.model_kwargs = {"thinking": {"type": "enabled"}}
-            self.extra_body = None
-
-        def model_copy(self, *, update):
-            assert update == {
-                "thinking": None,
-                "extra_body": {"enable_thinking": False},
-            }
-            clone = FakeModel()
-            clone.thinking = None
-            clone.model_kwargs = {}
-            clone.extra_body = update["extra_body"]
-            return clone
-
-    class FakeAgent:
-        def with_config(self, config):
-            assert config == {"recursion_limit": _factory.MEMORY_AGENT_RECURSION_LIMIT}
-            return self
-
-    captured = {}
-
-    def fake_create_deep_agent(**kwargs):
-        captured.update(kwargs)
-        return FakeAgent()
-
-    monkeypatch.setattr(agent_module, "_ensure_auxiliary_chat_model", FakeModel)
-    monkeypatch.setattr(deepagents, "create_deep_agent", fake_create_deep_agent)
-
-    _factory.build_memory_agent_graph(
-        name="memory-worker",
-        system_prompt="test",
-        memory_dir=tmp_path / "memories",
-        workspace_dir=tmp_path / "workspace",
-        tools=[],
-        middleware=[],
-        response_format=memory_worker.SubagentMemoryDecision,
-        backend=object(),
-    )
-
-    assert captured["model"].thinking is None
-    assert isinstance(captured["response_format"], ProviderStrategy)
-    assert captured["response_format"].schema is memory_worker.SubagentMemoryDecision
-    assert any(
-        type(item).__name__ == "QwenToolCompatibilityMiddleware"
-        for item in captured["middleware"]
-    )
-
-
-def test_structured_dashscope_auxiliary_worker_disables_thinking(monkeypatch, tmp_path):
-    import importlib
-
-    import deepagents
-
-    from jw.memory.agents import _factory
-
-    agent_module = importlib.import_module("jw.agent")
-
-    class FakeModel:
-        def __init__(self):
-            self.model_name = "deepseek-v4-pro"
-            self.thinking = None
-            self.reasoning = None
-            self.model_kwargs = {}
-            self.extra_body = None
-            self.openai_api_base = (
-                "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
-            )
-
-        def model_copy(self, *, update):
-            assert update == {"extra_body": {"enable_thinking": False}}
-            clone = FakeModel()
-            clone.extra_body = update["extra_body"]
-            return clone
-
-    class FakeAgent:
-        def with_config(self, config):
-            return self
-
-    captured = {}
-
-    def fake_create_deep_agent(**kwargs):
-        captured.update(kwargs)
-        return FakeAgent()
-
-    monkeypatch.setattr(agent_module, "_ensure_auxiliary_chat_model", FakeModel)
-    monkeypatch.setattr(deepagents, "create_deep_agent", fake_create_deep_agent)
-
-    _factory.build_memory_agent_graph(
-        name="memory-worker",
-        system_prompt="test",
-        memory_dir=tmp_path / "memories",
-        workspace_dir=tmp_path / "workspace",
-        tools=[],
-        middleware=[],
-        response_format=memory_worker.SubagentMemoryDecision,
-        backend=object(),
-    )
-
-    assert captured["model"].extra_body == {"enable_thinking": False}
-
-
-def _memory_tool_names(middleware) -> list[str]:
-    memory_middleware = next(item for item in middleware if getattr(item, "tools", ()))
-    return [tool.name for tool in memory_middleware.tools]
-
-
-@pytest.mark.parametrize(
-    ("source_type", "observation_writer", "expected_tools"),
-    [
-        (
-            MemorySourceType.SUBAGENT,
-            MemoryObservationWriter.AGENT,
-            ["search_observations", "read_memory"],
-        ),
-        (
-            MemorySourceType.SUBAGENT,
-            MemoryObservationWriter.WORKER,
-            ["search_observations", "read_memory", "record_observation"],
-        ),
-        (
-            MemorySourceType.TURN,
-            MemoryObservationWriter.WORKER,
-            ["search_observations", "read_memory", "record_observation"],
-        ),
-        (
-            MemorySourceType.TURN,
-            MemoryObservationWriter.ALL,
-            ["search_observations", "read_memory", "record_observation"],
-        ),
-        (
-            MemorySourceType.SUBAGENT,
-            MemoryObservationWriter.ALL,
-            ["search_observations", "read_memory", "record_observation"],
-        ),
-    ],
-)
-def test_memory_worker_observation_writer_modes(
-    tmp_path,
-    source_type: MemorySourceType,
-    observation_writer: MemoryObservationWriter,
-    expected_tools: list[str],
-):
-    middleware = memory_worker._memory_worker_middleware(
-        memory_dir=tmp_path / "memories",
-        workspace_dir=tmp_path / "workspace",
-        source_type=source_type,
-        observation_writer=observation_writer,
-    )
-
-    assert type(middleware[0]).__name__ == "ToolErrorHandlerMiddleware"
-    assert _memory_tool_names(middleware) == expected_tools
-
-
-def test_sync_memory_worker_watcher_untracks_without_counting_on_poll_abort(
-    tmp_path, monkeypatch
-):
-    memory_dir = tmp_path / "memories"
-    _mark_worker_started(memory_dir)
-    profile_path = memory_dir / "profile" / "USER_PROFILE.md"
-    profile_path.parent.mkdir(parents=True)
-    profile_path.write_text("# User profile\n\n- later update\n", encoding="utf-8")
-
-    class _Runs:
-        def get(self, **_kwargs):
-            raise RuntimeError("poll failed")
-
-    monkeypatch.setattr(
-        "langgraph_sdk.get_sync_client",
-        lambda **_kwargs: SimpleNamespace(runs=_Runs()),
-    )
-
-    background_runs.watch_background_run_sync(
-        url="http://x",
-        thread_id="worker-thread",
-        run_id="run-1",
-        hooks=memory_launch._memory_worker_launch_hooks(memory_dir),
-        watcher_config=_fast_watcher_config(max_poll_failures=1),
-    )
-    status = worker_activity.memory_worker_status()
-    assert status.is_running is False
-    assert status.profile_updates == 0
-    assert status.observations_recorded == 0
-
-
-async def test_async_memory_worker_watcher_untracks_without_counting_on_poll_abort(
-    tmp_path, monkeypatch
-):
-    memory_dir = tmp_path / "memories"
-    _mark_worker_started(memory_dir)
-    observation_path = memory_dir / "observations" / "global" / "O-1.md"
-    observation_path.parent.mkdir(parents=True)
-    observation_path.write_text("# Observation\n", encoding="utf-8")
-
-    class _Runs:
-        async def get(self, **_kwargs):
-            raise RuntimeError("poll failed")
-
-    await background_runs.awatch_background_run(
-        SimpleNamespace(runs=_Runs()),
-        thread_id="worker-thread",
-        run_id="run-1",
-        hooks=memory_launch._memory_worker_launch_hooks(memory_dir),
-        watcher_config=_fast_watcher_config(max_poll_failures=1),
-    )
-    status = worker_activity.memory_worker_status()
-    assert status.is_running is False
-    assert status.profile_updates == 0
-    assert status.observations_recorded == 0
-
-
-async def test_async_memory_worker_watcher_counts_completion_under_blockbuster(
-    tmp_path,
-):
-    memory_dir = tmp_path / "memories"
-    _mark_worker_started(memory_dir)
-    profile_path = memory_dir / "profile" / "USER_PROFILE.md"
-    profile_path.parent.mkdir(parents=True)
-    profile_path.write_text("# User profile\n\n- later update\n", encoding="utf-8")
-
-    class _Runs:
-        async def get(self, **_kwargs):
-            return {"status": "success"}
-
-    blocker = BlockBuster(scanned_modules=[memory_worker, worker_activity])
-    blocker.activate()
-    try:
-        await background_runs.awatch_background_run(
-            SimpleNamespace(runs=_Runs()),
-            thread_id="worker-thread",
-            run_id="run-1",
-            hooks=memory_launch._memory_worker_launch_hooks(memory_dir),
-        )
-    finally:
-        blocker.deactivate()
-    status = worker_activity.memory_worker_status()
-    assert status.is_running is False
-    assert status.profile_updates == 1
-    assert status.observations_recorded == 0
-
-
-def test_memory_worker_watcher_untracks_when_client_creation_fails(
-    tmp_path, monkeypatch
-):
-    memory_dir = tmp_path / "memories"
-    _mark_worker_started(memory_dir)
-    profile_path = memory_dir / "profile" / "USER_PROFILE.md"
-    profile_path.parent.mkdir(parents=True)
-    profile_path.write_text("# User profile\n\n- later update\n", encoding="utf-8")
-
-    monkeypatch.setattr(
-        "langgraph_sdk.get_sync_client",
-        lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("client failed")),
-    )
-
-    with pytest.raises(RuntimeError, match="client failed"):
-        background_runs.watch_background_run_sync(
-            url="http://x",
-            thread_id="worker-thread",
-            run_id="run-1",
-            hooks=memory_launch._memory_worker_launch_hooks(memory_dir),
-        )
-    status = worker_activity.memory_worker_status()
-    assert status.is_running is False
-    assert status.profile_updates == 0
-    assert status.observations_recorded == 0
-
-
-def test_memory_worker_skips_when_langgraph_dev_unavailable(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        background_runs, "default_background_run_url", lambda: "http://x"
-    )
-    monkeypatch.setattr(
-        "jw.langgraph_dev.manager.is_langgraph_dev_running",
-        lambda **_kwargs: False,
-    )
-
-    def fail_get_sync_client(*_args, **_kwargs):
-        raise AssertionError("client should not be created")
-
-    monkeypatch.setattr("langgraph_sdk.get_sync_client", fail_get_sync_client)
-
-    middleware = memory_lifecycle.JWMemoryLifecycleMiddleware(
-        memory_dir=tmp_path / "memories",
-        workspace_dir=tmp_path / "workspace",
-        project_id="P-project",
-        source_type=MemorySourceType.TURN,
-        source_agent="JW",
-    )
-    middleware.after_agent(
-        {"messages": [HumanMessage("hi"), AIMessage("done", name="JW")]},
-        _runtime("thread-1"),
-    )
-
-
-def test_memory_worker_marks_active_status(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        background_runs, "default_background_run_url", lambda: "http://x"
-    )
-    monkeypatch.setattr(
-        memory_launch,
-        "_worker_workspace_dir",
-        lambda _workspace_dir: "/tmp/ws",
-    )
-    monkeypatch.setattr(
-        "jw.langgraph_dev.manager.is_langgraph_dev_running",
-        lambda **_kwargs: True,
-    )
-
-    fake_client = MagicMock()
-    fake_client.threads.create.return_value = {"thread_id": "worker-thread"}
-    fake_client.runs.create.return_value = {"run_id": "run-1", "status": "pending"}
-    monkeypatch.setattr("langgraph_sdk.get_sync_client", lambda **_kwargs: fake_client)
-
-    spawned: list[background_runs.BackgroundRun] = []
-
-    trajectory: list[source_context.CompactMessage] = [
-        {"role": "human", "content": "hi"}
-    ]
-
-    memory_dir = tmp_path / "memories"
-    context = _memory_source_context(
-        memory_dir=memory_dir,
-        workspace_dir=tmp_path / "workspace",
-        trajectory=trajectory,
-    )
-    request = memory_launch.memory_worker_launch_request(context)
-    background_runs.launch_background_run(
-        request,
-        hooks=memory_launch._memory_worker_launch_hooks(memory_dir),
-        spawn_status_watcher=spawned.append,
-    )
-
-    assert worker_activity.memory_worker_status().is_running is True
-    expected_metadata = {
-        "run_kind": "jwmemory_turn_worker",
-        "source_session_id": "thread-1",
-        "source_agent": "JW",
-        "project_id": "P-project",
-        "trajectory_digest": source_context._trajectory_digest(trajectory),
-        "workspace_dir": "/tmp/ws",
-    }
-    fake_client.threads.create.assert_called_once_with(
-        graph_id=memory_launch.TURN_MEMORY_WORKER_GRAPH_ID,
-        metadata=expected_metadata,
-    )
-    fake_client.runs.create.assert_called_once()
-    run_kwargs = fake_client.runs.create.call_args.kwargs
-    assert run_kwargs["thread_id"] == "worker-thread"
-    assert run_kwargs["metadata"] == expected_metadata
-    assert run_kwargs["config"]["configurable"]["thread_id"] == "worker-thread"
-    assert [(run.url, run.thread_id, run.run_id) for run in spawned] == [
-        ("http://x", "worker-thread", "run-1")
-    ]
-    profile_path = memory_dir / "profile" / "USER_PROFILE.md"
-    profile_path.parent.mkdir(parents=True)
-    profile_path.write_text("# User profile\n\n- remembered\n", encoding="utf-8")
-    observation_path = memory_dir / "observations" / "global" / "O-1.md"
-    observation_path.parent.mkdir(parents=True)
-    observation_path.write_text("# Observation\n", encoding="utf-8")
-    delta = worker_activity.mark_memory_worker_finished("worker-thread", "run-1")
-    status = worker_activity.memory_worker_status()
-    assert delta == worker_activity.MemoryOutputDelta(
-        memory_dir=memory_dir,
-        profile_paths=("profile/USER_PROFILE.md",),
-        observation_paths=("observations/global/O-1.md",),
-    )
-    assert status.is_running is False
-    assert status.profile_updates == 1
-    assert status.observations_recorded == 1
-
-
-async def test_async_memory_worker_offloads_blocking_work(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        background_runs, "default_background_run_url", lambda: "http://x"
-    )
-    monkeypatch.setattr(
-        memory_launch,
-        "_worker_workspace_dir",
-        lambda _workspace_dir: "/tmp/ws",
-    )
-
-    call_threads: list[tuple[str, int]] = []
-
-    def fake_is_running(**_kwargs):
-        call_threads.append(("health", threading.get_ident()))
-        return True
-
-    def fake_snapshot(_memory_dir):
-        call_threads.append(("snapshot", threading.get_ident()))
-        return worker_activity.MemoryOutputSnapshot(
-            profile_files={},
-            observation_files=frozenset(),
-        )
-
-    monkeypatch.setattr(
-        "jw.langgraph_dev.manager.is_langgraph_dev_running",
-        fake_is_running,
-    )
-    monkeypatch.setattr(memory_launch, "snapshot_memory_outputs", fake_snapshot)
-
-    class _Threads:
-        async def create(self, **_kwargs):
-            return {"thread_id": "worker-thread"}
-
-    class _Runs:
-        async def create(self, **_kwargs):
-            return {"run_id": "run-1", "status": "pending"}
-
-    fake_client = SimpleNamespace(threads=_Threads(), runs=_Runs())
-    monkeypatch.setattr("langgraph_sdk.get_client", lambda **_kwargs: fake_client)
-
-    spawned: list[background_runs.BackgroundRun] = []
-
-    event_loop_thread = threading.get_ident()
-    context = _memory_source_context(
-        memory_dir=tmp_path / "memories",
-        workspace_dir=tmp_path / "workspace",
-        trajectory=[{"role": "human", "content": "hi"}],
-    )
-    request = memory_launch.memory_worker_launch_request(context)
-    await background_runs.alaunch_background_run(
-        request,
-        hooks=memory_launch._memory_worker_launch_hooks(tmp_path / "memories"),
-        spawn_status_watcher=spawned.append,
-    )
-    assert [name for name, _thread_id in call_threads] == ["health", "snapshot"]
-    assert all(thread_id != event_loop_thread for _name, thread_id in call_threads)
-    assert worker_activity.memory_worker_status().is_running is True
-    assert [(run.url, run.thread_id, run.run_id) for run in spawned] == [
-        ("http://x", "worker-thread", "run-1")
-    ]
 
 
 def test_completed_memory_activity_clear_preserves_pending_worker_delta(tmp_path):

@@ -54,9 +54,6 @@ def main():
             "JW_WORKSPACE_DIR": str(workspace),
             "JW_RUNTIME_ROOT": str(args.runtime.resolve()),
             "JW_PROJECT_ROOT": str((args.source or args.runtime / "project").resolve()),
-            "JW_LANGGRAPH_COMMAND_JSON": json.dumps(
-                [str(args.python.resolve()), "-m", "langgraph_cli"]
-            ),
             "JW_DESKTOP_MANAGED": "1",
             "PYTHON_DOTENV_DISABLED": "1",
             "PYTHONUTF8": "1",
