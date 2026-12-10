@@ -7,7 +7,7 @@ import { getConfig, saveConfig, DeploymentConfig, DEFAULT_ASSISTANT_ID } from "@
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { ClientProvider } from "@/providers/ClientProvider";
-import { Menu, MessagesSquare } from "@/components/kubai-icons";
+import { Menu, MessagesSquare, PanelLeftClose, PanelLeftOpen } from "@/components/kubai-icons";
 import {
   ResizablePanel,
   ResizablePanelGroup,
@@ -79,6 +79,7 @@ function HomePageInner({
   const showChat = view === null || legacyInspectorTab !== null;
   const navigationView = showChat ? null : view === "workflow" ? "schedule" : view;
   const compactNavigation = showChat || navigationView === "tasks" || navigationView === "solar" || navigationView === "wiki" || navigationView === "papers" || navigationView === "memory" || navigationView === "schedule";
+  const sessionsSidebarVisible = showChat || view === "tasks";
   const inspectorOpen = showChat && (inspector === "1" || legacyInspectorTab !== null);
   const activeInspectorTab: InspectorTab = legacyInspectorTab ?? (
     inspectorTab === "artifacts" ? "git" :
@@ -110,6 +111,7 @@ function HomePageInner({
   }, []);
   const [viewportWidth, setViewportWidth] = useState(0);
   const [preferredHistoryWidth, setPreferredHistoryWidth] = useState<number | null>(null);
+  const [historyCollapsed, setHistoryCollapsed] = useState(false);
   const [preferredWorkspaceWidth, setPreferredWorkspaceWidth] = useState<number | null>(null);
   const isDesktopLayout = viewportWidth >= 768;
   const historyMaxWidth = Math.max(historyMinWidth,
@@ -275,12 +277,21 @@ function HomePageInner({
                     <div className="platform-sidebar-brand-row">
                       <button
                         type="button"
-                        className="platform-sidebar-brand platform-brand-home"
-                        aria-label="返回工作台"
-                        title="返回工作台"
-                        onClick={() => navigate("home")}
+                        className={`platform-sidebar-brand platform-brand-home${sessionsSidebarVisible ? " platform-brand-toggle" : ""}`}
+                        aria-label={sessionsSidebarVisible ? (historyCollapsed ? "展开左侧会话栏" : "折叠左侧会话栏") : "返回工作台"}
+                        title={sessionsSidebarVisible ? (historyCollapsed ? "展开左侧会话栏" : "折叠左侧会话栏") : "返回工作台"}
+                        aria-expanded={sessionsSidebarVisible ? !historyCollapsed : undefined}
+                        aria-controls={sessionsSidebarVisible ? historySidebarId : undefined}
+                        onClick={sessionsSidebarVisible ? () => setHistoryCollapsed(collapsed => !collapsed) : () => navigate("home")}
                       >
-                        <Image src="/jw-logo.jpg" alt="" width={26} height={26} className="size-7 shrink-0 rounded-full object-cover" priority />
+                        <span className="relative inline-flex size-7 shrink-0 items-center justify-center">
+                          <Image src="/jw-logo.jpg" alt="" width={26} height={26} className="size-7 rounded-full object-cover" priority />
+                          {sessionsSidebarVisible && (
+                            historyCollapsed
+                              ? <PanelLeftOpen className="platform-brand-toggle-icon size-[18px]" aria-hidden="true" />
+                              : <PanelLeftClose className="platform-brand-toggle-icon size-[18px]" aria-hidden="true" />
+                          )}
+                        </span>
                         <span className="platform-sidebar-brand-text">金乌智能科研平台</span>
                       </button>
                     </div>
@@ -293,12 +304,13 @@ function HomePageInner({
                   <aside
                     id={historySidebarId}
                     aria-label="研究会话"
-                    hidden={!showChat && view !== "tasks"}
-                    className="relative h-full min-h-0 shrink-0 border-l border-black/[0.04] bg-transparent dark:border-white/[0.05]"
-                    style={{ width: historyWidth }}
+                    hidden={!sessionsSidebarVisible}
+                    data-collapsed={historyCollapsed || undefined}
+                    className="platform-history-sidebar relative h-full min-h-0 shrink-0 border-l border-black/[0.04] bg-transparent dark:border-white/[0.05]"
+                    style={{ width: historyCollapsed ? 0 : historyWidth }}
                   >
                     <ThreadList onNewChat={startNewChat} onThreadSelect={selectThread} onMutateReady={registerHistoryRefresh} />
-                    {(showChat || view === "tasks") && (
+                    {sessionsSidebarVisible && !historyCollapsed && (
                       <SidebarResizeHandle
                         side="left"
                         label="调整左侧会话栏宽度"

@@ -285,10 +285,18 @@ body {
 .platform-sidebar-brand { display: flex; align-items: center; gap: 10px; padding: 15px 18px 10px; text-align: left; }
 .platform-sidebar-brand-text { overflow: hidden; font-size: 13px; font-weight: 650; letter-spacing: -.01em; color: light-dark(#17232f, var(--color-text-primary)); white-space: nowrap; text-overflow: ellipsis; }
 .platform-brand-home { cursor: pointer; }
-.platform-brand-home:hover img { box-shadow: 0 0 0 3px #dbeafe; }
+.platform-brand-home:not(.platform-brand-toggle):hover img { box-shadow: 0 0 0 3px #dbeafe; }
 .platform-brand-home:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+/* 悬停或键盘聚焦时，金乌 logo 交叉淡出为左侧会话栏折叠按钮 */
+.platform-brand-toggle img { transition: opacity 140ms ease; }
+.platform-brand-toggle-icon { position: absolute; inset: 0; margin: auto; opacity: 0; color: light-dark(#334155, var(--color-text-tertiary)); transition: opacity 140ms ease; pointer-events: none; }
+.platform-brand-toggle:is(:hover, :focus-visible) img { opacity: 0; }
+.platform-brand-toggle:is(:hover, :focus-visible) .platform-brand-toggle-icon { opacity: 1; color: light-dark(#075985, var(--brand)); }
 .platform-sidebar-brand-row { display: flex; align-items: center; gap: 4px; padding-right: 8px; }
 .platform-sidebar-brand-row .platform-sidebar-brand { flex: 1; min-width: 0; }
+/* 左侧会话栏折叠：宽度过渡与导航栏同节奏，折叠后内容退出可访问树 */
+.platform-history-sidebar { transition: width 220ms cubic-bezier(0.2, 0.75, 0.25, 1); }
+.platform-history-sidebar[data-collapsed="true"] { overflow: hidden; border-left-width: 0; visibility: hidden; }
 .platform-sidebar-footer { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin-top: auto; border-top: 1px solid light-dark(#e9edef, var(--color-border-light)); padding: 9px 12px; }
 .platform-health-indicator {
   display: inline-flex;
@@ -329,6 +337,7 @@ body {
 .platform-primary-sidebar[data-compact="true"] .platform-health-label { max-width: 0; opacity: 0; }
 @media (prefers-reduced-motion: reduce) {
   .platform-health-indicator, .platform-health-label { transition: none; }
+  .platform-history-sidebar, .platform-brand-toggle img, .platform-brand-toggle-icon { transition: none; }
 }
 .platform-primary-sidebar[data-compact="true"] .platform-sidebar-brand-row { flex-direction: column; padding-right: 0; gap: 0; }
 .platform-primary-sidebar[data-compact="true"] .gateway-user-panel { flex-direction: column; gap: 4px; padding-inline: 0; }
