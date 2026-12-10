@@ -6,17 +6,15 @@ import { parseAsInteger, parseAsStringLiteral, useQueryState, useQueryStates } f
 import { getConfig, saveConfig, DeploymentConfig, DEFAULT_ASSISTANT_ID } from "@/lib/config";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
-import { Assistant } from "@langchain/langgraph-sdk";
-import { ClientProvider, useClient, useRuntimeStatus } from "@/providers/ClientProvider";
+import { ClientProvider } from "@/providers/ClientProvider";
 import { Menu, MessagesSquare } from "@/components/kubai-icons";
 import {
-  ResizableHandle,
   ResizablePanel,
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
 import { ThreadList } from "@/app/components/ThreadList";
 import { ChatProvider } from "@/providers/ChatProvider";
-import { ChatInterface } from "@/app/components/ChatInterface";
+import { CodexChatInterface } from "@/app/components/ChatInterface";
 import { ChatSurface } from "@/app/components/ChatDotBackground";
 import { SkillsMarketplace } from "@/app/components/SkillsMarketplace";
 import { MemoryPanel } from "@/app/components/MemoryPanel";
@@ -31,9 +29,6 @@ import { useMemoryActivity } from "@/app/hooks/useMemoryActivity";
 import { RealtimeActivityBridge } from "@/app/components/RealtimeActivityBridge";
 import { RealtimeActivityProvider } from "@/providers/RealtimeActivityProvider";
 import { setThreadAutoApprove } from "@/lib/autoApprove";
-import type { MainChatReporter } from "@/lib/asyncAgents";
-import { useAsyncAgents } from "@/app/hooks/useAsyncAgents";
-import { AgentsPanel } from "@/app/components/AgentsPanel";
 import { InspectorPanel, type InspectorTab } from "@/app/components/InspectorPanel";
 import { SidebarResizeHandle } from "@/app/components/SidebarResizeHandle";
 import { PlatformNavigation, ResearchWorkbench, PlatformPlaceholder } from "@/app/components/ResearchPlatform";
@@ -42,6 +37,7 @@ import { ModelManagement } from "@/app/components/ModelManagement";
 import { DataCenter } from "@/app/components/DataCenter";
 import { SolarActivity, type SolarTab } from "@/app/components/SolarActivity";
 import { liveSolarSections, type LiveSolarTarget } from "@/lib/solarLive";
+import { ConversationTaskChip, taskPanelSlotId, TaskWorkspace } from "@/app/components/tasks/TaskWorkspace";
 
 const historySidebarId = "research-history-sidebar";
 const compactNavigationWidth = 60;
@@ -49,7 +45,6 @@ const historyMinWidth = 224;
 const workspaceMinWidth = 304;
 const chatMinWidthWithWorkspace = 260;
 const desktopCanvasSpacing = 24;
-const agentPanelWidthWithHandle = 305;
 const fitWidth = (width: number, min: number, max: number) => Math.max(min, Math.min(max, width));
 
 interface HomePageInnerProps {
@@ -61,11 +56,10 @@ function HomePageInner({
   config,
   handleSaveConfig,
 }: HomePageInnerProps) {
-  const client = useClient();
-  const runtime = useRuntimeStatus();
   const gatewayMe = useGatewayMe();
   const [threadId, setThreadId] = useQueryState("threadId");
   const [view, setView] = useQueryState("view");
+  const [, setTaskId] = useQueryState("taskId");
   const [solarTab, setSolarTab] = useQueryState("solarTab", parseAsStringLiteral<SolarTab>(["live", "cycle"]).withDefault("live"));
   const [solarTarget, setSolarTarget] = useQueryStates({
     solarSection: parseAsStringLiteral(liveSolarSections),
@@ -84,7 +78,7 @@ function HomePageInner({
   const legacyInspectorTab = view === "workspace" ? "workspace" : view === "artifacts" ? "git" : null;
   const showChat = view === null || legacyInspectorTab !== null;
   const navigationView = showChat ? null : view === "workflow" ? "schedule" : view;
-  const compactNavigation = showChat || navigationView === "solar" || navigationView === "wiki" || navigationView === "papers" || navigationView === "memory" || navigationView === "schedule";
+  const compactNavigation = showChat || navigationView === "tasks" || navigationView === "solar" || navigationView === "wiki" || navigationView === "papers" || navigationView === "memory" || navigationView === "schedule";
   const inspectorOpen = showChat && (inspector === "1" || legacyInspectorTab !== null);
   const activeInspectorTab: InspectorTab = legacyInspectorTab ?? (
     inspectorTab === "artifacts" ? "git" :
@@ -94,10 +88,6 @@ function HomePageInner({
   const [memoryObs, setMemoryObs] = useQueryState("memoryObs");
   const [memoryExec, setMemoryExec] = useQueryState("memoryExec");
   const { markSeen: markMemorySeen } = useMemoryActivity();
-  const isResearchSection = view !== "skills" && view !== "memory";
-  const { tasks: agentTasks } = useAsyncAgents(threadId, { enabled: runtime.agentRuntime !== "codex" && runtime.backendReady && Boolean(threadId) });
-  const hasRunningAgent = agentTasks.some(task => task.liveStatus === "running");
-  const showAgentSidebar = hasRunningAgent && isResearchSection && view !== "agents";
   const [mobileSidebar, setMobileSidebar] = useState<"navigation" | "history" | null>(null);
   const closeMobileSidebar = useCallback(() => setMobileSidebar(null), []);
   const navigate = useCallback((target: string) => {
@@ -118,13 +108,12 @@ function HomePageInner({
   const registerHistoryRefresh = useCallback((refresh: (() => void) | null) => {
     refreshThreads.current = refresh;
   }, []);
-  const [assistant, setAssistant] = useState<Assistant | null>(null);
   const [viewportWidth, setViewportWidth] = useState(0);
   const [preferredHistoryWidth, setPreferredHistoryWidth] = useState<number | null>(null);
   const [preferredWorkspaceWidth, setPreferredWorkspaceWidth] = useState<number | null>(null);
   const isDesktopLayout = viewportWidth >= 768;
   const historyMaxWidth = Math.max(historyMinWidth,
-    Math.min(448, viewportWidth - compactNavigationWidth - 360 - (showAgentSidebar ? 300 : 0)));
+    Math.min(448, viewportWidth - compactNavigationWidth - 360));
   const historyDefault = fitWidth(Math.round(viewportWidth * 0.22), historyMinWidth, 272);
   const historyWidth = fitWidth(
     preferredHistoryWidth ?? historyDefault,
@@ -132,11 +121,8 @@ function HomePageInner({
     historyMaxWidth
   );
   const chatRoom = viewportWidth - compactNavigationWidth - historyWidth - desktopCanvasSpacing;
-  const showDesktopAgentSidebar = showAgentSidebar && isDesktopLayout && (
-    !inspectorOpen || chatRoom >= chatMinWidthWithWorkspace + agentPanelWidthWithHandle + workspaceMinWidth
-  );
   const workspaceMaxWidth = Math.min(560, Math.max(0,
-    chatRoom - chatMinWidthWithWorkspace - (showDesktopAgentSidebar ? agentPanelWidthWithHandle : 0),
+    chatRoom - chatMinWidthWithWorkspace,
   ));
   const workspaceMin = Math.min(workspaceMinWidth, workspaceMaxWidth);
   const workspaceDefault = viewportWidth >= 1100
@@ -145,87 +131,6 @@ function HomePageInner({
   const workspaceWidth = fitWidth(preferredWorkspaceWidth ?? workspaceDefault, workspaceMin, workspaceMaxWidth);
   const [chatSessionRevision, setChatSessionRevision] = useState(0);
   const [chatDraft, setChatDraft] = useState("");
-  // "Submit a message on the main thread" — registered by ChatInterface while
-  // it is mounted and used by the automatic running-agent panel to loop an
-  // async result back to the main agent.
-  const [notifyMainChat, setNotifyMainChat] = useState<MainChatReporter | null>(
-    null
-  );
-  const fetchAssistant = useCallback(async () => {
-    const isUUID =
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-        config.assistantId
-      );
-
-    const resolve = async (): Promise<Assistant> => {
-      // A UUID addresses one assistant directly; otherwise list the graph's
-      // assistants and prefer the system default (fall back to the first).
-      if (isUUID) {
-        return await client.assistants.get(config.assistantId);
-      }
-      const assistants = await client.assistants.search({
-        graphId: config.assistantId,
-        limit: 100,
-      });
-      const found =
-        assistants.find((a) => a.metadata?.["created_by"] === "system") ??
-        assistants[0];
-      if (!found) throw new Error("未找到此图对应的助手。" );
-      return found;
-    };
-
-    if (runtime.agentRuntime === "codex") {
-      setAssistant({
-        assistant_id: config.assistantId,
-        graph_id: config.assistantId,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-        config: {},
-        metadata: {},
-        version: 1,
-        name: config.assistantId,
-        context: {},
-      });
-      return;
-    }
-
-    // The langgraph backend may not be ready the instant the page mounts — the
-    // request then fails with "Failed to fetch". Retry a few times so a transient
-    // startup race self-heals instead of surfacing a scary console error.
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      try {
-        setAssistant(await resolve());
-        return;
-      } catch (error) {
-        if (attempt < 2) {
-          await new Promise((r) => setTimeout(r, 700));
-          continue;
-        }
-        console.warn(
-          "Couldn't resolve the 金乌 assistant; addressing the graph by id instead. Is the backend running?",
-          error
-        );
-      }
-    }
-
-    // Fallback: address the graph directly by id (works on `langgraph dev`).
-    setAssistant({
-      assistant_id: config.assistantId,
-      graph_id: config.assistantId,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-      config: {},
-      metadata: {},
-      version: 1,
-      name: config.assistantId,
-      context: {},
-    });
-  }, [client, config.assistantId, runtime.agentRuntime]);
-
-  useEffect(() => {
-    if (runtime.backendReady) fetchAssistant();
-  }, [fetchAssistant, runtime.backendReady]);
-
   useEffect(() => {
     const updateLayout = () => {
       const width = window.innerWidth;
@@ -342,7 +247,7 @@ function HomePageInner({
             <h1 className="truncate text-sm font-semibold tracking-wide text-foreground sm:text-base">怀柔基地 · 金乌智能科研平台</h1>
           </div>
           <div className="flex shrink-0 items-center gap-1 sm:gap-2">
-            {showChat && (
+            {(showChat || view === "tasks") && (
               <Dialog open={isDesktopLayout === false && mobileSidebar === "history"} onOpenChange={open => setMobileSidebar(open ? "history" : null)}>
                 <DialogTrigger asChild>
                   <Button variant="ghost" size="icon" className="md:hidden" aria-label="打开研究会话"><MessagesSquare className="size-5" /></Button>
@@ -385,12 +290,12 @@ function HomePageInner({
                   <aside
                     id={historySidebarId}
                     aria-label="研究会话"
-                    hidden={!showChat}
+                    hidden={!showChat && view !== "tasks"}
                     className="relative h-full min-h-0 shrink-0 border-l border-black/[0.04] bg-transparent dark:border-white/[0.05]"
                     style={{ width: historyWidth }}
                   >
                     <ThreadList onNewChat={startNewChat} onThreadSelect={selectThread} onMutateReady={registerHistoryRefresh} />
-                    {showChat && (
+                    {(showChat || view === "tasks") && (
                       <SidebarResizeHandle
                         side="left"
                         label="调整左侧会话栏宽度"
@@ -415,15 +320,13 @@ function HomePageInner({
                   in the background. Cost is bounded: only the *current*
                   thread's state is held; no accumulation per switch. */}
                 <ChatSurface visible={showChat}>
+                    <ConversationTaskChip config={config} threadId={threadId} visible={showChat} onOpenTask={id => { void setTaskId(id); void setView("tasks"); }} />
                     <ChatProvider
                       key={chatSessionRevision}
-                      activeAssistant={assistant}
                       onHistoryRevalidate={() => refreshThreads.current?.()}
                     >
-                      <ChatInterface
-                        assistant={assistant}
+                      <CodexChatInterface
                         initialDraft={chatDraft}
-                        onNotifyReady={(fn) => setNotifyMainChat(() => fn)}
                         onNavigate={handleDashboardNav}
                         onOpenThread={selectThread}
                         onToggleWorkspace={toggleInspector}
@@ -432,6 +335,7 @@ function HomePageInner({
                       <RealtimeActivityBridge />
                     </ChatProvider>
                 </ChatSurface>
+                {view === "tasks" && <TaskWorkspace config={config} panelSize={isDesktopLayout ? { width: workspaceWidth, minWidth: workspaceMin, maxWidth: workspaceMaxWidth, onResize: setPreferredWorkspaceWidth } : undefined} onOpenThread={selectThread} onBack={showResearch} />}
                 {view === "home" && <ResearchWorkbench onView={navigate} onNewResearch={startNewChat} onOpenThread={selectThread}
                   onOpenSolar={openSolarTarget} onOpenDraft={openResearchDraft} />}
                 {view === "observatories" && <PlatformPlaceholder title="观测设施" description="仪器实时遥测与设施控制尚未接入。可在数据中心查看已配置的科学数据接口。" image="/platform/huairou-telescope.jpg" onChat={showResearch} />}
@@ -470,15 +374,6 @@ function HomePageInner({
                 {(view === "schedule" || view === "workflow") && <ScheduledTasksPanel />}
               </ResizablePanel>
 
-              {showDesktopAgentSidebar && (
-                <>
-                  <ResizableHandle />
-                  <ResizablePanel id="agents" order={3} defaultSize={26} minSize={20} className="relative min-w-[300px] overflow-y-auto border-l border-border bg-background p-4 text-foreground">
-                    <h2 className="mb-3 text-sm font-semibold">智能体协同 · 运行中</h2>
-                    <AgentsPanel onReportToMainChat={notifyMainChat} />
-                  </ResizablePanel>
-                </>
-              )}
               </ResizablePanelGroup>
               {showChat && (
                 <InspectorPanel
@@ -491,6 +386,7 @@ function HomePageInner({
                   onToggle={toggleInspector}
                 />
               )}
+              {view === "tasks" && <div id={taskPanelSlotId} className="contents" />}
             </div>
             </div>
           </RealtimeActivityProvider>

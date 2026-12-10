@@ -211,6 +211,7 @@ async function installBackend(
     codexActiveTurnId = null,
     codexEvents = null,
     codexTokenUsage = null,
+    codexBranches = false,
     regenerationFlow = false,
     holdRegeneration = false,
     failRegenerationCleanup = false,
@@ -219,6 +220,9 @@ async function installBackend(
     threadTitle = "隔离回放测试",
     threadActions = false,
     threadStatus = "idle",
+    canonicalThreadId = null,
+    editResponseThreadId = null,
+    editResponseSnapshot = null,
     managedModels = null,
     dropFirstJoin = false,
     submitStream = false,
@@ -240,6 +244,53 @@ async function installBackend(
     release: null,
   };
   let currentCodexItems = codexItems ?? CODEX_ITEMS;
+  let selectedBranch = THREAD_ID;
+  const childThreadId = "codex-branch-child";
+  const branchMetadata = () => ({
+    threadId: selectedBranch,
+    rootThreadId: THREAD_ID,
+    branches: codexBranches ? [
+      { branchId: THREAD_ID, threadId: THREAD_ID, parentThreadId: null, messageId: null, kind: "root", createdAt: "2026-12-09T00:00:00Z" },
+      { branchId: childThreadId, threadId: childThreadId, parentThreadId: THREAD_ID, messageId: "codex-answer-1", kind: "regeneration", createdAt: "2026-12-09T00:01:00Z" },
+    ] : [],
+    messageBranches: codexBranches ? ["codex-user-1", "codex-answer-1"].map((messageId) => ({
+      messageId,
+      branch: selectedBranch,
+      branchOptions: [THREAD_ID, childThreadId],
+    })) : [],
+  });
+  const branchSnapshot = () => ({
+    messages: [],
+    items: selectedBranch === THREAD_ID ? CODEX_ITEMS : CODEX_ITEMS.map((item) =>
+      item.id === "codex-answer-1" ? { ...item, text: "分支二的最终回答。" } : item),
+    activeTurnId: null,
+    pendingApprovals: [],
+    events: [],
+    ...branchMetadata(),
+  });
+  const responseSnapshot = (id, text) => ({
+    messages: [],
+    items: [
+      {
+        type: "userMessage",
+        id: "edited-user-message",
+        content: [{ type: "text", text }],
+        status: "completed",
+      },
+      {
+        type: "agentMessage",
+        id: "edited-agent-message",
+        text: "编辑后已切换到新 Codex 会话。",
+        status: "completed",
+      },
+    ],
+    activeTurnId: null,
+    pendingApprovals: [],
+    goal: null,
+    events: [],
+    ...branchMetadata(),
+    threadId: id,
+  });
   let releaseCodexEvents;
   const codexEventsReady = codexEvents
     ? new Promise((resolve) => {
@@ -355,6 +406,97 @@ async function installBackend(
     }
     if (path.startsWith(backendPrefix)) {
       const apiPath = path.slice(backendPrefix.length);
+      if (method === "GET" && apiPath === "/api/tasks/changes")
+        return json({ revision: 0, changed: false });
+      if (method === "GET" && ["/api/tasks", "/api/tasks/conversations"].includes(apiPath))
+        return json({ items: [], next_cursor: null, total: 0, workspace_revision: 0 });
+      if (method === "GET" && /^\/api\/codex\/threads\/[^/]+\/metadata$/.test(apiPath))
+        return json({ modelOverride: null });
+      if (method === "GET" && apiPath === "/api/codex/branches")
+        return json(branchMetadata());
+      if (method === "POST" && apiPath === "/api/codex/threads") {
+        observed.mutations.push(`${method} ${apiPath}`);
+        const body = request.postDataJSON();
+        const id = canonicalThreadId || body.threadId;
+        return json({
+          thread: {
+            threadId: id,
+            codexThreadId: `codex-${id}`,
+            cwd: body.cwd,
+            model: body.model ?? null,
+            provider: body.provider ?? null,
+          },
+        });
+      }
+      if (method === "POST" && apiPath === "/api/codex/messages/edit") {
+        observed.mutations.push(`${method} ${apiPath}`);
+        const body = request.postDataJSON();
+        const id = editResponseThreadId || body.threadId;
+        return json({
+          threadId: id,
+          turnId: "edited-turn",
+          ...(editResponseSnapshot
+            ? { snapshot: responseSnapshot(id, body.text) }
+            : {}),
+        });
+      }
+      if (method === "POST" && apiPath === "/api/codex/turns") {
+        observed.mutations.push(`${method} ${apiPath}`);
+        return json({
+          threadId: request.postDataJSON().threadId,
+          turnId: "new-thread-turn",
+        });
+      }
+      if (
+        method === "PATCH" &&
+        /^\/api\/codex\/threads\/[^/]+\/metadata$/.test(apiPath)
+      ) {
+        observed.mutations.push(`${method} ${apiPath}`);
+        return json({ ok: true });
+      }
+      if (
+        editResponseThreadId &&
+        method === "GET" &&
+        apiPath === `/api/codex/threads/${editResponseThreadId}`
+      ) {
+        return json(responseSnapshot(editResponseThreadId, "编辑后的问题"));
+      }
+      if (
+        canonicalThreadId &&
+        method === "GET" &&
+        apiPath === `/api/codex/threads/${canonicalThreadId}`
+      ) {
+        return json({
+          messages: [],
+          items: [],
+          activeTurnId: null,
+          pendingApprovals: [],
+          goal: null,
+          events: [],
+          ...branchMetadata(),
+          threadId: canonicalThreadId,
+        });
+      }
+      if (
+        (editResponseThreadId || canonicalThreadId) &&
+        method === "GET" &&
+        apiPath === `/api/codex/threads/${editResponseThreadId || canonicalThreadId}/events`
+      ) {
+        return route.fulfill({
+          status: 200,
+          contentType: "text/event-stream",
+          body: "retry: 5000\n\n",
+        });
+      }
+      if (codexBranches && method === "POST" && apiPath === "/api/codex/branches/select") {
+        observed.mutations.push(`${method} ${apiPath}`);
+        selectedBranch = request.postDataJSON().branchId;
+        return json({ threadId: selectedBranch, snapshot: branchSnapshot() });
+      }
+      if (codexBranches && method === "GET" && apiPath === `/api/codex/threads/${childThreadId}`)
+        return json(branchSnapshot());
+      if (codexBranches && method === "GET" && apiPath === `/api/codex/threads/${childThreadId}/events`)
+        return route.fulfill({ status: 200, contentType: "text/event-stream", body: "retry: 5000\n\n" });
       if (
         regenerationFlow &&
         method === "POST" &&
@@ -417,6 +559,7 @@ async function installBackend(
           pendingApprovals: [],
           goal: null,
           events: [],
+          ...branchMetadata(),
         });
       }
       if (method === "GET" && apiPath === "/api/codex/threads/list") {
@@ -559,6 +702,8 @@ async function installBackend(
           provider: managedModels?.provider ?? null,
           models: managedModels?.models ?? [],
         });
+      if (method === "POST" && path === "/api/workspace/bind")
+        return json({ binding: { workspace: "/isolated-fixture" } });
       if (method !== "GET") observed.mutations.push(`${method} ${path}`);
       if (
         projectPreview &&
@@ -771,6 +916,46 @@ test("codex traces collapse as one group after the final answer", async ({ page,
   await expect(trace).toHaveAttribute("aria-expanded", "true");
   await expect(page.getByRole("button", { name: /运行命令 cat cycles\.txt/ })).toBeVisible();
   await expect(page.getByRole("heading", { name: "最终总结" })).toBeVisible();
+});
+
+test("codex native versions switch snapshots without starting turns", async ({ page, baseURL }) => {
+  const backend = await installBackend(page, baseURL, { codex: true, codexBranches: true });
+  await page.goto(`/?threadId=${THREAD_ID}`);
+  await expect(page.getByRole("button", { name: "旧版历史 · 只读", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "下一个回答版本", exact: true }).click();
+  await expect(page).toHaveURL(/threadId=codex-branch-child/);
+  await expect(page.getByText("分支二的最终回答。", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "下一个回答版本", exact: true })).toBeDisabled();
+  await page.getByRole("button", { name: "上一个消息版本", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_ID}`));
+  await expect(page.getByRole("heading", { name: "最终总结" })).toBeVisible();
+  expect(backend.observed.mutations).toEqual([
+    "POST /api/codex/branches/select", "POST /api/codex/branches/select",
+  ]);
+  expect(backend.observed.unexpected).toEqual([]);
+  expect(backend.observed.errors).toEqual([]);
+  if (process.env.CODEX_SCREENSHOT_DIR)
+    await page.screenshot({ path: `${process.env.CODEX_SCREENSHOT_DIR}/codex-branches.png`, fullPage: true });
+});
+
+test("codex ignores a branch selection response after starting a new conversation", async ({ page, baseURL }) => {
+  const backend = await installBackend(page, baseURL, { codex: true, codexBranches: true });
+  let release;
+  let started = false;
+  await page.route("**/be/api/codex/branches/select", async (route) => {
+    started = true;
+    await new Promise((resolve) => { release = resolve; });
+    await route.fulfill({ json: { threadId: "stale-branch", snapshot: { items: [{ ...CODEX_ITEMS[3], text: "过期分支回答" }] } } });
+  });
+  await page.goto(`/?threadId=${THREAD_ID}`);
+  await page.getByRole("button", { name: "下一个回答版本", exact: true }).click();
+  await expect.poll(() => started).toBe(true);
+  await page.getByRole("complementary", { name: "研究会话" }).getByRole("button", { name: "开始新实验" }).click();
+  await expect(page).not.toHaveURL(/threadId=/);
+  release();
+  await expect(page.getByRole("button", { name: "下一个回答版本", exact: true })).toHaveCount(0);
+  await expect(page.getByText("过期分支回答", { exact: true })).toHaveCount(0);
+  expect(backend.observed.unexpected).toEqual([]);
 });
 
 test("codex keeps only the latest active trace open and toggles segments independently", async ({ page, baseURL }) => {
@@ -1543,6 +1728,59 @@ test("editing and copying preserve their state across cancellation and version s
   await draft.press("Enter");
   await expect(draft).toHaveCount(0);
   expect(backend.observed.mutations).toEqual([]);
+  expect(backend.observed.unexpected).toEqual([]);
+  expect(backend.observed.errors).toEqual([]);
+});
+
+test("editing selects the Codex thread returned by the edit response", async ({
+  page,
+  baseURL,
+}) => {
+  const editedThreadId = "codex-edited-thread";
+  const backend = await installBackend(page, baseURL, {
+    codex: true,
+    editResponseThreadId: editedThreadId,
+    editResponseSnapshot: true,
+  });
+  await page.goto(`/?threadId=${THREAD_ID}&assistantId=JW`);
+  await expect(page.getByText(HUMAN.content, { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "编辑消息", exact: true }).click();
+  const draft = page.getByRole("textbox", { name: "编辑消息", exact: true });
+  await draft.fill("编辑后的问题");
+  await page.getByRole("button", { name: "保存并发送", exact: true }).click();
+
+  await expect(
+    page.getByText("编辑后已切换到新 Codex 会话。", { exact: true })
+  ).toBeVisible();
+  await expect
+    .poll(() => new URL(page.url()).searchParams.get("threadId"))
+    .toBe(editedThreadId);
+  expect(backend.observed.mutations).toContain("POST /api/codex/messages/edit");
+  expect(backend.observed.unexpected).toEqual([]);
+  expect(backend.observed.errors).toEqual([]);
+});
+
+test("new Codex messages select the canonical thread returned by creation", async ({
+  page,
+  baseURL,
+}) => {
+  const canonicalThreadId = "codex-canonical-thread";
+  const backend = await installBackend(page, baseURL, {
+    codex: true,
+    empty: true,
+    canonicalThreadId,
+  });
+  await page.goto("/?assistantId=JW");
+  const draft = page.getByRole("textbox", { name: "消息", exact: true });
+  await draft.fill("创建一个新的 Codex 会话");
+  await page.getByRole("button", { name: "发送消息", exact: true }).click();
+
+  await expect
+    .poll(() => new URL(page.url()).searchParams.get("threadId"))
+    .toBe(canonicalThreadId);
+  expect(backend.observed.mutations).toContain("POST /api/codex/threads");
+  expect(backend.observed.mutations).toContain("POST /api/codex/turns");
   expect(backend.observed.unexpected).toEqual([]);
   expect(backend.observed.errors).toEqual([]);
 });

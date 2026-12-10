@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Bot, Brain, ChevronUp, LoaderCircle as Loader2, MessageSquareText } from "@/components/kubai-icons";
-import type { Message } from "@langchain/langgraph-sdk";
+import type { ChatMessage as Message } from "@/lib/chatMessage";
 import type { ActionRequest, ReviewConfig, ToolCall } from "@/app/types/types";
 import type { SubAgentStep } from "@/lib/subAgentActivity";
 import { ChatMessage } from "./ChatMessage";
@@ -42,12 +42,9 @@ interface ActionGroupProps {
   submittedActionRequestKeys: Set<string>;
   onActionRequestSubmitted: (key: string) => void;
   reviewConfigsMap: Map<string, ReviewConfig> | null;
-  stream: unknown;
   onResumeInterrupt: (value: unknown) => Promise<boolean>;
-  graphId?: string;
   autoApprove: boolean;
   subAgentSteps: Record<string, SubAgentStep[]>;
-  ui: any[] | undefined;
   /** Owning thread id — scopes durable GenUI interaction state. */
   threadId?: string | null;
   // CompactionSummary anchoring: rendered before the matching item inside the group.
@@ -134,12 +131,9 @@ export const ActionGroup = React.memo<ActionGroupProps>(function ActionGroup({
   submittedActionRequestKeys,
   onActionRequestSubmitted,
   reviewConfigsMap,
-  stream,
   onResumeInterrupt,
-  graphId,
   autoApprove,
   subAgentSteps,
-  ui,
   threadId,
   compactionAnchorId,
   summarizationEvent,
@@ -244,9 +238,6 @@ export const ActionGroup = React.memo<ActionGroupProps>(function ActionGroup({
       >
         {items.map((item) => {
           const isLastOverall = item.message.id === lastMessageId;
-          const messageUi = ui?.filter(
-            (u) => u.metadata?.message_id === item.message.id
-          );
           const showCompactionBefore =
             compactionAnchorId === item.message.id;
           const reasoning = reasoningOf(item.message);
@@ -275,9 +266,6 @@ export const ActionGroup = React.memo<ActionGroupProps>(function ActionGroup({
                   reviewConfigsMap={
                     isLastOverall ? reviewConfigsMap ?? undefined : undefined
                   }
-                  ui={messageUi}
-                  stream={stream}
-                  graphId={graphId}
                   onResumeInterrupt={onResumeInterrupt}
                   isLoading={isLoading}
                   autoApprove={autoApprove}
@@ -317,10 +305,7 @@ export const ActionGroup = React.memo<ActionGroupProps>(function ActionGroup({
                     reviewConfigsMap={
                       isLastOverall ? reviewConfigsMap ?? undefined : undefined
                     }
-                    ui={messageUi}
-                    stream={stream}
                     onResumeInterrupt={onResumeInterrupt}
-                    graphId={graphId}
                     autoApprove={autoApprove}
                     subAgentSteps={subAgentSteps}
                     threadId={threadId}
@@ -349,9 +334,6 @@ export const ActionGroup = React.memo<ActionGroupProps>(function ActionGroup({
           return null;
         const previewItem = items.find((i) => i.message.id === lastMessageId);
         if (!previewItem) return null;
-        const messageUi = ui?.filter(
-          (u) => u.metadata?.message_id === previewItem.message.id
-        );
         return (
           <div className="mt-2 space-y-2 border-l-2 border-border pl-3">
             <ChatMessage
@@ -363,10 +345,7 @@ export const ActionGroup = React.memo<ActionGroupProps>(function ActionGroup({
               submittedActionRequestKeys={submittedActionRequestKeys}
               onActionRequestSubmitted={onActionRequestSubmitted}
               reviewConfigsMap={reviewConfigsMap ?? undefined}
-              ui={messageUi}
-              stream={stream}
               onResumeInterrupt={onResumeInterrupt}
-              graphId={graphId}
               autoApprove={autoApprove}
               subAgentSteps={subAgentSteps}
               threadId={threadId}

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { v4 as uuidv4 } from "uuid";
-import type { Message } from "@langchain/langgraph-sdk";
+import type { ChatMessage as Message } from "@/lib/chatMessage";
 import type { TodoItem } from "@/app/types/types";
 import { bindThreadWorkspace } from "@/lib/workspaceBinding.js";
 import { getThreadAutoApprove } from "@/lib/autoApprove";
@@ -16,8 +16,26 @@ import { toast } from "sonner";
 const EMPTY_SUB_AGENT_ACTIVITY: Record<string, SubAgentStep[]> = {};
 const EMPTY_RUN_PROGRESS: Record<string, ActiveRunProgress> = {};
 
+interface CodexBranchMessageMetadata {
+  messageId: string;
+  branch: string;
+  branchOptions: string[];
+}
+
+interface CodexBranchSnapshot {
+  branches: Array<{
+    branchId: string;
+    threadId: string;
+    parentThreadId: string | null;
+    messageId: string | null;
+    kind: string;
+    createdAt: string;
+  }>;
+  messageBranches: CodexBranchMessageMetadata[];
+}
+
 function apiBase() {
-  return (getConfig()?.deploymentUrl || "http://127.0.0.1:6174").replace(/\/+$/, "");
+  return (getConfig()?.deploymentUrl || "/be").replace(/\/+$/, "");
 }
 
 function textOf(content: unknown): string {
@@ -84,6 +102,10 @@ export function useCodexChat({
   const [turnStatuses, setTurnStatuses] = useState<Record<string, string>>({});
   const [approvals, setApprovals] = useState<any[]>([]);
   const [goal, setGoal] = useState<any | null>(null);
+  const [branchSnapshot, setBranchSnapshot] = useState<CodexBranchSnapshot>({
+    branches: [],
+    messageBranches: [],
+  });
   const [threadLoading, setThreadLoading] = useState(false);
   const currentThreadIdRef = useRef(threadId);
   currentThreadIdRef.current = threadId;
@@ -93,6 +115,8 @@ export function useCodexChat({
   const sourceRef = useRef<EventSource | null>(null);
   const threadLoadSeqRef = useRef(0);
   const historyRevalidateRef = useRef(onHistoryRevalidate);
+  const selectedSnapshotRef = useRef<{ threadId: string; snapshot: any } | null>(null);
+  const branchSelectionRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -113,6 +137,12 @@ export function useCodexChat({
     setTurnStatuses(snapshot.turnStatuses || {});
     setApprovals(snapshot.pendingApprovals || []);
     setGoal(snapshot.goal || null);
+    if (Array.isArray(snapshot.branches) && Array.isArray(snapshot.messageBranches)) {
+      setBranchSnapshot({
+        branches: snapshot.branches,
+        messageBranches: snapshot.messageBranches,
+      });
+    }
     for (const event of snapshot.events || []) lastSeqRef.current = Math.max(lastSeqRef.current, Number(event.seq || 0));
   }, []);
 
@@ -139,6 +169,46 @@ export function useCodexChat({
     }
   }, [applySnapshot]);
 
+  const selectResponseThread = useCallback(async (
+    payload: any,
+    fallbackThreadId: string,
+    originThreadId?: string | null,
+    originLoadSeq?: number,
+  ) => {
+    const responseThreadId = typeof payload?.threadId === "string"
+      ? payload.threadId
+      : typeof payload?.thread?.threadId === "string"
+        ? payload.thread.threadId
+        : fallbackThreadId;
+    const snapshot = payload?.snapshot && typeof payload.snapshot === "object"
+      ? payload.snapshot
+      : null;
+    if (
+      originThreadId !== undefined &&
+      (
+        !mountedRef.current ||
+        currentThreadIdRef.current !== originThreadId ||
+        (originLoadSeq !== undefined && threadLoadSeqRef.current !== originLoadSeq)
+      )
+    ) {
+      return null;
+    }
+    snapshotRequestSeqRef.current += 1;
+    if (snapshot && responseThreadId === currentThreadIdRef.current) {
+      applySnapshot(snapshot);
+    } else if (snapshot) {
+      selectedSnapshotRef.current = { threadId: responseThreadId, snapshot };
+    } else {
+      selectedSnapshotRef.current = null;
+    }
+    if (responseThreadId !== currentThreadIdRef.current) {
+      await setThreadId(responseThreadId);
+    } else if (!snapshot) {
+      await refreshSnapshot(responseThreadId, false);
+    }
+    return responseThreadId;
+  }, [applySnapshot, refreshSnapshot, setThreadId]);
+
   useEffect(() => {
     threadLoadSeqRef.current += 1;
     const loadSeq = threadLoadSeqRef.current;
@@ -146,6 +216,7 @@ export function useCodexChat({
       lastSeqRef.current = 0;
       setBackendMessages([]);
       setItems([]);
+      setBranchSnapshot({ branches: [], messageBranches: [] });
       setApprovals([]);
       setGoal(null);
       setActiveTurnId(null);
@@ -156,8 +227,18 @@ export function useCodexChat({
     }
     let cancelled = false;
     lastSeqRef.current = 0;
+    const selectedSnapshot = selectedSnapshotRef.current;
+    if (selectedSnapshot?.threadId === threadId) {
+      selectedSnapshotRef.current = null;
+      applySnapshot(selectedSnapshot.snapshot);
+      setThreadLoading(false);
+      return () => {
+        cancelled = true;
+      };
+    }
     setBackendMessages([]);
     setItems([]);
+    setBranchSnapshot({ branches: [], messageBranches: [] });
     setApprovals([]);
     setGoal(null);
     setActiveTurnId(null);
@@ -168,7 +249,32 @@ export function useCodexChat({
       if (!cancelled && threadLoadSeqRef.current === loadSeq) setThreadLoading(false);
     });
     return () => { cancelled = true; };
-  }, [enabled, refreshSnapshot, threadId]);
+  }, [applySnapshot, enabled, refreshSnapshot, threadId]);
+
+  useEffect(() => {
+    if (!enabled || !threadId) return;
+    let cancelled = false;
+    const params = new URLSearchParams({ threadId });
+    void fetch(`${apiBase()}/api/codex/branches?${params}`, { cache: "no-store" })
+      .then(async (response) => {
+        if (!response.ok) {
+          throw new Error((await response.json().catch(() => null))?.error || `HTTP ${response.status}`);
+        }
+        return response.json() as Promise<CodexBranchSnapshot>;
+      })
+      .then((payload) => {
+        if (!cancelled && currentThreadIdRef.current === threadId) {
+          setBranchSnapshot(payload);
+        }
+      })
+      .catch(() => {
+        // The thread snapshot also carries branch metadata. Keep the chat
+        // usable when the branch index endpoint is temporarily unavailable.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [enabled, threadId]);
 
   useEffect(() => {
     if (!enabled || !threadId) return;
@@ -181,10 +287,12 @@ export function useCodexChat({
       source = new EventSource(`${apiBase()}/api/codex/threads/${encodeURIComponent(threadId)}/events?after=${lastSeqRef.current}`);
       sourceRef.current = source;
       source.onopen = () => {
+        if (closed || currentThreadIdRef.current !== threadId) return;
         if (openedOnce) void refreshSnapshot(threadId, false);
         openedOnce = true;
       };
       source.onmessage = (message) => {
+        if (closed || currentThreadIdRef.current !== threadId) return;
         try {
           const event = JSON.parse(message.data);
           if (typeof event.seq === "number") lastSeqRef.current = Math.max(lastSeqRef.current, event.seq);
@@ -299,13 +407,29 @@ export function useCodexChat({
   }, [enabled, refreshSnapshot, threadId]);
 
   const sendMessage = useCallback(async (content: string) => {
-    const id = threadId || uuidv4();
-    if (!threadId) void setThreadId(id);
+    let id = threadId || uuidv4();
     const binding = await bindThreadWorkspace(id);
     const cwd = binding?.workspace;
     if (!cwd) throw new Error("无法确定任务工作区。");
     const model = modelOverride?.model;
     const provider = modelOverride?.model_provider;
+    if (!threadId) {
+      const threadResponse = await fetch(`${apiBase()}/api/codex/threads`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          threadId: id,
+          cwd,
+          model,
+          provider,
+          approvalMode: getThreadAutoApprove(id) ? "auto" : "manual",
+        }),
+      });
+      const threadPayload = await threadResponse.json().catch(() => null);
+      if (!threadResponse.ok) throw new Error(threadPayload?.error || `HTTP ${threadResponse.status}`);
+      const selectedId = await selectResponseThread(threadPayload, id);
+      if (!selectedId) return;
+      id = selectedId;
+    }
     const response = await fetch(`${apiBase()}/api/codex/turns`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ threadId: id, text: content, cwd, model, provider, approvalMode: getThreadAutoApprove(id) ? "auto" : "manual" }),
@@ -316,7 +440,7 @@ export function useCodexChat({
       toast.warning(String(warning));
     }
     setActiveTurnId(payload.turnId || null);
-  }, [modelOverride, setThreadId, threadId]);
+  }, [modelOverride, selectResponseThread, threadId]);
 
   const stopStream = useCallback(async () => {
     if (!threadId) return;
@@ -340,6 +464,8 @@ export function useCodexChat({
 
   const editUserMessage = useCallback(async (messageId: string, text: string) => {
     if (!threadId) throw new Error("当前会话尚未创建。");
+    const originThreadId = threadId;
+    const originLoadSeq = threadLoadSeqRef.current;
     const binding = await bindThreadWorkspace(threadId);
     const cwd = binding?.workspace;
     if (!cwd) throw new Error("无法确定任务工作区。");
@@ -360,10 +486,16 @@ export function useCodexChat({
     for (const warning of Array.isArray(payload?.mentionWarnings) ? payload.mentionWarnings : []) {
       toast.warning(String(warning));
     }
+    const selectedId = await selectResponseThread(
+      payload,
+      originThreadId,
+      originThreadId,
+      originLoadSeq,
+    );
+    if (!selectedId) return payload;
     setActiveTurnId(payload.turnId || null);
-    await refreshSnapshot(threadId, false);
     return payload;
-  }, [modelOverride, refreshSnapshot, threadId]);
+  }, [modelOverride, selectResponseThread, threadId]);
 
   const compactThread = useCallback(async () => {
     if (!threadId) throw new Error("当前会话尚未创建。");
@@ -405,6 +537,9 @@ export function useCodexChat({
       });
       const threadPayload = await threadResponse.json().catch(() => null);
       if (!threadResponse.ok) throw new Error(threadPayload?.error || `HTTP ${threadResponse.status}`);
+      const selectedId = await selectResponseThread(threadPayload, id);
+      if (!selectedId) return null;
+      id = selectedId;
     }
     if (!id) throw new Error("当前会话还没有目标。");
     const response = await fetch(`${apiBase()}/api/codex/goal`, {
@@ -416,7 +551,7 @@ export function useCodexChat({
     setGoal(payload.goal || null);
     await refreshSnapshot(id, false);
     return payload;
-  }, [modelOverride, refreshSnapshot, setThreadId, threadId]);
+  }, [modelOverride, refreshSnapshot, selectResponseThread, setThreadId, threadId]);
 
   const resumeInterrupt = useCallback(async (payload: any) => {
     const explicitId = typeof payload?.approvalId === "string" ? payload.approvalId : null;
@@ -445,18 +580,61 @@ export function useCodexChat({
       })),
     },
   } : undefined, [approvals]);
+  const messageBranchById = useMemo(
+    () => new Map(branchSnapshot.messageBranches.map((entry) => [entry.messageId, entry])),
+    [branchSnapshot.messageBranches]
+  );
   const stream = useMemo(() => ({
     messages,
     values: { messages, todos: [] as TodoItem[], files: {} },
     isLoading: Boolean(activeTurnId),
     isThreadLoading: threadLoading,
-    getMessagesMetadata: () => undefined,
+    getMessagesMetadata: (message: Message) => {
+      const metadata = messageBranchById.get(String(message.id || ""));
+      return metadata
+        ? { branch: metadata.branch, branchOptions: metadata.branchOptions, streamMetadata: undefined }
+        : undefined;
+    },
     stop: stopStream,
-  }), [activeTurnId, messages, stopStream, threadLoading]);
+  }), [activeTurnId, messageBranchById, messages, stopStream, threadLoading]);
 
-  // Keep the Codex branch structurally aligned with the LangGraph branch of
-  // useChat. The edit surface itself is runtime-gated in ChatInterface, but a
-  // fire-and-forget wrapper preserves the same synchronous call contract.
+  const selectBranch = useCallback(async (branchId: string) => {
+    if (branchSelectionRef.current || activeTurnId || threadLoading) return undefined;
+    const originThreadId = threadId;
+    const originLoadSeq = threadLoadSeqRef.current;
+    branchSelectionRef.current = true;
+    try {
+      if (!threadId) throw new Error("当前会话尚未创建。");
+      const response = await fetch(`${apiBase()}/api/codex/branches/select`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ threadId, branchId }),
+      });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(payload?.error || `HTTP ${response.status}`);
+      if (typeof payload?.threadId !== "string" || !payload.snapshot) {
+        throw new Error("分支切换响应无效。");
+      }
+      if (!mountedRef.current || currentThreadIdRef.current !== originThreadId || threadLoadSeqRef.current !== originLoadSeq) return undefined;
+      snapshotRequestSeqRef.current += 1;
+      if (payload.threadId === threadId) {
+        applySnapshot(payload.snapshot);
+      } else {
+        selectedSnapshotRef.current = {
+          threadId: payload.threadId,
+          snapshot: payload.snapshot,
+        };
+        await setThreadId(payload.threadId);
+      }
+      return payload;
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "无法切换会话分支。");
+      return undefined;
+    } finally {
+      branchSelectionRef.current = false;
+    }
+  }, [activeTurnId, applySnapshot, setThreadId, threadId, threadLoading]);
+
   const editMessage = useCallback(
     (messageId: string, text: string) => {
       void editUserMessage(messageId, text).catch((error: unknown) => {
@@ -599,7 +777,7 @@ export function useCodexChat({
 
   return {
     stream,
-    todos: [],
+    todos: [] as TodoItem[],
     files: {},
     email: undefined,
     asyncTasks: {},
@@ -618,7 +796,7 @@ export function useCodexChat({
     editUserMessage,
     regenerateMessage: regenerateCodexMessage,
     forkMessage,
-    selectBranch: async () => { throw new Error("Codex runtime 暂不支持分支切换。"); },
+    selectBranch,
     stopStream,
     withdrawMessage,
     compactThread,

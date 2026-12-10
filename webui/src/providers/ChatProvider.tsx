@@ -1,28 +1,19 @@
 "use client";
 
 import { ReactNode, createContext, useContext } from "react";
-import { Assistant } from "@langchain/langgraph-sdk";
-import { type StateType, useChat } from "@/app/hooks/useChat";
-import type { UseStreamThread } from "@langchain/langgraph-sdk/react";
+import { useCodexConversation } from "@/app/hooks/useCodexConversation";
 
-interface ChatProviderProps {
+export interface ChatProviderProps {
   children: ReactNode;
-  activeAssistant: Assistant | null;
   onHistoryRevalidate?: () => void;
-  thread?: UseStreamThread<StateType>;
 }
 
-export function ChatProvider({
-  children,
-  activeAssistant,
-  onHistoryRevalidate,
-  thread,
-}: ChatProviderProps) {
-  const chat = useChat({ activeAssistant, onHistoryRevalidate, thread });
+export function ChatProvider({ children, onHistoryRevalidate }: ChatProviderProps) {
+  const chat = useCodexConversation({ onHistoryRevalidate });
   return <ChatContext.Provider value={chat}>{children}</ChatContext.Provider>;
 }
 
-export type ChatContextType = ReturnType<typeof useChat>;
+export type ChatContextType = ReturnType<typeof useCodexConversation>;
 
 export const ChatContext = createContext<ChatContextType | undefined>(
   undefined

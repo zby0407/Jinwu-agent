@@ -8,7 +8,6 @@ import React, {
   useCallback,
 } from "react";
 import { ToolCall, ActionRequest, ReviewConfig } from "@/app/types/types";
-import { LoadExternalComponent } from "@langchain/langgraph-sdk/react-ui";
 import { ToolApprovalInterrupt } from "@/app/components/ToolApprovalInterrupt";
 import { formatToolLabel } from "@/lib/toolLabel";
 import { stringifyUnknown } from "@/app/utils/utils";
@@ -93,9 +92,6 @@ function resultSummary(
 
 interface ToolCallBoxProps {
   toolCall: ToolCall;
-  uiComponent?: any;
-  stream?: any;
-  graphId?: string;
   actionRequest?: ActionRequest;
   actionRequestKey?: string;
   actionRequestSubmitted?: boolean;
@@ -113,9 +109,6 @@ interface ToolCallBoxProps {
 export const ToolCallBox = React.memo<ToolCallBoxProps>(
   ({
     toolCall,
-    uiComponent,
-    stream,
-    graphId,
     actionRequest,
     actionRequestKey: externalActionRequestKey,
     actionRequestSubmitted,
@@ -126,7 +119,7 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
     autoApprove,
   }) => {
     const [isExpanded, setIsExpanded] = useState(
-      () => !!uiComponent || (!!actionRequest && !autoApprove)
+      () => !!actionRequest && !autoApprove
     );
     const [expandedArgs, setExpandedArgs] = useState<Record<string, boolean>>(
       {}
@@ -153,11 +146,6 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
         current && current !== actionRequestKey ? null : current
       );
     }, [actionRequestKey]);
-
-    // Generative UI: expand to show it.
-    useEffect(() => {
-      if (uiComponent) setIsExpanded(true);
-    }, [uiComponent]);
 
     // Approval lifecycle: expand when an approval appears (skip if auto-approve
     // is on), and collapse again once it's resolved.
@@ -230,7 +218,7 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
             : "complete";
 
     const expandable =
-      hasContent || !!uiComponent || !!showApproval;
+      hasContent || !!showApproval;
 
     return (
       <TraceStepRow
@@ -243,16 +231,7 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
         onToggle={toggleExpanded}
         expandable={expandable}
       >
-        {uiComponent && stream && graphId ? (
-          <LoadExternalComponent
-            key={uiComponent.id}
-            stream={stream}
-            message={uiComponent}
-            namespace={graphId}
-            meta={{ status, args, result: result ?? "暂无结果" }}
-          />
-        ) : showApproval ? (
-          // Show tool approval UI when there's an action request but no GenUI
+        {showApproval ? (
           <ToolApprovalInterrupt
             key={actionRequestKey}
             actionRequest={actionRequest}

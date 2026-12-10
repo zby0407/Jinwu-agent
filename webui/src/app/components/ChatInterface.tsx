@@ -17,11 +17,6 @@ import {
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Button } from "@/components/ui/button";
 import { ArrowUp, Check, ChevronDown, ChevronUp, Circle, CircleCheck as CheckCircle, Clock, CornerDownRight, File as FileIcon, FolderOpen, GripVertical, ListX, MoreHorizontal as Ellipsis, Paperclip, Pencil, Plus, ShieldCheck, Sparkles, Square, Trash as Trash2, TriangleAlert, X } from "@/components/kubai-icons";
-import { ChatMessage } from "@/app/components/ChatMessage";
-import {
-  ActionGroup,
-  type GroupedActionItem,
-} from "@/app/components/ActionGroup";
 import { CodexAssistantThread } from "@/app/components/CodexAssistantThread";
 import {
   getAppendMessageText,
@@ -44,20 +39,13 @@ import {
 } from "@/lib/workspaceFileMentions";
 import { v4 as uuidv4 } from "uuid";
 import { GenuiProvider } from "@/app/components/GenuiProvider";
-import { CompactionSummary } from "@/app/components/CompactionSummary";
 import { ResearchDashboard } from "@/app/components/ResearchDashboard";
-import { ResearchReviewPanel } from "@/app/components/ResearchReviewPanel";
-import { isSummarizationMessage } from "@/lib/summarization";
-import { useCollapseAgentActions } from "@/lib/uiSettings";
 import type { AskUserQuestion } from "@/app/components/AskUserInterrupt";
 import { QuestionCard } from "@/app/components/QuestionCard";
 import type {
   TodoItem,
-  ToolCall,
   ActionRequest,
-  ReviewConfig,
 } from "@/app/types/types";
-import { Assistant, Message } from "@langchain/langgraph-sdk";
 import { extractStringFromMessageContent } from "@/app/utils/utils";
 import { useChatContext } from "@/providers/ChatProvider";
 import { cn } from "@/lib/utils";
@@ -67,36 +55,9 @@ import {
   setThreadAutoApprove,
   migrateNewThreadAutoApprove,
 } from "@/lib/autoApprove";
-import {
-  agentLabel,
-  asyncTaskReportKey,
-  asyncUpdateMatchesTask,
-  asyncUpdateMessageKey,
-  countRunning,
-  formatAsyncUpdateMessage,
-  isTerminalStatus,
-  type MainChatReporter,
-} from "@/lib/asyncAgents";
-import { useAsyncAgents } from "@/app/hooks/useAsyncAgents";
-import { useAutoNotify } from "@/app/hooks/useAutoNotify";
 import { generateAutomaticThreadTitle } from "@/app/hooks/useThreads";
-import {
-  getThreadAutoNotifyReportedKeys,
-  initializeThreadAutoNotifyReports,
-  isThreadAutoNotifyInitialized,
-  markThreadAutoNotifyReported,
-} from "@/lib/autoNotify";
-import { lastTextOf, type SubAgentStep } from "@/lib/subAgentActivity";
 import { useStickToBottom } from "use-stick-to-bottom";
 import { FilesPopover } from "@/app/components/TasksFilesSidebar";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { useQueryState } from "nuqs";
 import { toast } from "sonner";
 import { WorkspaceFileDialog } from "@/app/components/WorkspaceFileDialog";
@@ -112,11 +73,9 @@ import { ContextUsageIndicator } from "@/app/components/ContextUsageIndicator";
 import { computeContextUsage } from "@/lib/contextUsage";
 import { ModelPickerDialog, type ManagedModelOption } from "@/app/components/ModelPickerDialog";
 import { BrandLogoSvg, modelBrandIcon } from "@/lib/providerIcons";
-import { useClient } from "@/providers/ClientProvider";
 import { getConfig } from "@/lib/config";
 import {
   codexRegenerationBlockReason,
-  langGraphRegenerationBlockReason,
 } from "@/lib/assistantMessageActions";
 import { useThreadListRefresh } from "@/app/hooks/useThreadListRefresh";
 import {
@@ -163,7 +122,6 @@ type DashboardNavTarget =
   | { view: "workspace" };
 
 interface ChatInterfaceProps {
-  assistant: Assistant | null;
   initialDraft?: string;
   // Open the Agents board from the composer's running indicator.
   onShowAgents?: () => void;
@@ -177,7 +135,6 @@ interface ChatInterfaceProps {
   // Register a "submit a message on THIS (main) thread" function up to page so
   // the Agents board can loop an async result back to the main agent. Returns
   // false if the main chat is mid-run (can't take a turn). Cleared on unmount.
-  onNotifyReady?: (notify: MainChatReporter | null) => void;
 }
 
 function AssistantComposerTextBridge({
@@ -330,73 +287,6 @@ function formatMessageWithFiles(
   return `${text}${workspaceFiles}`;
 }
 
-function parseToolArgs(rawArgs: unknown): Record<string, unknown> {
-  if (rawArgs && typeof rawArgs === "object") {
-    return rawArgs as Record<string, unknown>;
-  }
-  if (typeof rawArgs !== "string") {
-    return {};
-  }
-  try {
-    const parsed = JSON.parse(rawArgs);
-    return parsed && typeof parsed === "object"
-      ? (parsed as Record<string, unknown>)
-      : {};
-  } catch {
-    return {};
-  }
-}
-
-function getMessageToolCalls(message: Message): Array<{
-  id?: string;
-  name: string;
-  args: Record<string, unknown>;
-}> {
-  const messageWithTools = message as Message & {
-    tool_calls?: Array<{ name?: string }>;
-  };
-  const toolCalls: Array<{
-    id?: string;
-    function?: { name?: string; arguments?: unknown };
-    name?: string;
-    type?: string;
-    args?: unknown;
-    input?: unknown;
-  }> = [];
-
-  if (
-    message.additional_kwargs?.tool_calls &&
-    Array.isArray(message.additional_kwargs.tool_calls)
-  ) {
-    toolCalls.push(...message.additional_kwargs.tool_calls);
-  } else if (
-    messageWithTools.tool_calls &&
-    Array.isArray(messageWithTools.tool_calls)
-  ) {
-    toolCalls.push(
-      ...messageWithTools.tool_calls.filter(
-        (toolCall: { name?: string }) => toolCall.name !== ""
-      )
-    );
-  } else if (Array.isArray(message.content)) {
-    toolCalls.push(
-      ...message.content.filter(
-        (block: { type?: string }) => block.type === "tool_use"
-      )
-    );
-  }
-
-  return toolCalls.map((toolCall) => {
-    const rawArgs =
-      toolCall.function?.arguments || toolCall.args || toolCall.input || {};
-    return {
-      id: toolCall.id,
-      name: toolCall.function?.name || toolCall.name || toolCall.type || "",
-      args: parseToolArgs(rawArgs),
-    };
-  });
-}
-
 const getStatusIcon = (status: TodoItem["status"], className?: string) => {
   switch (status) {
     case "completed":
@@ -423,12 +313,10 @@ const getStatusIcon = (status: TodoItem["status"], className?: string) => {
   }
 };
 
-export const ChatInterface = React.memo<ChatInterfaceProps>(
+export const CodexChatInterface = React.memo<ChatInterfaceProps>(
   ({
-    assistant,
     initialDraft,
     onShowAgents,
-    onNotifyReady,
     onNavigate,
     onOpenThread,
     onToggleWorkspace,
@@ -456,7 +344,6 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       startHeight: number;
     } | null>(null);
     const uploadInputRef = useRef<HTMLInputElement | null>(null);
-    const client = useClient();
     const [threadId, setThreadId] = useQueryState("threadId");
 
     const [input, setInput] = useState("");
@@ -588,9 +475,6 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     );
     const [autoApproveMenuOpen, setAutoApproveMenuOpen] = useState(false);
     const [retryingAgentInitialization, setRetryingAgentInitialization] = useState(false);
-    const [regenerateMessageId, setRegenerateMessageId] = useState<
-      string | null
-    >(null);
     const [modelPickerOpen, setModelPickerOpen] = useState(false);
     const {
       registry: modelRegistry,
@@ -606,7 +490,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       modelOverride: ModelOverride | null;
     } | null>(null);
     const observedTitleThreadRef = useRef(threadId);
-    const { scrollRef, contentRef, scrollToBottom, isAtBottom } =
+    const { scrollRef, contentRef } =
       useStickToBottom();
 
     const {
@@ -614,14 +498,12 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       messages,
       todos,
       files,
-      ui,
       setFiles,
       isLoading,
       isStopping,
       isThreadLoading,
       interrupt,
       sendMessage,
-      editMessage,
       regenerateMessage,
       forkMessage,
       selectBranch,
@@ -633,15 +515,12 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       readCodexInfo,
       codexGoal,
       resumeInterrupt,
-      subAgentActivity,
-      asyncTasks,
       summarizationEvent,
       modelOverride,
       setModelOverride,
       canSend,
       runtime,
       failure,
-      recoverFailedRun,
       codexItems,
       codexTurnStatuses,
       codexActiveTurnId,
@@ -652,7 +531,6 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     const pickerModels = useMemo(() => {
       return modelRegistry.entries
         .filter((e) => {
-          if (runtime.agentRuntime !== "codex") return true;
           const provider = e.provider.toLowerCase();
           if (provider === "openai" || provider === "codex") return true;
           if (provider === "custom-openai" || provider === "openai-compatible" || provider === "custom") {
@@ -664,174 +542,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
           model: e.name,
           model_provider: e.provider,
         }));
-    }, [modelRegistry.entries, runtime.agentRuntime]);
-    const confirmRegenerate = useCallback(() => {
-      if (!regenerateMessageId) return;
-      const messageId = regenerateMessageId;
-      setRegenerateMessageId(null);
-      regenerateMessage(messageId);
-    }, [regenerateMessage, regenerateMessageId]);
-
-    // Count of background async sub-agents (writing / data-analysis) still
-    // running — drives the composer's "agents running" pulse. We poll each task's
-    // REAL run status (via useAsyncAgents) rather than trusting the conversation
-    // state's cached `status`, which only updates when the agent checks and would
-    // otherwise keep the pulse on forever. Only polls when tasks actually exist.
-    const hasAsyncTasks = Object.keys(asyncTasks ?? {}).length > 0;
-    const { tasks: liveAgentTasks } = useAsyncAgents(threadId, {
-      enabled: hasAsyncTasks && runtime.agentRuntime !== "codex",
-    });
-    const runningAgents = useMemo(
-      () => countRunning(liveAgentTasks),
-      [liveAgentTasks]
-    );
-
-    // Auto-report: when on for this thread, a sub-agent that FINISHES while we're
-    // watching is looped back to the main agent automatically (same signal as the
-    // manual "Notify main chat" button — rendered as a system pill). We baseline
-    // tasks already terminal at mount / when the toggle is switched on so we never
-    // replay old completions, and only inject while the main chat is idle (one at
-    // a time; isLoading gates the rest until the agent finishes the turn).
-    const [autoNotify] = useAutoNotify(threadId);
-    // Latch covering the gap between submitting an auto-report and `isLoading`
-    // flipping true — without it a poll in that window could fire a SECOND report
-    // and collide on the main thread. Cleared once the run is confirmed running.
-    const autoFireInFlightRef = useRef(false);
-
-    useEffect(() => {
-      autoFireInFlightRef.current = false;
-    }, [threadId]);
-
-    // Once a run is actually in flight (isLoading true — from a user message, the
-    // agent's own turn, or our auto-report), release the latch: the isLoading gate
-    // now governs, and the next queued report fires when the thread next goes idle.
-    useEffect(() => {
-      if (isLoading) autoFireInFlightRef.current = false;
-    }, [isLoading]);
-
-    useEffect(() => {
-      if (!liveAgentTasks || liveAgentTasks.length === 0) return;
-      if (!threadId || !autoNotify) return;
-      // One-time migration/baseline: existing terminal tasks predate the setting
-      // and must not replay when this feature first appears or is restored.
-      if (!isThreadAutoNotifyInitialized(threadId)) {
-        initializeThreadAutoNotifyReports(
-          threadId,
-          liveAgentTasks
-            .filter((task) => isTerminalStatus(task.liveStatus))
-            .map(asyncTaskReportKey)
-        );
-        return;
-      }
-      // Don't fire when: off; the thread is busy (the agent's own turn takes the
-      // slot); a report we just sent hasn't started yet; or the USER is composing
-      // a query (draft text) — their message has priority, so we hold the queue
-      // until the composer is clear. Pending completions stay unreported (= the
-      // queue) and drain one per idle window.
-      if (
-        isLoading ||
-        isThreadLoading ||
-        autoFireInFlightRef.current ||
-        input.trim()
-      )
-        return;
-      // User-queued messages take the idle slot first — hold auto-reports until
-      // the user's own queue has drained.
-      if (queuedMessages.length > 0) return;
-      const reportedKeys = getThreadAutoNotifyReportedKeys(threadId);
-      for (const t of liveAgentTasks) {
-        if (!isTerminalStatus(t.liveStatus)) continue;
-        const key = asyncTaskReportKey(t);
-        if (reportedKeys.has(key)) continue;
-        if (
-          messages.some(
-            (message: Message) =>
-              message.type === "human" &&
-              asyncUpdateMatchesTask(
-                extractStringFromMessageContent(message),
-                t
-              )
-          )
-        ) {
-          markThreadAutoNotifyReported(threadId, key);
-          continue;
-        }
-        autoFireInFlightRef.current = true;
-        markThreadAutoNotifyReported(threadId, key);
-        sendMessage(formatAsyncUpdateMessage(t));
-        toast.success(
-          `Auto-reported ${agentLabel(t.agent_name)} to the main chat.`
-        );
-        break; // one per idle window; the rest fire once this turn settles
-      }
-    }, [
-      liveAgentTasks,
-      autoNotify,
-      isLoading,
-      isThreadLoading,
-      input,
-      messages,
-      sendMessage,
-      threadId,
-      queuedMessages,
-    ]);
-
-    // Re-engage stick-to-bottom whenever a new run starts (sending a message or
-    // resuming an interrupt → isLoading flips true). Without this, if the user had
-    // drifted even slightly off the bottom after the previous answer, a short new
-    // reply would render below the fold and look like nothing happened.
-    useEffect(() => {
-      if (isLoading) void scrollToBottom();
-    }, [isLoading, scrollToBottom]);
-
-    // Register a "notify the main agent" hook up to page (Agents board → "Notify
-    // main chat" loops an async result back here). A ref keeps the latest
-    // sendMessage/isLoading so the once-registered closure always reads current
-    // values. Returns false if a run is in flight (the agent can't take a turn).
-    const notifyStateRef = useRef({
-      sendMessage,
-      isLoading,
-      isThreadLoading,
-      messages,
-      threadId,
-    });
-    notifyStateRef.current = {
-      sendMessage,
-      isLoading,
-      isThreadLoading,
-      messages,
-      threadId,
-    };
-    const onNotifyReadyRef = useRef(onNotifyReady);
-    onNotifyReadyRef.current = onNotifyReady;
-    useEffect(() => {
-      const notify: MainChatReporter = (task, expectedThreadId) => {
-        const current = notifyStateRef.current;
-        if (current.threadId !== expectedThreadId) return "wrong-thread";
-        if (current.isLoading || current.isThreadLoading) return "busy";
-        if (
-          current.messages.some(
-            (message: Message) =>
-              message.type === "human" &&
-              asyncUpdateMatchesTask(
-                extractStringFromMessageContent(message),
-                task
-              )
-          )
-        ) {
-          return "duplicate";
-        }
-        markThreadAutoNotifyReported(
-          expectedThreadId,
-          asyncTaskReportKey(task)
-        );
-        current.sendMessage(formatAsyncUpdateMessage(task));
-        return "sent";
-      };
-      onNotifyReadyRef.current?.(notify);
-      return () => onNotifyReadyRef.current?.(null);
-    }, []);
-
+    }, [modelRegistry.entries]);
     // What model will the next turn use? The pill is forward-looking — it
     // updates the moment the user changes (or clears) the override, instead
     // of lingering on what just ran. Priority:
@@ -854,17 +565,6 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
           modelRegistry.defaultEntry.provider ?? undefined
         );
       }
-      const cfg = assistant?.config as
-        | { configurable?: Record<string, unknown> }
-        | undefined;
-      const configurable = cfg?.configurable;
-      if (configurable) {
-        const info = formatModel(
-          configurable.model ?? configurable.model_name,
-          configurable.model_provider
-        );
-        if (info) return info;
-      }
       for (let i = messages.length - 1; i >= 0; i--) {
         const m = messages[i];
         if (m.type !== "ai") continue;
@@ -879,7 +579,6 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     }, [
       messages,
       modelOverride,
-      assistant?.config,
       modelRegistry.defaultEntry,
     ]);
 
@@ -907,56 +606,6 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       ]
     );
 
-    // Bind captured sub-agent activity (keyed by subgraph namespace) to each task
-    // tool call → its live steps. B': match a finished sub-agent to a task by its
-    // final text == the task's result; assign still-running sub-agents to the
-    // remaining task calls in order. Returns { taskToolCallId: SubAgentStep[] }.
-    const subAgentSteps = useMemo(() => {
-      const out: Record<string, SubAgentStep[]> = {};
-      const nsKeys = Object.keys(subAgentActivity);
-      if (nsKeys.length === 0) return out;
-
-      const taskIds: string[] = [];
-      const results: Record<string, string> = {};
-      for (const m of messages) {
-        if (m.type === "ai") {
-          const tcs = (m as { tool_calls?: { id?: string; name?: string }[] })
-            .tool_calls;
-          for (const tc of tcs ?? []) {
-            if (tc.name === "task" && tc.id) taskIds.push(tc.id);
-          }
-        } else if (m.type === "tool") {
-          const id = (m as { tool_call_id?: string }).tool_call_id;
-          if (id) results[id] = extractStringFromMessageContent(m);
-        }
-      }
-
-      const norm = (s: string) => s.replace(/\s+/g, " ").trim();
-      const claimed = new Set<string>();
-      // 1) Finished tasks: match by output text.
-      for (const id of taskIds) {
-        const r = norm(results[id] ?? "");
-        if (!r) continue;
-        const key = nsKeys.find((k) => {
-          if (claimed.has(k)) return false;
-          const last = norm(lastTextOf(subAgentActivity[k]));
-          return last !== "" && (r.includes(last) || last.includes(r));
-        });
-        if (key) {
-          out[id] = subAgentActivity[key];
-          claimed.add(key);
-        }
-      }
-      // 2) Running tasks (no result yet): take remaining namespaces in order.
-      const remaining = nsKeys.filter((k) => !claimed.has(k));
-      let ri = 0;
-      for (const id of taskIds) {
-        if (out[id] || results[id]) continue;
-        if (ri < remaining.length) out[id] = subAgentActivity[remaining[ri++]];
-      }
-      return out;
-    }, [messages, subAgentActivity]);
-
     // While the agent waits on an *actionable* interrupt (approval or ask_user),
     // lock the composer so the user answers via the in-message controls — a free
     // message would cancel the pending tool call and corrupt the thread.
@@ -969,7 +618,12 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       (Array.isArray(interruptValue?.action_requests) &&
         interruptValue.action_requests.length > 0);
     const submitDisabled =
-      isLoading || isThreadLoading || !assistant || !canSend || hasPendingInterrupt;
+      isLoading || isThreadLoading || !canSend || hasPendingInterrupt;
+
+    const autoFireInFlightRef = useRef(false);
+    useEffect(() => {
+      autoFireInFlightRef.current = false;
+    }, [isLoading, threadId]);
 
     // Drain the user-message queue: when the thread goes idle (and no interrupt is
     // pending), send the head as the next turn. One per idle window — the
@@ -1110,15 +764,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
         try {
           let taskThreadId = threadId;
           if (!taskThreadId) {
-            if (runtime.agentRuntime === "codex") {
-              taskThreadId = uuidv4();
-            } else {
-              const created = await client.threads.create({
-                graphId: assistant?.graph_id,
-                metadata: { project_id: "default" },
-              });
-              taskThreadId = created.thread_id;
-            }
+            taskThreadId = uuidv4();
             await setThreadId(taskThreadId);
           }
           const bindResponse = await fetch("/api/workspace/bind", {
@@ -1171,7 +817,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
           setIsUploadingFiles(false);
         }
       },
-      [assistant?.graph_id, client, runtime.agentRuntime, setThreadId, threadId]
+      [setThreadId, threadId]
     );
 
     const handleFilesSelected = useCallback(
@@ -1292,7 +938,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
           setModelPickerOpen(true);
           return;
         }
-        // Pre-thread picks are staged in useChat and applied to the first
+        // Pre-thread picks are staged in useCodexConversation and applied to the first
         // run; no threadId guard needed.
         try {
           if (cmd.kind === "reset") {
@@ -1474,7 +1120,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
         // Can't compose with no assistant, a pending interrupt, or files still
         // uploading. (Unlike before, isLoading is NOT a blocker — see below.)
         if (
-          !assistant || !canSend ||
+          !canSend ||
           hasPendingInterrupt ||
           isUploadingFiles ||
           isThreadLoading
@@ -1503,7 +1149,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
         if (threadId === null && !pendingAutoTitleRef.current) {
           pendingAutoTitleRef.current = {
             context: messageText,
-            runtime: runtime.agentRuntime ?? "deepagents",
+            runtime: runtime.agentRuntime ?? "codex",
             modelOverride,
           };
         }
@@ -1517,8 +1163,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
         applyModelCommand,
         executeCodexInfoCommand,
         executeGoalSlashCommand,
-        assistant,
-        canSend,
+            canSend,
         hasPendingInterrupt,
         autoApprove,
         isLoading,
@@ -2134,375 +1779,6 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       );
     }, [interrupt]);
 
-    // TODO: can we make this part of the hook?
-    const processedMessages = useMemo(() => {
-      /*
-     1. Loop through all messages
-     2. For each AI message, add the AI message, and any tool calls to the messageMap
-     3. For each tool message, find the corresponding tool call in the messageMap and update the status and output
-    */
-      const messageMap = new Map<
-        string,
-        { message: Message; toolCalls: ToolCall[] }
-      >();
-      // Sub-agent (subgraph) messages stream in alongside the main conversation
-      // when streamSubgraphs is on. They carry a NESTED langgraph_checkpoint_ns
-      // ("tools:<id>|…") while the main agent's own messages are single-segment.
-      // Keep them OUT of the main flow — they render under each sub-agent block's
-      // "Steps" instead. (streamMetadata is live-only; once complete these messages
-      // aren't in thread state anyway.)
-      const seenAsyncUpdates = new Set<string>();
-      // A malformed legacy regeneration could inherit the answer from its
-      // sibling branch and then append another AI answer. For every fork, keep
-      // only the branch represented by the latest message in the active view.
-      const activeBranchByFork = new Map<string, string>();
-      const staleSiblingIndexes = new Set<number>();
-      for (let index = messages.length - 1; index >= 0; index -= 1) {
-        const metadata = stream.getMessagesMetadata(messages[index], index);
-        const options = metadata?.branchOptions;
-        if (!metadata?.branch || !options || options.length < 2) continue;
-        const forkKey = options.join("\u0000");
-        if (!activeBranchByFork.has(forkKey)) {
-          activeBranchByFork.set(forkKey, metadata.branch);
-        }
-        // Compatibility for branches created by the old regeneration bug: its
-        // new child inherited the previous AI answer, so the SDK sees that old
-        // message as unbranched. A real replacement branch starts at this
-        // marker; non-human messages earlier in the same turn are stale copies.
-        // Legacy regeneration branches placed their marker on an assistant
-        // message after inheriting a stale sibling answer. A user-edit branch
-        // legitimately places its marker on the NEW human message; applying
-        // the compatibility cleanup there would incorrectly remove the prior
-        // turn's assistant response.
-        if (messages[index].type !== "human") {
-          let turnHumanIndex = -1;
-          for (let prior = index - 1; prior >= 0; prior -= 1) {
-            if (messages[prior].type === "human") {
-              turnHumanIndex = prior;
-              break;
-            }
-          }
-          for (let stale = turnHumanIndex + 1; stale < index; stale += 1) {
-            if (messages[stale].type !== "human") {
-              staleSiblingIndexes.add(stale);
-            }
-          }
-        }
-      }
-      const visibleMessages = messages.filter((message: Message, index: number) => {
-        if (staleSiblingIndexes.has(index)) return false;
-        const messageMetadata = stream.getMessagesMetadata(message, index);
-        const branchOptions = messageMetadata?.branchOptions;
-        if (
-          messageMetadata?.branch &&
-          branchOptions &&
-          branchOptions.length > 1 &&
-          activeBranchByFork.get(branchOptions.join("\u0000")) !==
-            messageMetadata.branch
-        ) {
-          return false;
-        }
-        // Humans are always user-typed (or our injected async-update pills) —
-        // never sub-agent noise. Run their checks first so a stale subgraph
-        // namespace on a previous-run human can't silently drop the prompt.
-        // They CAN now be sibling branch roots after inline editing, so the
-        // active-branch check above must run before this early return.
-        if (message.type === "human") {
-          const key = asyncUpdateMessageKey(
-            extractStringFromMessageContent(message)
-          );
-          if (!key) return true;
-          if (seenAsyncUpdates.has(key)) return false;
-          seenAsyncUpdates.add(key);
-          return true;
-        }
-        const meta = messageMetadata?.streamMetadata;
-        const ns = meta?.["langgraph_checkpoint_ns"];
-        if (typeof ns === "string" && ns.includes("|")) return false;
-        // The conversation-compaction summary is generated by a SEPARATE LLM
-        // call (its own "Context Extraction Assistant" system prompt, like the
-        // tool-selector). Its output transiently leaks into the raw stream as an
-        // AI message (## SESSION INTENT / ## SUMMARY / …) then vanishes — it is
-        // never persisted in `messages`. Drop it here; the stable summary is
-        // surfaced from `_summarization_event` as a collapsible block instead.
-        if (isSummarizationMessage(message)) return false;
-        return true;
-      });
-      const completedToolCallIds = new Set<string>();
-      for (const message of visibleMessages) {
-        if (message.type !== "tool") continue;
-        const toolCallId = message.tool_call_id;
-        if (toolCallId) completedToolCallIds.add(toolCallId);
-      }
-      const pendingActionCounts = new Map<string, number>();
-      for (const ar of actionRequests) {
-        pendingActionCounts.set(
-          ar.name,
-          (pendingActionCounts.get(ar.name) ?? 0) + 1
-        );
-      }
-      visibleMessages.forEach((message: Message) => {
-        if (message.type === "ai") {
-          const toolCallsWithStatus = getMessageToolCalls(message)
-            // The auxiliary tool-selector's internal `ToolSelectionResponse` call
-            // has no result and isn't HITL-gated. Surface it only as a transient
-            // spinner WHILE the run is actively selecting; hide it once the run
-            // pauses on an interrupt or settles. Otherwise the execute approval's
-            // "interrupted" icon leaks onto it (it never gets a result to clear)
-            // and it lingers instead of disappearing.
-            .filter(
-              (toolCall) =>
-                toolCall.name !== "ToolSelectionResponse" ||
-                (isLoading && !interrupt)
-            )
-            .map((toolCall, toolCallIndex) => {
-              const name = toolCall.name || "unknown";
-              const id =
-                toolCall.id ||
-                `${message.id ?? "ai-message"}-tool-${toolCallIndex}-${name}`;
-              const pendingCount = pendingActionCounts.get(name) ?? 0;
-              const hasPendingAction =
-                pendingCount > 0 && !completedToolCallIds.has(id);
-              if (hasPendingAction) {
-                pendingActionCounts.set(name, pendingCount - 1);
-              }
-              return {
-                id,
-                name,
-                args: toolCall.args,
-                // The selector call only survives the filter above while the run is
-                // actively selecting (!interrupt), so this resolves to a spinner for
-                // it without a special case.
-                status: hasPendingAction ? "interrupted" : ("pending" as const),
-              } as ToolCall;
-            });
-          messageMap.set(message.id!, {
-            message,
-            toolCalls: toolCallsWithStatus,
-          });
-        } else if (message.type === "tool") {
-          const toolCallId = message.tool_call_id;
-          if (!toolCallId) {
-            return;
-          }
-          for (const [, data] of messageMap.entries()) {
-            const toolCallIndex = data.toolCalls.findIndex(
-              (tc: ToolCall) => tc.id === toolCallId
-            );
-            if (toolCallIndex === -1) {
-              continue;
-            }
-            data.toolCalls[toolCallIndex] = {
-              ...data.toolCalls[toolCallIndex],
-              status: "completed" as const,
-              result: extractStringFromMessageContent(message),
-            };
-            break;
-          }
-        } else if (message.type === "human") {
-          messageMap.set(message.id!, {
-            message,
-            toolCalls: [],
-          });
-        }
-      });
-      const processedArray = Array.from(messageMap.values());
-      return processedArray.map((data, index) => {
-        const prevMessage =
-          index > 0 ? processedArray[index - 1].message : null;
-        return {
-          ...data,
-          showAvatar: data.message.type !== prevMessage?.type,
-        };
-      });
-    }, [messages, actionRequests, interrupt, isLoading, stream]);
-
-    const getResponseVersions = useCallback(
-      (message: Message) => {
-        const messageIndex = messages.findIndex(
-          (candidate: Message) => candidate.id === message.id
-        );
-        if (messageIndex < 0) return;
-        let turnStart = 0;
-        for (let index = messageIndex - 1; index >= 0; index -= 1) {
-          if (messages[index].type === "human") {
-            turnStart = index + 1;
-            break;
-          }
-        }
-        let turnEnd = messages.length;
-        for (
-          let index = messageIndex + 1;
-          index < messages.length;
-          index += 1
-        ) {
-          if (messages[index].type === "human") {
-            turnEnd = index;
-            break;
-          }
-        }
-        let lastTextAssistantIndex = -1;
-        for (let index = turnStart; index < turnEnd; index += 1) {
-          if (
-            messages[index].type === "ai" &&
-            extractStringFromMessageContent(messages[index]).trim()
-          ) {
-            lastTextAssistantIndex = index;
-          }
-        }
-        if (messageIndex !== lastTextAssistantIndex) return;
-
-        let metadata = stream.getMessagesMetadata(message, messageIndex);
-        if (!metadata?.branchOptions || metadata.branchOptions.length < 2) {
-          for (let index = turnStart; index < turnEnd; index += 1) {
-            const candidate = stream.getMessagesMetadata(
-              messages[index],
-              index
-            );
-            if (
-              candidate?.branchOptions &&
-              candidate.branchOptions.length > 1
-            ) {
-              metadata = candidate;
-              break;
-            }
-          }
-        }
-        const options = metadata?.branchOptions;
-        if (!metadata?.branch || !options || options.length < 2) return;
-        const currentIndex = options.indexOf(metadata.branch);
-        if (currentIndex < 0) return;
-        return {
-          current: currentIndex + 1,
-          total: options.length,
-          onPrevious:
-            !isLoading && currentIndex > 0
-              ? () => selectBranch(options[currentIndex - 1])
-              : undefined,
-          onNext:
-            !isLoading && currentIndex < options.length - 1
-              ? () => selectBranch(options[currentIndex + 1])
-              : undefined,
-        };
-      },
-      [isLoading, messages, selectBranch, stream]
-    );
-
-    const getMessageVersions = useCallback(
-      (message: Message) => {
-        if (message.type !== "human") return;
-        const messageIndex = messages.findIndex(
-          (candidate: Message) => candidate.id === message.id
-        );
-        if (messageIndex < 0) return;
-        const metadata = stream.getMessagesMetadata(message, messageIndex);
-        const options = metadata?.branchOptions;
-        if (!metadata?.branch || !options || options.length < 2) return;
-        const currentIndex = options.indexOf(metadata.branch);
-        if (currentIndex < 0) return;
-        return {
-          current: currentIndex + 1,
-          total: options.length,
-          onPrevious:
-            !isLoading && currentIndex > 0
-              ? () => selectBranch(options[currentIndex - 1])
-              : undefined,
-          onNext:
-            !isLoading && currentIndex < options.length - 1
-              ? () => selectBranch(options[currentIndex + 1])
-              : undefined,
-        };
-      },
-      [isLoading, messages, selectBranch, stream]
-    );
-
-    // UI preference: auto-collapse completed agent-action groups. The user can
-    // turn this off in 模型管理的界面偏好; default is on.
-    const { value: collapseAgentActions } = useCollapseAgentActions();
-
-    // Detect whether an AI message has any actual rendered text content (as
-    // opposed to being pure tool-call carriage). The turn grouping below keeps
-    // only the trailing text-bearing AI message outside the fold as the answer.
-    const aiHasTextContent = (message: Message): boolean => {
-      const content = (message as { content?: unknown }).content;
-      if (typeof content === "string") return content.trim().length > 0;
-      if (Array.isArray(content)) {
-        for (const part of content) {
-          const t = (part as { text?: unknown })?.text;
-          if (typeof t === "string" && t.trim().length > 0) return true;
-        }
-      }
-      return false;
-    };
-
-    // Group everything before the final visible answer of each user turn into
-    // one foldable activity block. Tool-only messages are the common case, but
-    // intermediate status/narration messages are part of the execution trace
-    // too; leaving them outside the fold makes the final summary feel buried in
-    // already-consumed work. The last text-bearing AI message stays outside the
-    // fold so the answer itself is always visible. If a later tool message
-    // arrives, that text stops being the tail and is folded back into the trace
-    // on the next render.
-    type RenderedItem =
-      | { kind: "message"; data: (typeof processedMessages)[number] }
-      | { kind: "action-group"; items: GroupedActionItem[] };
-    const renderedItems = useMemo<RenderedItem[]>(() => {
-      const out: RenderedItem[] = [];
-      let turnMessages: Array<(typeof processedMessages)[number]> = [];
-
-      const flushTurn = () => {
-        if (turnMessages.length === 0) return;
-        const last = turnMessages[turnMessages.length - 1];
-        const endsWithVisibleAnswer =
-          last.message.type === "ai" && aiHasTextContent(last.message);
-        const activityItems = endsWithVisibleAnswer
-          ? turnMessages.slice(0, -1)
-          : turnMessages;
-        if (activityItems.length > 0) {
-          out.push({ kind: "action-group", items: activityItems });
-        }
-        if (endsWithVisibleAnswer) {
-          out.push({ kind: "message", data: last });
-        }
-        turnMessages = [];
-      };
-
-      for (const entry of processedMessages) {
-        if (entry.message.type === "human") {
-          flushTurn();
-          out.push({ kind: "message", data: entry });
-        } else {
-          turnMessages.push(entry);
-        }
-      }
-      flushTurn();
-      return out;
-    }, [processedMessages]);
-
-    const lastMessageId =
-      processedMessages.length > 0
-        ? processedMessages[processedMessages.length - 1].message.id
-        : undefined;
-
-    // Where to anchor the "Conversation compacted" block. The event's
-    // cutoffIndex points into the raw `messages` array (messages[0:cutoff] were
-    // summarized); we render the block right before the first message AFTER the
-    // cutoff so it reads as "everything above was folded into this summary". If
-    // that boundary message isn't in the rendered list (e.g. cutoff past the
-    // end), fall back to appending the block after the transcript.
-    const compactionAnchorId = useMemo(() => {
-      if (!summarizationEvent) return null;
-      const processedIds = new Set(processedMessages.map((d) => d.message.id));
-      // Anchor before the first STILL-VISIBLE message at or after the cutoff, so
-      // a filtered boundary message (a tool result, or the transient summary
-      // leak itself) doesn't bump the block to the very end of the transcript.
-      for (let i = summarizationEvent.cutoffIndex; i < messages.length; i++) {
-        const id = messages[i]?.id;
-        if (id != null && processedIds.has(id)) return id;
-      }
-      return null;
-    }, [summarizationEvent, messages, processedMessages]);
-
     const groupedTodos = {
       in_progress: todos.filter((t: TodoItem) => t.status === "in_progress"),
       pending: todos.filter((t: TodoItem) => t.status === "pending"),
@@ -2511,40 +1787,6 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
 
     const hasTasks = todos.length > 0;
     const hasFiles = Object.keys(files).length > 0;
-
-    const [submittedActionRequestKeys, setSubmittedActionRequestKeys] =
-      useState<Set<string>>(() => new Set());
-    useEffect(() => {
-      if (actionRequests.length === 0) {
-        setSubmittedActionRequestKeys(new Set());
-      }
-    }, [actionRequests.length]);
-    const markActionRequestSubmitted = useCallback((key: string) => {
-      setSubmittedActionRequestKeys((current) => {
-        const next = new Set(current);
-        next.add(key);
-        return next;
-      });
-    }, []);
-
-    const reviewConfigsMap: Map<string, ReviewConfig> | null = useMemo(() => {
-      const reviewConfigs =
-        interrupt?.value && (interrupt.value as any)["review_configs"];
-      if (!Array.isArray(reviewConfigs)) return new Map<string, ReviewConfig>();
-      const entries: Array<readonly [string, ReviewConfig]> = [];
-      for (const rc of reviewConfigs as ReviewConfig[]) {
-        const actionName = rc.actionName ?? rc.action_name;
-        if (!actionName) continue;
-        entries.push([
-          actionName,
-          {
-            actionName,
-            allowedDecisions: rc.allowedDecisions ?? rc.allowed_decisions,
-          },
-        ]);
-      }
-      return new Map<string, ReviewConfig>(entries);
-    }, [interrupt]);
 
     const handleEditUserMessage = useCallback(async (messageId: string, text: string) => {
       if (runtime.agentRuntime !== "codex" || !editUserMessage) {
@@ -2648,7 +1890,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
           ]);
           return;
         }
-        if (!assistant || !canSend || hasPendingInterrupt) {
+        if (!canSend || hasPendingInterrupt) {
           toast.error("当前无法发送 GenUI 操作，请稍后重试。");
           return;
         }
@@ -2656,8 +1898,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       },
       [
         isLoading,
-        assistant,
-        canSend,
+            canSend,
         hasPendingInterrupt,
         sendMessage,
         threadId,
@@ -2678,44 +1919,6 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
             registerSetText={registerComposerSetText}
           />
         <div className="flex flex-1 flex-col overflow-hidden" data-jw-queued-count={queuedMessages.length}>
-        <Dialog
-          open={regenerateMessageId !== null}
-          onOpenChange={(open) => {
-            if (!open) setRegenerateMessageId(null);
-          }}
-        >
-          <DialogContent className="sm:max-w-md">
-            <DialogHeader>
-              <DialogTitle>确认重新生成？</DialogTitle>
-              <DialogDescription>
-                重新生成会用新回答替换当前显示，并从这条回复之前重新开始思考。原回答会保留为历史版本，可通过回答下方的版本按钮查看。
-              </DialogDescription>
-            </DialogHeader>
-            <div className="flex items-start gap-3 rounded-lg border border-red-900/70 bg-red-950/40 p-3 text-sm text-red-100">
-              <TriangleAlert
-                className="mt-0.5 size-4 shrink-0 text-red-400"
-                aria-hidden="true"
-              />
-              <p>
-                工作区中的生成文件会被永久删除且无法恢复。已上传的输入文件会保留，供本次重新生成继续使用。
-              </p>
-            </div>
-            <DialogFooter>
-              <Button
-                variant="outline"
-                onClick={() => setRegenerateMessageId(null)}
-              >
-                取消
-              </Button>
-              <Button
-                variant="destructive"
-                onClick={confirmRegenerate}
-              >
-                删除并重新生成
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
         {codexCommandResult && (
           <div
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-sm"
@@ -2793,7 +1996,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
               </div>
             ) : (
               <>
-                {processedMessages.length === 0 && !isLoading && (
+                {messages.length === 0 && !isLoading && (
                   <div className="flex min-h-[42vh] flex-col items-center justify-center px-3 pt-12 text-center sm:pt-16">
                     <h2 className="text-pretty text-lg font-semibold sm:text-xl">
                       开启你的科研探索
@@ -2821,15 +2024,16 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                     )}
                   </div>
                 )}
-                {threadId && runtime.agentRuntime !== "codex" && (
-                  <ResearchReviewPanel
-                    threadId={threadId}
-                    isLoading={isLoading}
-                  />
-                )}
-                {runtime.agentRuntime === "codex" ? (
                   <CodexAssistantThread
                     threadId={threadId}
+                    getMessageBranches={(messageId) => {
+                      const message = messages.find((candidate) => candidate.id === messageId);
+                      const metadata = message ? stream.getMessagesMetadata(message) : undefined;
+                      return metadata?.branch && metadata.branchOptions
+                        ? { branch: metadata.branch, branchOptions: metadata.branchOptions }
+                        : undefined;
+                    }}
+                    onSelectBranch={async (branchId) => selectBranch(branchId)}
                     onEditUserMessage={handleEditUserMessage}
                     onWithdrawUserMessage={handleWithdrawUserMessage}
                     onForkAssistantMessage={forkMessage}
@@ -2843,157 +2047,6 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                     }
                     messageActionsDisabled={isLoading || isThreadLoading}
                   />
-                ) : (
-                  renderedItems.map((item, index) => {
-                  if (item.kind === "action-group") {
-                    // A group is "streaming" when its last item is the last
-                    // overall AND the run is in flight — drives the spinner +
-                    // auto-collapse-on-settle behavior inside ActionGroup.
-                    const groupLastId =
-                      item.items[item.items.length - 1].message.id;
-                    const isLastGroup = index === renderedItems.length - 1;
-                    const groupIsStreaming =
-                      isLoading && isLastGroup && groupLastId === lastMessageId;
-                    return (
-                      <div
-                        key={`action-group-${item.items[0].message.id}`}
-                        className="relative"
-                      >
-                        <ActionGroup
-                          items={item.items}
-                          isStreaming={groupIsStreaming}
-                          defaultCollapsed={collapseAgentActions}
-                          isAtBottom={isAtBottom}
-                          lastMessageId={lastMessageId}
-                          isLoading={isLoading}
-                          actionRequests={actionRequests}
-                          submittedActionRequestKeys={
-                            submittedActionRequestKeys
-                          }
-                          onActionRequestSubmitted={markActionRequestSubmitted}
-                          reviewConfigsMap={reviewConfigsMap}
-                          stream={stream}
-                          onResumeInterrupt={resumeInterrupt}
-                          graphId={assistant?.graph_id}
-                          autoApprove={autoApprove}
-                          subAgentSteps={subAgentSteps}
-                          ui={ui}
-                          threadId={threadId}
-                          compactionAnchorId={compactionAnchorId}
-                          summarizationEvent={summarizationEvent ?? null}
-                        />
-                      </div>
-                    );
-                  }
-                  const data = item.data;
-                  const messageUi = ui?.filter(
-                    (u: any) => u.metadata?.message_id === data.message.id
-                  );
-                  const isLastMessage = index === renderedItems.length - 1;
-                  const isAssistant = data.message.type !== "human";
-                  const showCompactionBefore =
-                    compactionAnchorId === data.message.id;
-                  return (
-                    <div key={data.message.id}>
-                      {showCompactionBefore && summarizationEvent && (
-                        <CompactionSummary
-                          content={summarizationEvent.content}
-                          summarizedCount={summarizationEvent.cutoffIndex}
-                        />
-                      )}
-                      <ChatMessage
-                        message={data.message}
-                        toolCalls={data.toolCalls}
-                        isLoading={isLoading}
-                        isStreaming={isLoading && isLastMessage && isAssistant}
-                        threadId={threadId}
-                        actionRequests={
-                          isLastMessage ? actionRequests : undefined
-                        }
-                        submittedActionRequestKeys={submittedActionRequestKeys}
-                        onActionRequestSubmitted={markActionRequestSubmitted}
-                        reviewConfigsMap={
-                          isLastMessage ? reviewConfigsMap : undefined
-                        }
-                        ui={messageUi}
-                        stream={stream}
-                        onResumeInterrupt={resumeInterrupt}
-                        graphId={assistant?.graph_id}
-                        onEditMessage={
-                          runtime.agentRuntime !== "codex" &&
-                          data.message.type === "human" && data.message.id
-                            ? (content) =>
-                                editMessage(data.message.id!, content)
-                            : undefined
-                        }
-                        canEditMessage={
-                          runtime.agentRuntime !== "codex" &&
-                          !isLoading &&
-                          !hasPendingInterrupt &&
-                          data.message.type === "human" &&
-                          Boolean(threadId && data.message.id)
-                        }
-                        onRegenerate={
-                          runtime.agentRuntime !== "codex"
-                            ? () => setRegenerateMessageId(data.message.id!)
-                            : undefined
-                        }
-                        canRegenerate={
-                          runtime.agentRuntime !== "codex" &&
-                          !isLoading &&
-                          !hasPendingInterrupt &&
-                          Boolean(threadId && data.message.id) &&
-                          !langGraphRegenerationBlockReason(
-                            messages,
-                            data.message.id ?? ""
-                          )
-                        }
-                        regenerateDisabledReason={
-                          !threadId
-                            ? "会话尚未就绪。"
-                            : isLoading || hasPendingInterrupt
-                              ? "当前对话仍在运行。"
-                              : langGraphRegenerationBlockReason(
-                                    messages,
-                                    data.message.id ?? ""
-                                  ) ?? undefined
-                        }
-                        onForkMessage={forkMessage}
-                        canForkMessage={
-                          Boolean(threadId && data.message.id) &&
-                          !isLoading &&
-                          !isThreadLoading
-                        }
-                        forkDisabledReason={
-                          !threadId
-                            ? "会话尚未就绪。"
-                            : isLoading || isThreadLoading
-                              ? "请等待当前对话完成后再分叉。"
-                              : undefined
-                        }
-                        responseVersions={
-                          isAssistant
-                            ? getResponseVersions(data.message)
-                            : undefined
-                        }
-                        messageVersions={
-                          data.message.type === "human"
-                            ? getMessageVersions(data.message)
-                            : undefined
-                        }
-                        autoApprove={autoApprove}
-                        subAgentSteps={subAgentSteps}
-                      />
-                    </div>
-                    );
-                  })
-                )}
-                {summarizationEvent && !compactionAnchorId && (
-                  <CompactionSummary
-                    content={summarizationEvent.content}
-                    summarizedCount={summarizationEvent.cutoffIndex}
-                  />
-                )}
                 {runtime.agentRuntime === "codex" && actionRequests.length > 0 && (
                   <CodexApprovalCard
                     requests={actionRequests}
@@ -3494,23 +2547,6 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                 </button>
               </div>
             )}
-            {runningAgents > 0 && onShowAgents && (
-              <div className="flex items-center gap-1.5 border-t border-border px-3 py-1.5 text-xs text-muted-foreground">
-                <button
-                  type="button"
-                  onClick={onShowAgents}
-                  title={`${runningAgents} 个后台 Agent 正在运行，点击查看`}
-                  aria-label={`查看 ${runningAgents} 个正在运行的后台 Agent`}
-                  className="ml-auto flex shrink-0 items-center gap-1.5 rounded px-1.5 py-0.5 font-medium text-[var(--brand)] transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  <span
-                    className="size-2 animate-pulse rounded-full bg-[var(--color-warning)]"
-                    aria-hidden="true"
-                  />
-                  {runningAgents} 个 Agent
-                </button>
-              </div>
-            )}
             {!canSend && (
               <div role="status" className="flex items-start justify-between gap-3 px-4 py-2 text-sm text-muted-foreground">
                 <span className="min-w-0 flex-1">
@@ -3530,13 +2566,6 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                     {retryingAgentInitialization ? "重试中…" : "重试初始化"}
                   </Button>
                 )}
-              </div>
-            )}
-            {failure && (
-              <div role="alert" className="border-b border-border px-4 py-3 text-sm">
-                <p>任务失败，等待处理。</p>
-                <details><summary>错误详情</summary><p className="break-words">{failure.message}</p></details>
-                {failure.recoverable && <Button type="button" size="sm" disabled={!canSend || isLoading} onClick={recoverFailedRun}>从失败检查点继续</Button>}
               </div>
             )}
             <ComposerPrimitive.Root className="flex flex-col">
@@ -3639,7 +2668,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                     multiple
                     onChange={handleFilesSelected}
                     disabled={
-                      !assistant || hasPendingInterrupt || isUploadingFiles
+                      hasPendingInterrupt || isUploadingFiles
                     }
                     className="hidden"
                   />
@@ -3647,7 +2676,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                     type="button"
                     onClick={() => uploadInputRef.current?.click()}
                     disabled={
-                      !assistant || hasPendingInterrupt || isUploadingFiles
+                      hasPendingInterrupt || isUploadingFiles
                     }
                     aria-label="上传文件到工作区"
                     title="上传文件到工作区（单个文件最大 50 MB）"
@@ -3793,9 +2822,9 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                 <div className="flex items-center justify-end gap-1.5">
                   <ContextUsageIndicator
                     usage={contextUsage}
-                    canCompact={Boolean(threadId && compactThread && !isLoading)}
+                    canCompact={Boolean(threadId && !isLoading)}
                     onCompact={
-                      threadId && compactThread
+                      threadId
                         ? () => {
                             void compactThread()
                               .then(() =>
@@ -3841,4 +2870,4 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
   }
 );
 
-ChatInterface.displayName = "ChatInterface";
+CodexChatInterface.displayName = "CodexChatInterface";

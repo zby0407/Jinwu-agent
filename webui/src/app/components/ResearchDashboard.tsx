@@ -110,7 +110,7 @@ export function ResearchDashboard({
                 { cache: "no-store" }
               ).catch(() => null)
             : Promise.resolve(null),
-          agentRuntime === "deepagents" ? listScheduledTasks().catch(() => []) : Promise.resolve([]),
+          listScheduledTasks().catch(() => []),
         ]);
         const obs = obsRes ? await readJson<ObsGraphData>(obsRes) : null;
         const exec = execRes

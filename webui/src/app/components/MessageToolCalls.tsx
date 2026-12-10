@@ -23,9 +23,6 @@ export interface MessageToolCallsProps {
   submittedActionRequestKeys?: Set<string>;
   onActionRequestSubmitted?: (key: string) => void;
   reviewConfigsMap?: Map<string, ReviewConfig>;
-  ui?: any[];
-  stream?: any;
-  graphId?: string;
   onResumeInterrupt?: (value: any) => Promise<boolean>;
   isLoading?: boolean;
   autoApprove?: boolean;
@@ -47,9 +44,6 @@ export const MessageToolCalls = React.memo<MessageToolCallsProps>(
     submittedActionRequestKeys,
     onActionRequestSubmitted,
     reviewConfigsMap,
-    ui,
-    stream,
-    graphId,
     onResumeInterrupt,
     isLoading,
     autoApprove,
@@ -137,9 +131,6 @@ export const MessageToolCalls = React.memo<MessageToolCallsProps>(
       <>
         {toolCalls.map((toolCall: ToolCall) => {
           if (toolCall.name === "task") return null;
-          const toolCallGenUiComponent = ui?.find(
-            (u) => u.metadata?.tool_call_id === toolCall.id
-          );
           const actionRequestEntry = actionRequestByToolCallId.get(toolCall.id);
           const actionRequest = actionRequestEntry?.actionRequest;
           // Key the "already submitted" dedup by the tool-call id, which is
@@ -154,9 +145,6 @@ export const MessageToolCalls = React.memo<MessageToolCallsProps>(
             <ToolCallBox
               key={toolCall.id}
               toolCall={toolCall}
-              uiComponent={toolCallGenUiComponent}
-              stream={stream}
-              graphId={graphId}
               actionRequest={actionRequest}
               actionRequestKey={actionRequestKey}
               actionRequestSubmitted={

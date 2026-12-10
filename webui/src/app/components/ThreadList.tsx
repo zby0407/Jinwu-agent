@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState, useRef, useCallback } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import { Ellipsis, LoaderCircle as Loader2, MessageSquare, Pencil, Pin, PinOff, RefreshCw, Search, Telescope, Trash as Trash2, X } from "@/components/kubai-icons";
+import { ClipboardList, Ellipsis, LoaderCircle as Loader2, MessageSquare, Pencil, Pin, PinOff, RefreshCw, Search, Telescope, Trash as Trash2, X } from "@/components/kubai-icons";
 import { useQueryState } from "nuqs";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -325,7 +325,7 @@ export function ThreadList({
   onInterruptCountChange,
 }: ThreadListProps) {
   const [currentThreadId, setThreadId] = useQueryState("threadId");
-  const [, setView] = useQueryState("view");
+  const [view, setView] = useQueryState("view");
   const { backendReady, elapsedMs, agentRuntime } = useRuntimeStatus();
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [search, setSearch] = useState("");
@@ -523,7 +523,7 @@ export function ThreadList({
       await renameThread(
         renameTarget.id,
         title,
-        agentRuntime ?? "deepagents"
+        agentRuntime ?? "codex"
       );
       setRenameTarget(null);
       mutateFn();
@@ -600,7 +600,7 @@ export function ThreadList({
     try {
       const updated = await regenerateThreadTitle(
         thread.id,
-        agentRuntime ?? "deepagents"
+        agentRuntime ?? "codex"
       );
       if (updated) {
         toast.success("标题已重新生成。");
@@ -701,6 +701,10 @@ export function ThreadList({
             </button>
           )}
         </div>
+      </div>
+      <div className="px-2.5 pb-1">
+        <button type="button" aria-current={view === "tasks" ? "page" : undefined} onClick={() => { void setView("tasks"); onClose?.(); }} className="flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[13px] font-medium text-foreground transition-colors hover:bg-[var(--surface-hover)] aria-[current=page]:bg-[var(--surface-active)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"><ClipboardList className="size-3.5 text-muted-foreground" />任务</button>
+        {view === "tasks" && <button type="button" onClick={() => { void setView(null); onClose?.(); }} className="flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[13px] text-muted-foreground hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-ring"><MessageSquare className="size-3.5" />返回研究会话</button>}
       </div>
       <div className="grid flex-shrink-0 grid-cols-[1fr_auto] items-center gap-2 px-3 pb-1 pt-1.5">
         <h2 className="text-xs font-medium text-muted-foreground">最近记录</h2>
