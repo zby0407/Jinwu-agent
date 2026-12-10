@@ -4,7 +4,7 @@ import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import Image from "next/image";
 import useSWR from "swr";
-import { ArrowUpRight, BookOpen, Bot, ChartBar, ChevronRight, Database, FolderOpen, Home, Newspaper, Pin, Plus, Search, Sun, Telescope, Zap } from "@/components/kubai-icons";
+import { ArrowUpRight, BookOpen, Bot, ChevronRight, Database, FolderOpen, Home, Newspaper, Pin, Plus, Search, Sun, Telescope, Zap } from "@/components/kubai-icons";
 import { WorkbenchSolarBrief } from "@/app/components/WorkbenchSolarBrief";
 import {
   DeliverablePreview,
@@ -30,7 +30,6 @@ const groups: { title: string; items: Destination[] }[] = [
     { label: "数据中心", icon: Database, view: "data" },
     { label: "每日论文", icon: Newspaper, view: "papers" },
     { label: "知识库", icon: BookOpen, view: "wiki" },
-    { label: "用量统计", icon: ChartBar, view: "usage" },
   ] },
 ];
 
