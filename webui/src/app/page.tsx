@@ -36,6 +36,7 @@ import { PlatformSettings, resolveSettingsSection } from "@/app/components/Platf
 import { Connections } from "@/app/components/Connections";
 import { ModelManagement } from "@/app/components/ModelManagement";
 import { DataCenter } from "@/app/components/DataCenter";
+import { UsageStatistics } from "@/app/components/UsageStatistics";
 import { SolarActivity, type SolarTab } from "@/app/components/SolarActivity";
 import { liveSolarSections, type LiveSolarTarget } from "@/lib/solarLive";
 import { ConversationTaskChip, taskPanelSlotId, TaskWorkspace } from "@/app/components/tasks/TaskWorkspace";
@@ -80,7 +81,7 @@ function HomePageInner({
   const showChat = view === null || legacyInspectorTab !== null;
   const settingsSection = resolveSettingsSection(view);
   const navigationView = showChat ? null : view;
-  const compactNavigation = showChat || Boolean(settingsSection) || navigationView === "tasks" || navigationView === "solar" || navigationView === "wiki" || navigationView === "papers";
+  const compactNavigation = showChat || Boolean(settingsSection) || navigationView === "tasks" || navigationView === "solar" || navigationView === "wiki" || navigationView === "papers" || navigationView === "usage";
   const sessionsSidebarVisible = showChat || view === "tasks";
   const inspectorOpen = showChat && (inspector === "1" || legacyInspectorTab !== null);
   const activeInspectorTab: InspectorTab = legacyInspectorTab ?? (
@@ -365,6 +366,7 @@ function HomePageInner({
                   range: solarTarget.solarRange ?? undefined,
                 }} />}
                 {view === "data" && <main className="research-page h-full overflow-y-auto [scrollbar-gutter:stable]" aria-label="数据中心"><div className="research-page-inner"><DataCenter /></div></main>}
+                {view === "usage" && <main className="research-page h-full overflow-y-auto [scrollbar-gutter:stable]" aria-label="用量统计"><div className="research-page-inner"><UsageStatistics /></div></main>}
                 {settingsSection && (
                   <PlatformSettings active={settingsSection} onSelect={navigate}>
                     {settingsSection === "models" && <main className="h-full overflow-y-auto" aria-label="模型管理"><ModelManagement /></main>}
