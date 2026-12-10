@@ -1,50 +1,75 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Activity, ArrowRight, Clock, FolderOpen, History, MessageSquare, Network, Pin } from "@/components/kubai-icons";
-import { nodeColor, type ObsGraphData } from "@/lib/observationGraph";
-import { listScheduledTasks } from "@/app/hooks/useScheduledTasks";
-import { useThreads } from "@/app/hooks/useThreads";
-import { formatTime } from "@/lib/time";
-import { useQueryState } from "nuqs";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  Activity,
+  Bot,
+  ChevronDown,
+  ChevronUp,
+  CircleAlert,
+  ClipboardList,
+  History,
+} from "@/components/kubai-icons";
+import { type ScheduledTaskRun } from "@/app/hooks/useScheduledTasks";
+import { useThreads, type ThreadItem } from "@/app/hooks/useThreads";
+import {
+  formatPercent,
+  formatResetCountdown,
+  formatWindowAmounts,
+  quotaTone,
+  summarizeCodingPlan,
+  visibleCodingPlans,
+  type CodingPlanUsageResponse,
+} from "@/lib/codingPlanUsage";
+import { createTaskClient, isTaskClosed, type WorkspaceTask } from "@/lib/tasks";
+import { getConfig } from "@/lib/config";
+import { formatCompactTime } from "@/lib/time";
+import { cn } from "@/lib/utils";
 import { useRuntimeStatus } from "@/providers/ClientProvider";
 
-type MemoryTab = "identity" | "knowledge" | "history";
 type NavTarget =
-  | { view: "memory"; tab: MemoryTab; obsId?: string; execId?: string }
+  | { view: "memory"; tab: "identity" | "knowledge" | "history" }
   | { view: "schedule" }
+  | { view: "tasks" }
   | { view: "workspace" };
 
-interface ExecEntry {
-  id: string;
-  created_at: string;
-  agent: string;
-  project_id: string;
-  summary: string;
-}
-
-interface ActivityItem {
-  kind: "execution" | "observation";
-  id: string;
-  created_at: string;
-  createdAtMs: number;
-  summary: string;
-  label: string;
-  color: string;
-}
+type RangeKey = "now" | "week";
 
 interface ResearchDashboardProps {
   onNavigate: (target: NavTarget) => void;
   onOpenThread: (id: string) => void;
 }
 
-function formatSize(bytes: number): { num: string; unit: string } {
-  if (bytes <= 0) return { num: "0", unit: "" };
-  if (bytes < 1024) return { num: String(bytes), unit: "B" };
-  if (bytes < 1024 * 1024)
-    return { num: String(Math.round(bytes / 1024)), unit: "KB" };
-  return { num: (bytes / (1024 * 1024)).toFixed(1), unit: "MB" };
+interface ExecEntry {
+  id: string;
+  created_at: string;
+  agent: string;
+  summary: string;
 }
+
+interface ObsNode {
+  id: string;
+  created_at: string;
+  summary?: string;
+  memory_type?: string;
+}
+
+interface DashboardData {
+  obs: ObsNode[];
+  exec: ExecEntry[];
+  cronRuns: ScheduledTaskRun[];
+  tasks: WorkspaceTask[];
+  usage: CodingPlanUsageResponse | null;
+  usageFailed: boolean;
+}
+
+interface AgentShare {
+  agent: string;
+  count: number;
+  share: number;
+}
+
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
 async function readJson<T>(response: Response): Promise<T | null> {
   const data = (await response.json().catch(() => null)) as T | null;
@@ -56,291 +81,745 @@ function timeValue(iso: string): number {
   return Number.isFinite(value) ? value : 0;
 }
 
-function activityAriaLabel(item: ActivityItem): string {
-  const kind =
-    item.kind === "observation" ? "近期观察" : "近期执行";
-  // formatTime renders an em dash for an unusable timestamp; don't read it out.
-  const when = formatTime(new Date(item.createdAtMs || Number.NaN));
-  const hasWhen = when !== "" && when !== "—";
-  return `打开来自${item.label}的${kind}${hasWhen ? `，${when}` : ""}`;
+function localDayKey(date: Date): string {
+  return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+}
+
+/** "刚刚" / "42 分钟前" / "19 小时前", then compact dates for older items. */
+function formatAgo(date: Date, now = new Date()): string {
+  if (!Number.isFinite(date.getTime())) return "";
+  const diffMs = now.getTime() - date.getTime();
+  if (diffMs < 60_000) return "刚刚";
+  const minutes = Math.floor(diffMs / 60_000);
+  if (minutes < 60) return `${minutes} 分钟前`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} 小时前`;
+  return formatCompactTime(date, now);
+}
+
+async function fetchWorkspaceTasks(): Promise<WorkspaceTask[]> {
+  const config = getConfig();
+  if (!config) return [];
+  const client = createTaskClient({
+    deploymentUrl: config.deploymentUrl,
+    langsmithApiKey: config.langsmithApiKey,
+  });
+  const page = await client.list({});
+  return page.items;
+}
+
+async function fetchCronRuns(): Promise<ScheduledTaskRun[]> {
+  const config = getConfig();
+  if (!config) return [];
+  const apiKey =
+    config.langsmithApiKey || process.env.NEXT_PUBLIC_LANGSMITH_API_KEY || "";
+  const response = await fetch(
+    `${config.deploymentUrl.replace(/\/+$/, "")}/api/cron/runs?offset=0&limit=100`,
+    {
+      cache: "no-store",
+      headers: apiKey ? { "X-Api-Key": apiKey } : {},
+    }
+  );
+  if (!response.ok) return [];
+  const payload = await readJson<{ records?: ScheduledTaskRun[] }>(response);
+  return Array.isArray(payload?.records) ? payload.records : [];
+}
+
+async function fetchCodingPlanUsage(): Promise<CodingPlanUsageResponse | null> {
+  const config = getConfig();
+  if (!config?.deploymentUrl) return null;
+  const response = await fetch(
+    `${config.deploymentUrl.replace(/\/+$/, "")}/api/coding-plan-usage`,
+    { cache: "no-store" }
+  ).catch(() => null);
+  if (!response || !response.ok) return null;
+  return readJson<CodingPlanUsageResponse>(response);
+}
+
+function InfoCard({
+  title,
+  icon: TitleIcon,
+  className,
+  action,
+  children,
+}: {
+  title: string;
+  icon: typeof Bot;
+  className?: string;
+  action?: ReactNode;
+  children?: ReactNode;
+}) {
+  return (
+    <section
+      aria-label={title}
+      className={cn(
+        "flex min-w-0 flex-col rounded-2xl bg-muted p-4 text-left sm:p-5",
+        className
+      )}
+    >
+      <header className="flex items-center gap-1.5">
+        <TitleIcon
+          className="size-3.5 shrink-0 text-muted-foreground"
+          aria-hidden="true"
+        />
+        <h3 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+          {title}
+        </h3>
+        {action ? <span className="ml-auto">{action}</span> : null}
+      </header>
+      <div className="mt-3">{children}</div>
+    </section>
+  );
+}
+
+function EmptyLine({ text }: { text: string }) {
+  return (
+    <p className="px-1 py-1 text-xs leading-5 text-muted-foreground">{text}</p>
+  );
+}
+
+/** Horizontal bar card from the reference: icon + label + circular count. */
+function RowStatCard({
+  label,
+  icon: Icon,
+  iconClass,
+  count,
+  hint,
+  onClick,
+}: {
+  label: string;
+  icon: typeof Bot;
+  iconClass: string;
+  count: number;
+  hint: string;
+  onClick?: () => void;
+}) {
+  const body = (
+    <>
+      <Icon className={cn("size-4 shrink-0", iconClass)} aria-hidden="true" />
+      <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+        {label}
+      </span>
+      <span
+        className={cn(
+          "flex size-6 shrink-0 items-center justify-center rounded-full bg-background text-xs font-semibold tabular-nums shadow-sm",
+          count > 0 ? "text-foreground" : "text-muted-foreground"
+        )}
+      >
+        {count}
+      </span>
+    </>
+  );
+  const className =
+    "flex w-full items-center gap-3 rounded-2xl bg-muted px-4 py-3 text-left";
+  const aria = `${label}：${count}，${hint}`;
+  if (!onClick) {
+    return (
+      <div className={className} title={hint} aria-label={aria}>
+        {body}
+      </div>
+    );
+  }
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={hint}
+      aria-label={aria}
+      className={cn(
+        className,
+        "transition-colors hover:bg-accent/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      )}
+    >
+      {body}
+    </button>
+  );
+}
+
+function quotaBarClass(tone: ReturnType<typeof quotaTone>): string {
+  switch (tone) {
+    case "critical":
+      return "bg-red-500";
+    case "warning":
+      return "bg-amber-500";
+    case "error":
+      return "bg-muted-foreground/50";
+    default:
+      return "bg-[var(--brand)]";
+  }
+}
+
+function UsageCard({
+  usage,
+  usageFailed,
+}: {
+  usage: CodingPlanUsageResponse | null;
+  usageFailed: boolean;
+}) {
+  const plans = visibleCodingPlans(usage?.plans);
+  const plan = plans[0];
+  const summary = plan ? summarizeCodingPlan(plan) : null;
+  const title = plan ? `${plan.label} · 套餐用量` : "套餐用量";
+  return (
+    <InfoCard title={title} icon={Bot}>
+      {usageFailed ? (
+        <EmptyLine text="暂时无法读取套餐用量，稍后会自动重试。" />
+      ) : !plan ? (
+        <EmptyLine text="还没有连接中的套餐，连接后这里会展示用量。" />
+      ) : !summary ? (
+        <EmptyLine
+          text={plan.error || "这个套餐暂时没有可用的用量窗口。"}
+        />
+      ) : (
+        <>
+          <p className="text-xs text-muted-foreground">
+            {summary.window.label} · 已使用{" "}
+            <span className="font-semibold text-foreground">
+              {formatPercent(summary.percent)}
+            </span>
+          </p>
+          <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-background/70">
+            <div
+              className={cn(
+                "h-full rounded-full",
+                quotaBarClass(quotaTone(summary.percent, plan.status))
+              )}
+              style={{ width: `${Math.min(100, Math.max(0, summary.percent))}%` }}
+            />
+          </div>
+          <p className="mt-2 text-xs text-muted-foreground">
+            {formatWindowAmounts(summary.window)}
+            {summary.window.resetAt
+              ? ` · ${formatResetCountdown(summary.window.resetAt)}`
+              : ""}
+          </p>
+        </>
+      )}
+    </InfoCard>
+  );
+}
+
+function ContinueCard({
+  threads,
+  loading,
+  total,
+  onOpenThread,
+}: {
+  threads: ThreadItem[];
+  loading: boolean;
+  total: number;
+  onOpenThread: (id: string) => void;
+}) {
+  return (
+    <InfoCard
+      title="值得继续"
+      icon={History}
+      action={
+        <span className="text-[11px] tabular-nums text-muted-foreground/80">
+          {loading ? "…" : `${total} 个会话`}
+        </span>
+      }
+    >
+      {loading ? (
+        <EmptyLine text="正在读取会话…" />
+      ) : threads.length === 0 ? (
+        <EmptyLine text="还没有可以继续的会话，在下方发条消息开始第一段对话吧。" />
+      ) : (
+        <div className="space-y-0.5">
+          {threads.map((thread) => {
+            const when = formatAgo(thread.updatedAt);
+            return (
+              <button
+                key={thread.id}
+                type="button"
+                onClick={() => onOpenThread(thread.id)}
+                title={`打开会话：${thread.title}`}
+                aria-label={`打开会话：${thread.title}${when ? `，${when}` : ""}`}
+                className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-accent/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <History
+                  className="size-3.5 shrink-0 text-[var(--brand)]"
+                  aria-hidden="true"
+                />
+                <span className="min-w-0 flex-1 truncate text-[13px] text-foreground">
+                  {thread.title}
+                </span>
+                <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground/85">
+                  {when}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </InfoCard>
+  );
+}
+
+function heatLevel(count: number): string {
+  // Tailwind v3 无法给任意 var() 颜色加透明度修饰符（bg-[var(--brand)]/70 不生成 CSS），
+  // 层级用实心品牌色 + opacity 工具类表达。
+  if (count <= 0) return "bg-background/70";
+  if (count <= 2) return "bg-[var(--brand)] opacity-25";
+  if (count <= 5) return "bg-[var(--brand)] opacity-45";
+  if (count <= 9) return "bg-[var(--brand)] opacity-70";
+  return "bg-[var(--brand)]";
+}
+
+function ActivityStatCard({
+  total,
+  execWeek,
+  obsWeek,
+  cronWeek,
+  daily,
+  now,
+}: {
+  total: number;
+  execWeek: number;
+  obsWeek: number;
+  cronWeek: number;
+  daily: Map<string, number>;
+  now: Date;
+}) {
+  const mdFmt = new Intl.DateTimeFormat("zh-CN", {
+    month: "numeric",
+    day: "numeric",
+  });
+  const days = Array.from(
+    { length: 28 },
+    (_, i) =>
+      new Date(now.getFullYear(), now.getMonth(), now.getDate() - 27 + i)
+  );
+  return (
+    <InfoCard title="近 7 天活动" icon={Activity}>
+      <p className="text-2xl font-semibold leading-none tabular-nums text-foreground">
+        {total}
+        <span className="ml-1 text-xs font-medium text-muted-foreground">
+          次
+        </span>
+      </p>
+      <p className="mt-1.5 text-xs text-muted-foreground">
+        执行 {execWeek} · 观察 {obsWeek} · 定时 {cronWeek}
+      </p>
+      <p className="mt-3 text-[11px] text-muted-foreground/80">近 4 周每日活动</p>
+      <div
+        role="img"
+        aria-label="近 4 周每日活动热力图"
+        className="mt-1.5 grid w-fit grid-cols-7 gap-1.5"
+      >
+        {days.map((day) => {
+          const count = daily.get(localDayKey(day)) ?? 0;
+          return (
+            <span
+              key={localDayKey(day)}
+              title={`${mdFmt.format(day)} · ${count} 条活动`}
+              aria-hidden="true"
+              className={cn("size-3 rounded-[4px]", heatLevel(count))}
+            />
+          );
+        })}
+      </div>
+    </InfoCard>
+  );
+}
+
+function PartnersCard({
+  shares,
+  className,
+}: {
+  shares: { total: number; items: AgentShare[] };
+  className?: string;
+}) {
+  return (
+    <InfoCard
+      title="搭档"
+      icon={Bot}
+      className={className}
+      action={
+        <span className="text-[11px] tabular-nums text-muted-foreground/80">
+          近 7 天 {shares.total} 次执行
+        </span>
+      }
+    >
+      {shares.items.length === 0 ? (
+        <EmptyLine text="近 7 天还没有智能体执行记录。" />
+      ) : (
+        <div className="space-y-2">
+          {shares.items.map(({ agent, share }) => (
+            <div key={agent} className="flex items-center gap-3">
+              <span
+                className="w-28 shrink-0 truncate text-xs font-medium text-foreground"
+                title={agent}
+              >
+                {agent}
+              </span>
+              <span className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-background/70">
+                <span
+                  className="block h-full rounded-full bg-[var(--brand)]"
+                  style={{ width: `${Math.max(2, share * 100)}%` }}
+                />
+              </span>
+              <span className="w-9 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
+                {Math.round(share * 100)}%
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </InfoCard>
+  );
 }
 
 export function ResearchDashboard({
   onNavigate,
   onOpenThread,
 }: ResearchDashboardProps) {
-  const [threadId] = useQueryState("threadId");
   const { agentRuntime } = useRuntimeStatus();
-  const { data: threadPages } = useThreads({ limit: 100 });
-  const pinned = useMemo(
-    () =>
-      (threadPages ?? [])
-        .flat()
-        .filter((t) => t.pinned)
-        .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
-        .slice(0, 5),
-    [threadPages]
-  );
-
-  const [obsCount, setObsCount] = useState(0);
-  const [runCount, setRunCount] = useState(0);
-  const [wsBytes, setWsBytes] = useState(0);
-  const [scheduledCount, setScheduledCount] = useState(0);
-  const [activity, setActivity] = useState<ActivityItem[]>([]);
-  const [ready, setReady] = useState(false);
+  const { data: threadPages, isLoading: threadsLoading } = useThreads({
+    limit: 100,
+  });
+  const [range, setRange] = useState<RangeKey>("now");
+  const [collapsed, setCollapsed] = useState(false);
+  const [data, setData] = useState<DashboardData | null>(null);
   const reqRef = useRef(0);
 
   useEffect(() => {
     const reqId = ++reqRef.current;
     (async () => {
       try {
-        const [obsRes, execRes, wsRes, scheduled] = await Promise.all([
-          fetch("/api/memory/observations", { cache: "no-store" }).catch(
-            () => null
-          ),
-          fetch("/api/memory/executions", { cache: "no-store" }).catch(
-            () => null
-          ),
-          threadId
-            ? fetch(
-                `/api/workspace?${new URLSearchParams({
-                  recursive: "1",
-                  threadId,
-                })}`,
-                { cache: "no-store" }
-              ).catch(() => null)
-            : Promise.resolve(null),
-          listScheduledTasks().catch(() => []),
-        ]);
-        const obs = obsRes ? await readJson<ObsGraphData>(obsRes) : null;
+        const [obsRes, execRes, workspaceTasks, cronRuns, usage] =
+          await Promise.all([
+            fetch("/api/memory/observations", { cache: "no-store" }).catch(
+              () => null
+            ),
+            fetch("/api/memory/executions", { cache: "no-store" }).catch(
+              () => null
+            ),
+            fetchWorkspaceTasks().catch(() => [] as WorkspaceTask[]),
+            fetchCronRuns().catch(() => [] as ScheduledTaskRun[]),
+            fetchCodingPlanUsage(),
+          ]);
+        const obs = obsRes
+          ? await readJson<{ nodes?: ObsNode[] }>(obsRes)
+          : null;
         const exec = execRes
           ? await readJson<{ entries?: ExecEntry[] }>(execRes)
           : null;
-        const ws = wsRes
-          ? await readJson<{ entries?: Array<{ size?: number }> }>(wsRes)
-          : null;
         if (reqRef.current !== reqId) return;
-        setScheduledCount(scheduled.length);
-        setWsBytes(
-          (Array.isArray(ws?.entries) ? ws.entries : []).reduce(
-            (sum, f) => sum + (typeof f.size === "number" ? f.size : 0),
-            0
-          )
-        );
-
-        const obsNodes = Array.isArray(obs?.nodes) ? obs.nodes : [];
-        const execEntries = Array.isArray(exec?.entries) ? exec.entries : [];
-
-        setObsCount(obsNodes.length);
-        setRunCount(execEntries.length);
-
-        const items: ActivityItem[] = [
-          ...execEntries.map((e) => ({
-            kind: "execution" as const,
-            id: e.id,
-            created_at: e.created_at,
-            createdAtMs: timeValue(e.created_at),
-            summary: e.summary || "执行已完成",
-            label: e.agent || "agent",
-            color: "var(--brand)",
-          })),
-          ...obsNodes.map((n) => ({
-            kind: "observation" as const,
-            id: n.id,
-            created_at: n.created_at,
-            createdAtMs: timeValue(n.created_at),
-            summary: n.summary || n.id,
-            label: n.memory_type || "memory",
-            color: nodeColor(n.memory_type),
-          })),
-        ];
-        items.sort((a, b) => b.createdAtMs - a.createdAtMs);
-        setActivity(items.slice(0, 5));
-        setReady(true);
+        setData({
+          obs: Array.isArray(obs?.nodes) ? obs.nodes : [],
+          exec: Array.isArray(exec?.entries) ? exec.entries : [],
+          cronRuns,
+          tasks: workspaceTasks,
+          usage,
+          usageFailed: usage === null,
+        });
       } catch {
-        if (reqRef.current === reqId) setReady(true);
+        if (reqRef.current === reqId) {
+          setData({
+            obs: [],
+            exec: [],
+            cronRuns: [],
+            tasks: [],
+            usage: null,
+            usageFailed: true,
+          });
+        }
       }
     })();
-  }, [agentRuntime, threadId]);
+  }, [agentRuntime]);
 
-  const hasStats =
-    ready &&
-    (obsCount > 0 || runCount > 0 || scheduledCount > 0 || wsBytes > 0);
+  const threads = useMemo(() => (threadPages ?? []).flat(), [threadPages]);
+  const waiting = useMemo(
+    () =>
+      threads
+        .filter((t) => t.needsUserInput || t.status === "interrupted")
+        .sort((a, b) => a.updatedAt.getTime() - b.updatedAt.getTime()),
+    [threads]
+  );
+  const running = useMemo(
+    () =>
+      threads
+        .filter((t) => t.status === "busy")
+        .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime()),
+    [threads]
+  );
+  const recentThreads = useMemo(
+    () =>
+      [...threads]
+        .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
+        .slice(0, 3),
+    [threads]
+  );
+  const dailyActivity = useMemo(() => {
+    const map = new Map<string, number>();
+    const bump = (iso: string) => {
+      const ms = timeValue(iso);
+      if (!ms) return;
+      const key = localDayKey(new Date(ms));
+      map.set(key, (map.get(key) ?? 0) + 1);
+    };
+    for (const entry of data?.exec ?? []) bump(entry.created_at);
+    for (const node of data?.obs ?? []) bump(node.created_at);
+    for (const run of data?.cronRuns ?? []) bump(run.started_at);
+    return map;
+  }, [data]);
 
-  if (!hasStats && pinned.length === 0) return null;
+  if (!data) return null;
 
-  const wsSize = formatSize(wsBytes);
+  const now = new Date();
+  const weekCutoff = now.getTime() - WEEK_MS;
+  const execWeek = data.exec.filter(
+    (entry) => timeValue(entry.created_at) >= weekCutoff
+  );
+  const obsWeekCount = data.obs.filter(
+    (node) => timeValue(node.created_at) >= weekCutoff
+  ).length;
+  const cronWeekCount = data.cronRuns.filter(
+    (run) => timeValue(run.started_at) >= weekCutoff
+  ).length;
 
-  const stats: Array<{
-    value: string | number;
-    unit?: string;
-    label: string;
-    hint: string;
-    Icon: typeof Network;
-    target: NavTarget;
-  }> = [
-    {
-      value: obsCount,
-      label: "知识",
-      hint: "金乌已沉淀的观察记录。",
-      Icon: Network,
-      target: { view: "memory", tab: "knowledge" },
-    },
-    {
-      value: runCount + obsCount,
-      label: "时间线",
-      hint: "活动时间线中的运行与观察记录。",
-      Icon: Activity,
-      target: { view: "memory", tab: "history" },
-    },
-    {
-      value: wsSize.num,
-      unit: wsSize.unit,
-      label: "工作区",
-      hint: "当前工作区文件总大小。",
-      Icon: FolderOpen,
-      target: { view: "workspace" },
-    },
-    {
-      value: scheduledCount,
-      label: "定时任务",
-      hint: "周期性定时任务。",
-      Icon: Clock,
-      target: { view: "schedule" },
-    },
-  ];
+  const agentCounts = new Map<string, number>();
+  for (const entry of execWeek) {
+    const name = entry.agent || "agent";
+    agentCounts.set(name, (agentCounts.get(name) ?? 0) + 1);
+  }
+  const agentShares = {
+    total: execWeek.length,
+    items: [...agentCounts.entries()]
+      .map(([agent, count]) => ({
+        agent,
+        count,
+        share: execWeek.length > 0 ? count / execWeek.length : 0,
+      }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 4),
+  };
+
+  const openTasks = data.tasks.filter((t) => !isTaskClosed(t.status));
+  const activeTasks = openTasks.filter(
+    (t) => t.status === "in_progress" || t.status === "in_review"
+  );
+  const completedWeekCount = data.tasks.filter(
+    (t) => t.completed_at && timeValue(t.completed_at) >= weekCutoff
+  ).length;
+
+  const last7Days = Array.from(
+    { length: 7 },
+    (_, i) => new Date(now.getFullYear(), now.getMonth(), now.getDate() - i)
+  );
+  const weekActivityTotal = last7Days.reduce(
+    (sum, day) => sum + (dailyActivity.get(localDayKey(day)) ?? 0),
+    0
+  );
+
+  const pendingTotal = waiting.length + running.length + activeTasks.length;
+  const nowSuffix = threadsLoading
+    ? "读取中"
+    : pendingTotal > 0
+      ? `${pendingTotal} 项待处理`
+      : "一切就绪";
+
+  const pillClass =
+    "rounded-full px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
   return (
-    <div className="mt-7 w-full max-w-xl text-left sm:mt-8">
-      {hasStats && (
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          {stats.map(({ value, unit, label, hint, Icon, target }) => (
-            <button
-              key={label}
-              type="button"
-              onClick={() => onNavigate(target)}
-              title={hint}
-              aria-label={`${label}: ${value}${
-                unit ? ` ${unit}` : ""
-              }. ${hint}`}
-              className="hover:border-[var(--brand)]/40 flex min-h-[82px] flex-col items-center justify-center gap-1 rounded-md border border-border bg-[var(--color-surface)] px-2 py-2.5 transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <Icon
-                className="size-4 text-[var(--brand)]"
-                aria-hidden="true"
-              />
-              <span className="relative inline-block text-base font-bold leading-none text-foreground sm:text-lg">
-                {value}
-                {unit && (
-                  <span className="absolute left-full top-0 ml-0.5 text-[9px] font-medium text-muted-foreground/70">
-                    {unit}
-                  </span>
-                )}
-              </span>
-              <span className="text-[11px] leading-none text-muted-foreground">
-                {label}
-              </span>
-            </button>
-          ))}
-        </div>
-      )}
-
-      {pinned.length > 0 && (
-        <div className="mt-4 sm:mt-5">
-          <div className="mb-2 flex items-center gap-1.5">
-            <Pin
-              className="size-3 text-muted-foreground"
-              aria-hidden="true"
-            />
-            <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-              你的研究
+    <div className="mt-6 w-full max-w-xl sm:mt-8">
+      <div className="relative flex items-center justify-center">
+        <div
+          role="group"
+          aria-label="信息时间范围"
+          className="flex items-center gap-1 rounded-full bg-muted p-1"
+        >
+          <button
+            type="button"
+            aria-pressed={range === "now"}
+            onClick={() => {
+              setRange("now");
+              setCollapsed(false);
+            }}
+            className={cn(
+              pillClass,
+              range === "now"
+                ? "bg-background text-foreground shadow-sm"
+                : "text-muted-foreground hover:text-foreground"
+            )}
+          >
+            现在
+            <span className="ml-1 text-muted-foreground">
+              · {nowSuffix}
             </span>
-          </div>
-          <div className="space-y-1">
-            {pinned.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => onOpenThread(t.id)}
-                title={`打开${t.title}`}
-                aria-label={`打开置顶研究会话：${t.title}`}
-                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <MessageSquare
-                  className="size-3.5 flex-shrink-0 text-[var(--brand)]"
-                  aria-hidden="true"
-                />
-                <span className="min-w-0 flex-1 truncate text-xs text-foreground">
-                  {t.title}
-                </span>
-                <span className="flex-shrink-0 text-[11px] tabular-nums text-muted-foreground">
-                  {formatTime(t.updatedAt)}
-                </span>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {hasStats && activity.length > 0 && (
-        <div className="mt-4 sm:mt-5">
-          <div className="mb-2 flex items-center justify-between">
-            <div className="flex items-center gap-1.5">
-              <History
-                className="size-3 text-muted-foreground"
+          </button>
+          <button
+            type="button"
+            aria-pressed={range === "week"}
+            onClick={() => {
+              setRange("week");
+              setCollapsed(false);
+            }}
+            className={cn(
+              pillClass,
+              range === "week"
+                ? "bg-background text-foreground shadow-sm"
+                : "text-muted-foreground hover:text-foreground"
+            )}
+          >
+            <span className="flex items-center gap-1.5">
+              最近 7 天
+              <span
+                className="hidden items-center gap-[3px] sm:flex"
                 aria-hidden="true"
-              />
-              <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                近期活动
+              >
+                {[...last7Days].reverse().map((day) => (
+                  <span
+                    key={localDayKey(day)}
+                    className={cn(
+                      "size-1.5 rounded-[2px]",
+                      (dailyActivity.get(localDayKey(day)) ?? 0) > 0
+                        ? "bg-[var(--brand)] opacity-70"
+                        : "bg-foreground/15"
+                    )}
+                  />
+                ))}
               </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigate({ view: "memory", tab: "history" })}
-              className="flex items-center gap-1 text-[11px] text-[var(--brand)] transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              查看全部
-              <ArrowRight
-                className="size-3"
-                aria-hidden="true"
-              />
-            </button>
-          </div>
-          <div className="space-y-1">
-            {activity.map((item) => (
-              <button
-                key={`${item.kind}-${item.id}`}
-                type="button"
-                onClick={() =>
-                  onNavigate(
-                    item.kind === "observation"
-                      ? { view: "memory", tab: "knowledge", obsId: item.id }
-                      : { view: "memory", tab: "history", execId: item.id }
-                  )
-                }
-                title={item.summary}
-                aria-label={activityAriaLabel(item)}
-                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <span
-                  className="size-2 flex-shrink-0 rounded-full"
-                  style={{ background: item.color }}
-                  aria-hidden="true"
-                />
-                <span className="flex-shrink-0 text-xs font-medium text-foreground">
-                  {item.label}
-                </span>
-                <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                  {item.summary}
-                </span>
-                <span className="flex-shrink-0 text-[11px] tabular-nums text-muted-foreground">
-                  {formatTime(new Date(item.createdAtMs || Number.NaN))}
-                </span>
-              </button>
-            ))}
-          </div>
+              <span className="text-muted-foreground">
+                · {weekActivityTotal} 条
+              </span>
+            </span>
+          </button>
         </div>
-      )}
+        <button
+          type="button"
+          onClick={() => setCollapsed((value) => !value)}
+          aria-expanded={!collapsed}
+          aria-controls="welcome-dashboard-body"
+          title={collapsed ? "展开信息卡" : "收起信息卡"}
+          className="absolute right-0 top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {collapsed ? (
+            <ChevronDown className="size-4" aria-hidden="true" />
+          ) : (
+            <ChevronUp className="size-4" aria-hidden="true" />
+          )}
+        </button>
+      </div>
+
+      <div
+        id="welcome-dashboard-body"
+        className={collapsed ? "hidden" : undefined}
+      >
+        {range === "now" ? (
+          <div className="mt-4 grid gap-2.5 sm:grid-cols-2">
+            <div className="flex flex-col gap-2.5">
+              <RowStatCard
+                label="需要你处理"
+                icon={CircleAlert}
+                iconClass="text-orange-500"
+                count={waiting.length}
+                hint={
+                  waiting.length > 0
+                    ? "打开等待最久的一条会话"
+                    : "现在没有等待你处理的会话"
+                }
+                onClick={
+                  waiting.length > 0
+                    ? () => onOpenThread(waiting[0].id)
+                    : undefined
+                }
+              />
+              <RowStatCard
+                label="运行中"
+                icon={Activity}
+                iconClass="text-blue-500"
+                count={running.length}
+                hint={
+                  running.length > 0
+                    ? "打开最新一个运行中的会话"
+                    : "现在没有正在运行的会话"
+                }
+                onClick={
+                  running.length > 0
+                    ? () => onOpenThread(running[0].id)
+                    : undefined
+                }
+              />
+              <RowStatCard
+                label="进行中任务"
+                icon={ClipboardList}
+                iconClass="text-[var(--brand)]"
+                count={activeTasks.length}
+                hint={
+                  openTasks.length > 0
+                    ? `任务工作区共 ${openTasks.length} 个待办`
+                    : "任务工作区暂无待办"
+                }
+                onClick={() => onNavigate({ view: "tasks" })}
+              />
+            </div>
+            <div className="flex flex-col gap-2.5">
+              <UsageCard usage={data.usage} usageFailed={data.usageFailed} />
+              <ContinueCard
+                threads={recentThreads}
+                loading={threadsLoading}
+                total={threads.length}
+                onOpenThread={onOpenThread}
+              />
+            </div>
+          </div>
+        ) : (
+          <div className="mt-4">
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              <ActivityStatCard
+                total={weekActivityTotal}
+                execWeek={execWeek.length}
+                obsWeek={obsWeekCount}
+                cronWeek={cronWeekCount}
+                daily={dailyActivity}
+                now={now}
+              />
+              <div className="flex flex-col gap-2.5">
+                <InfoCard title="用得最多的智能体" icon={Bot}>
+                  {agentShares.items[0] ? (
+                    <>
+                      <p className="truncate text-lg font-semibold text-foreground">
+                        {agentShares.items[0].agent}
+                      </p>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        占近 7 天执行的{" "}
+                        {Math.round(agentShares.items[0].share * 100)}%
+                      </p>
+                    </>
+                  ) : (
+                    <EmptyLine text="近 7 天还没有智能体执行记录。" />
+                  )}
+                </InfoCard>
+                <button
+                  type="button"
+                  onClick={() => onNavigate({ view: "tasks" })}
+                  aria-label={`近 7 天完成的任务：${completedWeekCount} 个`}
+                  className="flex min-w-0 flex-col rounded-2xl bg-muted p-4 text-left transition-colors hover:bg-accent/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:p-5"
+                >
+                  <h3 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                    近 7 天完成的任务
+                  </h3>
+                  <p className="mt-3 text-2xl font-semibold leading-none tabular-nums text-foreground">
+                    {completedWeekCount}
+                    <span className="ml-1 text-xs font-medium text-muted-foreground">
+                      个
+                    </span>
+                  </p>
+                  <p className="mt-1.5 text-xs text-muted-foreground">
+                    {completedWeekCount > 0
+                      ? "在任务工作区标记完成"
+                      : "完成后会出现在这里"}
+                  </p>
+                </button>
+              </div>
+            </div>
+            <PartnersCard className="mt-2.5" shares={agentShares} />
+          </div>
+        )}
+      </div>
     </div>
   );
 }
