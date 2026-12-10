@@ -704,7 +704,6 @@ export function ThreadList({
       </div>
       <div className="px-2.5 pb-1">
         <button type="button" aria-current={view === "tasks" ? "page" : undefined} onClick={() => { void setView("tasks"); onClose?.(); }} className="flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[13px] font-medium text-foreground transition-colors hover:bg-[var(--surface-hover)] aria-[current=page]:bg-[var(--surface-active)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"><ClipboardList className="size-3.5 text-muted-foreground" />任务</button>
-        {view === "tasks" && <button type="button" onClick={() => { void setView(null); onClose?.(); }} className="flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[13px] text-muted-foreground hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-ring"><MessageSquare className="size-3.5" />返回研究会话</button>}
       </div>
       <div className="grid flex-shrink-0 grid-cols-[1fr_auto] items-center gap-2 px-3 pb-1 pt-1.5">
         <h2 className="text-xs font-medium text-muted-foreground">最近记录</h2>
