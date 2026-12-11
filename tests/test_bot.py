@@ -926,8 +926,12 @@ def test_mcp_overrides_pass_workspace_root_to_bridge(tmp_path, monkeypatch):
     monkeypatch.setenv("JW_WORKSPACE_DIR", str(workspace))
     overrides = jw_mcp_config_overrides(state_dir=tmp_path / "state")
     joined = " ".join(overrides)
-    assert f'mcp_servers.jw.env.JW_WORKSPACE_DIR="{workspace}"' in joined
+    assert (
+        "mcp_servers.jw.env.JW_WORKSPACE_DIR="
+        + json.dumps(str(workspace.resolve()))
+        in joined
+    )
     monkeypatch.delenv("JW_WORKSPACE_DIR")
     overrides = jw_mcp_config_overrides(state_dir=tmp_path / "state")
     joined = " ".join(overrides)
-    assert "mcp_servers.jw.env.JW_WORKSPACE_DIR=" in joined
+    assert 'mcp_servers.jw.env.JW_WORKSPACE_DIR="' in joined
