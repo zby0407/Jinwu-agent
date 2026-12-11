@@ -318,6 +318,26 @@ def test_pretool_hook_enforces_restricted_boundary_and_rewrites_workspace():
     assert allowed_output["updatedInput"]["workspace"] == "/tmp/task-workspace"
 
 
+def test_pretool_hook_rewrites_solarmonitor_workspace_to_task_cwd():
+    from jw.codex_runtime.hook import _pretool_result
+
+    for tool_name in (
+        "mcp__jw__jw_solarmonitor_snapshot",
+        "mcp__jw__jw_solarmonitor_materialize_images",
+    ):
+        result = _pretool_result(
+            {
+                "cwd": "/tmp/task-workspace",
+                "tool_name": tool_name,
+                "tool_input": {},
+            }
+        )
+
+        output = result["hookSpecificOutput"]
+        assert output["permissionDecision"] == "allow"
+        assert output["updatedInput"]["workspace"] == "/tmp/task-workspace"
+
+
 def test_pretool_hook_rejects_cross_agent_specialist_impersonation():
     from jw.codex_runtime.hook import _pretool_result
 
@@ -536,6 +556,204 @@ def test_data_acquisition_requires_a_bound_task_workspace(tmp_path):
 
     assert result["status"] == "error"
     assert "bound task workspace" in result["error"]
+
+
+def _solarmonitor_mcp_manifest() -> dict:
+    return {
+        "status": "ok",
+        "date": "20261207",
+        "utc_today": "20261207",
+        "has_data": True,
+        "warning": None,
+        "source_url": "https://solarmonitor.org/generated/2026/12/07/manifest.json",
+        "issue_time": ["7-Dec-2026 00:30 UT", "7-Dec-2026 08:30 UT"],
+        "ar_summary": [],
+        "ch_summary": [],
+        "forecast": [],
+        "fd": {"shmi_maglc": "shmi_maglc_fd_20261207_065830.png"},
+        "ch": {"saia_chimr": "saia_chimr_ch_20261207_065830.png"},
+        "pr": {"shmi_maglc": "shmi_maglc_pr_20261207_065830.png"},
+        "fits": {},
+        "thmb": [],
+        "fd_panels": {},
+        "regions": {
+            "14587": {
+                "ar": {"shmi_maglc": "shmi_maglc_ar_14587_20261207_065830.png"},
+                "ar_small": {},
+                "ap": {"shmi_maglc": "shmi_maglc_ap_14587_20261207_065830.png"},
+                "ap_small": {},
+                "panels": {},
+            }
+        },
+    }
+
+
+def test_mcp_solarmonitor_snapshot_returns_json_and_structured_errors(
+    tmp_path, monkeypatch
+):
+    import jw.solar_observations as obs
+    from jw.codex_runtime.mcp_bridge import jw_solarmonitor_snapshot
+
+    monkeypatch.setattr(
+        obs,
+        "fetch_manifest",
+        lambda date=None, **kwargs: _solarmonitor_mcp_manifest(),
+    )
+    raw = jw_solarmonitor_snapshot(
+        date="20261207",
+        include_events=False,
+        workspace=str(tmp_path),
+    )
+    payload = json.loads(raw)
+
+    assert payload["schema_version"] == "jw.solarmonitor.snapshot.v1"
+    assert payload["status"] == "ok"
+    assert payload["date"] == "20261207"
+    assert payload["events"]["requested"] is False
+    assert payload["asset_index"]["count"] >= 4
+
+    bad = json.loads(
+        jw_solarmonitor_snapshot(
+            date="20261207",
+            telemetry_instruments=["not-an-instrument"],
+            workspace=str(tmp_path),
+        )
+    )
+    assert bad["status"] == "error"
+    assert bad["errors"][0]["code"] == "unknown_telemetry_instrument"
+
+
+def test_mcp_solarmonitor_materialize_images_writes_inside_bound_workspace(
+    tmp_path, monkeypatch
+):
+    import jw.solar_observations as obs
+    from jw.codex_runtime.mcp_bridge import jw_solarmonitor_materialize_images
+    from jw.workspaces import ensure_thread_workspace
+
+    binding = ensure_thread_workspace(
+        "solarmonitor-materialize-test",
+        tmp_path,
+        first_request="materialize SolarMonitor observation images",
+    )
+    monkeypatch.setattr(
+        obs,
+        "fetch_manifest",
+        lambda date=None, **kwargs: _solarmonitor_mcp_manifest(),
+    )
+    png_bytes = b"\x89PNG\r\n\x1a\nagent-image"
+
+    def fake_asset(date, folder, sub, filename):
+        assert folder == "pngs"
+        assert sub in {"shmi", "saia"}
+        return {
+            "bytes": png_bytes,
+            "media_type": "image/png",
+            "filename": filename,
+            "source_url": f"https://solarmonitor.org/example/{filename}",
+        }
+
+    monkeypatch.setattr(obs, "fetch_asset", fake_asset)
+    raw = jw_solarmonitor_materialize_images(
+        image_types=[
+            "shmi_maglc",
+            "ap:shmi_maglc",
+            "pr:shmi_maglc",
+            "ch:saia_chimr",
+        ],
+        date="20261207",
+        region="4587",
+        workspace=binding.workspace,
+    )
+    payload = json.loads(raw)
+
+    assert payload["status"] == "ok"
+    assert payload["file_count"] == 4
+    assert {item["kind"] for item in payload["files"]} == {
+        "region",
+        "region_probability",
+        "coronal_hole",
+        "flare_probability",
+    }
+    region_files = [item for item in payload["files"] if item["region"]]
+    assert {item["region"] for item in region_files} == {"14587"}
+    assert payload["errors"] == []
+
+    workspace_root = Path(binding.workspace).resolve()
+    for item in payload["files"]:
+        absolute = Path(item["absolute_path"])
+        assert absolute.is_file()
+        assert absolute.read_bytes() == png_bytes
+        assert absolute.is_relative_to(workspace_root)
+        assert not Path(item["workspace_path"]).is_absolute()
+        assert ".." not in Path(item["workspace_path"]).parts
+        assert item["media_type"] == "image/png"
+        assert item["bytes"] == len(png_bytes)
+
+    full_disk = json.loads(
+        jw_solarmonitor_materialize_images(
+            image_types=["shmi_maglc", "pr:shmi_maglc", "ch:saia_chimr"],
+            date="20261207",
+            workspace=binding.workspace,
+        )
+    )
+    assert full_disk["status"] == "ok"
+    assert full_disk["file_count"] == 3
+    assert {item["kind"] for item in full_disk["files"]} == {
+        "full_disk",
+        "coronal_hole",
+        "flare_probability",
+    }
+
+    missing = json.loads(
+        jw_solarmonitor_materialize_images(
+            image_types=["missing_type"],
+            date="20261207",
+            workspace=binding.workspace,
+        )
+    )
+    assert missing["status"] == "error"
+    assert missing["errors"][0]["code"] == "asset_unavailable"
+
+
+def test_mcp_solarmonitor_materialize_images_caps_files_per_call(tmp_path, monkeypatch):
+    import jw.solar_observations as obs
+    from jw.codex_runtime.mcp_bridge import jw_solarmonitor_materialize_images
+    from jw.workspaces import ensure_thread_workspace
+
+    type_names = [f"saia_000{index:02d}" for index in range(13)]
+    manifest = _solarmonitor_mcp_manifest()
+    manifest["fd"] = {
+        type_name: f"{type_name}_fd_20261207_065830.png" for type_name in type_names
+    }
+    binding = ensure_thread_workspace(
+        "solarmonitor-materialize-cap-test",
+        tmp_path,
+        first_request="verify SolarMonitor materialization cap",
+    )
+    monkeypatch.setattr(obs, "fetch_manifest", lambda date=None, **kwargs: manifest)
+    monkeypatch.setattr(
+        obs,
+        "fetch_asset",
+        lambda date, folder, sub, filename: {
+            "bytes": b"png",
+            "media_type": "image/png",
+            "filename": filename,
+            "source_url": f"https://solarmonitor.org/example/{filename}",
+        },
+    )
+
+    payload = json.loads(
+        jw_solarmonitor_materialize_images(
+            image_types=type_names,
+            date="20261207",
+            workspace=binding.workspace,
+        )
+    )
+
+    assert payload["status"] == "partial"
+    assert payload["file_count"] == 12
+    assert len(payload["files"]) == 12
+    assert payload["errors"][-1]["code"] == "cap_exceeded"
 
 
 def test_sync_jw_hook_trust_updates_only_matching_hook_sections(tmp_path):

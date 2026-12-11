@@ -606,6 +606,93 @@ def jw_curated_solar_sources() -> str:
     return _invoke_tool(list_curated_solar_sources, {})
 
 
+@mcp.tool(
+    annotations=_READ_ONLY,
+    description=(
+        "Build a versioned jw.solarmonitor.snapshot.v1 JSON snapshot of the "
+        "SolarMonitor daily observatory state. Optionally include parsed SWPC "
+        "events and compact per-instrument telemetry summaries; raw point arrays "
+        "and binary assets are omitted."
+    ),
+)
+def jw_solarmonitor_snapshot(
+    date: str = "",
+    include_events: bool = True,
+    telemetry_instruments: list[str] | None = None,
+    workspace: str = "",
+) -> str:
+    try:
+        from jw.solar_observations import build_snapshot
+
+        result = build_snapshot(
+            date or None,
+            include_events=include_events,
+            telemetry_instruments=telemetry_instruments,
+        )
+    except Exception as exc:
+        return _dump(
+            {
+                "schema_version": "jw.solarmonitor.snapshot.v1",
+                "status": "error",
+                "errors": [
+                    {
+                        "code": "internal_error",
+                        "message": f"{type(exc).__name__}: {exc}",
+                    }
+                ],
+            }
+        )
+    return _dump(result)
+
+
+@mcp.tool(
+    description=(
+        "Materialize selected SolarMonitor PNG/JPG/GIF observation images into "
+        "the bound task workspace (maximum 12 files). Use bare instrument types "
+        "such as shmi_maglc, or explicit kind prefixes fd:, ch:, pr: for "
+        "full-disk/CHIMERA/probability images and ar:, ap: with region for "
+        "active-region observation/probability cutouts. FITS files are not "
+        "materialized by this slice."
+    ),
+)
+def jw_solarmonitor_materialize_images(
+    image_types: list[str],
+    date: str = "",
+    region: str = "",
+    output_subdir: str = "solar_observations",
+    workspace: str = "",
+) -> str:
+    try:
+        from jw.solar_observations import materialize_images
+
+        _, task_workspace, _ = _task_execution_context(
+            "codex", workspace or str(WORKSPACE_ROOT)
+        )
+        result = materialize_images(
+            date or None,
+            image_types,
+            region=region,
+            output_subdir=output_subdir,
+            workspace_root=task_workspace,
+        )
+    except Exception as exc:
+        return _dump(
+            {
+                "schema_version": "jw.solarmonitor.materialize_images.v1",
+                "status": "error",
+                "file_count": 0,
+                "files": [],
+                "errors": [
+                    {
+                        "code": "internal_error",
+                        "message": f"{type(exc).__name__}: {exc}",
+                    }
+                ],
+            }
+        )
+    return _dump(result)
+
+
 _SUBAGENT_SPEC_CACHE: dict[str, dict[str, Any]] = {}
 _SPECIALIST_TOOL_LOCK = asyncio.Lock()
 
