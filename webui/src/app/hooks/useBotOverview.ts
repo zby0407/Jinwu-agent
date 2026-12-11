@@ -7,8 +7,8 @@ import { createTaskClient, type TaskConversation } from "@/lib/tasks";
 const pollMs = 3_000;
 
 export function useBotOverview(config: { deploymentUrl: string; langsmithApiKey?: string }, enabled = true) {
-  const botClient = useMemo(() => createBotClient(config), [config.deploymentUrl, config.langsmithApiKey]);
-  const taskClient = useMemo(() => createTaskClient(config), [config.deploymentUrl, config.langsmithApiKey]);
+  const botClient = useMemo(() => createBotClient(config), [config]);
+  const taskClient = useMemo(() => createTaskClient(config), [config]);
   const [overview, setOverview] = useState<BotOverview | null>(null);
   const [conversations, setConversations] = useState<TaskConversation[]>([]);
   const [loading, setLoading] = useState(true);

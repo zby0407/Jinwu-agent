@@ -6,7 +6,7 @@ import { createBotClient, type BotInfo } from "@/lib/bot";
 const pollMs = 15_000;
 
 export function useBotInfo(config: { deploymentUrl: string; langsmithApiKey?: string }) {
-  const client = useMemo(() => createBotClient(config), [config.deploymentUrl, config.langsmithApiKey]);
+  const client = useMemo(() => createBotClient(config), [config]);
   const [info, setInfo] = useState<BotInfo | null>(null);
   const [error, setError] = useState("");
   const [resuming, setResuming] = useState(false);
