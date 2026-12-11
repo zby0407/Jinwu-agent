@@ -1171,16 +1171,26 @@ def _bot_execution(thread_id: str) -> tuple[Path, dict[str, Any] | None]:
     state_dir = Path(
         os.environ.get("JW_CODEX_RUNTIME_STATE_DIR") or default_runtime_state_dir()
     )
+    active = None
+    completed: set[str] = set()
     try:
         state = json.loads(
             (state_dir / "runtime-state.json").read_text(encoding="utf-8")
         )
         active_turns = state.get("active_turns")
-        active = active_turns.get(thread_id) if isinstance(active_turns, dict) else None
+        if isinstance(active_turns, dict):
+            active = active_turns.get(thread_id)
+        record = (state.get("threads") or {}).get(thread_id)
+        if isinstance(record, dict):
+            statuses = record.get("completedTurns")
+            if isinstance(statuses, dict):
+                completed = set(statuses)
     except (OSError, json.JSONDecodeError):
-        active = None
+        pass
     try:
-        wake = wake_context_for_turn(TaskService(base), thread_id, active)
+        wake = wake_context_for_turn(
+            TaskService(base), thread_id, active, completed_turns=completed
+        )
     except Exception:
         logger.warning("金乌 bot wake attribution unavailable", exc_info=True)
         wake = None

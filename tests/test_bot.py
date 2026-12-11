@@ -685,7 +685,84 @@ def test_wake_context_attribution(service):
     bot_service.settle_wake(service, row["batch"], turn_id="turn-2")
     assert wake_context_for_turn(service, bot_id, "turn-2")["cursor_to"] == 5
     assert wake_context_for_turn(service, bot_id, "turn-1") is None
-    assert wake_context_for_turn(service, bot_id, None) is None
+    assert (
+        wake_context_for_turn(service, bot_id, None, completed_turns={"turn-2"}) is None
+    )
+
+
+def test_wake_context_fallback_when_active_turn_snapshot_lags(service):
+    """P2 fix: deferred runtime-state saves must not skip user-override."""
+
+    bot_id = bot_thread_id(service.base)
+    bot_service.enqueue_wake(
+        service, str(uuid.uuid4()), 1, 5, "m", now="2026-12-11T00:00:00Z"
+    )
+    row = bot_service.queued_wake(service)
+    bot_service.settle_wake(service, row["batch"], turn_id="turn-7")
+    # The persisted snapshot lags the running turn: no active turn recorded
+    # and the wake turn has not completed. Attribution falls back to the
+    # durable delivered outbox row.
+    context = wake_context_for_turn(service, bot_id, None)
+    assert context is not None and context["cursor_to"] == 5
+    # Once the snapshot records the wake turn as completed, later turns
+    # (e.g. a user-initiated one) are no longer attributed.
+    context = wake_context_for_turn(service, bot_id, None, completed_turns={"turn-7"})
+    assert context is None
+
+
+def test_bot_execution_uses_outbox_when_snapshot_lags(service, monkeypatch):
+    from jw.codex_runtime import mcp_bridge
+
+    bot_id = bot_thread_id(service.base)
+    bot_service.enqueue_wake(
+        service, str(uuid.uuid4()), 1, 5, "m", now="2026-12-11T00:00:00Z"
+    )
+    row = bot_service.queued_wake(service)
+    bot_service.settle_wake(service, row["batch"], turn_id="turn-7")
+    state_dir = service.base / "lagged-runtime"
+    state_dir.mkdir()
+    (state_dir / "runtime-state.json").write_text(
+        json.dumps({"threads": {bot_id: {"completedTurns": {}}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("JW_CODEX_RUNTIME_STATE_DIR", str(state_dir))
+    monkeypatch.setattr("jw.codex_runtime.mcp_bridge.WORKSPACE_ROOT", str(service.base))
+    base, wake = mcp_bridge._bot_execution(bot_id)
+    assert str(base) == str(Path(service.base).resolve())
+    assert wake is not None and wake["cursor_to"] == 5
+    (state_dir / "runtime-state.json").write_text(
+        json.dumps({"threads": {bot_id: {"completedTurns": {"turn-7": "completed"}}}}),
+        encoding="utf-8",
+    )
+    _base, wake = mcp_bridge._bot_execution(bot_id)
+    assert wake is None
+
+
+async def test_followup_observed_user_thread_materializes_and_pauses(
+    service, codex, patched_followup
+):
+    """P2 fix: a user-materialized bot thread must pause on deletion."""
+
+    await followup.deliver_pending_wake()  # baseline pass
+    # The user's own first message materializes the thread before any wake.
+    codex._threads[codex.bot_id] = {"kind": "bot", "title": "金乌 bot"}
+    await followup.deliver_pending_wake()
+    state = read_bot_state(service)
+    assert state["materialized"] == 1 and state["record_present"] == 1
+
+    task = create(service)
+    user_comment(service, task)
+    codex._threads.pop(codex.bot_id, None)
+    await followup.deliver_pending_wake()
+    assert read_bot_state(service)["paused"] == 1
+    assert codex.turns == []
+
+    # POST /api/bot/enable delivers the backlog without a user message.
+    bot_service.write_bot_state(service, paused=0)
+    await followup.deliver_pending_wake()
+    assert read_bot_state(service)["paused"] == 0
+    assert len(codex.turns) == 1
+    assert task["code"] in codex.turns[0]["text"]
 
 
 # ---------------------------------------------------------------------------

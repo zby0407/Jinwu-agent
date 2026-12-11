@@ -123,6 +123,12 @@ def _plan_pass(service: TaskService, codex, bot_id: str) -> dict[str, Any] | Non
             return None
         write_bot_state(service, record_present=1 if present else 0)
         state = read_bot_state(service)
+    if present and not state["materialized"]:
+        # The bot conversation exists (typically the user's own first
+        # message materialized it): a later deletion must be able to pause,
+        # so materialization latches the moment the loop observes it.
+        write_bot_state(service, materialized=1)
+        state = read_bot_state(service)
     if state["paused"] and present:
         # The user came back: a new record exists only because they spoke in
         # the bot conversation again.

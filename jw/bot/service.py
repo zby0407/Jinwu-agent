@@ -187,40 +187,65 @@ def count_wake_attempt(service, batch: str) -> int:
         ).fetchone()[0]
 
 
-def wake_context_for_turn(service, thread_id: str, active_turn: str | None):
+def wake_context_for_turn(
+    service,
+    thread_id: str,
+    active_turn: str | None,
+    *,
+    completed_turns: set[str] | frozenset[str] = frozenset(),
+):
     """Resolve the wake batch behind the caller's turn, or None.
 
     Attribution is bound to the durable outbox, never guessed from the
     conversation alone: a delivered row matches the active turn id; while a
     turn is still being registered the single in-flight queued row is the
-    only possible wake delivery for the bot thread.
+    only possible wake delivery for the bot thread. When the persisted
+    active-turn snapshot lags the running turn (``_save_state`` defers
+    writes for large state files), fall back to the newest delivered wake
+    whose turn the snapshot has not recorded as completed: the outbox
+    settle is synchronous, so it is the ledger of which wake is live.
+    Over-attribution merely applies the user-override guard; missing
+    attribution would silently skip it.
     """
 
-    if active_turn is None:
+    if active_turn is not None:
+        with service.store.transaction(write=False) as conn:
+            row = conn.execute(
+                "SELECT batch,task_id,cursor_to FROM bot_outbox "
+                "WHERE state=? AND turn_id=? ORDER BY updated_at DESC LIMIT 1",
+                (DELIVERED, active_turn),
+            ).fetchone()
+            if row is not None:
+                return {
+                    "batch": row["batch"],
+                    "task_id": row["task_id"],
+                    "cursor_to": row["cursor_to"],
+                }
+            queued = conn.execute(
+                "SELECT batch,task_id,cursor_to FROM bot_outbox WHERE state=?",
+                (QUEUED,),
+            ).fetchall()
+            if len(queued) == 1:
+                return {
+                    "batch": queued[0]["batch"],
+                    "task_id": queued[0]["task_id"],
+                    "cursor_to": queued[0]["cursor_to"],
+                }
         return None
     with service.store.transaction(write=False) as conn:
         row = conn.execute(
-            "SELECT batch,task_id,cursor_to FROM bot_outbox "
-            "WHERE state=? AND turn_id=? ORDER BY updated_at DESC LIMIT 1",
-            (DELIVERED, active_turn),
+            "SELECT batch,task_id,cursor_to,turn_id FROM bot_outbox "
+            "WHERE state=? AND turn_id IS NOT NULL "
+            "ORDER BY updated_at DESC LIMIT 1",
+            (DELIVERED,),
         ).fetchone()
-        if row is not None:
-            return {
-                "batch": row["batch"],
-                "task_id": row["task_id"],
-                "cursor_to": row["cursor_to"],
-            }
-        queued = conn.execute(
-            "SELECT batch,task_id,cursor_to FROM bot_outbox WHERE state=?",
-            (QUEUED,),
-        ).fetchall()
-        if len(queued) == 1:
-            return {
-                "batch": queued[0]["batch"],
-                "task_id": queued[0]["task_id"],
-                "cursor_to": queued[0]["cursor_to"],
-            }
-    return None
+    if row is None or row["turn_id"] in completed_turns:
+        return None
+    return {
+        "batch": row["batch"],
+        "task_id": row["task_id"],
+        "cursor_to": row["cursor_to"],
+    }
 
 
 def pending_activity(service, limit: int = 500) -> list[dict[str, Any]]:
