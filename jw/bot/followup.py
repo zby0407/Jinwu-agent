@@ -1,0 +1,258 @@
+"""金乌 bot follow-up: durable outbox wakes driven by task activity."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from pathlib import Path
+from typing import Any
+
+from jw.bot.service import (
+    DELIVERED,
+    FAILED,
+    WAKE_MARKER,
+    bot_thread_id,
+    enqueue_wake,
+    ensure_bot_binding,
+    init_task_cursors,
+    pending_activity,
+    queued_wake,
+    read_bot_state,
+    settle_wake,
+    count_wake_attempt,
+    write_bot_state,
+)
+from jw.tasks.service import TaskService, now
+
+logger = logging.getLogger(__name__)
+
+_LOOP_SECONDS = 3.0
+_MAX_ATTEMPTS = 20
+_WAKE_COOLDOWN_SECONDS = 60.0
+_KEEP_SETTLED = 50
+
+_services: dict[str, TaskService] = {}
+
+
+def _service(base: str) -> TaskService:
+    if base not in _services:
+        _services.setdefault(base, TaskService(base))
+    return _services[base]
+
+
+def _wake_message(task: dict[str, Any], rows: list[dict[str, Any]]) -> str:
+    events = [
+        {
+            "seq": row["seq"],
+            "type": row["type"],
+            "actor": row["actor"],
+            "data": row["data"],
+        }
+        for row in rows[-10:]
+    ]
+    payload = {
+        "task_id": task["id"],
+        "code": task["code"],
+        "title": task["title"],
+        "revision": task["revision"],
+        "events": events,
+    }
+    import json
+
+    return f"{WAKE_MARKER}\n" + json.dumps(payload, ensure_ascii=False)
+
+
+def _prune_settled(service: TaskService) -> None:
+    with service.store.transaction() as conn:
+        conn.execute(
+            "DELETE FROM bot_outbox WHERE state IN (?,?) AND batch NOT IN ("
+            "SELECT batch FROM bot_outbox WHERE state IN (?,?) "
+            "ORDER BY updated_at DESC LIMIT ?)",
+            (DELIVERED, FAILED, DELIVERED, FAILED, _KEEP_SETTLED),
+        )
+
+
+def _message_delivered(codex, bot_id: str, message: str) -> bool:
+    record = codex._threads.get(bot_id) or {}
+    for value in (record.get("turnInputs") or {}).values():
+        if value == message:
+            return True
+    for item in codex._messages.get(bot_id, []):
+        if item.get("type") == "human" and str(item.get("content") or "") == message:
+            return True
+    return False
+
+
+def _task_in_cooldown(service: TaskService, task_id: str) -> bool:
+    """True when this task was woken too recently to justify another turn."""
+
+    from datetime import datetime
+
+    from jw.tasks.service import now as task_now
+
+    with service.store.transaction(write=False) as conn:
+        row = conn.execute(
+            "SELECT updated_at FROM bot_outbox WHERE task_id=? AND state=? "
+            "ORDER BY updated_at DESC LIMIT 1",
+            (task_id, DELIVERED),
+        ).fetchone()
+    if row is None or not isinstance(row["updated_at"], str):
+        return False
+    try:
+        last = datetime.fromisoformat(row["updated_at"].replace("Z", "+00:00"))
+        current = datetime.fromisoformat(task_now().replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return (current - last).total_seconds() < _WAKE_COOLDOWN_SECONDS
+
+
+def _plan_pass(service: TaskService, codex, bot_id: str) -> dict[str, Any] | None:
+    """Resolve pause/resume and hand back the next wake to deliver."""
+
+    state = read_bot_state(service)
+    record = codex._threads.get(bot_id)
+    present = record is not None
+    if present != bool(state["record_present"]):
+        if not present and state["materialized"]:
+            # Edge-triggered deletion latch: the record existed on the
+            # previous pass and is gone now. Stop recreating the conversation
+            # and stop spending model calls until the user explicitly comes
+            # back (POST /api/bot/enable, or speaking in the bot chat).
+            write_bot_state(service, paused=1, record_present=0)
+            logger.info("金乌 bot conversation deleted; follow-up paused")
+            return None
+        write_bot_state(service, record_present=1 if present else 0)
+        state = read_bot_state(service)
+    if state["paused"] and present:
+        # The user came back: a new record exists only because they spoke in
+        # the bot conversation again.
+        write_bot_state(service, paused=0)
+        state = read_bot_state(service)
+    if state["paused"]:
+        return None
+    if not state["initialized"]:
+        # Baseline: never replay task history that predates the bot.
+        init_task_cursors(service)
+        return None
+    _prune_settled(service)
+    row = queued_wake(service)
+    if row is not None:
+        if _message_delivered(codex, bot_id, row["message"]):
+            # A previous process already started this turn; never re-run the
+            # same batch (at-least-once delivery stops at exactly-once turns).
+            settle_wake(service, row["batch"], turn_id=None)
+            return None
+        return row
+    rows = pending_activity(service)
+    if not rows:
+        return None
+    order: list[str] = []
+    for row in rows:
+        if row["task_id"] not in order:
+            order.append(row["task_id"])
+    for task_id in order:
+        if _task_in_cooldown(service, task_id):
+            continue
+        group = [row for row in rows if row["task_id"] == task_id]
+        task = service.get(task_id)["task"]
+        cursor_to = group[-1]["rowid"]
+        message = _wake_message(task, group)
+        enqueue_wake(service, task_id, group[0]["rowid"], cursor_to, message, now=now())
+        return queued_wake(service)
+    return None
+
+
+async def _start_wake_turn(base: str, codex, bot_id: str, row: dict[str, Any]) -> dict:
+    from jw.config import get_effective_config
+
+    binding = await asyncio.to_thread(ensure_bot_binding, base)
+    record = codex._threads.get(bot_id) or {}
+    override = record.get("modelOverride") or {}
+    cfg = await asyncio.to_thread(get_effective_config)
+    return await codex.start_turn(
+        bot_id,
+        row["message"],
+        str(binding.workspace),
+        override.get("model") or getattr(cfg, "model", None),
+        override.get("model_provider") or getattr(cfg, "provider", None),
+        "manual",
+    )
+
+
+async def deliver_pending_wake() -> None:
+    """One follow-up pass: deliver at most one wake batch to the bot thread."""
+
+    from jw.paths import WORKSPACE_ROOT
+
+    base = str(Path(WORKSPACE_ROOT).expanduser().resolve())
+    codex = _runtime_service()
+    service = _service(base)
+    bot_id = bot_thread_id(base)
+    row = await asyncio.to_thread(_plan_pass, service, codex, bot_id)
+    if row is None:
+        return
+    if not await codex.ensure_ready():
+        return
+    from jw.codex_runtime.service import CodexRuntimeError
+
+    try:
+        started = await _start_wake_turn(base, codex, bot_id, row)
+    except CodexRuntimeError as exc:
+        if "active turn" in str(exc):
+            return
+        attempts = await asyncio.to_thread(count_wake_attempt, service, row["batch"])
+        logger.warning("金乌 bot wake start failed (attempt %s): %s", attempts, exc)
+        if attempts >= _MAX_ATTEMPTS:
+            await asyncio.to_thread(
+                settle_wake, service, row["batch"], turn_id=None, failed=True
+            )
+        return
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        attempts = await asyncio.to_thread(count_wake_attempt, service, row["batch"])
+        logger.exception("金乌 bot wake start failed (attempt %s)", attempts)
+        if attempts >= _MAX_ATTEMPTS:
+            await asyncio.to_thread(
+                settle_wake, service, row["batch"], turn_id=None, failed=True
+            )
+        return
+    await asyncio.to_thread(
+        settle_wake, service, row["batch"], turn_id=started.get("turnId")
+    )
+    await asyncio.to_thread(_mark_bot_record, codex, bot_id)
+
+
+def _mark_bot_record(codex, bot_id: str) -> None:
+    record = codex._threads.get(bot_id)
+    if record is None:
+        return
+    patch = {}
+    if record.get("kind") != "bot":
+        patch["kind"] = "bot"
+    if not record.get("title"):
+        patch["title"] = "金乌 bot"
+    if patch:
+        try:
+            codex.update_thread_metadata(bot_id, patch)
+        except Exception:
+            logger.debug("Failed to mark bot thread metadata", exc_info=True)
+
+
+def _runtime_service():
+    from jw.codex_runtime.service import codex_runtime_service
+
+    return codex_runtime_service()
+
+
+async def run_bot_followup(*, interval: float = _LOOP_SECONDS) -> None:
+    """Lifespan loop: deliver pending wakes until cancelled."""
+
+    while True:
+        try:
+            await deliver_pending_wake()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("金乌 bot follow-up pass failed")
+        await asyncio.sleep(interval)

@@ -364,7 +364,7 @@ class TaskService:
                 }
             return result
 
-    def create(self, body, key):
+    def create(self, body, key, *, actor=None):
         fields(body, ("title", "description", "status", "priority"), ("title",))
         with self.store.transaction() as conn:
             replay = self._replay(conn, "create", key, body)
@@ -380,7 +380,7 @@ class TaskService:
                     body.get("priority", "normal"), PRIORITIES, "priority"
                 ),
                 "revision": 0,
-                "created_by": USER,
+                "created_by": actor or USER,
                 "assigned_thread_id": None,
                 "active_dispatch_id": None,
                 "latest_dispatch": None,
@@ -396,7 +396,7 @@ class TaskService:
                 "INSERT INTO tasks VALUES (?,?,?)",
                 (task["id"], task["code"], encode(task)),
             )
-            self._save(conn, task, "created", USER, {})
+            self._save(conn, task, "created", actor or USER, {})
             response = self._response(conn, task)
             self._remember(conn, "create", key, body, response)
             return response
@@ -530,7 +530,37 @@ class TaskService:
                     )
             return sorted(rows, key=lambda item: item["code"])
 
-    def mutate(self, task_id, operation, body, key, *, context=None, prepared=None):
+    def _wake_causality(self, conn, task_id, wake):
+        """Refuse autonomous decision writes when the user changed the task
+        after the events that woke the bot: a stale wake turn must never
+        override a later user decision."""
+
+        row = conn.execute(
+            "SELECT document FROM records WHERE task_id=? AND kind='activity' "
+            "AND rowid>? ORDER BY rowid",
+            (task_id, wake["cursor_to"]),
+        ).fetchall()
+        for item in row:
+            document = json.loads(item[0])
+            if (document.get("actor") or {}).get("kind") == "user":
+                raise TaskError(
+                    "user_override",
+                    "任务在此唤醒之后有用户修改，请与用户确认后再操作",
+                    409,
+                )
+
+    def mutate(
+        self,
+        task_id,
+        operation,
+        body,
+        key,
+        *,
+        context=None,
+        prepared=None,
+        actor=None,
+        wake=None,
+    ):
         allowed = {
             "comments": ("body", "artifacts"),
             "complete": ("expected_revision", "conclusion", "artifacts"),
@@ -559,7 +589,8 @@ class TaskService:
                 if replay is not None:
                     return replay
                 task = self._task(conn, task_id)
-                actor = self._agent_active(task, dispatch) if dispatch else USER
+                caller = dispatch and self._agent_active(task, dispatch)
+                actor = caller or actor or USER
                 if operation != "comments" and context is None:
                     self._revision(task, body)
                 if (
@@ -568,6 +599,8 @@ class TaskService:
                     and task["status"] not in OPEN_STATUSES
                 ):
                     raise TaskError("invalid_transition", "请先重开任务", 409)
+                if wake is not None and operation in ("dispatch", "complete", "cancel"):
+                    self._wake_causality(conn, task_id, wake)
                 data = {}
                 extra = {}
                 event = {
@@ -585,8 +618,13 @@ class TaskService:
                         raise TaskError(
                             "validation_error", "artifacts 必须为最多 50 项的数组"
                         )
-                    if operation == "complete" and (
-                        not content and (context is None or not inputs)
+                    if (
+                        operation == "complete"
+                        and not content
+                        and not (
+                            (actor.get("kind") != "user" or context is not None)
+                            and inputs
+                        )
                     ):
                         raise TaskError(
                             "completion_required", "请提供完成结论或有效产物", 409

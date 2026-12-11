@@ -1,0 +1,172 @@
+"""金乌 bot tool operations for the Codex MCP bridge."""
+
+from __future__ import annotations
+
+import logging
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+from jw.tasks.service import TaskError, TaskService, choice, fields, text
+
+logger = logging.getLogger(__name__)
+
+OPERATIONS = (
+    "tasks",
+    "task",
+    "conversations",
+    "create",
+    "dispatch",
+    "comment",
+    "close",
+    "cancel",
+)
+
+
+def _uuid(value: Any, name: str) -> str:
+    import uuid
+
+    try:
+        if isinstance(value, str) and str(uuid.UUID(value)) == value:
+            return value
+    except ValueError:
+        pass
+    raise TaskError("validation_error", f"{name} 必须是小写 UUID")
+
+
+def _integer(value: Any, name: str, low: int, high: int) -> int:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not low <= value <= high
+    ):
+        raise TaskError("validation_error", f"{name} 必须在 {low} 到 {high} 之间")
+    return value
+
+
+def run_bot_tool(
+    operation: str,
+    arguments: dict[str, Any],
+    *,
+    thread_id: str | None,
+    base: str | Path,
+    wake: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Run one 金乌 bot tool call and return its payload or error envelope.
+
+    ``thread_id`` is the caller's JW thread resolved from the MCP
+    ``_meta.threadId``; only the bot conversation may run these tools.
+    ``wake`` is the server-resolved batch attribution for the caller's turn
+    and gates autonomous decision writes against later user changes.
+    """
+
+    try:
+        if operation not in OPERATIONS:
+            raise TaskError("validation_error", "未知 bot 工具操作")
+        root = Path(base).expanduser().resolve()
+        from jw.bot.service import bot_actor, bot_thread_id
+
+        if thread_id != bot_thread_id(root):
+            raise TaskError("workspace_mismatch", "只有金乌 bot 会话可用此工具", 403)
+        service = TaskService(root)
+        actor = bot_actor(root)
+        if operation == "tasks":
+            filters = {
+                key: arguments[key]
+                for key in ("status", "priority", "assignee_thread_id", "q")
+                if key in arguments
+            }
+            return service.list(
+                filters, _integer(arguments.get("limit", 50), "limit", 1, 100)
+            )
+        if operation == "task":
+            task_id = _uuid(arguments.get("task_id"), "task_id")
+            detail = service.get(task_id)
+            detail["comments"] = service.records(task_id, "comments", limit=20)
+            return detail
+        if operation == "conversations":
+            from jw.tasks.dispatch import Dispatcher, RuntimeAdapter
+            from jw.codex_runtime.service import runtime_thread_rows
+
+            dispatcher = Dispatcher(
+                service, RuntimeAdapter(root, thread_rows=runtime_thread_rows)
+            )
+            import asyncio
+
+            query = text(arguments.get("q", "") or "", "q", maximum=240)
+            return asyncio.run(
+                dispatcher.conversations(
+                    query,
+                    _integer(arguments.get("limit", 50), "limit", 1, 100),
+                    None,
+                )
+            )
+        mutation_id = _uuid(arguments.get("mutation_id"), "mutation_id")
+        if operation == "create":
+            body = {"title": arguments.get("title")}
+            if arguments.get("description") is not None:
+                body["description"] = arguments["description"]
+            if arguments.get("priority") is not None:
+                body["priority"] = choice(
+                    arguments["priority"],
+                    ("urgent", "high", "normal", "low"),
+                    "priority",
+                )
+            fields(body, ("title", "description", "priority"), ("title",))
+            return service.create(body, mutation_id, actor=actor)
+        task_id = _uuid(arguments.get("task_id"), "task_id")
+        if operation == "dispatch":
+            body = {
+                "expected_revision": arguments.get("expected_revision"),
+                "target": arguments.get("target"),
+            }
+            if arguments.get("instructions") is not None:
+                body["instructions"] = arguments["instructions"]
+            from jw.tasks.dispatch import Dispatcher, RuntimeAdapter
+            from jw.codex_runtime.service import runtime_thread_rows
+
+            dispatcher = Dispatcher(
+                service, RuntimeAdapter(root, thread_rows=runtime_thread_rows)
+            )
+            import asyncio
+
+            return asyncio.run(
+                dispatcher.dispatch(task_id, body, mutation_id, actor=actor, wake=wake)
+            )
+        if operation == "comment":
+            body: dict[str, Any] = {"body": arguments.get("body") or ""}
+            if arguments.get("artifacts") is not None:
+                body["artifacts"] = arguments["artifacts"]
+            return service.mutate(task_id, "comments", body, mutation_id, actor=actor)
+        body = {
+            "expected_revision": arguments.get("expected_revision"),
+            "conclusion": arguments.get("conclusion") or "",
+        }
+        if arguments.get("artifacts") is not None:
+            body["artifacts"] = arguments["artifacts"]
+        if operation == "close":
+            fields(body, ("expected_revision", "conclusion", "artifacts"))
+            return service.mutate(
+                task_id,
+                "complete",
+                body,
+                mutation_id,
+                actor=actor,
+                wake=wake,
+            )
+        body = {
+            "expected_revision": arguments.get("expected_revision"),
+            "reason": arguments.get("reason") or "",
+        }
+        fields(body, ("expected_revision", "reason"))
+        return service.mutate(
+            task_id, "cancel", body, mutation_id, actor=actor, wake=wake
+        )
+    except TaskError as exc:
+        return exc.response()
+    except (sqlite3.Error, OSError):
+        logger.exception("Task store unavailable for bot tool")
+        return TaskError("task_store_unavailable", "任务存储暂时不可用", 503).response()
+    except Exception:
+        logger.exception("金乌 bot tool failed")
+        return TaskError("internal_error", "任务服务暂时发生错误", 500).response()

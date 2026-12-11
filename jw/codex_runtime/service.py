@@ -129,6 +129,14 @@ class CodexRuntimeService:
     """Owns the app-server connection, thread mapping, event log and approvals."""
 
     def __init__(self, state_dir: Path | None = None):
+        # ``JW_CODEX_RUNTIME_STATE_DIR`` isolates a whole deployment's runtime
+        # state (mappings, events, capability token) from the default config
+        # root. The MCP bridge already honours the same variable; the service
+        # must too, or an "isolated" server silently shares — and rewrites —
+        # the default runtime-state.json.
+        if state_dir is None:
+            env_dir = os.environ.get("JW_CODEX_RUNTIME_STATE_DIR", "").strip()
+            state_dir = Path(env_dir).expanduser() if env_dir else None
         self.state_dir = state_dir or default_runtime_state_dir()
         self.state_path = self.state_dir / "runtime-state.json"
         self.process = CodexAppServerProcess(state_dir=self.state_dir)
@@ -192,6 +200,10 @@ class CodexRuntimeService:
             "items": {k: list(v) for k, v in self._items.items()},
             "token_usage": dict(self._token_usage),
             "seq": self._seq,
+            # Advisory only: the MCP bridge reads the persisted active turn to
+            # attribute 金乌 bot tool calls to their waking batch. The service
+            # itself never restores this map; live turns are runtime truth.
+            "active_turns": dict(self._active_turns),
         }
 
     def _write_state_payload(self, payload: dict[str, Any]) -> None:
@@ -639,6 +651,7 @@ class CodexRuntimeService:
                     or record.get("createdAt")
                     or 0,
                     "status": row_status,
+                    "kind": record.get("kind") or "chat",
                     "title": record.get("title")
                     or str((first_human or {}).get("content") or "")[:80]
                     or f"任务 {thread_id[:8]}",
@@ -2606,3 +2619,56 @@ def codex_runtime_service() -> CodexRuntimeService:
     if _service is None:
         _service = CodexRuntimeService()
     return _service
+
+
+def runtime_thread_rows(state_dir: Path | None = None) -> list[dict[str, Any]]:
+    """Thread rows read from persisted state only.
+
+    The MCP bridge runs outside the server process; it must never spin up a
+    CodexRuntimeService (and with it an app-server client) just to list
+    candidate conversations. Status is approximated from the persisted active
+    turn and the last turn.completed event.
+    """
+
+    import os
+
+    directory = state_dir or Path(
+        os.environ.get("JW_CODEX_RUNTIME_STATE_DIR") or default_runtime_state_dir()
+    )
+    try:
+        raw = json.loads((directory / "runtime-state.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    threads = raw.get("threads") if isinstance(raw.get("threads"), dict) else {}
+    events = raw.get("events") if isinstance(raw.get("events"), dict) else {}
+    active = (
+        raw.get("active_turns") if isinstance(raw.get("active_turns"), dict) else {}
+    )
+    rows = []
+    for thread_id, record in threads.items():
+        if not isinstance(record, dict) or record.get("kind") == "cron":
+            continue
+        status = "busy" if thread_id in active else "idle"
+        for event in reversed((events.get(thread_id) or [])[-20:]):
+            if event.get("type") != "turn.completed":
+                continue
+            if thread_id not in active:
+                if event.get("status") == "interrupted":
+                    status = "interrupted"
+                elif event.get("error"):
+                    status = "error"
+            break
+        rows.append(
+            {
+                "id": thread_id,
+                "codexThreadId": record.get("codexThreadId"),
+                "updatedAt": record.get("updatedAt") or record.get("createdAt") or 0,
+                "status": status,
+                "kind": record.get("kind") or "chat",
+                "title": record.get("title"),
+                "modelOverride": record.get("modelOverride"),
+                "cwd": record.get("cwd"),
+            }
+        )
+    rows.sort(key=lambda row: float(row.get("updatedAt") or 0), reverse=True)
+    return rows

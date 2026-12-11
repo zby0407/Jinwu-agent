@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import sys
@@ -634,4 +635,20 @@ def jw_mcp_config_overrides(
                 + json.dumps(str(state_dir.resolve())),
             ]
         )
+    # The app-server spawns MCP servers with a sanitized environment, so the
+    # server's workspace root must be passed explicitly: without it the
+    # bridge re-derives a different base (its cwd) and every workspace-bound
+    # identity check (金乌 bot thread id) fails.
+    workspace_root = os.environ.get("JW_WORKSPACE_DIR", "").strip()
+    if not workspace_root:
+        from jw.paths import _default_workspace_root
+
+        workspace_root = str(_default_workspace_root().resolve())
+    overrides.extend(
+        [
+            "-c",
+            "mcp_servers.jw.env.JW_WORKSPACE_DIR="
+            + json.dumps(str(Path(workspace_root).expanduser().resolve())),
+        ]
+    )
     return overrides

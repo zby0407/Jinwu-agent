@@ -1157,6 +1157,213 @@ async def _task_tool(operation: str, arguments: dict[str, Any], ctx: Context) ->
     )
 
 
+def _bot_execution(thread_id: str) -> tuple[Path, dict[str, Any] | None]:
+    """Resolve the bot base workspace and the caller turn's wake attribution."""
+
+    import logging
+
+    from jw.bot.service import wake_context_for_turn
+    from jw.codex_runtime.process import default_runtime_state_dir
+    from jw.tasks.service import TaskService
+
+    logger = logging.getLogger(__name__)
+    base = Path(WORKSPACE_ROOT).expanduser().resolve()
+    state_dir = Path(
+        os.environ.get("JW_CODEX_RUNTIME_STATE_DIR") or default_runtime_state_dir()
+    )
+    try:
+        state = json.loads(
+            (state_dir / "runtime-state.json").read_text(encoding="utf-8")
+        )
+        active_turns = state.get("active_turns")
+        active = active_turns.get(thread_id) if isinstance(active_turns, dict) else None
+    except (OSError, json.JSONDecodeError):
+        active = None
+    try:
+        wake = wake_context_for_turn(TaskService(base), thread_id, active)
+    except Exception:
+        logger.warning("金乌 bot wake attribution unavailable", exc_info=True)
+        wake = None
+    return base, wake
+
+
+async def _bot_tool(operation: str, arguments: dict[str, Any], ctx: Context) -> str:
+    from jw.bot.tools import run_bot_tool
+    from jw.tasks.service import TaskError
+
+    try:
+        thread_id = await asyncio.to_thread(_task_caller_thread, ctx)
+        base, wake = await asyncio.to_thread(_bot_execution, thread_id)
+    except TaskError as exc:
+        return _dump(exc.response())
+    except (OSError, ValueError, TypeError, AttributeError):
+        return _dump(
+            TaskError("workspace_mismatch", "无法确认当前 Codex 会话", 403).response()
+        )
+    return _dump(
+        await asyncio.to_thread(
+            run_bot_tool,
+            operation,
+            arguments,
+            thread_id=thread_id,
+            base=base,
+            wake=wake,
+        )
+    )
+
+
+@mcp.tool(
+    annotations=_READ_ONLY,
+    description="金乌 bot：列出任务看板（可选 status/priority/assignee_thread_id/q 过滤，limit 1..100）。",
+)
+async def jw_bot_tasks(
+    status: str = "",
+    priority: str = "",
+    assignee_thread_id: str = "",
+    q: str = "",
+    limit: int = 50,
+    ctx: Context = None,
+) -> str:
+    arguments: dict[str, Any] = {"limit": limit}
+    for key, value in (
+        ("status", status),
+        ("priority", priority),
+        ("assignee_thread_id", assignee_thread_id),
+        ("q", q),
+    ):
+        if value:
+            arguments[key] = value
+    return await _bot_tool("tasks", arguments, ctx)
+
+
+@mcp.tool(
+    annotations=_READ_ONLY,
+    description="金乌 bot：读取任务详情、最近评论和当前派发状态。task_id 为任务 UUID。",
+)
+async def jw_bot_task(task_id: str, ctx: Context = None) -> str:
+    return await _bot_tool("task", {"task_id": task_id}, ctx)
+
+
+@mcp.tool(
+    annotations=_READ_ONLY,
+    description="金乌 bot：列出可派发的候选会话（排除定时任务和 bot 自身），可按 q 过滤。",
+)
+async def jw_bot_conversations(
+    q: str = "", limit: int = 50, ctx: Context = None
+) -> str:
+    arguments: dict[str, Any] = {"limit": limit}
+    if q:
+        arguments["q"] = q
+    return await _bot_tool("conversations", arguments, ctx)
+
+
+@mcp.tool(
+    description="金乌 bot：创建任务。mutation_id 为新 UUID，重试同一创建时复用原 id。",
+)
+async def jw_bot_task_create(
+    title: str,
+    mutation_id: str,
+    description: str = "",
+    priority: str = "normal",
+    ctx: Context = None,
+) -> str:
+    arguments: dict[str, Any] = {
+        "title": title,
+        "mutation_id": mutation_id,
+        "description": description,
+        "priority": priority,
+    }
+    return await _bot_tool("create", arguments, ctx)
+
+
+@mcp.tool(
+    description='金乌 bot：把任务派发到新会话或已有会话并启动运行。target 为 {"kind":"new"} 或 {"kind":"existing","thread_id":"…"}。expected_revision 为当前任务 revision；mutation_id 为新 UUID，重试复用原 id。',
+)
+async def jw_bot_task_dispatch(
+    task_id: str,
+    target: dict[str, Any],
+    expected_revision: int,
+    mutation_id: str,
+    instructions: str = "",
+    ctx: Context = None,
+) -> str:
+    return await _bot_tool(
+        "dispatch",
+        {
+            "task_id": task_id,
+            "target": target,
+            "expected_revision": expected_revision,
+            "mutation_id": mutation_id,
+            "instructions": instructions,
+        },
+        ctx,
+    )
+
+
+@mcp.tool(
+    description="金乌 bot：在任务下发表评论，可附会话工作区文件。mutation_id 为新 UUID，重试复用原 id。",
+)
+async def jw_bot_task_comment(
+    task_id: str,
+    mutation_id: str,
+    body: str = "",
+    artifacts: list[dict[str, str]] | None = None,
+    ctx: Context = None,
+) -> str:
+    arguments: dict[str, Any] = {
+        "task_id": task_id,
+        "mutation_id": mutation_id,
+        "body": body,
+    }
+    if artifacts is not None:
+        arguments["artifacts"] = artifacts
+    return await _bot_tool("comment", arguments, ctx)
+
+
+@mcp.tool(
+    description="金乌 bot：关闭（标记完成）任务，提交非空 conclusion 或至少一个文件产物，或两者都提供。expected_revision 为当前任务 revision；mutation_id 为新 UUID，重试复用原 id。",
+)
+async def jw_bot_task_close(
+    task_id: str,
+    expected_revision: int,
+    mutation_id: str,
+    conclusion: str = "",
+    artifacts: list[dict[str, str]] | None = None,
+    ctx: Context = None,
+) -> str:
+    arguments: dict[str, Any] = {
+        "task_id": task_id,
+        "expected_revision": expected_revision,
+        "mutation_id": mutation_id,
+        "conclusion": conclusion,
+    }
+    if artifacts is not None:
+        arguments["artifacts"] = artifacts
+    return await _bot_tool("close", arguments, ctx)
+
+
+@mcp.tool(
+    description="金乌 bot：取消任务，必须提供取消原因。expected_revision 为当前任务 revision；mutation_id 为新 UUID，重试复用原 id。",
+)
+async def jw_bot_task_cancel(
+    task_id: str,
+    expected_revision: int,
+    reason: str,
+    mutation_id: str,
+    ctx: Context = None,
+) -> str:
+    return await _bot_tool(
+        "cancel",
+        {
+            "task_id": task_id,
+            "expected_revision": expected_revision,
+            "reason": reason,
+            "mutation_id": mutation_id,
+        },
+        ctx,
+    )
+
+
 @mcp.tool(
     annotations=_READ_ONLY,
     description="Read the latest state of the task dispatched to this conversation. Pass task_id, dispatch_id and workspace exactly as given in the dispatch message.",
