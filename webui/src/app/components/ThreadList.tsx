@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState, useRef, useCallback } from "react";
+import Image from "next/image";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { ClipboardList, Ellipsis, LoaderCircle as Loader2, MessageSquare, Pencil, Pin, PinOff, RefreshCw, Search, Telescope, Trash as Trash2, X } from "@/components/kubai-icons";
 import { useQueryState } from "nuqs";
@@ -20,6 +21,7 @@ import {
 import { cn } from "@/lib/utils";
 import { formatFullTime } from "@/lib/time";
 import type { ThreadItem } from "@/app/hooks/useThreads";
+import type { BotInfo } from "@/lib/bot";
 import {
   useThreads,
   deleteThread,
@@ -315,6 +317,8 @@ interface ThreadListProps {
   onNewChat?: () => void;
   onMutateReady?: (mutate: (() => void) | null) => void;
   onInterruptCountChange?: (count: number) => void;
+  botInfo?: BotInfo | null;
+  onOpenBot?: () => void;
 }
 
 export function ThreadList({
@@ -323,6 +327,8 @@ export function ThreadList({
   onNewChat,
   onMutateReady,
   onInterruptCountChange,
+  botInfo,
+  onOpenBot,
 }: ThreadListProps) {
   const [currentThreadId, setThreadId] = useQueryState("threadId");
   const [view, setView] = useQueryState("view");
@@ -362,12 +368,19 @@ export function ThreadList({
     return out;
   }, [threads.data]);
 
+  // The bot conversation has its own fixed entry above; keep it out of the
+  // regular session list even when the runtime reports it as an ordinary row.
+  const withoutBot = useMemo(
+    () => flattened.filter((t) => t.kind !== "bot" && t.id !== botInfo?.thread_id),
+    [botInfo?.thread_id, flattened]
+  );
+
   // Client-side filter of the loaded threads by title.
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return flattened;
-    return flattened.filter((t) => t.title.toLowerCase().includes(q));
-  }, [flattened, search]);
+    if (!q) return withoutBot;
+    return withoutBot.filter((t) => t.title.toLowerCase().includes(q));
+  }, [withoutBot, search]);
 
   useEffect(() => {
     const tick = () => setNow(new Date());
@@ -470,8 +483,11 @@ export function ThreadList({
       void mutateRef.current();
     };
     window.addEventListener(THREAD_TITLE_UPDATED_EVENT, refreshTitles);
-    return () =>
+    window.addEventListener("jw-thread-list-refresh", refreshTitles);
+    return () => {
       window.removeEventListener(THREAD_TITLE_UPDATED_EVENT, refreshTitles);
+      window.removeEventListener("jw-thread-list-refresh", refreshTitles);
+    };
   }, []);
 
   const mutateFn = useCallback(() => {
@@ -702,7 +718,15 @@ export function ThreadList({
           )}
         </div>
       </div>
-      <div className="px-2.5 pb-1">
+      <div className="flex flex-col gap-0.5 px-2.5 pb-1">
+        <button type="button" aria-current={view === "bot" ? "page" : undefined} onClick={() => { if (onOpenBot) { onOpenBot(); } else { void setView("bot"); } onClose?.(); }} className="flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[13px] font-medium text-foreground transition-colors hover:bg-[var(--surface-hover)] aria-[current=page]:bg-[var(--surface-active)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+          <Image src="/jw-logo.jpg" alt="" width={16} height={16} className="size-4 shrink-0 rounded-full object-cover" />
+          <span className="min-w-0 flex-1 truncate">金乌 bot</span>
+          {botInfo?.paused ? <span className="bot-entry-status" data-status="paused">已暂停</span>
+            : botInfo && botInfo.status !== "idle" ? <span className="bot-entry-status" data-status={botInfo.status}>{botInfo.status === "busy" ? "运行中" : botInfo.status === "interrupted" ? "待确认" : "异常"}</span>
+            : <span className="bot-entry-dot" data-status={botInfo?.status ?? "idle"} aria-hidden="true" />}
+          <span className="sr-only">{botInfo?.paused ? "已暂停" : botInfo ? { busy: "正在运行", interrupted: "等待确认", error: "连接异常", idle: "空闲" }[botInfo.status] : "正在连接"}</span>
+        </button>
         <button type="button" aria-current={view === "tasks" ? "page" : undefined} onClick={() => { void setView("tasks"); onClose?.(); }} className="flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[13px] font-medium text-foreground transition-colors hover:bg-[var(--surface-hover)] aria-[current=page]:bg-[var(--surface-active)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"><ClipboardList className="size-3.5 text-muted-foreground" />任务</button>
       </div>
       <div className="grid flex-shrink-0 grid-cols-[1fr_auto] items-center gap-2 px-3 pb-1 pt-1.5">
@@ -768,7 +792,7 @@ export function ThreadList({
           </div>
         )}
 
-        {!threads.error && !threads.isLoading && isEmpty && <EmptyState />}
+        {!threads.error && !threads.isLoading && filtered.length === 0 && !search.trim() && <EmptyState />}
 
         {!threads.error &&
           !threads.isLoading &&

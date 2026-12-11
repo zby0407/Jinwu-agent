@@ -4,6 +4,8 @@ import React, { useState, useEffect, useCallback, useRef, Suspense } from "react
 import Image from "next/image";
 import { parseAsInteger, parseAsStringLiteral, useQueryState, useQueryStates } from "nuqs";
 import { getConfig, saveConfig, DeploymentConfig, DEFAULT_ASSISTANT_ID } from "@/lib/config";
+import { deleteThread } from "@/app/hooks/useThreads";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { ClientProvider } from "@/providers/ClientProvider";
@@ -39,6 +41,10 @@ import { DataCenter } from "@/app/components/DataCenter";
 import { SolarActivity, type SolarTab } from "@/app/components/SolarActivity";
 import { liveSolarSections, type LiveSolarTarget } from "@/lib/solarLive";
 import { ConversationTaskChip, taskPanelSlotId, TaskWorkspace } from "@/app/components/tasks/TaskWorkspace";
+import { BotWorkspace, botRailSlotId } from "@/app/components/bot/BotWorkspace";
+import { BotHeader } from "@/app/components/bot/BotHeader";
+import { BotEmptyState } from "@/app/components/bot/BotEmptyState";
+import { useBotInfo } from "@/app/hooks/useBotInfo";
 
 const historySidebarId = "research-history-sidebar";
 const compactNavigationWidth = 60;
@@ -77,12 +83,20 @@ function HomePageInner({
   const [inspector, setInspector] = useQueryState("inspector");
   const [inspectorTab, setInspectorTab] = useQueryState("inspectorTab");
   const legacyInspectorTab = view === "workspace" ? "workspace" : view === "artifacts" ? "git" : null;
-  const showChat = view === null || legacyInspectorTab !== null;
+  const botView = view === "bot";
+  const showChat = view === null || legacyInspectorTab !== null || botView;
   const settingsSection = resolveSettingsSection(view);
-  const navigationView = showChat ? null : view;
-  const compactNavigation = showChat || Boolean(settingsSection) || navigationView === "tasks" || navigationView === "solar" || navigationView === "wiki" || navigationView === "papers";
+  const navigationView = showChat && !botView ? null : view;
+  const compactNavigation = showChat || Boolean(settingsSection) || navigationView === "tasks" || navigationView === "bot" || navigationView === "solar" || navigationView === "wiki" || navigationView === "papers";
   const sessionsSidebarVisible = showChat || view === "tasks";
-  const inspectorOpen = showChat && (inspector === "1" || legacyInspectorTab !== null);
+  const inspectorOpen = showChat && !botView && (inspector === "1" || legacyInspectorTab !== null);
+  const bot = useBotInfo(config);
+  const [botRailOpen, setBotRailOpen] = useState(false);
+  const [deletingBot, setDeletingBot] = useState(false);
+  const botComposer = useRef<{ setText: (text: string) => void; focus: () => void } | null>(null);
+  const registerBotComposer = useCallback((api: { setText: (text: string) => void; focus: () => void } | null) => {
+    botComposer.current = api;
+  }, []);
   const activeInspectorTab: InspectorTab = legacyInspectorTab ?? (
     inspectorTab === "artifacts" ? "git" :
       inspectorTab === "git" || inspectorTab === "activity" || inspectorTab === "resources" ? inspectorTab : "workspace"
@@ -93,14 +107,15 @@ function HomePageInner({
   const { markSeen: markMemorySeen } = useMemoryActivity();
   const [mobileSidebar, setMobileSidebar] = useState<"navigation" | "history" | null>(null);
   const closeMobileSidebar = useCallback(() => setMobileSidebar(null), []);
+  const returningChatView = useCallback(() => (threadId && threadId === bot.info?.thread_id ? "bot" : null), [bot.info?.thread_id, threadId]);
   const navigate = useCallback((target: string) => {
-    setView(target === "chat" ? null : target);
+    setView(target === "chat" ? returningChatView() : target);
     if (target === "solar") {
       void setSolarTab(null);
       selectSolarTarget({});
     }
     closeMobileSidebar();
-  }, [closeMobileSidebar, selectSolarTarget, setSolarTab, setView]);
+  }, [closeMobileSidebar, returningChatView, selectSolarTarget, setSolarTab, setView]);
   const openSolarTarget = useCallback((target: LiveSolarTarget) => {
     void setView("solar");
     void setSolarTab(null);
@@ -157,6 +172,22 @@ function HomePageInner({
     void setInspector("1");
     void setView(null);
   }, [legacyInspectorTab, setInspector, setInspectorTab, setView]);
+
+  useEffect(() => {
+    if (!botView) return;
+    if (window.matchMedia("(min-width: 768px)").matches) setBotRailOpen(true);
+    const timer = window.setInterval(() => refreshThreads.current?.(), 15_000);
+    return () => window.clearInterval(timer);
+  }, [botView]);
+
+  useEffect(() => {
+    if (!botView) return;
+    const botThreadId = bot.info?.thread_id;
+    if (!botThreadId || botThreadId === threadId) return;
+    setThreadAutoApprove(null, false);
+    void setThreadId(botThreadId);
+    setChatSessionRevision((revision) => revision + 1);
+  }, [bot.info?.thread_id, botView, setThreadId, threadId]);
 
   const openWorkspace = useCallback(() => {
     void setInspectorTab("workspace");
@@ -225,6 +256,34 @@ function HomePageInner({
     [setThreadId, setView, threadId]
   );
 
+  const openBotConversation = useCallback(() => {
+    setThreadAutoApprove(null, false);
+    setChatDraft("");
+    void setView("bot");
+    const botThreadId = bot.info?.thread_id;
+    if (botThreadId && botThreadId !== threadId) {
+      void setThreadId(botThreadId);
+      setChatSessionRevision((revision) => revision + 1);
+    }
+    if (typeof window !== "undefined" && window.matchMedia("(min-width: 768px)").matches) setBotRailOpen(true);
+  }, [bot.info?.thread_id, setThreadId, setView, threadId]);
+
+  const deleteBotConversation = useCallback(async () => {
+    const botThreadId = bot.info?.thread_id;
+    if (!botThreadId || deletingBot) return;
+    setDeletingBot(true);
+    try {
+      await deleteThread(botThreadId);
+      setChatSessionRevision(revision => revision + 1);
+      window.dispatchEvent(new Event("jw-thread-list-refresh"));
+      await bot.refresh();
+    } catch {
+      toast.error("删除 bot 会话失败，请重试。");
+    } finally {
+      setDeletingBot(false);
+    }
+  }, [bot, deletingBot]);
+
   const sidebarFooter = (
     <div className="platform-sidebar-footer">
       <HealthIndicator deploymentUrl={config.deploymentUrl} onReconnect={(url) => handleSaveConfig({ ...config, deploymentUrl: url })} />
@@ -259,7 +318,7 @@ function HomePageInner({
             <h1 className="truncate text-sm font-semibold tracking-wide text-foreground sm:text-base">怀柔基地 · 金乌智能科研平台</h1>
           </div>
           <div className="flex shrink-0 items-center gap-1 sm:gap-2">
-            {(showChat || view === "tasks") && (
+            {(showChat || view === "tasks" || view === "bot") && (
               <Dialog open={isDesktopLayout === false && mobileSidebar === "history"} onOpenChange={open => setMobileSidebar(open ? "history" : null)}>
                 <DialogTrigger asChild>
                   <Button variant="ghost" size="icon" className="md:hidden" aria-label="打开研究会话"><MessagesSquare className="size-5" /></Button>
@@ -267,7 +326,7 @@ function HomePageInner({
                 <DialogContent className="platform-mobile-drawer" aria-describedby={undefined}>
                   <DialogTitle className="shrink-0 px-4 pb-2 pt-5">研究会话</DialogTitle>
                   <div className="min-h-0 flex-1">
-                    <ThreadList onNewChat={startNewChat} onThreadSelect={async id => { await selectThread(id); closeMobileSidebar(); }} onClose={closeMobileSidebar} onMutateReady={registerHistoryRefresh} />
+                    <ThreadList onNewChat={startNewChat} onThreadSelect={async id => { await selectThread(id); closeMobileSidebar(); }} onOpenBot={() => { openBotConversation(); closeMobileSidebar(); }} botInfo={bot.info} onClose={closeMobileSidebar} onMutateReady={registerHistoryRefresh} />
                   </div>
                 </DialogContent>
               </Dialog>
@@ -313,7 +372,7 @@ function HomePageInner({
                     className="platform-history-sidebar relative h-full min-h-0 shrink-0 border-l border-black/[0.04] bg-transparent dark:border-white/[0.05]"
                     style={{ width: historyCollapsed ? 0 : historyWidth }}
                   >
-                    <ThreadList onNewChat={startNewChat} onThreadSelect={selectThread} onMutateReady={registerHistoryRefresh} />
+                    <ThreadList onNewChat={startNewChat} onThreadSelect={selectThread} onOpenBot={openBotConversation} botInfo={bot.info} onMutateReady={registerHistoryRefresh} />
                     {sessionsSidebarVisible && !historyCollapsed && (
                       <SidebarResizeHandle
                         side="left"
@@ -339,23 +398,27 @@ function HomePageInner({
                   in the background. Cost is bounded: only the *current*
                   thread's state is held; no accumulation per switch. */}
                 <ChatSurface visible={showChat}>
-                    <ConversationTaskChip config={config} threadId={threadId} visible={showChat} onOpenTask={id => { void setTaskId(id); void setView("tasks"); }} />
+                    {botView && <BotHeader info={bot.info} railOpen={botRailOpen} resuming={bot.resuming} deleting={deletingBot} onShowRail={() => setBotRailOpen(true)} onResume={() => { void bot.resume(); }} onDelete={deleteBotConversation} />}
+                    <ConversationTaskChip config={config} threadId={threadId} visible={showChat && !botView} onOpenTask={id => { void setTaskId(id); void setView("tasks"); }} />
                     <ChatProvider
                       key={chatSessionRevision}
                       onHistoryRevalidate={() => refreshThreads.current?.()}
                     >
                       <CodexChatInterface
                         initialDraft={chatDraft}
+                        emptyState={botView ? <BotEmptyState onUsePrompt={text => { botComposer.current?.setText(text); botComposer.current?.focus(); }} /> : undefined}
+                        onComposerReady={botView ? registerBotComposer : undefined}
                         onNavigate={handleDashboardNav}
                         onOpenThread={selectThread}
-                        onToggleWorkspace={toggleInspector}
-                        workspaceOpen={inspectorOpen}
+                        onToggleWorkspace={botView ? undefined : toggleInspector}
+                        workspaceOpen={botView ? false : inspectorOpen}
                         visible={showChat}
                       />
                       <RealtimeActivityBridge />
                     </ChatProvider>
                 </ChatSurface>
                 {view === "tasks" && <TaskWorkspace config={config} panelSize={isDesktopLayout ? { width: workspaceWidth, minWidth: workspaceMin, maxWidth: workspaceMaxWidth, onResize: setPreferredWorkspaceWidth } : undefined} onOpenThread={selectThread} onBack={showResearch} />}
+                {view === "bot" && <BotWorkspace config={config} open={botRailOpen} onClose={() => setBotRailOpen(false)} panelSize={isDesktopLayout ? { width: workspaceWidth, minWidth: workspaceMin, maxWidth: workspaceMaxWidth, onResize: setPreferredWorkspaceWidth } : undefined} onOpenThread={selectThread} />}
                 {view === "home" && <ResearchWorkbench onView={navigate} onNewResearch={startNewChat} onOpenThread={selectThread}
                   onOpenSolar={openSolarTarget} onOpenDraft={openResearchDraft} />}
                 {view === "observatories" && <PlatformPlaceholder title="观测设施" description="仪器实时遥测与设施控制尚未接入。可在数据中心查看已配置的科学数据接口。" image="/platform/huairou-telescope.jpg" onChat={showResearch} />}
@@ -404,6 +467,7 @@ function HomePageInner({
                 />
               )}
               {view === "tasks" && <div id={taskPanelSlotId} className="contents" />}
+              {view === "bot" && <div id={botRailSlotId} className="contents" />}
             </div>
             </div>
           </RealtimeActivityProvider>

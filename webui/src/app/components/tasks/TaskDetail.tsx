@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import Image from "next/image";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { useReducedMotion } from "framer-motion";
 import { ArrowUp, Check, ChevronRight, Ellipsis, ExternalLink, MessageSquare, Paperclip, Pencil, RotateCcw, Send, XCircle } from "@/components/kubai-icons";
@@ -154,7 +155,7 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
     ...data.comments.map(item => ({ id: item.id, date: item.created_at, author: item.author, comment: item, activity: null })),
     ...data.activity.filter(item => item.type !== "commented").map(item => ({ id: `activity-${item.seq}`, date: item.created_at, author: item.actor, comment: null, activity: item })),
   ].sort((left, right) => left.date.localeCompare(right.date));
-  const timeline = allItems.filter(item => filter === "all" || (filter === "comments" ? item.comment : item.author.kind === "agent"));
+  const timeline = allItems.filter(item => filter === "all" || (filter === "comments" ? item.comment : item.author.kind === "agent" || item.author.kind === "bot"));
   const conversation = conversations.find(item => item.thread_id === task.assigned_thread_id);
   const dispatch = task.latest_dispatch;
   const dispatchBlocked = dispatch && ["pending", "starting", "running", "unknown"].includes(dispatch.state);
@@ -219,7 +220,7 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
           <div className="task-segmented" role="group" aria-label="筛选活动">{([["all", "全部"], ["comments", "评论"], ["agents", "Agent"]] as const).map(([id, name]) => <button key={id} type="button" aria-pressed={filter === id} onClick={() => setFilter(id)}>{name}</button>)}</div>
         </div>
         {timeline.map(item => item.comment ? <article key={item.id} className="task-comment">
-          <div className="task-timeline-heading"><span className="task-author-avatar" data-actor={item.author.kind}>{item.author.kind === "agent" ? "AI" : item.author.kind === "user" ? "你" : "·"}</span><strong>{actorName(item.author)}</strong><time dateTime={item.date} title={new Date(item.date).toLocaleString("zh-CN")}>{relativeTime(item.date)}</time></div>
+          <div className="task-timeline-heading"><span className="task-author-avatar" data-actor={item.author.kind}>{item.author.kind === "bot" ? <Image src="/jw-logo.jpg" alt="" width={20} height={20} /> : item.author.kind === "agent" ? "AI" : item.author.kind === "user" ? "你" : "·"}</span><strong>{actorName(item.author)}</strong><time dateTime={item.date} title={new Date(item.date).toLocaleString("zh-CN")}>{relativeTime(item.date)}</time></div>
           <div className="task-comment-body">{item.comment.body && <TaskMarkdown content={item.comment.body} />}<ArtifactList artifacts={item.comment.artifacts} client={client} /></div>
         </article> : <div key={item.id} className="task-activity">
           <span className="task-activity-dot" data-actor={item.author.kind} /><strong>{actorName(item.author)}</strong>
