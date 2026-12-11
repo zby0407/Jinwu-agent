@@ -21,6 +21,9 @@
 .bot-text-button:focus-visible { outline: 2px solid var(--text-tertiary); outline-offset: 2px; }
 .bot-paused-note { flex-basis: 100%; color: var(--text-tertiary); font-size: 11px; line-height: 1.7; }
 
+.bot-connecting { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--text-tertiary); font-size: 12.5px; }
+.bot-connecting .bot-text-button { text-decoration: underline; text-underline-offset: 3px; }
+
 /* Bot entry in the session sidebar */
 .bot-entry-dot { width: 5px; height: 5px; flex-shrink: 0; border-radius: 50%; background: #b3bdc7; }
 .bot-entry-dot[data-status=busy] { background: #4f7fa8; }

@@ -91,6 +91,8 @@ function HomePageInner({
   const sessionsSidebarVisible = showChat || view === "tasks";
   const inspectorOpen = showChat && !botView && (inspector === "1" || legacyInspectorTab !== null);
   const bot = useBotInfo(config);
+  const botThreadId = bot.info?.thread_id ?? null;
+  const botThreadReady = !botView || (Boolean(botThreadId) && threadId === botThreadId);
   const [botRailOpen, setBotRailOpen] = useState(false);
   const [deletingBot, setDeletingBot] = useState(false);
   const botComposer = useRef<{ setText: (text: string) => void; focus: () => void } | null>(null);
@@ -400,7 +402,7 @@ function HomePageInner({
                 <ChatSurface visible={showChat}>
                     {botView && <BotHeader info={bot.info} railOpen={botRailOpen} resuming={bot.resuming} deleting={deletingBot} onShowRail={() => setBotRailOpen(true)} onResume={() => { void bot.resume(); }} onDelete={deleteBotConversation} />}
                     <ConversationTaskChip config={config} threadId={threadId} visible={showChat && !botView} onOpenTask={id => { void setTaskId(id); void setView("tasks"); }} />
-                    <ChatProvider
+                    {botThreadReady ? <ChatProvider
                       key={chatSessionRevision}
                       onHistoryRevalidate={() => refreshThreads.current?.()}
                     >
@@ -415,7 +417,10 @@ function HomePageInner({
                         visible={showChat}
                       />
                       <RealtimeActivityBridge />
-                    </ChatProvider>
+                    </ChatProvider> : <div className="bot-connecting" role="status">
+                      <span>{bot.error ? `无法连接金乌 bot：${bot.error}` : "正在连接金乌 bot…"}</span>
+                      {bot.error && <button type="button" className="bot-text-button" onClick={() => { void bot.refresh(); }}>重试</button>}
+                    </div>}
                 </ChatSurface>
                 {view === "tasks" && <TaskWorkspace config={config} panelSize={isDesktopLayout ? { width: workspaceWidth, minWidth: workspaceMin, maxWidth: workspaceMaxWidth, onResize: setPreferredWorkspaceWidth } : undefined} onOpenThread={selectThread} onBack={showResearch} />}
                 {view === "bot" && <BotWorkspace config={config} open={botRailOpen} onClose={() => setBotRailOpen(false)} panelSize={isDesktopLayout ? { width: workspaceWidth, minWidth: workspaceMin, maxWidth: workspaceMaxWidth, onResize: setPreferredWorkspaceWidth } : undefined} onOpenThread={selectThread} />}

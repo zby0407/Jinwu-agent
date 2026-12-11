@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { mkdir } from "node:fs/promises";
-import { mockBotBackend } from "./helpers/bot-backend.js";
+import { botThreadId, mockBotBackend, normalThreadId } from "./helpers/bot-backend.js";
 
 const shots = process.env.BOT_SCREENSHOT_DIR;
 async function screenshot(page, name) {
@@ -118,6 +118,18 @@ test("narrow screens keep the bot rail reachable and the session list usable", a
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
   await rail(page).getByRole("button", { name: "收起交付与任务栏" }).click();
   await expect(rail(page)).not.toBeVisible();
+});
+
+test("cold bot navigation cannot send before the bot thread id resolves", async ({ page }) => {
+  const backend = await mockBotBackend(page, { infoDelayMs: 1_200 });
+  await page.goto(`/?view=bot&threadId=${normalThreadId}`);
+  await expect(page.getByRole("heading", { name: "金乌 bot", exact: true })).toBeVisible();
+  await expect(page.getByText("正在连接金乌 bot…")).toBeVisible();
+  await expect(page.getByPlaceholder("向金乌提问……")).toHaveCount(0);
+  await expect(page.getByPlaceholder("向金乌提问……")).toBeVisible({ timeout: 10_000 });
+  await page.getByPlaceholder("向金乌提问……").fill("整理今天的会话");
+  await page.getByRole("button", { name: "发送消息" }).click();
+  await expect.poll(() => backend.requests.filter(request => request.path === "/api/codex/turns").at(-1)?.body.threadId).toBe(botThreadId);
 });
 
 test("tasks view returns to the bot conversation instead of a plain session", async ({ page }) => {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 
 export const botThreadId = "b07b0d0e-0000-4000-8000-000000000001";
 export const botSessionThreadId = "c7e341bc-9172-4917-bf00-9569d4a88c46";
-const normalThreadId = "d9b341bc-9172-4917-bf00-9569d4a88c47";
+export const normalThreadId = "d9b341bc-9172-4917-bf00-9569d4a88c47";
 const now = "2026-12-11T06:00:00Z";
 const botActor = { kind: "bot", thread_id: botThreadId };
 const userActor = { kind: "user", thread_id: null };
@@ -35,7 +35,7 @@ function makeResult(task, conclusion, artifacts = []) {
   };
 }
 
-export async function mockBotBackend(page, { messages = [] } = {}) {
+export async function mockBotBackend(page, { messages = [], infoDelayMs = 0 } = {}) {
   const deliverableTask = fixtureTask({ code: "TASK-3", title: "复核太阳风数据处理结果", status: "done" });
   deliverableTask.result = makeResult(deliverableTask, "复核完成：数据版本一致，报告已交付。", [{ thread_id: botSessionThreadId, path: "deliverables/review.md", label: "复核报告" }]);
   deliverableTask.completed_at = now;
@@ -89,7 +89,10 @@ export async function mockBotBackend(page, { messages = [] } = {}) {
 
     if (url.pathname.startsWith("/be/")) {
       const path = url.pathname.slice(3);
-      if (path === "/api/bot") return json({ bot: botInfo() });
+      if (path === "/api/bot") {
+        if (infoDelayMs) await new Promise(resolve => setTimeout(resolve, infoDelayMs));
+        return json({ bot: botInfo() });
+      }
       if (path === "/api/bot/enable" && method === "POST") {
         enableCalls += 1;
         paused = false;
