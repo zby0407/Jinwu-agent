@@ -64,6 +64,10 @@ def _dump(payload: Any) -> str:
     return json.dumps(payload, ensure_ascii=False, default=str)
 
 
+def _dump_compact_json(payload: Any) -> str:
+    return json.dumps(payload, ensure_ascii=False, default=str, separators=(",", ":"))
+
+
 def _memory_context(workspace: str = "") -> tuple[Path, str]:
     root = Path(workspace).expanduser() if workspace else WORKSPACE_ROOT
     return MEMORIES_DIR, resolve_project_id(root)
@@ -824,14 +828,15 @@ def _solarmonitor_analyze_error_response(
     description=(
         "Analyze an existing jw.solarmonitor.observation_bundle.v1 inside the "
         "bound task workspace and write a deterministic derivative "
-        "jw.solarmonitor.observation_analysis.v1 evidence digest. By default the "
-        "tool returns compact jw.solarmonitor.observation_analysis_response.v1 "
-        "JSON with the headline rows, counts, paths, telemetry statistics, GOES "
-        "threshold intervals, gaps, errors, and limitations needed for final "
-        "reporting; the full artifact is already on disk at analysis_json_path, "
-        "so shell inspection of analysis.json is unnecessary for those headline "
-        "fields. Use response_detail='full' only when the complete nested "
-        "artifact representation is indispensable."
+        "jw.solarmonitor.observation_analysis.v1 evidence digest. The default "
+        "compact jw.solarmonitor.observation_analysis_response.v1 JSON is "
+        "reporting-first and already includes GOES threshold intervals plus all "
+        "headline counts, maxima, coverage/input/error counts, limitation "
+        "summaries, and paths needed for final reporting. Do not use "
+        "response_detail='full' merely to obtain threshold intervals or "
+        "final-report counts; full is only for programmatic deep inspection. "
+        "The full artifact is already on disk at paths.relative.analysis_json, "
+        "so shell inspection of analysis.json is unnecessary."
     ),
 )
 def jw_solarmonitor_analyze_bundle(
@@ -877,7 +882,7 @@ def jw_solarmonitor_analyze_bundle(
         )
     if detail == "full":
         return _dump(result)
-    return _dump(compact_analysis_response(result))
+    return _dump_compact_json(compact_analysis_response(result))
 
 
 _SUBAGENT_SPEC_CACHE: dict[str, dict[str, Any]] = {}

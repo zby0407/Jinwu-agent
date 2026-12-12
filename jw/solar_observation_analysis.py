@@ -31,23 +31,13 @@ DEFAULT_MAX_PLOT_POINTS = 5000
 HARD_MAX_PLOT_POINTS = 20_000
 LARGE_GAP_FACTOR = 3.0
 GOES_THRESHOLDS = {"C": 1e-6, "M": 1e-5, "X": 1e-4}
-COMPACT_INTERVAL_LIMIT = 24
-COMPACT_IMAGE_LIMIT = 30
-COMPACT_REGION_LIMIT = 50
-COMPACT_ISSUE_LIMIT = 25
-COMPACT_INSTRUMENT_LIMIT = 20
-COMPACT_SERIES_ENTRY_LIMIT = 40
-COMPACT_INTERVAL_FIELDS = (
-    "threshold_class",
-    "start_time",
-    "end_time",
-    "peak_class",
-    "peak_value",
-    "peak_time",
-    "start_source_ref",
-    "end_source_ref",
-    "peak_source_ref",
-)
+COMPACT_INTERVAL_LIMIT = 12
+COMPACT_IMAGE_LIMIT = 2
+COMPACT_REGION_LIMIT = 12
+COMPACT_ISSUE_LIMIT = 5
+COMPACT_INSTRUMENT_LIMIT = 8
+COMPACT_SERIES_ENTRY_LIMIT = 3
+COMPACT_PLOT_LIMIT = 2
 PLOT_CJK_FONT_CANDIDATES = (
     "PingFang SC",
     "Hiragino Sans GB",
@@ -78,6 +68,15 @@ _GAP_RULE_ZH = (
     "大采样间隔是指同一序列中相邻两个唯一且有限 time_ms 样本之间的间隔，"
     "其时长严格大于该序列正采样间隔中位数的 3.0 倍。"
 )
+_ANALYSIS_LIMITATION_SUMMARIES = {
+    "deterministic_descriptive_slice": ("Descriptive only."),
+    "no_numeric_archive_reconstruction": ("Numeric gaps not reconstructed."),
+    "no_image_interpretation": "Images not interpreted.",
+    "exact_region_number_matching_only": ("Exact region numbers only."),
+    "threshold_exceedance_not_flare_detection": ("Not flare detections."),
+}
+
+
 _ANALYSIS_LIMITATION_MESSAGES_ZH = {
     "deterministic_descriptive_slice": (
         "该分析仅为描述性整理；不声称发现、确认、科学意义或最终研究结论。"
@@ -1596,10 +1595,11 @@ def _as_list(value: Any) -> list[Any]:
     return value if isinstance(value, list) else []
 
 
-def _bounded_items(value: Any, limit: int) -> tuple[list[Any], int, int]:
+def _bounded_items(value: Any, limit: int) -> tuple[list[Any], int, bool]:
     items = _as_list(value)
     returned = items[:limit]
-    return returned, len(returned), len(items)
+    omitted = max(len(items) - len(returned), 0)
+    return returned, omitted, omitted > 0
 
 
 def _path_is_file(value: Any) -> bool:
@@ -1634,11 +1634,12 @@ def _noaa_event_time(day: Any, hhmm: Any) -> str | None:
     return stamp.isoformat().replace("+00:00", "Z")
 
 
-def _compact_max_noaa_xra(events: dict[str, Any]) -> dict[str, Any] | None:
-    maximum = events.get("max_flare")
-    if not isinstance(maximum, dict):
+def _compact_max_noaa_xra(events: object) -> object:
+    events_item = _as_dict(events)
+    maximum = _as_dict(events_item.get("max_flare"))
+    if not maximum:
         return None
-    row = maximum.get("row") if isinstance(maximum.get("row"), dict) else {}
+    row = _as_dict(maximum.get("row"))
     day = row.get("date")
     begin_time = _noaa_event_time(day, row.get("begin"))
     max_time = _noaa_event_time(day, row.get("max"))
@@ -1653,353 +1654,406 @@ def _compact_max_noaa_xra(events: dict[str, Any]) -> dict[str, Any] | None:
         time = end_time
         time_field = "end" if end_time is not None else None
     return {
-        "class": maximum.get("class") or events.get("max_flare_class"),
+        "class": maximum.get("class") or events_item.get("max_flare_class"),
         "category": maximum.get("category"),
         "value": maximum.get("magnitude"),
-        "magnitude": maximum.get("magnitude"),
         "time": time,
         "time_field": time_field,
         "source_ref": maximum.get("source_ref"),
-        "source_path": maximum.get("source_path"),
-        "source_line": maximum.get("source_line"),
-        "event_type": maximum.get("event_type"),
         "event_id": row.get("event_id"),
         "region": row.get("region"),
     }
 
 
-def _compact_point(point: Any) -> dict[str, Any] | None:
-    if not isinstance(point, dict):
+def _compact_point(point: object) -> object:
+    item = _as_dict(point)
+    if not item:
         return None
     compact = {
-        "time": point.get("time"),
-        "value": point.get("value"),
-        "unit": point.get("unit"),
-        "source_ref": point.get("source_ref"),
+        "time": item.get("time"),
+        "value": item.get("value"),
+        "unit": item.get("unit"),
+        "source_ref": item.get("source_ref"),
     }
-    if "goes_class" in point:
-        compact["goes_class"] = point.get("goes_class")
+    if item.get("goes_class") is not None:
+        compact["goes_class"] = item.get("goes_class")
     return compact
 
 
-def _compact_interval(interval: Any) -> list[Any]:
+def _goes_max_long_point(telemetry: object) -> object:
+    instruments = _as_dict(_as_dict(telemetry).get("instruments"))
+    for instrument_name in sorted(instruments):
+        series_map = _as_dict(_as_dict(instruments[instrument_name]).get("series"))
+        for series_id in sorted(series_map):
+            series = _as_dict(series_map[series_id])
+            units = [str(unit) for unit in _as_list(series.get("units"))]
+            if _is_goes_long_series(instrument_name, series_id, units):
+                return _compact_point(series.get("max_point"))
+    return None
+
+
+def _compact_interval(interval: object) -> dict[str, object]:
     item = _as_dict(interval)
-    return [
-        item.get("threshold_class"),
-        item.get("start_time"),
-        item.get("end_time"),
-        item.get("peak_goes_class"),
-        item.get("peak_value"),
-        item.get("peak_time"),
-        item.get("start_source_ref"),
-        item.get("end_source_ref"),
-        item.get("peak_source_ref"),
-    ]
-
-
-def _compact_threshold_exceedances(series: dict[str, Any]) -> dict[str, Any] | None:
-    if "threshold_exceedance_intervals" not in series:
-        return None
-    intervals = _as_list(series.get("threshold_exceedance_intervals"))
-    counts = {
-        label: sum(
-            1
-            for interval in intervals
-            if isinstance(interval, dict) and interval.get("threshold_class") == label
-        )
-        for label in GOES_THRESHOLDS
+    return {
+        "threshold_class": item.get("threshold_class"),
+        "start_time": item.get("start_time"),
+        "end_time": item.get("end_time"),
+        "peak_class": item.get("peak_goes_class"),
+        "peak_value": item.get("peak_value"),
+        "peak_time": item.get("peak_time"),
+        "peak_source_ref": item.get("peak_source_ref"),
     }
-    returned, returned_count, total_count = _bounded_items(
-        intervals, COMPACT_INTERVAL_LIMIT
+
+
+def _goes_threshold_counts(intervals: list[dict[str, object]]) -> dict[str, int]:
+    counts = {"C": 0, "M": 0, "X": 0}
+    for interval in intervals:
+        threshold_class = interval.get("threshold_class")
+        if isinstance(threshold_class, str) and threshold_class in counts:
+            counts[threshold_class] += 1
+    return counts
+
+
+def _threshold_interval_facts(telemetry: object) -> dict[str, object]:
+    intervals: list[dict[str, object]] = []
+    instruments = _as_dict(_as_dict(telemetry).get("instruments"))
+    for instrument_name in sorted(instruments):
+        series_map = _as_dict(_as_dict(instruments[instrument_name]).get("series"))
+        for series_id in sorted(series_map):
+            intervals.extend(
+                _as_dict(item)
+                for item in _as_list(
+                    _as_dict(series_map[series_id]).get(
+                        "threshold_exceedance_intervals"
+                    )
+                )
+                if _as_dict(item)
+            )
+    counts = _goes_threshold_counts(intervals)
+    returned, omitted, truncated = _bounded_items(
+        [_compact_interval(item) for item in intervals], COMPACT_INTERVAL_LIMIT
     )
     return {
         "counts_by_class": counts,
-        "total_count": total_count,
-        "returned_count": returned_count,
-        "omitted_count": total_count - returned_count,
-        "truncated": returned_count < total_count,
-        "interval_fields": list(COMPACT_INTERVAL_FIELDS),
-        "intervals": [_compact_interval(interval) for interval in returned],
+        "total_count": len(intervals),
+        "returned_count": len(returned),
+        "omitted": omitted,
+        "truncated": truncated,
+        "intervals": returned,
     }
 
 
-def _compact_regions(active_regions: dict[str, Any]) -> dict[str, Any]:
-    region_map = _as_dict(active_regions.get("regions"))
-    region_keys = sorted(region_map)
-    compacted: dict[str, Any] = {}
-    for number in region_keys[:COMPACT_REGION_LIMIT]:
-        item = _as_dict(region_map[number])
-        missing_in_span = _as_list(item.get("missing_days_within_first_last_span"))
-        missing_bundle = _as_list(item.get("missing_bundle_days"))
-        positions = _as_list(item.get("positions"))
-        first_position = _as_dict(positions[0]) if positions else {}
-        last_position = _as_dict(positions[-1]) if positions else {}
-        compacted[number] = {
-            "row_count": item.get("row_count", 0),
-            "first_day": item.get("first_day"),
-            "last_day": item.get("last_day"),
-            "day_count": item.get("day_count", 0),
-            "missing_in_span_count": len(missing_in_span),
-            "missing_bundle_count": len(missing_bundle),
-            "continuous": item.get("continuous_within_first_last_span"),
-            "first_source_ref": first_position.get("source_ref"),
-            "last_source_ref": last_position.get("source_ref"),
-        }
-    returned_count = len(compacted)
-    total_count = len(region_keys)
+def _compact_regions(active_regions: object) -> dict[str, object]:
+    regions = _as_dict(_as_dict(active_regions).get("regions"))
+    items: list[dict[str, object]] = []
+    for number in sorted(regions):
+        region = _as_dict(regions[number])
+        items.append(
+            {
+                "region": number,
+                "rows": region.get("row_count"),
+                "first_day": region.get("first_day"),
+                "last_day": region.get("last_day"),
+                "days": region.get("day_count"),
+                "missing_in_span": len(
+                    _as_list(region.get("missing_days_within_first_last_span"))
+                ),
+                "missing_bundle": len(_as_list(region.get("missing_bundle_days"))),
+            }
+        )
+    returned, omitted, truncated = _bounded_items(items, COMPACT_REGION_LIMIT)
     return {
-        "row_count": active_regions.get("row_count", 0),
-        "distinct_exact_region_count": active_regions.get(
-            "distinct_exact_region_count", total_count
-        ),
-        "region_count": total_count,
-        "returned_region_count": returned_count,
-        "omitted_region_count": total_count - returned_count,
-        "regions_truncated": returned_count < total_count,
-        "regions": compacted,
+        "count": len(items),
+        "row_count": _as_dict(active_regions).get("row_count", 0),
+        "omitted": omitted,
+        "truncated": truncated,
+        "items": returned,
     }
 
 
-def _compact_time_coverage(value: Any) -> dict[str, Any]:
-    coverage = _as_dict(value)
-    return {"start": coverage.get("start"), "end": coverage.get("end")}
-
-
-def _compact_series(series: dict[str, Any]) -> dict[str, Any]:
+def _compact_series(
+    series: object, *, omit_max_point: bool = False
+) -> dict[str, object]:
+    series_item = _as_dict(series)
+    coverage = _as_dict(series_item.get("time_coverage"))
+    stats = _as_dict(series_item.get("stats"))
     compact = {
-        "row_count": series.get("row_count", 0),
-        "valid_numeric_count": series.get("valid_numeric_count", 0),
-        "time_coverage": _compact_time_coverage(series.get("time_coverage")),
-        "stats": _copy_dict(series.get("stats")),
-        "median_cadence_ms": series.get("median_sampling_interval_ms"),
-        "large_gap_count": series.get("large_sampling_gap_count", 0),
-        "max_point": _compact_point(series.get("max_point")),
+        "series": series_item.get("series_id"),
+        "rows": series_item.get("row_count"),
+        "valid": series_item.get("valid_numeric_count"),
+        "start": coverage.get("start"),
+        "end": coverage.get("end"),
+        "min": stats.get("min"),
+        "max": stats.get("max"),
+        "mean": stats.get("mean"),
+        "median": stats.get("median"),
+        "cadence_ms": series_item.get("median_sampling_interval_ms"),
+        "gaps": series_item.get("large_sampling_gap_count"),
     }
-    thresholds = _compact_threshold_exceedances(series)
-    if thresholds is not None:
-        compact["goes_threshold_exceedances"] = thresholds
+    if not omit_max_point:
+        compact["max_point"] = _compact_point(series_item.get("max_point"))
     return compact
 
 
-def _compact_telemetry(telemetry: dict[str, Any]) -> dict[str, Any]:
-    instruments = _as_dict(telemetry.get("instruments"))
-    instrument_items = sorted(instruments.items())
-    total_series_count = 0
-    threshold_counts = dict.fromkeys(GOES_THRESHOLDS, 0)
-    threshold_total = 0
-    for _, instrument_item in instrument_items:
-        series_map = _as_dict(_as_dict(instrument_item).get("series"))
-        total_series_count += len(series_map)
-        for series in series_map.values():
-            intervals = _as_list(_as_dict(series).get("threshold_exceedance_intervals"))
-            threshold_total += len(intervals)
-            for label in GOES_THRESHOLDS:
-                threshold_counts[label] += sum(
-                    1
-                    for interval in intervals
-                    if isinstance(interval, dict)
-                    and interval.get("threshold_class") == label
-                )
-
-    compacted_instruments: dict[str, Any] = {}
+def _compact_telemetry(telemetry: object) -> dict[str, object]:
+    telemetry_item = _as_dict(telemetry)
+    instruments = _as_dict(telemetry_item.get("instruments"))
+    compacted_instruments: list[dict[str, object]] = []
+    total_series_count = sum(
+        len(_as_dict(_as_dict(instruments[name]).get("series"))) for name in instruments
+    )
     returned_series_count = 0
+    instrument_names = sorted(instruments)
+    returned_instrument_names, omitted_instruments, instruments_truncated = (
+        _bounded_items(instrument_names, COMPACT_INSTRUMENT_LIMIT)
+    )
     series_budget = COMPACT_SERIES_ENTRY_LIMIT
-    for instrument, instrument_value in instrument_items[:COMPACT_INSTRUMENT_LIMIT]:
-        instrument_item = _as_dict(instrument_value)
-        series_map = _as_dict(instrument_item.get("series"))
-        compacted_series: dict[str, Any] = {}
-        for series_id in sorted(series_map):
-            if series_budget <= 0:
-                break
-            compacted_series[series_id] = _compact_series(
-                _as_dict(series_map[series_id])
+    for instrument_name in returned_instrument_names:
+        instrument = _as_dict(instruments[instrument_name])
+        series_map = _as_dict(instrument.get("series"))
+        compacted_series: list[dict[str, object]] = []
+        for series_id in sorted(series_map)[: max(series_budget, 0)]:
+            series = _as_dict(series_map[series_id])
+            units = [str(unit) for unit in _as_list(series.get("units"))]
+            compacted_series.append(
+                _compact_series(
+                    series,
+                    omit_max_point=_is_goes_long_series(
+                        instrument_name, series_id, units
+                    ),
+                )
             )
-            returned_series_count += 1
-            series_budget -= 1
-        compacted_instruments[instrument] = {
-            "row_count": instrument_item.get("row_count", 0),
-            "series_count": instrument_item.get("series_count", len(series_map)),
-            "time_coverage": _compact_time_coverage(
-                instrument_item.get("time_coverage")
-            ),
-            "returned_series_count": len(compacted_series),
-            "series_truncated": len(compacted_series) < len(series_map),
-            "series": compacted_series,
-        }
-
-    returned_instrument_count = len(compacted_instruments)
-    total_instrument_count = len(instrument_items)
+        if series_budget >= 0:
+            series_budget = max(series_budget - len(compacted_series), 0)
+        returned_series_count += len(compacted_series)
+        compacted_instruments.append(
+            {
+                "instrument": instrument_name,
+                "rows": instrument.get("row_count"),
+                "series_count": len(series_map),
+                "series_truncated": len(compacted_series) < len(series_map),
+                "series": compacted_series,
+            }
+        )
+    omitted_series = max(total_series_count - returned_series_count, 0)
     return {
-        "row_count": telemetry.get("row_count", 0),
-        "instrument_count": telemetry.get("instrument_count", total_instrument_count),
-        "returned_instrument_count": returned_instrument_count,
-        "omitted_instrument_count": total_instrument_count - returned_instrument_count,
-        "instruments_truncated": returned_instrument_count < total_instrument_count,
-        "total_series_count": total_series_count,
-        "returned_series_count": returned_series_count,
-        "omitted_series_count": total_series_count - returned_series_count,
-        "series_truncated": returned_series_count < total_series_count,
-        "series_entry_limit": COMPACT_SERIES_ENTRY_LIMIT,
-        "goes_threshold_exceedance_counts_by_class": threshold_counts,
-        "goes_threshold_exceedance_total_count": threshold_total,
+        "rows": telemetry_item.get("row_count", 0),
+        "instrument_count": len(instruments),
+        "series_count": total_series_count,
+        "omitted_instruments": omitted_instruments,
+        "omitted_series": omitted_series,
+        "truncated": instruments_truncated or omitted_series > 0,
         "instruments": compacted_instruments,
     }
 
 
-def _compact_images(images: dict[str, Any]) -> dict[str, Any]:
-    returned, returned_count, total_count = _bounded_items(
-        images.get("items"), COMPACT_IMAGE_LIMIT
-    )
-    items = []
-    for image in returned:
+def _compact_images(images: object) -> dict[str, object]:
+    image_items = _as_dict(images).get("items")
+    items: list[dict[str, object]] = []
+    for image in _as_list(image_items):
         item = _as_dict(image)
-        items.append(
-            {
-                "date": item.get("date"),
-                "kind": item.get("kind"),
-                "type": item.get("type"),
-                "region": item.get("region"),
-                "source": item.get("source"),
-                "path": item.get("path"),
-                "bytes": item.get("bytes"),
-            }
-        )
+        compact = {
+            "date": item.get("date"),
+            "kind": item.get("kind"),
+            "type": item.get("type"),
+            "path": item.get("path"),
+        }
+        if item.get("region") is not None:
+            compact["region"] = item.get("region")
+        items.append(compact)
+    returned, omitted, truncated = _bounded_items(items, COMPACT_IMAGE_LIMIT)
     return {
-        "count": images.get("count", total_count),
-        "returned_count": returned_count,
-        "omitted_count": total_count - returned_count,
-        "truncated": returned_count < total_count,
-        "items": items,
+        "count": _as_dict(images).get("count", len(items)),
+        "omitted": omitted,
+        "truncated": truncated,
+        "items": returned,
     }
 
 
-def _compact_plots(analysis: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
-    plots = _as_dict(analysis.get("plots"))
-    plot_items = _as_list(plots.get("items"))
-    file_paths = {
-        item.get("path"): item
-        for item in _as_list(result.get("files"))
-        if isinstance(item, dict) and item.get("modality") == "analysis_plot"
-    }
-    returned, returned_count, total_count = _bounded_items(
-        plot_items, COMPACT_INSTRUMENT_LIMIT
-    )
-    items = []
-    for plot in returned:
-        item = _as_dict(plot)
-        file_item = _as_dict(file_paths.get(item.get("path")))
-        items.append(
-            {
-                "instrument": item.get("instrument"),
-                "path": item.get("path"),
-                "path_relative": item.get("path"),
-                "absolute_path": file_item.get("absolute_path"),
-                "bytes": item.get("bytes"),
-                "sha256": item.get("sha256"),
-            }
-        )
+def _compact_plots(plots: object) -> dict[str, object]:
+    plot_items = _as_list(_as_dict(plots).get("items"))
+    compacted = [
+        {
+            "instrument": _as_dict(item).get("instrument"),
+            "path": _as_dict(item).get("path"),
+        }
+        for item in plot_items
+    ]
+    returned, omitted, truncated = _bounded_items(compacted, COMPACT_PLOT_LIMIT)
     return {
-        "count": total_count,
-        "returned_count": returned_count,
-        "omitted_count": total_count - returned_count,
-        "truncated": returned_count < total_count,
-        "items": items,
+        "count": len(compacted),
+        "omitted": omitted,
+        "truncated": truncated,
+        "items": returned,
     }
 
 
-def compact_analysis_response(result: dict[str, Any]) -> dict[str, Any]:
-    """Project a full analysis artifact into the bounded MCP response contract."""
+def _short_text(value: object, limit: int = 160) -> object:
+    if not isinstance(value, str) or len(value) <= limit:
+        return value
+    return value[: max(limit - 1, 0)] + "…"
+
+
+def _compact_issue(issue: object) -> dict[str, object]:
+    item = _as_dict(issue)
+    if not item:
+        return {"message": _short_text(str(issue))}
+    compact: dict[str, object] = {}
+    for key in (
+        "code",
+        "message",
+        "detail",
+        "error_type",
+        "modality",
+        "date",
+        "field",
+        "path",
+        "source_ref",
+    ):
+        if item.get(key) is not None:
+            compact[key] = _short_text(item[key])
+    return compact or {"message": "structured issue"}
+
+
+def _compact_issue_section(items: object) -> dict[str, object]:
+    compacted = [_compact_issue(item) for item in _as_list(items)]
+    if not compacted:
+        return {"count": 0}
+    returned, omitted, truncated = _bounded_items(compacted, COMPACT_ISSUE_LIMIT)
+    section: dict[str, object] = {
+        "count": len(compacted),
+        "truncated": truncated,
+        "items": returned,
+    }
+    if truncated:
+        section["omitted"] = omitted
+    return section
+
+
+def _limitation_summaries(
+    limitations: object,
+) -> tuple[list[dict[str, object]], int, bool]:
+    items: list[dict[str, object]] = []
+    for limitation in _as_list(limitations):
+        item = _as_dict(limitation)
+        code = item.get("code")
+        if isinstance(code, str) and code in _ANALYSIS_LIMITATION_SUMMARIES:
+            summary = _ANALYSIS_LIMITATION_SUMMARIES[code]
+        else:
+            summary = _short_text(item.get("message", limitation), 140)
+        items.append({"code": code, "summary": summary})
+    returned, omitted, truncated = _bounded_items(items, COMPACT_ISSUE_LIMIT)
+    return returned, omitted, truncated
+
+
+def compact_analysis_response(result: dict[str, object]) -> dict[str, object]:
+    """Project the full analysis artifact into a bounded reporting-first MCP response."""
+
     analysis = _as_dict(result.get("analysis"))
+    counts = _as_dict(result.get("counts"))
+    input_file_counts = _as_dict(result.get("input_file_counts"))
+    file_counts = _as_dict(result.get("file_counts"))
     events = _as_dict(analysis.get("events"))
-    active_regions = _as_dict(analysis.get("active_regions"))
-    telemetry = _as_dict(analysis.get("telemetry"))
-    images = _as_dict(analysis.get("images"))
+    active_regions = _compact_regions(analysis.get("active_regions"))
+    telemetry = _compact_telemetry(analysis.get("telemetry"))
+    images = _compact_images(analysis.get("images"))
+    plots = _compact_plots(analysis.get("plots"))
+    intervals = _threshold_interval_facts(analysis.get("telemetry"))
+    coverage_gaps = _compact_issue_section(result.get("coverage_gaps"))
+    input_errors = _compact_issue_section(result.get("input_errors"))
+    errors = _compact_issue_section(result.get("errors"))
+    limitation_items, omitted_limitations, limitations_truncated = (
+        _limitation_summaries(result.get("limitations"))
+    )
 
-    artifact_on_disk = _path_is_file(result.get("analysis_json_path"))
-    if artifact_on_disk:
-        artifact_note = (
-            "Headline metrics are already included in this compact response. "
-            "The full jw.solarmonitor.observation_analysis.v1 artifact is already on disk at "
-            "analysis_json_path; shell inspection of analysis.json is unnecessary for these fields."
+    for section in (active_regions, images, plots):
+        if section.get("omitted") == 0:
+            section.pop("omitted", None)
+    if telemetry.get("omitted_instruments") == 0:
+        telemetry.pop("omitted_instruments", None)
+    if telemetry.get("omitted_series") == 0:
+        telemetry.pop("omitted_series", None)
+
+    compact_counts = {
+        "event_rows": counts.get("event_rows", events.get("row_count", 0)),
+        "xra_rows_with_flare_class": events.get("xra_rows_with_flare_class", 0),
+        "active_region_rows": counts.get(
+            "active_region_rows", active_regions.get("row_count", 0)
+        ),
+        "distinct_active_regions": active_regions.get("count", 0),
+        "telemetry_rows": counts.get("telemetry_rows", telemetry.get("rows", 0)),
+        "image_files": counts.get("image_files", images.get("count", 0)),
+        "input_files": input_file_counts.get("total", 0),
+        "plot_files": file_counts.get("plots", plots.get("count", 0)),
+        "coverage_gaps": coverage_gaps.get("count", 0),
+        "input_errors": input_errors.get("count", 0),
+        "errors": errors.get("count", 0),
+        "limitations": len(_as_list(result.get("limitations"))),
+    }
+    threshold_counts = _as_dict(intervals.get("counts_by_class"))
+    reporting_facts = {
+        "note": (
+            "These are all headline fields needed for final reporting; do not use "
+            "response_detail='full' or shell merely to inspect these fields."
+        ),
+        "counts": compact_counts,
+        "max_noaa_xra": _compact_max_noaa_xra(events),
+        "goes_max_long_point": _goes_max_long_point(analysis.get("telemetry")),
+        "goes_threshold_exceedance_counts": {
+            "C": threshold_counts.get("C", 0),
+            "M": threshold_counts.get("M", 0),
+            "X": threshold_counts.get("X", 0),
+            "total": intervals.get("total_count", 0),
+        },
+        "goes_threshold_interval_count": intervals.get("total_count", 0),
+        "goes_threshold_intervals": intervals.get("intervals", []),
+        "goes_threshold_intervals_truncated": intervals.get("truncated", False),
+        "coverage_gap_count": coverage_gaps.get("count", 0),
+        "input_error_count": input_errors.get("count", 0),
+        "error_count": errors.get("count", 0),
+        "limitation_count": len(_as_list(result.get("limitations"))),
+        "limitations": limitation_items,
+        "limitations_truncated": limitations_truncated,
+    }
+
+    if intervals.get("truncated"):
+        reporting_facts["goes_threshold_intervals_omitted_count"] = intervals.get(
+            "omitted", 0
         )
-    else:
-        artifact_note = (
-            "The full analysis artifact is not present at analysis_json_path; inspect errors. "
-            "Any headline fields present here are already included in this compact response."
-        )
+    if limitations_truncated:
+        reporting_facts["limitations_omitted_count"] = omitted_limitations
 
-    coverage_gaps, coverage_gap_returned, coverage_gap_count = _bounded_items(
-        result.get("coverage_gaps"), COMPACT_ISSUE_LIMIT
-    )
-    input_errors, input_error_returned, input_error_count = _bounded_items(
-        result.get("input_errors"), COMPACT_ISSUE_LIMIT
-    )
-    errors, error_returned, error_count = _bounded_items(
-        result.get("errors"), COMPACT_ISSUE_LIMIT
-    )
-    limitations, limitation_returned, limitation_count = _bounded_items(
-        result.get("limitations"), COMPACT_ISSUE_LIMIT
-    )
-
-    response = {
+    response: dict[str, object] = {
         "schema_version": ANALYSIS_RESPONSE_SCHEMA_VERSION,
-        "artifact_schema_version": ANALYSIS_SCHEMA_VERSION,
+        "artifact_schema_version": result.get("schema_version"),
         "response_detail": "compact",
-        "status": result.get("status", "error"),
-        "created_at": result.get("created_at"),
-        "artifact_note": artifact_note,
-        "full_artifact_on_disk": artifact_on_disk,
-        "workspace": result.get("workspace"),
-        "bundle_dir": result.get("bundle_dir"),
-        "bundle_dir_relative": result.get("bundle_dir_relative"),
-        "manifest_path": result.get("manifest_path"),
-        "manifest_path_relative": result.get("manifest_path_relative"),
-        "analysis_dir": result.get("analysis_dir"),
-        "analysis_dir_relative": result.get("analysis_dir_relative"),
-        "analysis_json_path": result.get("analysis_json_path"),
-        "analysis_json_path_relative": result.get("analysis_json_path_relative"),
-        "digest_path": result.get("digest_path"),
-        "digest_path_relative": result.get("digest_path_relative"),
-        "plot_dir": result.get("plot_dir"),
-        "plot_dir_relative": result.get("plot_dir_relative"),
+        "status": result.get("status"),
+        "full_artifact_on_disk": _path_is_file(result.get("analysis_json_path")),
+        "paths": {
+            "workspace_absolute": result.get("workspace"),
+            "relative": {
+                "bundle": result.get("bundle_dir_relative"),
+                "analysis_json": result.get("analysis_json_path_relative"),
+                "digest": result.get("digest_path_relative"),
+                "plot_dir": result.get("plot_dir_relative"),
+            },
+        },
+        "reporting_facts": reporting_facts,
         "input_manifest_sha256": result.get("input_manifest_sha256"),
-        "counts": _copy_dict(result.get("counts")),
-        "file_counts": _copy_dict(result.get("file_counts")),
-        "input_counts": _copy_dict(result.get("input_counts")),
-        "input_file_counts": _copy_dict(result.get("input_file_counts")),
         "events": {
             "row_count": events.get("row_count", 0),
-            "counts_by_type": _copy_dict(events.get("counts_by_type")),
-            "counts_by_day": _copy_dict(events.get("counts_by_day")),
-            "xra_rows_with_flare_class": events.get("xra_rows_with_flare_class", 0),
-            "max_noaa_xra": _compact_max_noaa_xra(events),
+            "counts_by_type": _as_dict(events.get("counts_by_type")),
+            "counts_by_day": _as_dict(events.get("counts_by_day")),
         },
-        "active_regions": _compact_regions(active_regions),
-        "telemetry": _compact_telemetry(telemetry),
-        "images": _compact_images(images),
-        "plots": _compact_plots(analysis, result),
+        "active_regions": active_regions,
+        "telemetry": telemetry,
+        "images": images,
+        "plots": plots,
         "coverage_gaps": coverage_gaps,
-        "coverage_gap_count": coverage_gap_count,
-        "coverage_gaps_returned_count": coverage_gap_returned,
-        "coverage_gaps_omitted_count": coverage_gap_count - coverage_gap_returned,
-        "coverage_gaps_truncated": coverage_gap_returned < coverage_gap_count,
         "input_errors": input_errors,
-        "input_error_count": input_error_count,
-        "input_errors_returned_count": input_error_returned,
-        "input_errors_omitted_count": input_error_count - input_error_returned,
-        "input_errors_truncated": input_error_returned < input_error_count,
         "errors": errors,
-        "error_count": error_count,
-        "errors_returned_count": error_returned,
-        "errors_omitted_count": error_count - error_returned,
-        "errors_truncated": error_returned < error_count,
-        "limitations": limitations,
-        "limitation_count": limitation_count,
-        "limitations_returned_count": limitation_returned,
-        "limitations_omitted_count": limitation_count - limitation_returned,
-        "limitations_truncated": limitation_returned < limitation_count,
     }
-    return _json_safe(response)
+    return response
 
 
 def analyze_observation_bundle(

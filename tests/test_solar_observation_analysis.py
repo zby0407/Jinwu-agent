@@ -834,16 +834,65 @@ def test_compact_response_caps_repeated_sections_deterministically(
 
     compact = compact_analysis_response(result)
 
-    assert len(compact["errors"]) == 25
-    assert compact["error_count"] == 30
-    assert compact["errors_truncated"] is True
-    assert compact["errors_omitted_count"] == 5
-    assert len(compact["coverage_gaps"]) == 25
-    assert compact["coverage_gap_count"] == 30
-    assert compact["coverage_gaps_truncated"] is True
-    assert len(compact["images"]["items"]) == 30
+    errors = compact["errors"]
+    assert errors["count"] == 30
+    assert len(errors["items"]) == 5
+    assert errors["truncated"] is True
+    assert errors["omitted"] == 25
+    coverage_gaps = compact["coverage_gaps"]
+    assert coverage_gaps["count"] == 30
+    assert len(coverage_gaps["items"]) == 5
+    assert coverage_gaps["truncated"] is True
+    assert coverage_gaps["omitted"] == 25
+    assert len(compact["images"]["items"]) == 2
     assert compact["images"]["count"] == 35
     assert compact["images"]["truncated"] is True
+    assert compact["images"]["omitted"] == 33
+
+
+def test_mcp_compact_response_size_budget_and_reporting_order(tmp_path: Path) -> None:
+    from jw.codex_runtime.mcp_bridge import jw_solarmonitor_analyze_bundle
+    from jw.workspaces import ensure_thread_workspace
+
+    binding = ensure_thread_workspace(
+        "solarmonitor-analysis-test",
+        tmp_path,
+        first_request="analyze a synthetic SolarMonitor bundle",
+    )
+    bundle = make_synthetic_bundle(Path(binding.workspace))
+    raw = jw_solarmonitor_analyze_bundle(
+        bundle_dir=bundle["relative"],
+        workspace=binding.workspace,
+        include_plots=True,
+        language="en",
+    )
+    payload = json.loads(raw)
+    keys = list(payload)
+    facts = payload["reporting_facts"]
+
+    assert len(raw) <= 6000
+    assert keys.index("reporting_facts") == keys.index("paths") + 1
+    assert keys.index("reporting_facts") < keys.index("telemetry")
+    assert facts["goes_threshold_interval_count"] == 6
+    assert all(
+        {
+            "threshold_class",
+            "start_time",
+            "end_time",
+            "peak_class",
+            "peak_value",
+            "peak_time",
+            "peak_source_ref",
+        }
+        <= set(interval)
+        for interval in facts["goes_threshold_intervals"]
+    )
+    assert facts["max_noaa_xra"]["class"] == "M1.2"
+    assert facts["goes_max_long_point"]["goes_class"] == "X1.2"
+    assert facts["coverage_gap_count"] == 0
+    assert facts["input_error_count"] == 0
+    assert facts["error_count"] == 0
+    assert facts["limitations"]
 
 
 def test_mcp_analyze_bundle_json_shape_and_bound_workspace(tmp_path: Path) -> None:
@@ -871,83 +920,142 @@ def test_mcp_analyze_bundle_json_shape_and_bound_workspace(tmp_path: Path) -> No
 
     assert payload["schema_version"] == ANALYSIS_RESPONSE_SCHEMA_VERSION
     assert payload["artifact_schema_version"] == ANALYSIS_SCHEMA_VERSION
+    assert payload["response_detail"] == "compact"
     assert payload["status"] == "ok"
     assert "analysis" not in payload
+    assert len(raw) <= 6000
     assert len(raw) < len(full_raw) * 0.5
     assert full_payload["schema_version"] == ANALYSIS_SCHEMA_VERSION
     assert full_payload["analysis"]["events"]["row_count"] == 4
 
-    analysis_path = Path(payload["analysis_json_path"])
+    keys = list(payload)
+    assert keys.index("reporting_facts") == keys.index("paths") + 1
+    assert keys.index("reporting_facts") < keys.index("events")
+    assert keys.index("reporting_facts") < keys.index("telemetry")
+    assert keys.index("reporting_facts") < keys.index("images")
+
+    paths = payload["paths"]
+    workspace_absolute = Path(paths["workspace_absolute"])
+    assert workspace_absolute == workspace.resolve()
+    assert paths["relative"] == {
+        "bundle": "bundles/demo",
+        "analysis_json": "bundles/demo/analysis/analysis.json",
+        "digest": "bundles/demo/analysis/digest.md",
+        "plot_dir": "bundles/demo/analysis/plots",
+    }
+    analysis_path = workspace_absolute / paths["relative"]["analysis_json"]
     assert analysis_path.is_file()
     assert analysis_path.is_relative_to(workspace.resolve())
     assert payload["full_artifact_on_disk"] is True
-    assert (
-        "shell inspection of analysis.json is unnecessary" in payload["artifact_note"]
-    )
-    assert (
-        payload["analysis_json_path_relative"] == "bundles/demo/analysis/analysis.json"
-    )
-    assert payload["analysis_dir_relative"] == "bundles/demo/analysis"
-    assert payload["digest_path_relative"] == "bundles/demo/analysis/digest.md"
-    assert payload["plot_dir_relative"] == "bundles/demo/analysis/plots"
-    assert Path(payload["analysis_dir"]).is_relative_to(workspace.resolve())
-    assert Path(payload["digest_path"]).is_relative_to(workspace.resolve())
-    assert Path(payload["plot_dir"]).is_relative_to(workspace.resolve())
 
     written = json.loads(analysis_path.read_text(encoding="utf-8"))
     assert written["schema_version"] == ANALYSIS_SCHEMA_VERSION
     assert written["input_manifest_sha256"] == payload["input_manifest_sha256"]
     assert written["analysis"]["events"]["row_count"] == 4
 
-    assert payload["counts"]["event_rows"] == 4
-    assert payload["file_counts"]["analysis_json"] == 1
-    assert payload["events"]["row_count"] == 4
-    assert payload["events"]["counts_by_type"] == {"FLA": 1, "XRA": 3}
-    assert payload["events"]["counts_by_day"]["20261207"]["total"] == 2
-    maximum = payload["events"]["max_noaa_xra"]
+    facts = payload["reporting_facts"]
+    assert "response_detail='full' or shell" in facts["note"]
+    for key in (
+        "counts",
+        "max_noaa_xra",
+        "goes_max_long_point",
+        "goes_threshold_exceedance_counts",
+        "goes_threshold_intervals",
+        "coverage_gap_count",
+        "input_error_count",
+        "error_count",
+        "limitations",
+    ):
+        assert key in facts
+
+    assert facts["counts"] == {
+        "event_rows": 4,
+        "xra_rows_with_flare_class": 3,
+        "active_region_rows": 4,
+        "distinct_active_regions": 3,
+        "telemetry_rows": 22,
+        "image_files": 2,
+        "input_files": 9,
+        "plot_files": 2,
+        "coverage_gaps": 0,
+        "input_errors": 0,
+        "errors": 0,
+        "limitations": 5,
+    }
+    maximum = facts["max_noaa_xra"]
     assert maximum["class"] == "M1.2"
     assert maximum["value"] == pytest.approx(1.2)
     assert maximum["time"] == "2026-12-07T05:07:00Z"
     assert maximum["source_ref"] == "bundles/demo/events.jsonl:L2"
+    assert maximum["event_id"] == "41"
+    assert maximum["region"] == "04587"
 
-    regions = payload["active_regions"]
-    assert regions["row_count"] == 4
-    assert regions["distinct_exact_region_count"] == 3
-    region = regions["regions"]["14587"]
-    assert region["first_day"] == "20261207"
-    assert region["last_day"] == "20261208"
-    assert region["day_count"] == 2
-    assert region["missing_in_span_count"] == 0
-    assert region["missing_bundle_count"] == 0
+    goes_max = facts["goes_max_long_point"]
+    assert goes_max["time"] == "2026-12-07T11:00:00Z"
+    assert goes_max["value"] == pytest.approx(1.2e-4)
+    assert goes_max["unit"] == "W/m²"
+    assert goes_max["source_ref"].endswith("goes-xray.jsonl:L15")
+    assert goes_max["goes_class"] == "X1.2"
 
-    telemetry = payload["telemetry"]
-    assert telemetry["row_count"] == 22
-    series = telemetry["instruments"]["goes-xray"]["series"]["long"]
-    assert series["row_count"] == 9
-    assert series["time_coverage"]["start"] == "2026-12-07T00:00:00Z"
-    assert series["stats"]["max"] == pytest.approx(1.2e-4)
-    assert series["median_cadence_ms"] == pytest.approx(3_600_000)
-    assert series["large_gap_count"] == 1
-    assert series["max_point"]["time"] == "2026-12-07T11:00:00Z"
-    assert series["max_point"]["value"] == pytest.approx(1.2e-4)
-    assert series["max_point"]["source_ref"].endswith("goes-xray.jsonl:L15")
-    assert series["max_point"]["goes_class"] == "X1.2"
-    assert telemetry["goes_threshold_exceedance_counts_by_class"] == {
+    assert facts["goes_threshold_exceedance_counts"] == {
         "C": 3,
         "M": 2,
         "X": 1,
+        "total": 6,
     }
-    thresholds = series["goes_threshold_exceedances"]
-    assert thresholds["counts_by_class"] == {"C": 3, "M": 2, "X": 1}
-    first_interval = dict(
-        zip(thresholds["interval_fields"], thresholds["intervals"][0], strict=True)
-    )
+    assert facts["goes_threshold_interval_count"] == 6
+    intervals = facts["goes_threshold_intervals"]
+    assert len(intervals) == 6
+    assert all(isinstance(interval, dict) for interval in intervals)
+    first_interval = intervals[0]
+    assert {
+        "threshold_class",
+        "start_time",
+        "end_time",
+        "peak_class",
+        "peak_value",
+        "peak_time",
+        "peak_source_ref",
+    } <= set(first_interval)
     assert first_interval["start_time"] == "2026-12-07T01:00:00Z"
     assert first_interval["end_time"] == "2026-12-07T02:00:00Z"
     assert first_interval["peak_class"] == "C3.0"
     assert first_interval["peak_value"] == pytest.approx(3.0e-6)
     assert first_interval["peak_time"] == "2026-12-07T02:00:00Z"
     assert first_interval["peak_source_ref"].endswith("goes-xray.jsonl:L5")
+    assert "interval_fields" not in facts
+
+    assert facts["coverage_gap_count"] == 0
+    assert facts["input_error_count"] == 0
+    assert facts["error_count"] == 0
+    assert facts["limitation_count"] == 5
+    limitation_codes = {item["code"] for item in facts["limitations"]}
+    assert "deterministic_descriptive_slice" in limitation_codes
+    assert "threshold_exceedance_not_flare_detection" in limitation_codes
+    assert all(item["summary"] for item in facts["limitations"])
+
+    assert payload["events"]["counts_by_type"] == {"FLA": 1, "XRA": 3}
+    regions = payload["active_regions"]
+    assert regions["count"] == 3
+    region = next(item for item in regions["items"] if item["region"] == "14587")
+    assert region["first_day"] == "20261207"
+    assert region["last_day"] == "20261208"
+    assert region["days"] == 2
+    assert region["missing_in_span"] == 0
+    assert region["missing_bundle"] == 0
+
+    telemetry = payload["telemetry"]
+    assert telemetry["rows"] == 22
+    assert telemetry["series_count"] == 3
+    goes = next(
+        item for item in telemetry["instruments"] if item["instrument"] == "goes-xray"
+    )
+    long_series = next(item for item in goes["series"] if item["series"] == "long")
+    assert long_series["rows"] == 9
+    assert long_series["start"] == "2026-12-07T00:00:00Z"
+    assert long_series["max"] == pytest.approx(1.2e-4)
+    assert long_series["cadence_ms"] == pytest.approx(3_600_000)
+    assert long_series["gaps"] == 1
 
     assert payload["images"]["count"] == 2
     assert payload["images"]["items"][0]["path"].endswith("fd.png")
@@ -956,12 +1064,9 @@ def test_mcp_analyze_bundle_json_shape_and_bound_workspace(tmp_path: Path) -> No
         item for item in payload["plots"]["items"] if item["instrument"] == "goes-xray"
     )
     assert plot["path"] == "bundles/demo/analysis/plots/goes-xray.png"
-    assert plot["path_relative"] == plot["path"]
-    assert Path(plot["absolute_path"]).is_file()
-    assert Path(plot["absolute_path"]).is_relative_to(workspace.resolve())
-    assert payload["coverage_gaps"] == []
-    assert isinstance(payload["limitations"], list)
-    assert payload["errors"] == []
+    assert payload["coverage_gaps"] == {"count": 0}
+    assert payload["input_errors"] == {"count": 0}
+    assert payload["errors"] == {"count": 0}
 
     invalid = json.loads(
         jw_solarmonitor_analyze_bundle(
@@ -972,7 +1077,8 @@ def test_mcp_analyze_bundle_json_shape_and_bound_workspace(tmp_path: Path) -> No
     )
     assert invalid["schema_version"] == ANALYSIS_RESPONSE_SCHEMA_VERSION
     assert invalid["status"] == "error"
-    assert invalid["errors"][0]["code"] == "path_escape"
+    assert invalid["errors"]["items"][0]["code"] == "path_escape"
+    assert invalid["reporting_facts"]["error_count"] == 1
 
     invalid_full = json.loads(
         jw_solarmonitor_analyze_bundle(
@@ -995,7 +1101,7 @@ def test_mcp_analyze_bundle_json_shape_and_bound_workspace(tmp_path: Path) -> No
     )
     assert bad_detail["schema_version"] == ANALYSIS_RESPONSE_SCHEMA_VERSION
     assert bad_detail["status"] == "error"
-    assert bad_detail["errors"][0]["code"] == "invalid_input"
+    assert bad_detail["errors"]["items"][0]["code"] == "invalid_input"
 
 
 def test_pretool_hook_rewrites_analyze_bundle_workspace() -> None:
