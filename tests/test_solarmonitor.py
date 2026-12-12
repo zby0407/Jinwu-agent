@@ -254,3 +254,270 @@ def test_prewarm_targets_prioritizes_tab_thumbs_then_primary_plates() -> None:
         ("pngs", "shmi", "shmi_maglc_fd_20261207_065830.png"),
         ("pngs", "shmi", "shmi_maglc_pr_20261207_065830.png"),
     ]
+
+
+def _agent_manifest() -> dict:
+    return {
+        "status": "ok",
+        "date": "20261207",
+        "utc_today": "20261207",
+        "has_data": True,
+        "warning": None,
+        "source_url": "https://solarmonitor.org/generated/2026/12/07/manifest.json",
+        "issue_time": ["7-Dec-2026 00:30 UT", "7-Dec-2026 08:30 UT"],
+        "ar_summary": [{"number": "14587", "pos": ["S04E18", '(-301",-70")']}],
+        "ch_summary": [{"number": "CH1", "cent": "N12W04"}],
+        "forecast": [{"region": "14587", "c": ["", "", "35"]}],
+        "fd": {"shmi_maglc": "shmi_maglc_fd_20261207_065830.png"},
+        "ch": {"saia_chimr": "saia_chimr_ch_20261207_065830.png"},
+        "pr": {"shmi_maglc": "shmi_maglc_pr_20261207_065830.png"},
+        "fits": {"shmi_maglc": "shmi_maglc_fd_20261207_065830.fts.gz"},
+        "thmb": ["shmi_maglc_thumb.png"],
+        "fd_panels": {
+            "1": [
+                {
+                    "type": "shmi_maglc",
+                    "state": "img",
+                    "caption": "HMI Mag",
+                    "inst": "shmi",
+                    "file": "shmi_maglc_fd_20261207_065830.png",
+                }
+            ]
+        },
+        "regions": {
+            "14587": {
+                "ar": {"shmi_maglc": "shmi_maglc_ar_14587_20261207_065830.png"},
+                "ar_small": {
+                    "shmi_maglc": "shmi_maglc_ar_14587_20261207_065830_small60.jpg"
+                },
+                "ap": {"shmi_maglc": "shmi_maglc_ap_14587_20261207_065830.png"},
+                "ap_small": {},
+                "panels": {},
+            }
+        },
+    }
+
+
+def _agent_events() -> dict:
+    return {
+        "status": "ok",
+        "date": "20261207",
+        "available": True,
+        "created": "2026 Dec 07 0827 UT",
+        "source_url": "https://solarmonitor.org/data/2026/12/07/meta/noaa_events_raw_20261207.txt",
+        "events": [
+            {
+                "event_id": "40",
+                "type": "XRA",
+                "particulars": "B7.1    5.2E-04",
+            },
+            {
+                "event_id": "50",
+                "type": "XRA",
+                "particulars": "C2.8    1.4E-03",
+                "region": "4587",
+            },
+            {"event_id": "51", "type": "FLA", "particulars": "SF"},
+        ],
+    }
+
+
+def _agent_telemetry() -> dict:
+    return {
+        "status": "ok",
+        "instrument": "goes-xray",
+        "label": "GOES X-ray",
+        "date": "20261207",
+        "is_recent": True,
+        "live": {
+            "scale": "log",
+            "unit": "W/m²",
+            "series": [
+                {"id": "long", "points": [[1000, None], [2000, 1.2e-6]]},
+                {"id": "short", "points": [[1000, 2.0e-7], [2000, None]]},
+            ],
+            "source_url": "https://services.swpc.noaa.gov/json/goes/xrays.json",
+        },
+        "live_error": None,
+        "archive_plot_path": "/api/solarmonitor/plot/goes-xray/20261207",
+        "archive_source_url": "https://solarmonitor.org/data/2026/12/07/pngs/goes/goes_xrays_20261207.png",
+        "external_live_url": "https://services.swpc.noaa.gov/images/goes-xray-flux.gif",
+        "caption": None,
+    }
+
+
+def test_solar_observation_snapshot_composes_versioned_agent_schema(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from jw import solar_observations as obs
+
+    def fake_manifest(date=None, **kwargs):
+        assert date == "2026-12-07"
+        assert kwargs["prewarm"] is False
+        return _agent_manifest()
+
+    def fake_events(date):
+        assert date == "20261207"
+        return _agent_events()
+
+    def fake_telemetry(instrument, date=None):
+        assert (instrument, date) == ("goes-xray", "20261207")
+        return _agent_telemetry()
+
+    monkeypatch.setattr(obs, "fetch_manifest", fake_manifest)
+    monkeypatch.setattr(obs, "fetch_events", fake_events)
+    monkeypatch.setattr(obs, "fetch_telemetry", fake_telemetry)
+
+    snapshot = obs.build_snapshot(
+        "2026-12-07",
+        include_events=True,
+        telemetry_instruments=["goes-xray"],
+    )
+
+    assert snapshot["schema_version"] == "jw.solarmonitor.snapshot.v1"
+    assert snapshot["status"] == "ok"
+    assert snapshot["date"] == "20261207"
+    assert snapshot["has_data"] is True
+    assert snapshot["issue_time"][1] == "7-Dec-2026 08:30 UT"
+    assert snapshot["source_urls"]["manifest"].endswith("manifest.json")
+    assert snapshot["source_urls"]["events"].endswith("noaa_events_raw_20261207.txt")
+    assert snapshot["active_regions"]["count"] == 1
+    assert snapshot["active_regions"]["rows"][0]["number"] == "14587"
+    assert snapshot["coronal_holes"]["count"] == 1
+    assert snapshot["flare_forecast"]["rows"][0]["region"] == "14587"
+
+    events = snapshot["events"]
+    assert events["count"] == 3
+    assert events["counts_by_type"] == {"FLA": 1, "XRA": 2}
+    assert events["max_flare_class"] == "C2.8"
+    assert events["max_flare"]["event_id"] == "50"
+    assert "raw" not in events
+
+    assets = snapshot["asset_index"]
+    assert assets["count"] == len(assets["items"])
+    assert assets["counts_by_kind"]["full_disk"] == 1
+    assert assets["counts_by_kind"]["coronal_hole"] == 1
+    assert assets["counts_by_kind"]["flare_probability"] == 1
+    assert assets["counts_by_kind"]["fits"] == 1
+    assert assets["counts_by_kind"]["region"] == 1
+    fd_asset = next(item for item in assets["items"] if item["kind"] == "full_disk")
+    assert fd_asset["api_path"] == (
+        "/api/solarmonitor/asset/20261207/pngs/shmi/shmi_maglc_fd_20261207_065830.png"
+    )
+    assert fd_asset["source_url"].startswith("https://solarmonitor.org/data/")
+    assert all("bytes" not in item for item in assets["items"])
+
+    telemetry = snapshot["telemetry"]["items"]["goes-xray"]
+    assert telemetry["available"] is True
+    assert telemetry["series_count"] == 2
+    assert telemetry["point_counts"] == {"long": 2, "short": 2}
+    assert telemetry["total_points"] == 4
+    assert telemetry["time_range"]["start_ms"] == 1000
+    assert telemetry["time_range"]["end_ms"] == 2000
+    assert telemetry["latest_values"]["long"]["value"] == 1.2e-6
+    assert telemetry["latest_values"]["short"]["time_ms"] == 1000
+    assert telemetry["archive_plot_path"].endswith("/goes-xray/20261207")
+    assert "points" not in telemetry
+    json.dumps(snapshot, allow_nan=False)
+
+
+def test_solar_observation_snapshot_returns_structured_input_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from jw import solar_observations as obs
+
+    def bad_manifest(date=None, **kwargs):
+        raise ValueError(f"invalid SolarMonitor date: {date!r}")
+
+    monkeypatch.setattr(obs, "fetch_manifest", bad_manifest)
+    invalid_date = obs.build_snapshot("not-a-date")
+    assert invalid_date["status"] == "error"
+    assert invalid_date["errors"][0]["code"] == "invalid_date"
+    assert invalid_date["schema_version"] == "jw.solarmonitor.snapshot.v1"
+
+    malformed = obs.build_snapshot(
+        telemetry_instruments="goes-xray",
+    )
+    assert malformed["status"] == "error"
+    assert malformed["errors"][0]["code"] == "invalid_input"
+
+    unknown = obs.build_snapshot(telemetry_instruments=["goes-xray", "not-real"])
+    assert unknown["status"] == "error"
+    assert any(
+        error["code"] == "unknown_telemetry_instrument" for error in unknown["errors"]
+    )
+    assert "goes-xray" in unknown["errors"][0]["available_instruments"]
+
+
+def test_solar_observation_materialize_rejects_traversal_and_fits(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from jw import solar_observations as obs
+
+    monkeypatch.setattr(
+        obs, "fetch_manifest", lambda date=None, **kw: _agent_manifest()
+    )
+
+    fetch_calls = []
+
+    def forbidden_fetch(*args, **kwargs):
+        fetch_calls.append((args, kwargs))
+        raise AssertionError("unsafe input must be rejected before asset fetch")
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.setattr(obs, "fetch_asset", forbidden_fetch)
+    traversal = obs.materialize_images(
+        "20261207",
+        ["fd:shmi_maglc"],
+        output_subdir="../outside",
+        workspace_root=workspace,
+    )
+    assert traversal["status"] == "error"
+    assert traversal["errors"][0]["code"] == "invalid_output_subdir"
+    assert not (tmp_path / "outside").exists()
+    assert fetch_calls == []
+
+    fits = obs.materialize_images(
+        "20261207",
+        ["fits:shmi_maglc"],
+        workspace_root=workspace,
+    )
+    assert fits["status"] == "error"
+    assert fits["errors"][0]["code"] == "unsupported_asset_type"
+    assert fetch_calls == []
+
+
+def test_solar_observation_materialize_rejects_workspace_symlink_escape(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from jw import solar_observations as obs
+
+    workspace = tmp_path / "workspace"
+    outside = tmp_path / "outside"
+    workspace.mkdir()
+    outside.mkdir()
+    (workspace / "solar_observations").symlink_to(outside, target_is_directory=True)
+    monkeypatch.setattr(
+        obs, "fetch_manifest", lambda date=None, **kw: _agent_manifest()
+    )
+    monkeypatch.setattr(
+        obs,
+        "fetch_asset",
+        lambda *args, **kw: {
+            "bytes": b"png",
+            "media_type": "image/png",
+            "filename": "image.png",
+            "source_url": "https://example.invalid/image.png",
+        },
+    )
+
+    result = obs.materialize_images(
+        "20261207",
+        ["fd:shmi_maglc"],
+        workspace_root=workspace,
+    )
+
+    assert result["status"] == "error"
+    assert result["errors"][0]["code"] == "invalid_output_subdir"
+    assert not list(outside.iterdir())
