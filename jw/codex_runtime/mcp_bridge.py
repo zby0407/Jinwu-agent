@@ -757,6 +757,63 @@ def jw_solarmonitor_build_bundle(
     return _dump(result)
 
 
+@mcp.tool(
+    description=(
+        "Analyze an existing jw.solarmonitor.observation_bundle.v1 inside the "
+        "bound task workspace and write a deterministic derivative "
+        "jw.solarmonitor.observation_analysis.v1 evidence digest. The analysis "
+        "summarizes exact rows, coverage gaps, telemetry statistics/cadence "
+        "gaps, GOES threshold-exceedance intervals, image file indexes, and "
+        "optional noninteractive telemetry plots without mutating bundle inputs."
+    ),
+)
+def jw_solarmonitor_analyze_bundle(
+    bundle_dir: str,
+    include_plots: bool = True,
+    max_plot_points: int = 5000,
+    language: str = "zh",
+    workspace: str = "",
+) -> str:
+    try:
+        from jw.solar_observation_analysis import analyze_observation_bundle
+
+        _, task_workspace, _ = _task_execution_context(
+            "codex", workspace or str(WORKSPACE_ROOT)
+        )
+        result = analyze_observation_bundle(
+            bundle_dir,
+            workspace_root=task_workspace,
+            include_plots=include_plots,
+            max_plot_points=max_plot_points,
+            language=language,
+        )
+    except Exception as exc:
+        return _dump(
+            {
+                "schema_version": "jw.solarmonitor.observation_analysis.v1",
+                "status": "error",
+                "bundle_dir": None,
+                "bundle_dir_relative": None,
+                "analysis_dir": None,
+                "analysis_dir_relative": None,
+                "analysis_json_path": None,
+                "analysis_json_path_relative": None,
+                "digest_path": None,
+                "digest_path_relative": None,
+                "counts": {},
+                "coverage_gaps": [],
+                "limitations": [],
+                "errors": [
+                    {
+                        "code": "internal_error",
+                        "message": f"{type(exc).__name__}: {exc}",
+                    }
+                ],
+            }
+        )
+    return _dump(result)
+
+
 _SUBAGENT_SPEC_CACHE: dict[str, dict[str, Any]] = {}
 _SPECIALIST_TOOL_LOCK = asyncio.Lock()
 
