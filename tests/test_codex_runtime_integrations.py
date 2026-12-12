@@ -324,6 +324,7 @@ def test_pretool_hook_rewrites_solarmonitor_workspace_to_task_cwd():
     for tool_name in (
         "mcp__jw__jw_solarmonitor_snapshot",
         "mcp__jw__jw_solarmonitor_materialize_images",
+        "mcp__jw__jw_solarmonitor_build_bundle",
     ):
         result = _pretool_result(
             {

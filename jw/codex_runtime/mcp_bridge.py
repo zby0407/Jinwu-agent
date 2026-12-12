@@ -693,6 +693,70 @@ def jw_solarmonitor_materialize_images(
     return _dump(result)
 
 
+@mcp.tool(
+    description=(
+        "Build a bounded jw.solarmonitor.observation_bundle.v1 time-range "
+        "SolarMonitor data bundle inside the bound task workspace. The bundle "
+        "contains daily snapshots, normalized events and active regions, "
+        "filtered/deduplicated live numeric telemetry JSONL with explicit "
+        "archive coverage gaps, and optional materialized observation images."
+    ),
+)
+def jw_solarmonitor_build_bundle(
+    start_date: str,
+    end_date: str,
+    include_events: bool = True,
+    image_types: list[str] | None = None,
+    telemetry_instruments: list[str] | None = None,
+    region: str = "",
+    output_subdir: str = "solar_observation_bundles",
+    max_date_span_days: int = 31,
+    max_images: int = 24,
+    max_telemetry_points: int = 50_000,
+    workspace: str = "",
+) -> str:
+    try:
+        from jw.solar_observation_bundle import build_observation_bundle
+
+        _, task_workspace, _ = _task_execution_context(
+            "codex", workspace or str(WORKSPACE_ROOT)
+        )
+        result = build_observation_bundle(
+            start_date,
+            end_date,
+            include_events=include_events,
+            image_types=image_types,
+            telemetry_instruments=telemetry_instruments,
+            region=region,
+            output_subdir=output_subdir,
+            workspace_root=task_workspace,
+            max_date_span_days=max_date_span_days,
+            max_images=max_images,
+            max_telemetry_points=max_telemetry_points,
+        )
+    except Exception as exc:
+        return _dump(
+            {
+                "schema_version": "jw.solarmonitor.observation_bundle.v1",
+                "status": "error",
+                "bundle_dir": None,
+                "bundle_dir_relative": None,
+                "manifest_path": None,
+                "manifest_path_relative": None,
+                "counts": {},
+                "file_counts": {},
+                "coverage_gaps": [],
+                "errors": [
+                    {
+                        "code": "internal_error",
+                        "message": f"{type(exc).__name__}: {exc}",
+                    }
+                ],
+            }
+        )
+    return _dump(result)
+
+
 _SUBAGENT_SPEC_CACHE: dict[str, dict[str, Any]] = {}
 _SPECIALIST_TOOL_LOCK = asyncio.Lock()
 
