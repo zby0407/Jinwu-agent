@@ -43,6 +43,7 @@ from jw.http_api.solar_activity_api import SOLAR_ACTIVITY_ROUTES
 from jw.http_api.solar_live_api import SOLAR_LIVE_ROUTES
 from jw.http_api.solarmonitor_api import SOLARMONITOR_ROUTES
 from jw.http_api.thread_title_api import THREAD_TITLE_ROUTES
+from jw.http_api.usage_stats_api import USAGE_STATS_ROUTES
 from jw.http_api.workspace_git_api import WORKSPACE_GIT_ROUTES
 from jw.update_center import (
     UPDATE_KINDS,
@@ -394,6 +395,8 @@ app = Starlette(
         *THREAD_TITLE_ROUTES,
         # Read-only git graph & commit diff for task workspaces.
         *WORKSPACE_GIT_ROUTES,
+        # Token usage statistics for the webui usage page.
+        *USAGE_STATS_ROUTES,
     ],
 )
 

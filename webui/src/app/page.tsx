@@ -36,6 +36,7 @@ import { PlatformSettings, resolveSettingsSection } from "@/app/components/Platf
 import { Connections } from "@/app/components/Connections";
 import { ModelManagement } from "@/app/components/ModelManagement";
 import { DataCenter } from "@/app/components/DataCenter";
+import { UsageStatistics } from "@/app/components/UsageStatistics";
 import { SolarActivity, type SolarTab } from "@/app/components/SolarActivity";
 import { liveSolarSections, type LiveSolarTarget } from "@/lib/solarLive";
 import { ConversationTaskChip, taskPanelSlotId, TaskWorkspace } from "@/app/components/tasks/TaskWorkspace";
@@ -378,6 +379,7 @@ function HomePageInner({
                       />
                     )}
                     {settingsSection === "schedule" && <ScheduledTasksPanel />}
+                    {settingsSection === "usage" && <main className="h-full overflow-y-auto" aria-label="用量统计"><div className="mx-auto max-w-6xl px-4 py-6 sm:px-8 sm:py-8"><UsageStatistics /></div></main>}
                   </PlatformSettings>
                 )}
                 {view === "wiki" && (
