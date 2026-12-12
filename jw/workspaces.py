@@ -26,6 +26,12 @@ The visible task contract is intentionally small: source material in
 ``deliverables/``.  Internal tools may create compatibility directories such
 as ``receipts/`` lazily, but they are not part of the default user-facing
 layout.
+
+WebUI conversations bind in ``workspace_mode=project``: the run id is derived
+from the project, so every session of one project shares a single working
+directory (``runs/run_<project>_<digest>/``) and new conversations stop
+creating per-session folders.  Bindings written before that mode keep their
+per-thread directories, and internal pipelines still create isolated runs.
 """
 
 from __future__ import annotations
@@ -45,7 +51,7 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA_VERSION = 2
-BINDING_SCHEMA_VERSION = 3
+BINDING_SCHEMA_VERSION = 4
 _BINDINGS_SUBDIR = ".jw-workspace-bindings"
 DEFAULT_PROJECT_ID = "default"
 _LOCK = threading.RLock()
@@ -211,6 +217,14 @@ def _run_id(thread_id: str) -> str:
     return f"run_{prefix}_{digest}"
 
 
+def _project_run_id(project_id: str) -> str:
+    """One shared working directory per project, reused by every session."""
+
+    prefix = _slug(project_id, fallback=DEFAULT_PROJECT_ID, limit=18)
+    digest = hashlib.sha256(project_id.encode("utf-8")).hexdigest()[:8]
+    return f"run_{prefix}_{digest}"
+
+
 def _atomic_write_json(
     path: Path, payload: Mapping[str, Any], *, create_only: bool = False
 ) -> None:
@@ -258,6 +272,10 @@ class WorkspaceBinding:
     workspace: str
     legacy: bool
     created_at: str
+    # ``thread`` keeps the historical one-run-per-session directory;
+    # ``project`` points every session of one project at a single shared
+    # working directory; ``legacy`` predates the project layout.
+    workspace_mode: str = "thread"
 
     @property
     def workspace_path(self) -> str:
@@ -271,6 +289,7 @@ def _binding_for(
     created_at: str,
     *,
     legacy: bool = False,
+    shared: bool = False,
 ) -> WorkspaceBinding:
     if not all(
         isinstance(value, str) and value
@@ -280,10 +299,15 @@ def _binding_for(
     if not legacy and _PROJECT_ID.fullmatch(project_id) is None:
         raise ValueError("Invalid workspace project")
     project = base if legacy else base / "projects" / project_id
-    run_id = "legacy" if legacy else _run_id(thread_id)
+    if legacy:
+        run_id = "legacy"
+    elif shared:
+        run_id = _project_run_id(project_id)
+    else:
+        run_id = _run_id(thread_id)
     run = base if legacy else project / "runs" / run_id
-    shared = base if legacy else project / "shared"
-    if any(path.resolve() != path for path in (project, run, shared)):
+    shared_root = base if legacy else project / "shared"
+    if any(path.resolve() != path for path in (project, run, shared_root)):
         raise ValueError("Workspace binding crosses a filesystem link")
     return WorkspaceBinding(
         schema_version=BINDING_SCHEMA_VERSION,
@@ -292,10 +316,11 @@ def _binding_for(
         run_id=run_id,
         base_workspace=str(base),
         project_root=str(project),
-        project_shared=str(shared),
+        project_shared=str(shared_root),
         workspace=str(run),
         legacy=legacy,
         created_at=created_at,
+        workspace_mode="legacy" if legacy else ("project" if shared else "thread"),
     )
 
 
@@ -316,14 +341,31 @@ def _binding_from_record(base: Path, raw: dict, *, relative: bool) -> WorkspaceB
     ):
         raise ValueError("Invalid workspace identity")
     legacy = raw.get("legacy") is True
-    binding = _binding_for(base, thread_id, project, created_at, legacy=legacy)
+    mode = raw.get("workspace_mode")
+    if not isinstance(mode, str) or not mode:
+        mode = "legacy" if legacy else "thread"
+    if legacy:
+        if mode != "legacy":
+            raise ValueError("Legacy workspace record carries a workspace mode")
+    elif mode not in {"thread", "project"}:
+        raise ValueError("Unknown workspace mode")
+    binding = _binding_for(
+        base,
+        thread_id,
+        project,
+        created_at,
+        legacy=legacy,
+        shared=mode == "project",
+    )
     if run_id != binding.run_id or (legacy and project != "legacy"):
         raise ValueError("Workspace run does not match its thread")
     if relative:
-        if (
-            raw.get("schema_version") != BINDING_SCHEMA_VERSION
-            or raw.get("workspace_path") != binding.workspace_path
-        ):
+        schema_version = raw.get("schema_version")
+        if schema_version not in {3, BINDING_SCHEMA_VERSION}:
+            raise ValueError("Unsupported workspace binding schema")
+        if schema_version == 3 and mode != "thread":
+            raise ValueError("Schema 3 records are per-thread workspaces")
+        if raw.get("workspace_path") != binding.workspace_path:
             raise ValueError("Invalid relative workspace path")
     elif any(
         raw.get(key) != getattr(binding, key)
@@ -363,6 +405,23 @@ def _binding_from_task(path: Path, base: Path) -> WorkspaceBinding | None:
         raw = _read_record(path)
         if raw is None:
             return None
+        if raw.get("workspace_mode") == "project":
+            # A shared project workspace belongs to every session of the
+            # project; the task record identifies the founding thread and
+            # the project-derived run id keeps the recovery deterministic.
+            binding = _binding_for(
+                base,
+                raw["thread_id"],
+                raw["project_id"],
+                raw["created_at"],
+                shared=True,
+            )
+            if (
+                raw["run_id"] == binding.run_id
+                and path == Path(binding.workspace) / "task.json"
+            ):
+                return binding
+            return None
         task = _binding_for(
             base, raw["thread_id"], raw["project_id"], raw["created_at"]
         )
@@ -389,6 +448,7 @@ def _publish_binding(binding: WorkspaceBinding) -> WorkspaceBinding:
             "project_id": binding.project_id,
             "run_id": binding.run_id,
             "workspace_path": binding.workspace_path,
+            "workspace_mode": binding.workspace_mode,
             "legacy": binding.legacy,
             "created_at": binding.created_at,
         },
@@ -691,6 +751,8 @@ def _ensure_project_layout(
     project_root: Path,
     project_id: str,
     base_workspace: Path,
+    *,
+    workspace_mode: str = "thread",
 ) -> Path:
     shared = project_root / "shared"
     # Keep project structure lazy and sparse.  Only the run container is part
@@ -707,7 +769,9 @@ def _ensure_project_layout(
             "created_at": utc_now(),
             "continuity_policy": {
                 "shared_root": "shared",
-                "task_runs_are_isolated": True,
+                # Project-shared runs host every session of the project;
+                # only legacy thread-mode runs stay isolated.
+                "task_runs_are_isolated": workspace_mode != "project",
                 "prior_runs_are_not_implicitly_loaded": True,
             },
         },
@@ -993,6 +1057,7 @@ def _ensure_run_layout(binding: WorkspaceBinding, first_request: str = "") -> No
                 "thread_id": binding.thread_id,
                 "project_id": binding.project_id,
                 "run_id": binding.run_id,
+                "workspace_mode": binding.workspace_mode,
                 "research_question": first_request.strip(),
                 "status": "active",
                 "created_at": binding.created_at,
@@ -1037,8 +1102,17 @@ def ensure_thread_workspace(
     *,
     project_id: str = DEFAULT_PROJECT_ID,
     first_request: str = "",
+    shared: bool = False,
 ) -> WorkspaceBinding:
-    """Return the stable binding for a thread, creating a clean run if needed."""
+    """Return the stable binding for a thread, creating a clean run if needed.
+
+    ``shared`` binds the thread to the project's single shared working
+    directory instead of a private run.  The WebUI bind route creates shared
+    bindings for every new conversation; internal pipelines (cron jobs, task
+    dispatch, orchestration runs) keep their isolated per-thread runs.  An
+    existing binding always wins, so legacy per-thread sessions keep their
+    files no matter which mode a later caller requests.
+    """
 
     thread_id = str(thread_id).strip()
     if not thread_id:
@@ -1055,10 +1129,16 @@ def ensure_thread_workspace(
                 thread_id,
                 _slug(project_id, fallback=DEFAULT_PROJECT_ID),
                 utc_now(),
+                shared=shared,
             )
         )
         if not binding.legacy:
-            _ensure_project_layout(Path(binding.project_root), binding.project_id, base)
+            _ensure_project_layout(
+                Path(binding.project_root),
+                binding.project_id,
+                base,
+                workspace_mode=binding.workspace_mode,
+            )
             _ensure_run_layout(binding, first_request)
         _BINDING_CACHE[(str(base), thread_id)] = binding
         return binding

@@ -39,6 +39,7 @@ bridge/package-lock.json
 
 # Project specific
 .langgraph_api/
+.jw-workspace-bindings/
 workspace/
 !webui/src/app/api/workspace/
 !webui/src/app/api/workspace/**

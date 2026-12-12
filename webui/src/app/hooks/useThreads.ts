@@ -18,6 +18,9 @@ export interface ThreadItem {
   pinned: boolean;
   titleSource?: string;
   titleGenerationStatus?: string;
+  /** Working-directory path the Codex thread is bound to, when known.
+   *  Used to show which project workspace a thread belongs to. */
+  cwd?: string;
   /** True when any of the thread's pending interrupts is an `ask_user` —
    *  i.e. the agent is asking the user a question that auto-approve can't
    *  resolve. Used by the sidebar to keep these threads in "Requiring
@@ -102,6 +105,7 @@ export function useThreads(props: {
           typeof row.titleGenerationStatus === "string"
             ? row.titleGenerationStatus
             : undefined,
+        cwd: typeof row.cwd === "string" ? row.cwd : undefined,
         needsUserInput: row.needsUserInput === true,
       }));
     },
