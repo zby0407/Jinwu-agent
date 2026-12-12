@@ -89,7 +89,17 @@ def _validated_task_metadata(
         raise RuntimeError("current task.json is not an object")
     task_id = _research_task_id(config)
     if task.get("thread_id") != task_id:
-        raise RuntimeError("runtime thread_id does not match the current task.json")
+        # Project-shared runs host every session of one project: their task
+        # record keeps the founding thread in ``thread_id`` and lists every
+        # participant session in ``thread_ids``.
+        thread_ids = task.get("thread_ids")
+        members = (
+            {item for item in thread_ids if isinstance(item, str)}
+            if isinstance(thread_ids, list)
+            else set()
+        )
+        if task_id not in members:
+            raise RuntimeError("runtime thread_id does not match the current task.json")
     return root, task_id, task
 
 

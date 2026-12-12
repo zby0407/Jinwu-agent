@@ -843,7 +843,7 @@ test("desktop research history, icon hints and the chat palette work with existi
   await expect(sidebar.getByText("没有匹配搜索条件的研究会话。")).toBeVisible();
   await search.fill("隔离回放");
   await expect(sidebar.getByText("历史样例 1", { exact: true })).toHaveCount(0);
-  await expect(sidebar.getByRole("combobox")).toBeVisible();
+  await expect(sidebar.getByRole("combobox", { name: "筛选会话状态" })).toBeVisible();
   await expect(sidebar.getByLabel("更多会话操作")).toHaveCount(1);
   await previous.click();
   await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_ID}`));

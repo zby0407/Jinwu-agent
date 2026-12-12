@@ -5,6 +5,7 @@ import { v4 as uuidv4 } from "uuid";
 import type { ChatMessage as Message } from "@/lib/chatMessage";
 import type { TodoItem } from "@/app/types/types";
 import { bindThreadWorkspace } from "@/lib/workspaceBinding.js";
+import { getActiveProjectId } from "@/lib/projectSelection";
 import { getThreadAutoApprove } from "@/lib/autoApprove";
 import { getConfig } from "@/lib/config";
 import { notifyThreadListUpdated } from "@/lib/threadListEvents";
@@ -264,7 +265,14 @@ export function useCodexChat({
       })
       .then((payload) => {
         if (!cancelled && currentThreadIdRef.current === threadId) {
-          setBranchSnapshot(payload);
+          // Tolerate partial payloads (e.g. a proxy or degraded backend
+          // answering `{}`): missing arrays must not crash the branch maps.
+          setBranchSnapshot({
+            branches: Array.isArray(payload?.branches) ? payload.branches : [],
+            messageBranches: Array.isArray(payload?.messageBranches)
+              ? payload.messageBranches
+              : [],
+          });
         }
       })
       .catch(() => {
@@ -408,7 +416,7 @@ export function useCodexChat({
 
   const sendMessage = useCallback(async (content: string) => {
     let id = threadId || uuidv4();
-    const binding = await bindThreadWorkspace(id);
+    const binding = await bindThreadWorkspace(id, undefined, getActiveProjectId());
     const cwd = binding?.workspace;
     if (!cwd) throw new Error("无法确定任务工作区。");
     const model = modelOverride?.model;
@@ -466,7 +474,7 @@ export function useCodexChat({
     if (!threadId) throw new Error("当前会话尚未创建。");
     const originThreadId = threadId;
     const originLoadSeq = threadLoadSeqRef.current;
-    const binding = await bindThreadWorkspace(threadId);
+    const binding = await bindThreadWorkspace(threadId, undefined, getActiveProjectId());
     const cwd = binding?.workspace;
     if (!cwd) throw new Error("无法确定任务工作区。");
     const response = await fetch(`${apiBase()}/api/codex/messages/edit`, {
@@ -522,7 +530,7 @@ export function useCodexChat({
     if (!id && action === "set") {
       id = uuidv4();
       void setThreadId(id);
-      const binding = await bindThreadWorkspace(id);
+      const binding = await bindThreadWorkspace(id, undefined, getActiveProjectId());
       const cwd = binding?.workspace;
       if (!cwd) throw new Error("无法确定任务工作区。");
       const threadResponse = await fetch(`${apiBase()}/api/codex/threads`, {

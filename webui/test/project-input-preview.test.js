@@ -118,6 +118,29 @@ test("requires the current thread and an isolated binding", async (t) => {
   );
 });
 
+test("a session listed in the shared run's participants reads its inputs", async (t) => {
+  const f = await fixture(t);
+  // The founding session created the run; this session joined it later, so
+  // the manifest keeps the founder in ``thread_id`` and lists both in
+  // ``thread_ids``.
+  f.manifest.thread_id = "thread-one";
+  f.manifest.thread_ids = ["thread-one", "thread-two"];
+  await f.writeManifest();
+  f.options.threadId = "thread-two";
+  f.options.binding.thread_id = "thread-two";
+  assert.deepEqual((await readRegisteredProjectInput(f.options)).content, f.content);
+});
+
+test("a bound session outside the participant list still cannot read the inputs", async (t) => {
+  const f = await fixture(t);
+  f.manifest.thread_id = "thread-one";
+  f.manifest.thread_ids = ["thread-one"];
+  await f.writeManifest();
+  f.options.threadId = "thread-two";
+  f.options.binding.thread_id = "thread-two";
+  await assert.rejects(readRegisteredProjectInput(f.options), /清单与当前会话不匹配/);
+});
+
 test("rejects a symlink or junction used as the task input manifest", async (t) => {
   const f = await fixture(t);
   const manifestPath = join(f.workspace, "input_manifest.json");

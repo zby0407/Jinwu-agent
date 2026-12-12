@@ -64,8 +64,11 @@ export async function readRegisteredProjectInput({
     throw new Error("任务输入清单无效。");
   }
   const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+  // Shared project runs keep the founding thread in ``thread_id`` and list
+  // every participating session in ``thread_ids``; either proves scope.
+  const threadIds = Array.isArray(manifest.thread_ids) ? manifest.thread_ids : [];
   if (
-    manifest.thread_id !== threadId ||
+    (manifest.thread_id !== threadId && !threadIds.includes(threadId)) ||
     !Array.isArray(manifest.project_inputs)
   ) {
     throw new Error("任务输入清单与当前会话不匹配。");

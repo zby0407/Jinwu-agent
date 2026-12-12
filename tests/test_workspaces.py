@@ -5,6 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import subprocess
+import sys
+import textwrap
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -98,6 +102,101 @@ def test_new_threads_get_stable_distinct_run_workspaces(tmp_path, monkeypatch):
     assert task["research_question"] == "Question one?"
     context = json.loads(Path(first.workspace, "context_snapshot.json").read_text())
     assert context["prior_runs_implicitly_loaded"] is False
+
+
+def test_project_shared_workspace_reused_across_threads(tmp_path):
+    base = tmp_path / "workspace"
+    base.mkdir()
+
+    first = ensure_thread_workspace(
+        "thread-a", base, project_id="solar", shared=True, first_request="Question?"
+    )
+    second = ensure_thread_workspace("thread-b", base, project_id="solar", shared=True)
+
+    assert first.workspace_mode == "project"
+    assert second.workspace_mode == "project"
+    assert first.workspace == second.workspace
+    assert first.run_id == second.run_id
+    # Each session still owns a resolvable binding record of its own.
+    assert binding_path("thread-a", base).is_file()
+    assert binding_path("thread-b", base).is_file()
+    assert read_binding("thread-b", base).workspace == first.workspace
+    # One project, one working directory: no per-session folders appear.
+    runs = list((base / "projects" / "solar" / "runs").iterdir())
+    assert [run.name for run in runs] == [first.run_id]
+    task = json.loads(Path(first.workspace, "task.json").read_text())
+    assert task["workspace_mode"] == "project"
+
+
+def test_distinct_projects_get_distinct_shared_workspaces(tmp_path):
+    base = tmp_path / "workspace"
+    base.mkdir()
+
+    solar = ensure_thread_workspace("thread-a", base, project_id="solar", shared=True)
+    flare = ensure_thread_workspace("thread-b", base, project_id="flare", shared=True)
+
+    assert solar.workspace != flare.workspace
+    assert solar.project_shared != flare.project_shared
+    assert Path(solar.workspace).is_dir()
+    assert Path(flare.workspace).is_dir()
+
+
+def test_existing_binding_wins_over_a_shared_rebind(tmp_path):
+    base = tmp_path / "workspace"
+    base.mkdir()
+
+    legacy = ensure_thread_workspace("old-thread", base, project_id="default")
+    marker = Path(legacy.workspace, "work", "keep.txt")
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("data", encoding="utf-8")
+
+    rebound = ensure_thread_workspace(
+        "old-thread", base, project_id="default", shared=True
+    )
+
+    assert rebound == legacy
+    assert rebound.workspace_mode == "thread"
+    assert marker.read_text(encoding="utf-8") == "data"
+
+
+def test_schema3_records_remain_readable(tmp_path):
+    from jw import workspaces
+
+    base = tmp_path / "workspace"
+    base.mkdir()
+    created = ensure_thread_workspace("old-thread", base, project_id="default")
+
+    record_path = binding_path("old-thread", base)
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    record["schema_version"] = 3
+    record.pop("workspace_mode", None)
+    record_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
+    workspaces._BINDING_CACHE.clear()
+
+    binding = read_binding("old-thread", base)
+    assert binding is not None
+    assert binding.workspace == created.workspace
+    assert binding.workspace_mode == "thread"
+
+
+def test_shared_binding_recovered_from_task_record(tmp_path):
+    from jw import workspaces
+
+    base = tmp_path / "workspace"
+    base.mkdir()
+    created = ensure_thread_workspace("founder", base, project_id="solar", shared=True)
+    member = ensure_thread_workspace("member", base, project_id="solar", shared=True)
+    assert member.workspace == created.workspace
+
+    # Losing a binding file self-heals: the shared run is recovered from the
+    # project task record, and other threads recompute the same directory.
+    workspaces._BINDING_CACHE.clear()
+    binding_path("founder", base).unlink()
+    preload_bindings(base)
+    recovered = read_binding("founder", base)
+    assert recovered is not None
+    assert recovered.workspace == created.workspace
+    assert recovered.workspace_mode == "project"
 
 
 def test_legacy_data_is_imported_as_manifested_project_input(tmp_path, monkeypatch):
@@ -567,3 +666,152 @@ def test_async_child_run_config_surfaces_invalid_model_configuration(monkeypatch
 
     with pytest.raises(ValueError, match="invalid model configuration"):
         patches._read_cfg_configurable()
+
+
+def test_shared_runs_record_every_participant_thread(tmp_path):
+    base = tmp_path / "workspace"
+    base.mkdir()
+
+    first = ensure_thread_workspace(
+        "thread-a", base, project_id="solar", shared=True, first_request="Question?"
+    )
+    ensure_thread_workspace("thread-b", base, project_id="solar", shared=True)
+
+    run = Path(first.workspace)
+    for name in ("task.json", "input_manifest.json", "context_snapshot.json"):
+        record = json.loads((run / name).read_text(encoding="utf-8"))
+        # ``thread_id`` keeps naming the founding session; every later
+        # session of the project joins the participant list.
+        assert record["thread_id"] == "thread-a"
+        assert record["thread_ids"] == ["thread-a", "thread-b"]
+
+
+def test_thread_scoped_runs_do_not_grow_participant_lists(tmp_path):
+    base = tmp_path / "workspace"
+    base.mkdir()
+
+    binding = ensure_thread_workspace("solo", base, project_id="solar")
+
+    assert binding.workspace_mode == "thread"
+    task = json.loads(Path(binding.workspace, "task.json").read_text(encoding="utf-8"))
+    assert "thread_ids" not in task
+
+
+def test_scoped_metadata_readers_accept_shared_run_participants(tmp_path, monkeypatch):
+    from jw import paths
+    from jw.tools.solar_feature import _validated_task_metadata
+
+    base = tmp_path / "workspace"
+    base.mkdir()
+    monkeypatch.setattr(paths, "WORKSPACE_ROOT", base)
+
+    ensure_thread_workspace(
+        "founder", base, project_id="solar", shared=True, first_request="Question?"
+    )
+    joined = ensure_thread_workspace("member", base, project_id="solar", shared=True)
+
+    root, task_id, task = _validated_task_metadata(
+        {"configurable": {"thread_id": "member"}}
+    )
+
+    assert root == Path(joined.workspace).resolve()
+    assert task_id == "member"
+    assert task["thread_id"] == "founder"
+    assert task["thread_ids"] == ["founder", "member"]
+
+    # An unbound session is rejected at the binding layer; a session bound
+    # to the shared run but absent from the participant list is rejected at
+    # the task-metadata layer.
+    with pytest.raises(RuntimeError, match="binding was not initialized"):
+        _validated_task_metadata({"configurable": {"thread_id": "unbound"}})
+
+    outsider_record = json.loads(
+        binding_path("member", base).read_text(encoding="utf-8")
+    )
+    outsider_record["thread_id"] = "outsider"
+    binding_path("outsider", base).write_text(
+        json.dumps(outsider_record), encoding="utf-8"
+    )
+    with pytest.raises(RuntimeError, match="does not match"):
+        _validated_task_metadata({"configurable": {"thread_id": "outsider"}})
+
+
+def test_join_thread_scope_is_idempotent_and_sorted():
+    from jw.workspaces import _join_thread_scope
+
+    record = {"thread_id": "thread-a", "thread_ids": ["thread-a", "thread-c"]}
+
+    assert _join_thread_scope(record, SimpleNamespace(thread_id="thread-b")) is True
+    assert record["thread_ids"] == ["thread-a", "thread-b", "thread-c"]
+    assert _join_thread_scope(record, SimpleNamespace(thread_id="thread-b")) is False
+    assert record["thread_ids"] == ["thread-a", "thread-b", "thread-c"]
+
+    fresh = {"thread_id": "thread-a"}
+    assert _join_thread_scope(fresh, SimpleNamespace(thread_id="thread-b")) is True
+    assert fresh["thread_ids"] == ["thread-b"]
+
+
+_CONCURRENT_METADATA_WRITER = textwrap.dedent(
+    """
+    import json
+    import sys
+    from pathlib import Path
+
+    from jw.workspaces import _atomic_write_json, _run_file_lock
+
+    target = Path(sys.argv[1])
+    worker = sys.argv[2]
+    for index in range(10):
+        with _run_file_lock(target):
+            try:
+                payload = json.loads(target.read_text(encoding="utf-8"))
+                if not isinstance(payload, dict) or not isinstance(
+                    payload.get("rows"), list
+                ):
+                    payload = {"rows": []}
+            except (OSError, ValueError):
+                payload = {"rows": []}
+            payload["rows"].append(f"{worker}-{index}")
+            _atomic_write_json(target, payload)
+    """
+)
+
+
+def test_run_metadata_lock_serializes_concurrent_writers(tmp_path):
+    target = tmp_path / "input_manifest.json"
+
+    workers = [
+        subprocess.Popen(
+            [sys.executable, "-c", _CONCURRENT_METADATA_WRITER, str(target), name],
+            cwd=str(Path(__file__).resolve().parents[1]),
+        )
+        for name in ("alpha", "beta")
+    ]
+    for worker in workers:
+        assert worker.wait(timeout=120) == 0
+
+    rows = json.loads(target.read_text(encoding="utf-8"))["rows"]
+    assert len(rows) == 20
+    assert len(set(rows)) == 20
+    assert not target.with_name("input_manifest.json.lock").exists()
+
+
+def test_stale_metadata_lock_is_taken_over(tmp_path):
+    from jw.workspaces import (
+        _LOCK_STALE_SECONDS,
+        _atomic_write_json,
+        _run_file_lock,
+    )
+
+    target = tmp_path / "task.json"
+    target.write_text("{}", encoding="utf-8")
+    lock_path = target.with_name("task.json.lock")
+    lock_path.write_text("crashed holder", encoding="utf-8")
+    stale = time.time() - _LOCK_STALE_SECONDS - 60
+    os.utime(lock_path, (stale, stale))
+
+    with _run_file_lock(target):
+        _atomic_write_json(target, {"joined": True})
+
+    assert json.loads(target.read_text(encoding="utf-8")) == {"joined": True}
+    assert not lock_path.exists()

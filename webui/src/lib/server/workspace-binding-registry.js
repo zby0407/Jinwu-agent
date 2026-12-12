@@ -2,7 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { join, relative, sep } from "node:path";
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
+const SUPPORTED_SCHEMA_VERSIONS = new Set([3, 4]);
 const BINDINGS_DIRECTORY = ".jw-workspace-bindings";
 const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$/;
 const digest = (value) => createHash("sha256").update(value, "utf8").digest("hex");
@@ -18,6 +19,11 @@ export function projectSlug(projectId) {
 
 export function taskRunId(threadId) {
   return `run_${slug(threadId, 18, "thread")}_${digest(threadId).slice(0, 8)}`;
+}
+
+/** One shared run directory per project — every session of the project lands here. */
+export function projectRunId(projectId) {
+  return `run_${slug(projectId, 18, "default")}_${digest(projectId).slice(0, 8)}`;
 }
 
 export function bindingPath(threadId, base) {
@@ -38,16 +44,17 @@ async function hasLink(base, target) {
   return false;
 }
 
-export async function bindingFor(base, threadId, projectId, createdAt, legacy = false) {
+export async function bindingFor(base, threadId, projectId, createdAt, options = {}) {
+  const { legacy = false, shared = false } = options;
   if (![threadId, projectId, createdAt].every((value) => typeof value === "string" && value)) {
     return null;
   }
   if (legacy ? projectId !== "legacy" : !PROJECT_ID.test(projectId)) return null;
   const root = legacy ? base : join(base, "projects", projectId);
-  const shared = legacy ? base : join(root, "shared");
-  const run = legacy ? "legacy" : taskRunId(threadId);
+  const sharedRoot = legacy ? base : join(root, "shared");
+  const run = legacy ? "legacy" : shared ? projectRunId(projectId) : taskRunId(threadId);
   const workspace = legacy ? base : join(root, "runs", run);
-  if (await hasLink(base, workspace) || await hasLink(base, shared)) return null;
+  if (await hasLink(base, workspace) || await hasLink(base, sharedRoot)) return null;
   return {
     schema_version: SCHEMA_VERSION,
     thread_id: threadId,
@@ -55,10 +62,11 @@ export async function bindingFor(base, threadId, projectId, createdAt, legacy = 
     run_id: run,
     base_workspace: base,
     project_root: root,
-    project_shared: shared,
+    project_shared: sharedRoot,
     workspace,
     workspace_path: relative(base, workspace).split(sep).join("/") || ".",
     legacy,
+    workspace_mode: legacy ? "legacy" : shared ? "project" : "thread",
     created_at: createdAt,
   };
 }
@@ -75,10 +83,19 @@ async function readRecord(path) {
 
 async function fromRecord(base, threadId, row, relativeRecord) {
   if (row?.thread_id !== threadId) return null;
-  const result = await bindingFor(base, threadId, row.project_id, row.created_at, row.legacy === true);
+  const legacy = row.legacy === true;
+  let mode = row.workspace_mode;
+  if (typeof mode !== "string" || !mode) mode = legacy ? "legacy" : "thread";
+  if (legacy ? mode !== "legacy" : !["thread", "project"].includes(mode)) return null;
+  const result = await bindingFor(base, threadId, row.project_id, row.created_at, {
+    legacy,
+    shared: mode === "project",
+  });
   if (!result || row.run_id !== result.run_id) return null;
   if (relativeRecord) {
-    return row.schema_version === SCHEMA_VERSION && row.workspace_path === result.workspace_path ? result : null;
+    if (!SUPPORTED_SCHEMA_VERSIONS.has(row.schema_version)) return null;
+    if (row.schema_version === 3 && mode !== "thread") return null;
+    return row.workspace_path === result.workspace_path ? result : null;
   }
   return ["base_workspace", "project_root", "project_shared", "workspace"].every((key) => row[key] === result[key])
     ? result : null;
@@ -137,6 +154,7 @@ export async function publishWorkspaceBinding(binding) {
       project_id: binding.project_id,
       run_id: binding.run_id,
       workspace_path: binding.workspace_path,
+      workspace_mode: binding.workspace_mode,
       legacy: binding.legacy,
       created_at: binding.created_at,
     }, null, 2) + "\n", { encoding: "utf8", flag: "wx" });

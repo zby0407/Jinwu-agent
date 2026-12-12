@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState, useRef, useCallback } from "react";
 import Image from "next/image";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import { ClipboardList, Ellipsis, LoaderCircle as Loader2, MessageSquare, Pencil, Pin, PinOff, RefreshCw, Search, Telescope, Trash as Trash2, X } from "@/components/kubai-icons";
+import { ArrowUpDown, ClipboardList, Ellipsis, LoaderCircle as Loader2, MessageSquare, Pencil, Pin, PinOff, RefreshCw, Search, Telescope, Trash as Trash2, X } from "@/components/kubai-icons";
 import { useQueryState } from "nuqs";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -36,6 +36,7 @@ import {
   ThreadTitleCoordinationUnavailableError,
 } from "@/lib/threadTitleOperations";
 import { getThreadAutoApprove } from "@/lib/autoApprove";
+import { getActiveProjectId, projectIdFromWorkspacePath } from "@/lib/projectSelection";
 import {
   Dialog,
   DialogContent,
@@ -49,6 +50,24 @@ import { toast } from "sonner";
 import { useRuntimeStatus } from "@/providers/ClientProvider";
 
 type StatusFilter = "all" | "idle" | "busy" | "interrupted" | "error";
+
+type SortOrder = "time" | "workspace" | "status";
+
+const SORT_STORAGE_KEY = "jw-thread-sort";
+
+/** Read the persisted sidebar sort; SSR renders with the "time" default. */
+function readStoredSortOrder(): SortOrder | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = localStorage.getItem(SORT_STORAGE_KEY);
+    return raw === "time" || raw === "workspace" || raw === "status" ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Threads whose workspace path predates the project layout. */
+const UNASSIGNED_PROJECT_KEY = "__none__";
 
 const GROUP_LABELS = {
   interrupted: "需要处理",
@@ -167,6 +186,7 @@ function ThreadRow({
   const openingDialog = useRef(false);
   const pinLabel = thread.pinned ? "取消置顶" : "置顶";
   const PinMenuIcon = thread.pinned ? PinOff : Pin;
+  const projectId = projectIdFromWorkspacePath(thread.cwd);
   const titleGenerating =
     titleBusy || thread.titleGenerationStatus === "pending";
   const cannotRegenerateTitle =
@@ -197,6 +217,14 @@ function ThreadRow({
         <span className="thread-list-title min-w-0 flex-1 overflow-hidden whitespace-nowrap">
           {thread.title}
         </span>
+        {projectId && (
+          <span
+            title={`项目工作区：${projectId}`}
+            className="hidden shrink-0 rounded-full border border-border/60 bg-muted/50 px-1.5 py-px text-[10px] leading-4 text-muted-foreground group-hover:inline sm:inline"
+          >
+            {projectId}
+          </span>
+        )}
         {thread.status !== "idle" && (
           <span
             role="img"
@@ -334,6 +362,7 @@ export function ThreadList({
   const [view, setView] = useQueryState("view");
   const { backendReady, elapsedMs, agentRuntime } = useRuntimeStatus();
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [sortOrder, setSortOrder] = useState<SortOrder>("time");
   const [search, setSearch] = useState("");
   const [renameTarget, setRenameTarget] = useState<ThreadItem | null>(null);
   const [renameValue, setRenameValue] = useState("");
@@ -394,6 +423,22 @@ export function ThreadList({
     };
   }, []);
 
+  // Restore the persisted sort after mount so SSR and the first client render
+  // agree on the default.
+  useEffect(() => {
+    const stored = readStoredSortOrder();
+    if (stored) setSortOrder(stored);
+  }, []);
+
+  const applySortOrder = useCallback((order: SortOrder) => {
+    setSortOrder(order);
+    try {
+      localStorage.setItem(SORT_STORAGE_KEY, order);
+    } catch {
+      // Private-mode/quota failures keep the choice for this page load only.
+    }
+  }, []);
+
   const isLoadingMore =
     threads.size > 0 && threads.data?.[threads.size - 1] == null;
   const isEmpty = threads.data?.at(0)?.length === 0;
@@ -428,44 +473,100 @@ export function ThreadList({
     [currentThreadId]
   );
 
-  // Group threads by time and status
-  const grouped = useMemo(() => {
-    const groups: Record<keyof typeof GROUP_LABELS, ThreadItem[]> = {
-      interrupted: [],
-      today: [],
-      yesterday: [],
-      week: [],
-      older: [],
-    };
+  // Threads needing attention always float to their own top section; the sort
+  // choice only changes how the remaining threads group below it. Within a
+  // section the backend order (updated_at desc) is preserved.
+  const sections = useMemo(() => {
+    const attention: ThreadItem[] = [];
+    const rest: ThreadItem[] = [];
+    for (const thread of filtered) {
+      if (thread.pinned) continue;
+      (needsAttention(thread) ? attention : rest).push(thread);
+    }
 
-    filtered.forEach((thread) => {
-      // Pinned threads live in the "Research" section only, not the time groups.
-      if (thread.pinned) return;
+    const out: Array<{ key: string; label: string; threads: ThreadItem[] }> = [];
+    if (attention.length > 0) {
+      out.push({
+        key: "attention",
+        label: GROUP_LABELS.interrupted,
+        threads: attention,
+      });
+    }
 
-      if (needsAttention(thread)) {
-        groups.interrupted.push(thread);
-        return;
+    if (sortOrder === "workspace") {
+      const active = getActiveProjectId();
+      const byProject = new Map<string, ThreadItem[]>();
+      for (const thread of rest) {
+        const key =
+          projectIdFromWorkspacePath(thread.cwd) ?? UNASSIGNED_PROJECT_KEY;
+        const bucket = byProject.get(key);
+        if (bucket) bucket.push(thread);
+        else byProject.set(key, [thread]);
       }
+      const keys = [...byProject.keys()].sort((a, b) => {
+        // Active project first, then the rest alphabetically, legacy threads
+        // without a project workspace last.
+        if (a === UNASSIGNED_PROJECT_KEY) return 1;
+        if (b === UNASSIGNED_PROJECT_KEY) return -1;
+        if (a === active) return -1;
+        if (b === active) return 1;
+        return a.localeCompare(b);
+      });
+      for (const key of keys) {
+        out.push({
+          key,
+          label: key === UNASSIGNED_PROJECT_KEY ? "未关联项目" : key,
+          threads: byProject.get(key) ?? [],
+        });
+      }
+      return out;
+    }
 
+    if (sortOrder === "status") {
+      const statusOrder: ThreadItem["status"][] = [
+        "busy",
+        "error",
+        "interrupted",
+        "idle",
+      ];
+      for (const status of statusOrder) {
+        const threads = rest.filter((t) => t.status === status);
+        if (threads.length > 0) {
+          out.push({ key: status, label: STATUS_LABELS[status], threads });
+        }
+      }
+      return out;
+    }
+
+    const buckets: Record<
+      Exclude<keyof typeof GROUP_LABELS, "interrupted">,
+      ThreadItem[]
+    > = { today: [], yesterday: [], week: [], older: [] };
+    for (const thread of rest) {
       const diff = now.getTime() - thread.updatedAt.getTime();
       const days = Math.floor(diff / (1000 * 60 * 60 * 24));
 
       if (days === 0) {
-        groups.today.push(thread);
+        buckets.today.push(thread);
       } else if (days === 1) {
-        groups.yesterday.push(thread);
+        buckets.yesterday.push(thread);
       } else if (days < 7) {
-        groups.week.push(thread);
+        buckets.week.push(thread);
       } else {
-        groups.older.push(thread);
+        buckets.older.push(thread);
       }
-    });
+    }
 
-    return groups;
-  }, [filtered, now, needsAttention]);
+    for (const key of Object.keys(buckets) as Array<keyof typeof buckets>) {
+      if (buckets[key].length > 0) {
+        out.push({ key, label: GROUP_LABELS[key], threads: buckets[key] });
+      }
+    }
+    return out;
+  }, [filtered, needsAttention, now, sortOrder]);
 
   const interruptedCount = useMemo(() => {
-    // Same predicate as the `grouped` bucket so the badge matches the visible
+    // Same predicate as the attention section so the badge matches the visible
     // group exactly.
     return flattened.filter(needsAttention).length;
   }, [flattened, needsAttention]);
@@ -730,13 +831,33 @@ export function ThreadList({
         <button type="button" aria-current={view === "tasks" ? "page" : undefined} onClick={() => { void setView("tasks"); onClose?.(); }} className="flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[13px] font-medium text-foreground transition-colors hover:bg-[var(--surface-hover)] aria-[current=page]:bg-[var(--surface-active)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"><ClipboardList className="size-3.5 text-muted-foreground" />任务</button>
       </div>
       <div className="grid flex-shrink-0 grid-cols-[1fr_auto] items-center gap-2 px-3 pb-1 pt-1.5">
-        <h2 className="text-xs font-medium text-muted-foreground">最近记录</h2>
+        <h2 className="text-xs font-medium text-muted-foreground">会话</h2>
         <div className="flex items-center gap-1">
+          <Select
+            value={sortOrder}
+            onValueChange={(v) => applySortOrder(v as SortOrder)}
+          >
+            <SelectTrigger
+              aria-label="会话排序方式"
+              className="h-6 w-fit gap-1 border-transparent bg-transparent px-1.5 text-xs text-muted-foreground shadow-none hover:bg-black/[0.05] hover:text-foreground dark:hover:bg-white/[0.06] focus:ring-0 focus:ring-offset-0"
+            >
+              <ArrowUpDown className="size-3" aria-hidden="true" />
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent align="end">
+              <SelectItem value="time">时间</SelectItem>
+              <SelectItem value="workspace">工作区</SelectItem>
+              <SelectItem value="status">完成状态</SelectItem>
+            </SelectContent>
+          </Select>
           <Select
             value={statusFilter}
             onValueChange={(v) => setStatusFilter(v as StatusFilter)}
           >
-            <SelectTrigger className="h-6 w-fit gap-1 border-transparent bg-transparent px-1.5 text-xs text-muted-foreground shadow-none hover:bg-black/[0.05] hover:text-foreground dark:hover:bg-white/[0.06]">
+            <SelectTrigger
+              aria-label="筛选会话状态"
+              className="h-6 w-fit gap-1 border-transparent bg-transparent px-1.5 text-xs text-muted-foreground shadow-none hover:bg-black/[0.05] hover:text-foreground dark:hover:bg-white/[0.06] focus:ring-0 focus:ring-offset-0"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent align="end">
@@ -821,26 +942,16 @@ export function ThreadList({
               </div>
             )}
 
-            {(
-              Object.keys(GROUP_LABELS) as Array<keyof typeof GROUP_LABELS>
-            ).map((group) => {
-              const groupThreads = grouped[group];
-              if (groupThreads.length === 0) return null;
-
-              return (
-                <div
-                  key={group}
-                  className="mb-2"
-                >
-                  <h4 className="m-0 px-2.5 pb-1 pt-2 text-[11px] font-medium text-muted-foreground/80">
-                    {GROUP_LABELS[group]}
-                  </h4>
-                  <div className="flex flex-col gap-0.5">
-                    {groupThreads.map((thread) => renderThreadCard(thread))}
-                  </div>
+            {sections.map((section) => (
+              <div key={section.key} className="mb-2">
+                <h4 className="m-0 px-2.5 pb-1 pt-2 text-[11px] font-medium text-muted-foreground/80">
+                  {section.label}
+                </h4>
+                <div className="flex flex-col gap-0.5">
+                  {section.threads.map((thread) => renderThreadCard(thread))}
                 </div>
-              );
-            })}
+              </div>
+            ))}
 
             {!isReachingEnd && (
               <div className="flex justify-center py-4">

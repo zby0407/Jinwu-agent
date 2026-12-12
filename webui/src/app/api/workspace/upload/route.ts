@@ -2,6 +2,7 @@ import { promises as fs } from "fs";
 import { basename, dirname, join, resolve } from "path";
 import { createHash, randomUUID } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
+import { withFileLock } from "@/lib/server/file-lock.js";
 import {
   getWorkspaceDir,
   hasControlChar,
@@ -142,25 +143,30 @@ export async function POST(request: NextRequest) {
         });
       }
       const manifestPath = join(workspaceDir, "input_manifest.json");
-      const currentManifest = JSON.parse(
-        await fs.readFile(manifestPath, "utf-8")
-      ) as { schema_version?: number; thread_id?: string; inputs?: unknown[] };
-      const nextManifest = {
-        ...currentManifest,
-        inputs: [
-          ...(Array.isArray(currentManifest.inputs)
-            ? currentManifest.inputs
-            : []),
-          ...manifestRows,
-        ],
-      };
-      const tempManifest = `${manifestPath}.${process.pid}.${randomUUID()}.tmp`;
-      await fs.writeFile(
-        tempManifest,
-        JSON.stringify(nextManifest, null, 2) + "\n",
-        "utf-8"
-      );
-      await fs.rename(tempManifest, manifestPath);
+      // Project-shared runs take uploads from several sessions at once, and
+      // the backend rewrites the same manifest on binds: serialize the
+      // read-modify-write so no upload's rows are dropped.
+      await withFileLock(manifestPath, async () => {
+        const currentManifest = JSON.parse(
+          await fs.readFile(manifestPath, "utf-8")
+        ) as { schema_version?: number; thread_id?: string; inputs?: unknown[] };
+        const nextManifest = {
+          ...currentManifest,
+          inputs: [
+            ...(Array.isArray(currentManifest.inputs)
+              ? currentManifest.inputs
+              : []),
+            ...manifestRows,
+          ],
+        };
+        const tempManifest = `${manifestPath}.${process.pid}.${randomUUID()}.tmp`;
+        await fs.writeFile(
+          tempManifest,
+          JSON.stringify(nextManifest, null, 2) + "\n",
+          "utf-8"
+        );
+        await fs.rename(tempManifest, manifestPath);
+      });
     } catch (error) {
       // Roll back files already written so a partial upload doesn't linger.
       // allSettled so a cleanup failure can't mask the original error.
