@@ -3,12 +3,14 @@
 import {
   Activity,
   ArrowLeft,
+  BookMarked,
   CircleDot,
   Compass,
   ExternalLink,
   FileText,
   Globe,
   MessageSquareText,
+  Plus,
   Radiation,
   Satellite,
   Sparkles,
@@ -31,20 +33,28 @@ export function SolarLeftDock({
   manifest,
   mode,
   selectedRegion,
+  bookmarkCount = 0,
+  datasetCount = 0,
   onSelectRegion,
   onClearRegion,
   onOpenForecast,
   onOpenMotd,
   onOpenChimera,
+  onOpenCollections,
+  onOpenCreateDataset,
 }: {
   manifest: SolarMonitorManifest | undefined;
   mode: SolarViewMode;
   selectedRegion: string | null;
+  bookmarkCount?: number;
+  datasetCount?: number;
   onSelectRegion: (regionNumber: string) => void;
   onClearRegion: () => void;
   onOpenForecast: () => void;
   onOpenMotd: () => void;
   onOpenChimera: () => void;
+  onOpenCollections?: () => void;
+  onOpenCreateDataset?: () => void;
 }) {
   const regions = manifest?.ar_summary ?? [];
   const hasMotd = Boolean(manifest?.motd && manifest.motd.trim().length > 0);
@@ -193,6 +203,43 @@ export function SolarLeftDock({
                 </div>
               )}
             </div>
+          )}
+        </div>
+      </section>
+
+      <section className="sm-chassis sm-dock-card">
+        <div className="sm-dock-head">
+          <h3 className="sm-dock-title">
+            <BookMarked className="size-3.5 text-amber-500" aria-hidden="true" />
+            科研收藏与数据集
+          </h3>
+        </div>
+        <p className="mb-2 px-1 font-mono text-[11px] text-muted-foreground">
+          {bookmarkCount} 条收藏 · {datasetCount} 个数据集
+        </p>
+        <div className="space-y-1">
+          {onOpenCollections && (
+            <button
+              type="button"
+              data-active={mode === "collections" ? "true" : undefined}
+              onClick={onOpenCollections}
+              className="sm-dock-item"
+            >
+              <span>查看收藏与数据集</span>
+              {bookmarkCount + datasetCount > 0 && (
+                <span className="sm-dock-count">{bookmarkCount + datasetCount}</span>
+              )}
+            </button>
+          )}
+          {bookmarkCount > 0 && onOpenCreateDataset && (
+            <button
+              type="button"
+              onClick={onOpenCreateDataset}
+              className="sm-key sm-key-primary w-full justify-center text-[11.5px]"
+            >
+              <Plus className="size-3.5" aria-hidden="true" />
+              新建数据集
+            </button>
           )}
         </div>
       </section>
