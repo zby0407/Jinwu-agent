@@ -12,6 +12,7 @@ import { randomUUID } from "crypto";
 import type { NextRequest } from "next/server";
 import { isCrossOriginRequest } from "@/lib/server/origin-guard.js";
 import { readRegisteredProjectInput } from "@/lib/server/project-inputs.js";
+import { joinThreadScope, withFileLock } from "@/lib/server/file-lock.js";
 import { jwConfigDir, workspaceSidecarPath } from "@/lib/server/jwPaths";
 import {
   bindingFor,
@@ -44,6 +45,35 @@ async function writeJsonIfMissing(path: string, value: unknown): Promise<void> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
   }
+}
+
+async function writeJsonAtomic(path: string, value: unknown): Promise<void> {
+  const temp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  await fs.writeFile(temp, JSON.stringify(value, null, 2) + "\n", "utf-8");
+  await fs.rename(temp, path);
+}
+
+/** Fold one session into a shared run's metadata so scoped readers accept it.
+ * The Python bind does the same on its side; both take the metadata lock. */
+async function joinSharedRunThreads(workspace: string, threadId: string): Promise<void> {
+  await Promise.all(
+    ["task.json", "input_manifest.json", "context_snapshot.json"].map(async (name) => {
+      const path = join(workspace, name);
+      await withFileLock(path, async () => {
+        let record: Record<string, unknown> | null = null;
+        try {
+          record = JSON.parse(await fs.readFile(path, "utf-8"));
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
+        }
+        if (!record || typeof record !== "object") return;
+        const before = Array.isArray(record.thread_ids) ? record.thread_ids : null;
+        const joined = joinThreadScope(record, threadId);
+        if (JSON.stringify(joined.thread_ids) === JSON.stringify(before)) return;
+        await writeJsonAtomic(path, joined);
+      });
+    })
+  );
 }
 
 /** True if the name contains any C0/C1 control char, DEL, or a line/paragraph
@@ -258,6 +288,9 @@ export async function ensureThreadWorkspace(
       prior_runs_implicitly_loaded: false,
     }),
   ]);
+  if (workspace_mode === "project") {
+    await joinSharedRunThreads(workspace, threadId);
+  }
   return binding;
 }
 

@@ -45,6 +45,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -215,6 +216,72 @@ def _run_id(thread_id: str) -> str:
     prefix = _slug(thread_id, fallback="thread", limit=18)
     digest = hashlib.sha256(thread_id.encode("utf-8")).hexdigest()[:8]
     return f"run_{prefix}_{digest}"
+
+
+_LOCK_STALE_SECONDS = 10.0
+_LOCK_DEADLINE_SECONDS = 15.0
+_LOCK_POLL_SECONDS = 0.05
+
+
+@contextmanager
+def _run_file_lock(path: Path):
+    """Serialize cross-process read-modify-writes of one run metadata file.
+
+    Project-shared runs are rewritten by this process (bind refreshes) and
+    by the Next server (uploads) concurrently. An exclusive lockfile with
+    stale-holder takeover keeps those writers from dropping each other's
+    rows without depending on platform-specific ``flock`` support. When a
+    lock cannot be taken in time the caller proceeds without it: the
+    atomic replacement keeps the file valid and only one membership row
+    can be lost, which the next bind restores.
+    """
+
+    lock_path = path.with_name(f"{path.name}.lock")
+    deadline = time.monotonic() + _LOCK_DEADLINE_SECONDS
+    held = False
+    while True:
+        try:
+            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                age = time.time() - lock_path.stat().st_mtime
+            except OSError:
+                age = 0.0
+            if age > _LOCK_STALE_SECONDS:
+                lock_path.unlink(missing_ok=True)
+                continue
+            if time.monotonic() > deadline:
+                break
+            time.sleep(_LOCK_POLL_SECONDS)
+            continue
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(f"{os.getpid()} {utc_now()}\n")
+        held = True
+        break
+    try:
+        yield
+    finally:
+        if held:
+            lock_path.unlink(missing_ok=True)
+
+
+def _join_thread_scope(record: dict[str, Any], binding: "WorkspaceBinding") -> bool:
+    """Record one participant thread of a project-shared run.
+
+    ``thread_id`` keeps identifying the founding thread for older readers;
+    ``thread_ids`` lists every session that may operate on the run. Returns
+    whether the record changed.
+    """
+
+    thread_ids = record.get("thread_ids")
+    if not isinstance(thread_ids, list):
+        thread_ids = []
+    members = {item for item in thread_ids if isinstance(item, str)}
+    if binding.thread_id in members:
+        record["thread_ids"] = sorted(members)
+        return False
+    record["thread_ids"] = sorted(members | {binding.thread_id})
+    return True
 
 
 def _project_run_id(project_id: str) -> str:
@@ -1011,34 +1078,63 @@ def _refresh_run_scope_records(binding: WorkspaceBinding) -> None:
     _PROJECT_INPUT_CACHE.pop(str(Path(binding.project_shared).resolve()), None)
     project_inputs = _project_input_records(binding)
     input_manifest_path = run_root / "input_manifest.json"
-    try:
-        input_manifest = json.loads(input_manifest_path.read_text(encoding="utf-8"))
-    except (OSError, TypeError, ValueError, json.JSONDecodeError):
-        input_manifest = {}
-    if not isinstance(input_manifest, dict):
-        input_manifest = {}
-    input_manifest.setdefault("schema_version", SCHEMA_VERSION)
-    input_manifest.setdefault("thread_id", binding.thread_id)
-    input_manifest.setdefault("inputs", [])
-    input_manifest["project_inputs"] = project_inputs
-    _atomic_write_json(input_manifest_path, input_manifest)
+    with _run_file_lock(input_manifest_path):
+        try:
+            input_manifest = json.loads(input_manifest_path.read_text(encoding="utf-8"))
+        except (OSError, TypeError, ValueError, json.JSONDecodeError):
+            input_manifest = {}
+        if not isinstance(input_manifest, dict):
+            input_manifest = {}
+        input_manifest.setdefault("schema_version", SCHEMA_VERSION)
+        input_manifest.setdefault("thread_id", binding.thread_id)
+        input_manifest.setdefault("inputs", [])
+        if binding.workspace_mode == "project":
+            _join_thread_scope(input_manifest, binding)
+        input_manifest["project_inputs"] = project_inputs
+        _atomic_write_json(input_manifest_path, input_manifest)
 
     context_path = run_root / "context_snapshot.json"
-    try:
-        context = json.loads(context_path.read_text(encoding="utf-8"))
-    except (OSError, TypeError, ValueError, json.JSONDecodeError):
-        context = {}
-    if not isinstance(context, dict):
-        context = {}
-    context.setdefault("schema_version", SCHEMA_VERSION)
-    context.setdefault("thread_id", binding.thread_id)
-    context.setdefault("project_id", binding.project_id)
-    context.setdefault("project_shared_virtual_path", "/project/")
-    context.setdefault("imported_context", [])
-    context.setdefault("prior_runs_implicitly_loaded", False)
-    context["project_data_virtual_path"] = "/project/data/"
-    context["project_input_count"] = len(project_inputs)
-    _atomic_write_json(context_path, context)
+    with _run_file_lock(context_path):
+        try:
+            context = json.loads(context_path.read_text(encoding="utf-8"))
+        except (OSError, TypeError, ValueError, json.JSONDecodeError):
+            context = {}
+        if not isinstance(context, dict):
+            context = {}
+        context.setdefault("schema_version", SCHEMA_VERSION)
+        context.setdefault("thread_id", binding.thread_id)
+        context.setdefault("project_id", binding.project_id)
+        context.setdefault("project_shared_virtual_path", "/project/")
+        context.setdefault("imported_context", [])
+        context.setdefault("prior_runs_implicitly_loaded", False)
+        if binding.workspace_mode == "project":
+            _join_thread_scope(context, binding)
+        context["project_data_virtual_path"] = "/project/data/"
+        context["project_input_count"] = len(project_inputs)
+        _atomic_write_json(context_path, context)
+
+
+def _refresh_task_record(
+    task_path: Path, binding: WorkspaceBinding, first_request: str
+) -> None:
+    """Fold a joining session into an existing task record, locked."""
+
+    question = first_request.strip()
+    with _run_file_lock(task_path):
+        try:
+            task = json.loads(task_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            return
+        if not isinstance(task, dict):
+            return
+        changed = False
+        if question and not str(task.get("research_question", "")).strip():
+            task["research_question"] = question
+            changed = True
+        if binding.workspace_mode == "project" and _join_thread_scope(task, binding):
+            changed = True
+        if changed:
+            _atomic_write_json(task_path, task)
 
 
 def _ensure_run_layout(binding: WorkspaceBinding, first_request: str = "") -> None:
@@ -1050,30 +1146,21 @@ def _ensure_run_layout(binding: WorkspaceBinding, first_request: str = "") -> No
         (run_root / name).mkdir(parents=True, exist_ok=True)
     task_path = run_root / "task.json"
     if not task_path.exists():
-        _atomic_write_json(
-            task_path,
-            {
-                "schema_version": SCHEMA_VERSION,
-                "thread_id": binding.thread_id,
-                "project_id": binding.project_id,
-                "run_id": binding.run_id,
-                "workspace_mode": binding.workspace_mode,
-                "research_question": first_request.strip(),
-                "status": "active",
-                "created_at": binding.created_at,
-            },
-        )
-    elif first_request.strip():
-        try:
-            task = json.loads(task_path.read_text(encoding="utf-8"))
-            if (
-                isinstance(task, dict)
-                and not str(task.get("research_question", "")).strip()
-            ):
-                task["research_question"] = first_request.strip()
-                _atomic_write_json(task_path, task)
-        except (OSError, ValueError, TypeError, json.JSONDecodeError):
-            pass
+        payload = {
+            "schema_version": SCHEMA_VERSION,
+            "thread_id": binding.thread_id,
+            "project_id": binding.project_id,
+            "run_id": binding.run_id,
+            "workspace_mode": binding.workspace_mode,
+            "research_question": first_request.strip(),
+            "status": "active",
+            "created_at": binding.created_at,
+        }
+        if binding.workspace_mode == "project":
+            payload["thread_ids"] = [binding.thread_id]
+        _atomic_write_json(task_path, payload)
+    else:
+        _refresh_task_record(task_path, binding, first_request)
     _write_initial_file(
         run_root / "input_manifest.json",
         {

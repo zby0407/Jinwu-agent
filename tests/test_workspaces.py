@@ -5,6 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import subprocess
+import sys
+import textwrap
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -662,3 +666,152 @@ def test_async_child_run_config_surfaces_invalid_model_configuration(monkeypatch
 
     with pytest.raises(ValueError, match="invalid model configuration"):
         patches._read_cfg_configurable()
+
+
+def test_shared_runs_record_every_participant_thread(tmp_path):
+    base = tmp_path / "workspace"
+    base.mkdir()
+
+    first = ensure_thread_workspace(
+        "thread-a", base, project_id="solar", shared=True, first_request="Question?"
+    )
+    ensure_thread_workspace("thread-b", base, project_id="solar", shared=True)
+
+    run = Path(first.workspace)
+    for name in ("task.json", "input_manifest.json", "context_snapshot.json"):
+        record = json.loads((run / name).read_text(encoding="utf-8"))
+        # ``thread_id`` keeps naming the founding session; every later
+        # session of the project joins the participant list.
+        assert record["thread_id"] == "thread-a"
+        assert record["thread_ids"] == ["thread-a", "thread-b"]
+
+
+def test_thread_scoped_runs_do_not_grow_participant_lists(tmp_path):
+    base = tmp_path / "workspace"
+    base.mkdir()
+
+    binding = ensure_thread_workspace("solo", base, project_id="solar")
+
+    assert binding.workspace_mode == "thread"
+    task = json.loads(Path(binding.workspace, "task.json").read_text(encoding="utf-8"))
+    assert "thread_ids" not in task
+
+
+def test_scoped_metadata_readers_accept_shared_run_participants(tmp_path, monkeypatch):
+    from jw import paths
+    from jw.tools.solar_feature import _validated_task_metadata
+
+    base = tmp_path / "workspace"
+    base.mkdir()
+    monkeypatch.setattr(paths, "WORKSPACE_ROOT", base)
+
+    ensure_thread_workspace(
+        "founder", base, project_id="solar", shared=True, first_request="Question?"
+    )
+    joined = ensure_thread_workspace("member", base, project_id="solar", shared=True)
+
+    root, task_id, task = _validated_task_metadata(
+        {"configurable": {"thread_id": "member"}}
+    )
+
+    assert root == Path(joined.workspace).resolve()
+    assert task_id == "member"
+    assert task["thread_id"] == "founder"
+    assert task["thread_ids"] == ["founder", "member"]
+
+    # An unbound session is rejected at the binding layer; a session bound
+    # to the shared run but absent from the participant list is rejected at
+    # the task-metadata layer.
+    with pytest.raises(RuntimeError, match="binding was not initialized"):
+        _validated_task_metadata({"configurable": {"thread_id": "unbound"}})
+
+    outsider_record = json.loads(
+        binding_path("member", base).read_text(encoding="utf-8")
+    )
+    outsider_record["thread_id"] = "outsider"
+    binding_path("outsider", base).write_text(
+        json.dumps(outsider_record), encoding="utf-8"
+    )
+    with pytest.raises(RuntimeError, match="does not match"):
+        _validated_task_metadata({"configurable": {"thread_id": "outsider"}})
+
+
+def test_join_thread_scope_is_idempotent_and_sorted():
+    from jw.workspaces import _join_thread_scope
+
+    record = {"thread_id": "thread-a", "thread_ids": ["thread-a", "thread-c"]}
+
+    assert _join_thread_scope(record, SimpleNamespace(thread_id="thread-b")) is True
+    assert record["thread_ids"] == ["thread-a", "thread-b", "thread-c"]
+    assert _join_thread_scope(record, SimpleNamespace(thread_id="thread-b")) is False
+    assert record["thread_ids"] == ["thread-a", "thread-b", "thread-c"]
+
+    fresh = {"thread_id": "thread-a"}
+    assert _join_thread_scope(fresh, SimpleNamespace(thread_id="thread-b")) is True
+    assert fresh["thread_ids"] == ["thread-b"]
+
+
+_CONCURRENT_METADATA_WRITER = textwrap.dedent(
+    """
+    import json
+    import sys
+    from pathlib import Path
+
+    from jw.workspaces import _atomic_write_json, _run_file_lock
+
+    target = Path(sys.argv[1])
+    worker = sys.argv[2]
+    for index in range(10):
+        with _run_file_lock(target):
+            try:
+                payload = json.loads(target.read_text(encoding="utf-8"))
+                if not isinstance(payload, dict) or not isinstance(
+                    payload.get("rows"), list
+                ):
+                    payload = {"rows": []}
+            except (OSError, ValueError):
+                payload = {"rows": []}
+            payload["rows"].append(f"{worker}-{index}")
+            _atomic_write_json(target, payload)
+    """
+)
+
+
+def test_run_metadata_lock_serializes_concurrent_writers(tmp_path):
+    target = tmp_path / "input_manifest.json"
+
+    workers = [
+        subprocess.Popen(
+            [sys.executable, "-c", _CONCURRENT_METADATA_WRITER, str(target), name],
+            cwd=str(Path(__file__).resolve().parents[1]),
+        )
+        for name in ("alpha", "beta")
+    ]
+    for worker in workers:
+        assert worker.wait(timeout=120) == 0
+
+    rows = json.loads(target.read_text(encoding="utf-8"))["rows"]
+    assert len(rows) == 20
+    assert len(set(rows)) == 20
+    assert not target.with_name("input_manifest.json.lock").exists()
+
+
+def test_stale_metadata_lock_is_taken_over(tmp_path):
+    from jw.workspaces import (
+        _LOCK_STALE_SECONDS,
+        _atomic_write_json,
+        _run_file_lock,
+    )
+
+    target = tmp_path / "task.json"
+    target.write_text("{}", encoding="utf-8")
+    lock_path = target.with_name("task.json.lock")
+    lock_path.write_text("crashed holder", encoding="utf-8")
+    stale = time.time() - _LOCK_STALE_SECONDS - 60
+    os.utime(lock_path, (stale, stale))
+
+    with _run_file_lock(target):
+        _atomic_write_json(target, {"joined": True})
+
+    assert json.loads(target.read_text(encoding="utf-8")) == {"joined": True}
+    assert not lock_path.exists()
