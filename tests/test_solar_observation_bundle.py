@@ -213,17 +213,20 @@ def test_bundle_layout_snapshot_events_regions_and_manifest(
         "solar_observation_bundles/20261207_20261208"
     )
     assert (root / "bundle.json").is_file()
-    assert json.loads((root / "bundle.json").read_text()) == result
+    assert json.loads((root / "bundle.json").read_text(encoding="utf-8")) == result
 
     for day in ("20261207", "20261208"):
-        snapshot = json.loads((root / "snapshots" / f"{day}.json").read_text())
+        snapshot = json.loads(
+            (root / "snapshots" / f"{day}.json").read_text(encoding="utf-8")
+        )
         assert snapshot["schema_version"] == "jw.solarmonitor.snapshot.v1"
         assert snapshot["date"] == day
         assert snapshot["active_regions"]["count"] == 1
         assert snapshot["telemetry"]["requested"] == ["goes-xray"]
 
     events = [
-        json.loads(line) for line in (root / "events.jsonl").read_text().splitlines()
+        json.loads(line)
+        for line in (root / "events.jsonl").read_text(encoding="utf-8").splitlines()
     ]
     assert len(events) == 2
     assert {row["date"] for row in events} == {"20261207", "20261208"}
@@ -234,7 +237,9 @@ def test_bundle_layout_snapshot_events_regions_and_manifest(
 
     regions = [
         json.loads(line)
-        for line in (root / "active_regions.jsonl").read_text().splitlines()
+        for line in (root / "active_regions.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
     ]
     assert len(regions) == 2
     assert regions[0]["number"] == "14587"
@@ -269,7 +274,10 @@ def test_telemetry_is_filtered_to_utc_range_and_deduplicated(
     )
 
     telemetry_path = _bundle_root(workspace) / "telemetry" / "goes-xray.jsonl"
-    rows = [json.loads(line) for line in telemetry_path.read_text().splitlines()]
+    rows = [
+        json.loads(line)
+        for line in telemetry_path.read_text(encoding="utf-8").splitlines()
+    ]
     assert [row["time_ms"] for row in rows] == [
         _ms(2026, 12, 7),
         _ms(2026, 12, 7, 12),
@@ -305,7 +313,7 @@ def test_archive_telemetry_is_an_explicit_coverage_gap_not_fabricated(
     )
 
     root = workspace / "solar_observation_bundles" / "20261101_20261102"
-    rows = (root / "telemetry" / "goes-xray.jsonl").read_text()
+    rows = (root / "telemetry" / "goes-xray.jsonl").read_text(encoding="utf-8")
     assert rows == ""
     gaps = [
         gap
@@ -341,7 +349,8 @@ def test_missing_event_bulletin_is_coverage_gap(
 
     root = _bundle_root(workspace)
     events = [
-        json.loads(line) for line in (root / "events.jsonl").read_text().splitlines()
+        json.loads(line)
+        for line in (root / "events.jsonl").read_text(encoding="utf-8").splitlines()
     ]
     assert len(events) == 1
     gap = next(gap for gap in result["coverage_gaps"] if gap["modality"] == "events")
@@ -518,7 +527,7 @@ def test_telemetry_point_cap_truncates_and_marks_cap_coverage_gap(
     rows = [
         json.loads(line)
         for line in (_bundle_root(workspace) / "telemetry" / "goes-xray.jsonl")
-        .read_text()
+        .read_text(encoding="utf-8")
         .splitlines()
     ]
     assert len(rows) == 2
