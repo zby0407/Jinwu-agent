@@ -64,6 +64,10 @@ def _dump(payload: Any) -> str:
     return json.dumps(payload, ensure_ascii=False, default=str)
 
 
+def _dump_compact_json(payload: Any) -> str:
+    return json.dumps(payload, ensure_ascii=False, default=str, separators=(",", ":"))
+
+
 def _memory_context(workspace: str = "") -> tuple[Path, str]:
     root = Path(workspace).expanduser() if workspace else WORKSPACE_ROOT
     return MEMORIES_DIR, resolve_project_id(root)
@@ -755,6 +759,134 @@ def jw_solarmonitor_build_bundle(
             }
         )
     return _dump(result)
+
+
+def _solarmonitor_analyze_error_response(
+    code: str, message: str, response_detail: str
+) -> dict[str, Any]:
+    try:
+        from jw.solar_observation_analysis import (
+            ANALYSIS_SCHEMA_VERSION,
+            compact_analysis_response,
+        )
+    except Exception:
+        return {
+            "schema_version": "jw.solarmonitor.observation_analysis_response.v1",
+            "status": "error",
+            "errors": [{"code": code, "message": message}],
+        }
+
+    error = {"code": code, "message": message}
+    if response_detail == "full":
+        return {
+            "schema_version": ANALYSIS_SCHEMA_VERSION,
+            "status": "error",
+            "bundle_dir": None,
+            "bundle_dir_relative": None,
+            "analysis_dir": None,
+            "analysis_dir_relative": None,
+            "analysis_json_path": None,
+            "analysis_json_path_relative": None,
+            "digest_path": None,
+            "digest_path_relative": None,
+            "plot_dir": None,
+            "plot_dir_relative": None,
+            "counts": {"errors": 1},
+            "coverage_gaps": [],
+            "limitations": [],
+            "errors": [error],
+        }
+    return compact_analysis_response(
+        {
+            "schema_version": ANALYSIS_SCHEMA_VERSION,
+            "status": "error",
+            "bundle_dir": None,
+            "bundle_dir_relative": None,
+            "analysis_dir": None,
+            "analysis_dir_relative": None,
+            "analysis_json_path": None,
+            "analysis_json_path_relative": None,
+            "digest_path": None,
+            "digest_path_relative": None,
+            "plot_dir": None,
+            "plot_dir_relative": None,
+            "input_manifest_sha256": None,
+            "counts": {"errors": 1},
+            "file_counts": {"analysis_json": 0, "digest": 0, "plots": 0, "total": 0},
+            "input_counts": {},
+            "input_file_counts": {},
+            "coverage_gaps": [],
+            "input_errors": [],
+            "limitations": [],
+            "errors": [error],
+            "analysis": {},
+        }
+    )
+
+
+@mcp.tool(
+    description=(
+        "Analyze an existing jw.solarmonitor.observation_bundle.v1 inside the "
+        "bound task workspace and write a deterministic derivative "
+        "jw.solarmonitor.observation_analysis.v1 evidence digest. The default "
+        "compact jw.solarmonitor.observation_analysis_response.v1 JSON is "
+        "reporting-first and already includes GOES threshold intervals plus all "
+        "headline counts, maxima, coverage/input/error summaries, limitation "
+        "summaries, and paths needed for final reporting. Do not use "
+        "response_detail='full' merely to obtain threshold intervals or "
+        "final-report counts; full is only for programmatic deep inspection. "
+        "Generated telemetry plot entries in plots.items use path values relative "
+        "to the workspace root, so they can be embedded directly as Markdown "
+        "image references when cwd is the workspace root. "
+        "The full artifact is already on disk at paths.relative.analysis_json "
+        "under paths.workspace_absolute, so shell inspection of analysis.json "
+        "is unnecessary."
+    ),
+)
+def jw_solarmonitor_analyze_bundle(
+    bundle_dir: str,
+    include_plots: bool = True,
+    max_plot_points: int = 5000,
+    language: str = "zh",
+    workspace: str = "",
+    response_detail: str = "compact",
+) -> str:
+    try:
+        detail = response_detail if isinstance(response_detail, str) else ""
+        if detail not in {"compact", "full"}:
+            return _dump(
+                _solarmonitor_analyze_error_response(
+                    "invalid_input",
+                    "response_detail must be exactly 'compact' or 'full'",
+                    "compact",
+                )
+            )
+        from jw.solar_observation_analysis import (
+            analyze_observation_bundle,
+            compact_analysis_response,
+        )
+
+        _, task_workspace, _ = _task_execution_context(
+            "codex", workspace or str(WORKSPACE_ROOT)
+        )
+        result = analyze_observation_bundle(
+            bundle_dir,
+            workspace_root=task_workspace,
+            include_plots=include_plots,
+            max_plot_points=max_plot_points,
+            language=language,
+        )
+    except Exception as exc:
+        return _dump(
+            _solarmonitor_analyze_error_response(
+                "internal_error",
+                f"{type(exc).__name__}: {exc}",
+                response_detail if isinstance(response_detail, str) else "compact",
+            )
+        )
+    if detail == "full":
+        return _dump(result)
+    return _dump_compact_json(compact_analysis_response(result))
 
 
 _SUBAGENT_SPEC_CACHE: dict[str, dict[str, Any]] = {}
