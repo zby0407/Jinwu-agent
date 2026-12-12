@@ -15,6 +15,7 @@ import yaml
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ToolAnnotations
 
+from jw import paths as jw_paths
 from jw.memory import (
     MemoryScope,
     MemorySourceType,
@@ -890,7 +891,6 @@ def jw_solarmonitor_analyze_bundle(
 
 
 _SUBAGENT_SPEC_CACHE: dict[str, dict[str, Any]] = {}
-_SPECIALIST_TOOL_LOCK = asyncio.Lock()
 
 
 def _load_native_subagent_spec(agent: str) -> dict[str, Any] | None:
@@ -1063,8 +1063,6 @@ def _with_argument_normalization(result: str, normalized: list[str]) -> str:
 async def _invoke_specialist_tool_async(
     tool: Any, arguments: dict[str, Any], workspace: str, agent: str = ""
 ) -> str:
-    from jw import paths as jw_paths
-
     arguments, normalized_json_fields = _serialized_json_string_arguments(
         tool, arguments
     )
@@ -1079,26 +1077,17 @@ async def _invoke_specialist_tool_async(
         )
         if authorization is not None:
             config["configurable"]["curated_solar_acquisition"] = authorization
-    old_root = jw_paths.WORKSPACE_ROOT
-    old_active = jw_paths._active_workspace
     try:
-        jw_paths.set_workspace_root(base)
-        jw_paths.set_active_workspace(task_workspace)
-        if getattr(tool, "coroutine", None) is not None:
-            result = await tool.ainvoke(arguments, config=config)
-        else:
-            result = await asyncio.to_thread(tool.invoke, arguments, config=config)
+        with jw_paths.workspace_context(base, active=task_workspace):
+            if getattr(tool, "coroutine", None) is not None:
+                result = await tool.ainvoke(arguments, config=config)
+            else:
+                result = await asyncio.to_thread(tool.invoke, arguments, config=config)
     except Exception as exc:
         return _with_argument_normalization(
             _dump({"status": "error", "error": f"{type(exc).__name__}: {exc}"}),
             normalized_json_fields,
         )
-    finally:
-        try:
-            jw_paths.set_workspace_root(old_root)
-            jw_paths.set_active_workspace(old_active)
-        except Exception:
-            pass
     rendered = result if isinstance(result, str) else _dump(result)
     return _with_argument_normalization(rendered, normalized_json_fields)
 
@@ -1313,10 +1302,113 @@ async def jw_specialist_tool_call(
                 "available": [getattr(entry, "name", "tool") for entry in tools],
             }
         )
-    async with _SPECIALIST_TOOL_LOCK:
-        return await _invoke_specialist_tool_async(
-            tool, arguments or {}, workspace or str(WORKSPACE_ROOT), agent
+    return await _invoke_specialist_tool_async(
+        tool, arguments or {}, workspace or str(WORKSPACE_ROOT), agent
+    )
+
+
+async def _invoke_experiment_primitive(
+    operation: str,
+    *,
+    workspace: str,
+    context: dict[str, Any] | None = None,
+    **arguments: Any,
+) -> str:
+    """Adapt the stable MCP contract to the project workspace primitives.
+
+    The primitive owns git/worktree behavior.  This bridge only supplies the
+    request context and forwards the JSON-compatible result unchanged.
+    """
+    try:
+        from jw import workspace_git
+
+        primitive = getattr(workspace_git, operation)
+    except (ImportError, AttributeError) as exc:
+        return _dump({"status": "error", "error": f"{type(exc).__name__}: {exc}"})
+
+    try:
+        workspace_path = (
+            Path(workspace or (context or {})["workspace"]).expanduser().resolve()
         )
+        with jw_paths.workspace_context(workspace_path):
+            result = await asyncio.to_thread(
+                primitive, workspace=str(workspace_path), **arguments
+            )
+    except Exception as exc:
+        return _dump({"status": "error", "error": f"{type(exc).__name__}: {exc}"})
+    return result if isinstance(result, str) else _dump(result)
+
+
+@mcp.tool(
+    description="Start an isolated experiment branch through JW workspace primitives."
+)
+async def exp_branch_start(
+    project: str,
+    thread: str,
+    workspace: str,
+    name: str = "",
+    context: dict[str, Any] | None = None,
+    hypothesis: str = "",
+    metrics: dict[str, Any] | None = None,
+) -> str:
+    return await _invoke_experiment_primitive(
+        "exp_branch_start",
+        workspace=workspace,
+        name=name,
+        context=context,
+        hypothesis=hypothesis,
+        metrics=metrics,
+    )
+
+
+@mcp.tool(description="Compare an experiment branch through JW workspace primitives.")
+async def exp_branch_compare(
+    project: str,
+    thread: str,
+    workspace: str,
+    branches: list[str] | None = None,
+    context: dict[str, Any] | None = None,
+) -> str:
+    return await _invoke_experiment_primitive(
+        "exp_branch_compare",
+        workspace=workspace,
+        branches=branches,
+        context=context,
+    )
+
+
+@mcp.tool(description="Promote an experiment branch through JW workspace primitives.")
+async def exp_branch_promote(
+    project: str,
+    thread: str,
+    workspace: str,
+    branch: str = "",
+    context: dict[str, Any] | None = None,
+) -> str:
+    return await _invoke_experiment_primitive(
+        "exp_branch_promote",
+        workspace=workspace,
+        branch=branch,
+        context=context,
+    )
+
+
+@mcp.tool(description="Archive an experiment branch through JW workspace primitives.")
+async def exp_branch_archive(
+    project: str,
+    thread: str,
+    workspace: str,
+    branch: str = "",
+    context: dict[str, Any] | None = None,
+    reason: str = "",
+) -> str:
+    return await _invoke_experiment_primitive(
+        "exp_branch_archive",
+        workspace=workspace,
+        branch=branch,
+        context=context,
+        reason=reason,
+    )
 
 
 @mcp.tool(
