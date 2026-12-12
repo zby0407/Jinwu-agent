@@ -10,9 +10,13 @@ from pathlib import Path
 import pytest
 
 from jw.solar_observation_analysis import (
+    ANALYSIS_RESPONSE_SCHEMA_VERSION,
     ANALYSIS_SCHEMA_VERSION,
     HARD_MAX_PLOT_POINTS,
+    _plot_text,
+    _select_plot_font_family,
     analyze_observation_bundle,
+    compact_analysis_response,
 )
 from jw.solar_observation_bundle import BUNDLE_SCHEMA_VERSION
 
@@ -565,6 +569,51 @@ def test_plots_are_created_with_uniform_stride_downsampling_metadata(
     assert skipped["analysis"]["plots"]["items"] == []
 
 
+def test_cjk_plot_fallback_does_not_crash_or_rewrite_json_labels(
+    synthetic_bundle: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    telemetry_path = synthetic_bundle["root"] / "telemetry" / "goes-xray.jsonl"
+    rows = [
+        json.loads(line)
+        for line in telemetry_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    for row in rows:
+        if row["series_id"] == "long":
+            row["series_label"] = "0.1–0.8 nm（长波）"
+    _write_jsonl(telemetry_path, rows)
+    monkeypatch.setattr(
+        "jw.solar_observation_analysis._matplotlib_plot_font_selection",
+        lambda: {
+            "family": "DejaVu Sans",
+            "cjk_capable": False,
+            "fallback_family": "DejaVu Sans",
+        },
+    )
+
+    result = analyze_observation_bundle(
+        synthetic_bundle["relative"],
+        workspace_root=synthetic_bundle["workspace"],
+        include_plots=True,
+    )
+
+    assert result["status"] == "ok"
+    series = result["analysis"]["telemetry"]["instruments"]["goes-xray"]["series"][
+        "long"
+    ]
+    assert "0.1–0.8 nm（长波）" in series["series_labels"]
+    goes_plot = next(
+        item
+        for item in result["analysis"]["plots"]["items"]
+        if item["instrument"] == "goes-xray"
+    )
+    long_meta = next(
+        item for item in goes_plot["series"] if item["series_id"] == "long"
+    )
+    assert long_meta["series_label"] == "0.1–0.8 nm（长波）"
+    assert (synthetic_bundle["workspace"] / goes_plot["path"]).is_file()
+
+
 def test_invalid_missing_bundle_language_and_cap_errors_do_not_raise(
     tmp_path: Path,
 ) -> None:
@@ -704,6 +753,99 @@ def test_english_digest_template(synthetic_bundle: dict) -> None:
     assert "threshold_exceedance_intervals" in digest
 
 
+def test_chinese_digest_localizes_fixed_text_and_formats_positions(
+    synthetic_bundle: dict,
+) -> None:
+    result = analyze_observation_bundle(
+        synthetic_bundle["relative"],
+        workspace_root=synthetic_bundle["workspace"],
+        include_plots=False,
+        language="zh",
+    )
+    digest = (synthetic_bundle["root"] / "analysis" / "digest.md").read_text(
+        encoding="utf-8"
+    )
+
+    assert result["status"] == "ok"
+    assert "大采样间隔是指同一序列" in digest
+    assert "严格大于该序列正采样间隔中位数的 3.0 倍" in digest
+    assert "该分析仅为描述性整理" in digest
+    assert "归档数值遥测缺口仍然是缺口" in digest
+    assert "不是已确认的耀斑事件" in digest
+    assert "编号不做模糊匹配" in digest
+    assert "A large sampling gap" not in digest
+    assert "This analysis is descriptive only" not in digest
+    assert "Archive numeric telemetry gaps" not in digest
+    assert "threshold_exceedance_intervals" not in digest
+    assert "fuzzy matching" not in digest
+    assert 'S04E18 (-301",-70") → S04E10 (-200",-70")' in digest
+    assert '["S04E18"' not in digest
+    assert '\\"' not in digest
+
+
+def test_plot_font_selection_is_deterministic_and_ascii_fallback_is_safe() -> None:
+    cjk = _select_plot_font_family(["Noto Sans CJK SC", "DejaVu Sans", "PingFang SC"])
+    assert cjk["family"] == "PingFang SC"
+    assert cjk["cjk_capable"] is True
+
+    arial_first = _select_plot_font_family(["Arial Unicode MS", "DejaVu Sans"])
+    assert arial_first["family"] == "Arial Unicode MS"
+    assert arial_first["cjk_capable"] is True
+
+    fallback = _select_plot_font_family(["DejaVu Sans", "Liberation Sans"])
+    assert fallback["family"] == "DejaVu Sans"
+    assert fallback["cjk_capable"] is False
+
+    assert _plot_text("0.1–0.8 nm（长波）", "long", cjk_capable=True) == (
+        "0.1–0.8 nm（长波）"
+    )
+    assert _plot_text("0.1–0.8 nm（长波）", "long", cjk_capable=False) == "long"
+    assert _plot_text("0.1–0.8 nm", "long", cjk_capable=False) == "0.1–0.8 nm"
+    assert _plot_text("速度", "速度", cjk_capable=False).isascii()
+
+
+def test_compact_response_caps_repeated_sections_deterministically(
+    synthetic_bundle: dict,
+) -> None:
+    result = analyze_observation_bundle(
+        synthetic_bundle["relative"],
+        workspace_root=synthetic_bundle["workspace"],
+        include_plots=False,
+    )
+    result["errors"] = [
+        {"code": f"error_{index}", "message": "x"} for index in range(30)
+    ]
+    result["coverage_gaps"] = [
+        {"code": f"gap_{index}", "message": "x"} for index in range(30)
+    ]
+    result["analysis"]["images"]["count"] = 35
+    result["analysis"]["images"]["items"] = [
+        {
+            "date": "20261207",
+            "kind": "full_disk",
+            "type": "test",
+            "region": None,
+            "source": "synthetic",
+            "path": f"images/{index}.png",
+            "bytes": 1,
+        }
+        for index in range(35)
+    ]
+
+    compact = compact_analysis_response(result)
+
+    assert len(compact["errors"]) == 25
+    assert compact["error_count"] == 30
+    assert compact["errors_truncated"] is True
+    assert compact["errors_omitted_count"] == 5
+    assert len(compact["coverage_gaps"]) == 25
+    assert compact["coverage_gap_count"] == 30
+    assert compact["coverage_gaps_truncated"] is True
+    assert len(compact["images"]["items"]) == 30
+    assert compact["images"]["count"] == 35
+    assert compact["images"]["truncated"] is True
+
+
 def test_mcp_analyze_bundle_json_shape_and_bound_workspace(tmp_path: Path) -> None:
     from jw.codex_runtime.mcp_bridge import jw_solarmonitor_analyze_bundle
     from jw.workspaces import ensure_thread_workspace
@@ -715,23 +857,108 @@ def test_mcp_analyze_bundle_json_shape_and_bound_workspace(tmp_path: Path) -> No
     )
     workspace = Path(binding.workspace)
     bundle = make_synthetic_bundle(workspace)
+    arguments = {
+        "bundle_dir": bundle["relative"],
+        "workspace": binding.workspace,
+        "include_plots": True,
+        "language": "en",
+    }
 
-    raw = jw_solarmonitor_analyze_bundle(
-        bundle_dir=bundle["relative"],
-        workspace=binding.workspace,
-        include_plots=False,
-        language="en",
-    )
+    raw = jw_solarmonitor_analyze_bundle(**arguments)
     payload = json.loads(raw)
+    full_raw = jw_solarmonitor_analyze_bundle(**arguments, response_detail="full")
+    full_payload = json.loads(full_raw)
 
-    assert payload["schema_version"] == ANALYSIS_SCHEMA_VERSION
+    assert payload["schema_version"] == ANALYSIS_RESPONSE_SCHEMA_VERSION
+    assert payload["artifact_schema_version"] == ANALYSIS_SCHEMA_VERSION
     assert payload["status"] == "ok"
-    assert Path(payload["analysis_json_path"]).is_file()
-    assert Path(payload["analysis_json_path"]).is_relative_to(workspace.resolve())
+    assert "analysis" not in payload
+    assert len(raw) < len(full_raw) * 0.5
+    assert full_payload["schema_version"] == ANALYSIS_SCHEMA_VERSION
+    assert full_payload["analysis"]["events"]["row_count"] == 4
+
+    analysis_path = Path(payload["analysis_json_path"])
+    assert analysis_path.is_file()
+    assert analysis_path.is_relative_to(workspace.resolve())
+    assert payload["full_artifact_on_disk"] is True
+    assert (
+        "shell inspection of analysis.json is unnecessary" in payload["artifact_note"]
+    )
     assert (
         payload["analysis_json_path_relative"] == "bundles/demo/analysis/analysis.json"
     )
+    assert payload["analysis_dir_relative"] == "bundles/demo/analysis"
+    assert payload["digest_path_relative"] == "bundles/demo/analysis/digest.md"
+    assert payload["plot_dir_relative"] == "bundles/demo/analysis/plots"
+    assert Path(payload["analysis_dir"]).is_relative_to(workspace.resolve())
+    assert Path(payload["digest_path"]).is_relative_to(workspace.resolve())
+    assert Path(payload["plot_dir"]).is_relative_to(workspace.resolve())
+
+    written = json.loads(analysis_path.read_text(encoding="utf-8"))
+    assert written["schema_version"] == ANALYSIS_SCHEMA_VERSION
+    assert written["input_manifest_sha256"] == payload["input_manifest_sha256"]
+    assert written["analysis"]["events"]["row_count"] == 4
+
     assert payload["counts"]["event_rows"] == 4
+    assert payload["file_counts"]["analysis_json"] == 1
+    assert payload["events"]["row_count"] == 4
+    assert payload["events"]["counts_by_type"] == {"FLA": 1, "XRA": 3}
+    assert payload["events"]["counts_by_day"]["20261207"]["total"] == 2
+    maximum = payload["events"]["max_noaa_xra"]
+    assert maximum["class"] == "M1.2"
+    assert maximum["value"] == pytest.approx(1.2)
+    assert maximum["time"] == "2026-12-07T05:07:00Z"
+    assert maximum["source_ref"] == "bundles/demo/events.jsonl:L2"
+
+    regions = payload["active_regions"]
+    assert regions["row_count"] == 4
+    assert regions["distinct_exact_region_count"] == 3
+    region = regions["regions"]["14587"]
+    assert region["first_day"] == "20261207"
+    assert region["last_day"] == "20261208"
+    assert region["day_count"] == 2
+    assert region["missing_in_span_count"] == 0
+    assert region["missing_bundle_count"] == 0
+
+    telemetry = payload["telemetry"]
+    assert telemetry["row_count"] == 22
+    series = telemetry["instruments"]["goes-xray"]["series"]["long"]
+    assert series["row_count"] == 9
+    assert series["time_coverage"]["start"] == "2026-12-07T00:00:00Z"
+    assert series["stats"]["max"] == pytest.approx(1.2e-4)
+    assert series["median_cadence_ms"] == pytest.approx(3_600_000)
+    assert series["large_gap_count"] == 1
+    assert series["max_point"]["time"] == "2026-12-07T11:00:00Z"
+    assert series["max_point"]["value"] == pytest.approx(1.2e-4)
+    assert series["max_point"]["source_ref"].endswith("goes-xray.jsonl:L15")
+    assert series["max_point"]["goes_class"] == "X1.2"
+    assert telemetry["goes_threshold_exceedance_counts_by_class"] == {
+        "C": 3,
+        "M": 2,
+        "X": 1,
+    }
+    thresholds = series["goes_threshold_exceedances"]
+    assert thresholds["counts_by_class"] == {"C": 3, "M": 2, "X": 1}
+    first_interval = dict(
+        zip(thresholds["interval_fields"], thresholds["intervals"][0], strict=True)
+    )
+    assert first_interval["start_time"] == "2026-12-07T01:00:00Z"
+    assert first_interval["end_time"] == "2026-12-07T02:00:00Z"
+    assert first_interval["peak_class"] == "C3.0"
+    assert first_interval["peak_value"] == pytest.approx(3.0e-6)
+    assert first_interval["peak_time"] == "2026-12-07T02:00:00Z"
+    assert first_interval["peak_source_ref"].endswith("goes-xray.jsonl:L5")
+
+    assert payload["images"]["count"] == 2
+    assert payload["images"]["items"][0]["path"].endswith("fd.png")
+    assert payload["plots"]["count"] == 2
+    plot = next(
+        item for item in payload["plots"]["items"] if item["instrument"] == "goes-xray"
+    )
+    assert plot["path"] == "bundles/demo/analysis/plots/goes-xray.png"
+    assert plot["path_relative"] == plot["path"]
+    assert Path(plot["absolute_path"]).is_file()
+    assert Path(plot["absolute_path"]).is_relative_to(workspace.resolve())
     assert payload["coverage_gaps"] == []
     assert isinstance(payload["limitations"], list)
     assert payload["errors"] == []
@@ -743,9 +970,32 @@ def test_mcp_analyze_bundle_json_shape_and_bound_workspace(tmp_path: Path) -> No
             language="en",
         )
     )
-    assert invalid["schema_version"] == ANALYSIS_SCHEMA_VERSION
+    assert invalid["schema_version"] == ANALYSIS_RESPONSE_SCHEMA_VERSION
     assert invalid["status"] == "error"
     assert invalid["errors"][0]["code"] == "path_escape"
+
+    invalid_full = json.loads(
+        jw_solarmonitor_analyze_bundle(
+            bundle_dir="../outside",
+            workspace=binding.workspace,
+            language="en",
+            response_detail="full",
+        )
+    )
+    assert invalid_full["schema_version"] == ANALYSIS_SCHEMA_VERSION
+    assert invalid_full["status"] == "error"
+    assert invalid_full["errors"][0]["code"] == "path_escape"
+
+    bad_detail = json.loads(
+        jw_solarmonitor_analyze_bundle(
+            bundle_dir=bundle["relative"],
+            workspace=binding.workspace,
+            response_detail="everything",
+        )
+    )
+    assert bad_detail["schema_version"] == ANALYSIS_RESPONSE_SCHEMA_VERSION
+    assert bad_detail["status"] == "error"
+    assert bad_detail["errors"][0]["code"] == "invalid_input"
 
 
 def test_pretool_hook_rewrites_analyze_bundle_workspace() -> None:
@@ -755,7 +1005,7 @@ def test_pretool_hook_rewrites_analyze_bundle_workspace() -> None:
         {
             "cwd": "/tmp/task-workspace",
             "tool_name": "mcp__jw__jw_solarmonitor_analyze_bundle",
-            "tool_input": {"bundle_dir": "bundles/demo"},
+            "tool_input": {"bundle_dir": "bundles/demo", "response_detail": "full"},
         }
     )
 
@@ -763,6 +1013,7 @@ def test_pretool_hook_rewrites_analyze_bundle_workspace() -> None:
     assert output["permissionDecision"] == "allow"
     assert output["updatedInput"]["workspace"] == "/tmp/task-workspace"
     assert output["updatedInput"]["bundle_dir"] == "bundles/demo"
+    assert output["updatedInput"]["response_detail"] == "full"
 
 
 def test_stage2_builder_output_is_directly_analyzable_without_network(

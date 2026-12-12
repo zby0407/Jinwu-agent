@@ -8,6 +8,7 @@ import json
 import math
 import re
 import statistics
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -25,10 +26,38 @@ from jw.solar_observations import (
 )
 
 ANALYSIS_SCHEMA_VERSION = "jw.solarmonitor.observation_analysis.v1"
+ANALYSIS_RESPONSE_SCHEMA_VERSION = "jw.solarmonitor.observation_analysis_response.v1"
 DEFAULT_MAX_PLOT_POINTS = 5000
 HARD_MAX_PLOT_POINTS = 20_000
 LARGE_GAP_FACTOR = 3.0
 GOES_THRESHOLDS = {"C": 1e-6, "M": 1e-5, "X": 1e-4}
+COMPACT_INTERVAL_LIMIT = 24
+COMPACT_IMAGE_LIMIT = 30
+COMPACT_REGION_LIMIT = 50
+COMPACT_ISSUE_LIMIT = 25
+COMPACT_INSTRUMENT_LIMIT = 20
+COMPACT_SERIES_ENTRY_LIMIT = 40
+COMPACT_INTERVAL_FIELDS = (
+    "threshold_class",
+    "start_time",
+    "end_time",
+    "peak_class",
+    "peak_value",
+    "peak_time",
+    "start_source_ref",
+    "end_source_ref",
+    "peak_source_ref",
+)
+PLOT_CJK_FONT_CANDIDATES = (
+    "PingFang SC",
+    "Hiragino Sans GB",
+    "Arial Unicode MS",
+    "Noto Sans CJK SC",
+    "Microsoft YaHei",
+    "SimHei",
+    "WenQuanYi Micro Hei",
+)
+PLOT_FALLBACK_FONT = "DejaVu Sans"
 
 _GAP_RULE = (
     "A large sampling gap is each interval between consecutive unique finite "
@@ -45,6 +74,28 @@ _INTERVAL_RULE = (
     "A below-threshold, missing, or invalid sample or a gap larger than the "
     "documented 3x median-cadence rule starts a new interval; endpoints are not interpolated."
 )
+_GAP_RULE_ZH = (
+    "大采样间隔是指同一序列中相邻两个唯一且有限 time_ms 样本之间的间隔，"
+    "其时长严格大于该序列正采样间隔中位数的 3.0 倍。"
+)
+_ANALYSIS_LIMITATION_MESSAGES_ZH = {
+    "deterministic_descriptive_slice": (
+        "该分析仅为描述性整理；不声称发现、确认、科学意义或最终研究结论。"
+    ),
+    "no_numeric_archive_reconstruction": (
+        "归档数值遥测缺口仍然是缺口；归档绘图图像不会被数字化，也不会被当作数值样本。"
+    ),
+    "no_image_interpretation": (
+        "图像文件仅按时间顺序建立索引；本确定性切片不对其做视觉解释。"
+    ),
+    "exact_region_number_matching_only": (
+        "NOAA 事件中的活动区标识不与清单活动区编号做模糊匹配；"
+        "只有完全相同的字符串才可追踪关联。"
+    ),
+    "threshold_exceedance_not_flare_detection": (
+        "GOES 通量阈值区间只是以样本为边界的描述性超出，不是已确认的耀斑事件。"
+    ),
+}
 
 
 def _inside(root: Path, path: Path) -> bool:
@@ -876,6 +927,58 @@ def _safe_plot_filename(instrument: str, used: set[str]) -> str:
     return name
 
 
+def _select_plot_font_family(font_names: Iterable[str]) -> dict[str, Any]:
+    """Choose a deterministic plot font stack from the fonts matplotlib knows."""
+    available = {str(name) for name in font_names}
+    for candidate in PLOT_CJK_FONT_CANDIDATES:
+        if candidate in available:
+            return {
+                "family": candidate,
+                "cjk_capable": True,
+                "fallback_family": PLOT_FALLBACK_FONT,
+            }
+    return {
+        "family": PLOT_FALLBACK_FONT,
+        "cjk_capable": False,
+        "fallback_family": PLOT_FALLBACK_FONT,
+    }
+
+
+def _matplotlib_plot_font_selection() -> dict[str, Any]:
+    try:
+        from matplotlib import font_manager
+
+        return _select_plot_font_family(
+            font.name for font in font_manager.fontManager.ttflist
+        )
+    except Exception:
+        return _select_plot_font_family(())
+
+
+def _contains_cjk(text: str) -> bool:
+    return any(
+        "\u2e80" <= char <= "\u9fff"
+        or "\uf900" <= char <= "\ufaff"
+        or "\U00020000" <= char <= "\U0002fa1f"
+        for char in text
+    )
+
+
+def _ascii_safe_fallback(fallback: str) -> str:
+    if fallback and fallback.isascii():
+        return fallback
+    cleaned = "".join(char if 32 <= ord(char) < 127 else "_" for char in fallback)
+    cleaned = re.sub(r"_+", "_", cleaned).strip("_")
+    return cleaned or "series"
+
+
+def _plot_text(text: Any, fallback: str, *, cjk_capable: bool) -> str:
+    rendered = str(text)
+    if cjk_capable or not _contains_cjk(rendered):
+        return rendered
+    return _ascii_safe_fallback(fallback)
+
+
 def _write_plots(
     *,
     workspace: Path,
@@ -903,6 +1006,15 @@ def _write_plots(
 
         matplotlib.use("Agg", force=True)
         import matplotlib.pyplot as plt
+
+        font_selection = _matplotlib_plot_font_selection()
+        font_stack = [str(font_selection["family"])]
+        fallback_font = str(font_selection["fallback_family"])
+        if fallback_font not in font_stack:
+            font_stack.append(fallback_font)
+        plt.rcParams["font.family"] = "sans-serif"
+        plt.rcParams["font.sans-serif"] = font_stack
+        plt.rcParams["axes.unicode_minus"] = False
     except Exception as exc:
         errors.append(
             _exception_error(
@@ -948,7 +1060,12 @@ def _write_plots(
                 ]
                 values = [float(item["row"]["value"]) for item in plotted]
                 label = str(samples[0]["row"].get("series_label") or series_id)
-                axis.scatter(times, values, s=4, label=label, alpha=0.85)
+                plot_label = _plot_text(
+                    label,
+                    series_id,
+                    cjk_capable=bool(font_selection["cjk_capable"]),
+                )
+                axis.scatter(times, values, s=4, label=plot_label, alpha=0.85)
                 for item in samples:
                     if item["row"].get("scale") is not None:
                         scales.add(str(item["row"]["scale"]))
@@ -968,7 +1085,15 @@ def _write_plots(
                 axis.set_yscale("log")
             axis.set_title(f"{instrument} telemetry (valid samples only)")
             axis.set_xlabel("UTC time")
-            axis.set_ylabel("/".join(sorted(units)) if units else "value")
+            rendered_units = [
+                _plot_text(
+                    unit,
+                    "value",
+                    cjk_capable=bool(font_selection["cjk_capable"]),
+                )
+                for unit in sorted(units)
+            ]
+            axis.set_ylabel("/".join(rendered_units) if rendered_units else "value")
             axis.grid(True, alpha=0.25)
             if len(series_metadata) > 1:
                 axis.legend(loc="best", fontsize="small")
@@ -1036,6 +1161,47 @@ def _compact(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+def _format_position_atom(value: Any) -> str:
+    if value is None:
+        return "—"
+    if isinstance(value, dict):
+        parts = []
+        for key in sorted(value):
+            parts.append(f"{key}={_format_position_atom(value[key])}")
+        return ", ".join(parts) if parts else "—"
+    if isinstance(value, (list, tuple)):
+        parts = [_format_position_atom(item) for item in value]
+        parts = [part for part in parts if part != "—"]
+        return " ".join(parts) if parts else "—"
+    text = str(value).strip()
+    if not text:
+        return "—"
+    text = re.sub(r"\s+", " ", text)
+    return re.sub(r"\s*,\s*", ",", text)
+
+
+def _format_region_position_summary(position_entries: Any) -> str:
+    if not isinstance(position_entries, list) or not position_entries:
+        return "—"
+
+    def position_of(entry: Any) -> Any:
+        return entry.get("position") if isinstance(entry, dict) else entry
+
+    first = _format_position_atom(position_of(position_entries[0]))
+    last = _format_position_atom(position_of(position_entries[-1]))
+    if first == last or len(position_entries) == 1:
+        return first
+    return f"{first} → {last}"
+
+
+def _limitation_message(limitation: dict[str, Any], language: str) -> str:
+    if language == "zh":
+        translated = _ANALYSIS_LIMITATION_MESSAGES_ZH.get(str(limitation.get("code")))
+        if translated is not None:
+            return translated
+    return str(limitation.get("message") or _compact(limitation))
+
+
 def _digest_markdown(payload: dict[str, Any], language: str) -> str:
     analysis = payload["analysis"]
     events = analysis["events"]
@@ -1098,13 +1264,13 @@ def _digest_markdown(payload: dict[str, Any], language: str) -> str:
             )
     else:
         lines.append(
-            "- bundle manifest 未记录 coverage gaps；这不等于数据完整。"
+            "- bundle 清单未记录覆盖缺口；这不等于数据完整。"
             if zh
             else "- The bundle manifest records no coverage gaps; this does not prove completeness."
         )
     for limitation in limitations:
         lines.append(
-            f"- `{limitation.get('code')}` {limitation.get('message') or _compact(limitation)}"
+            f"- `{limitation.get('code')}` {_limitation_message(limitation, language)}"
         )
 
     if zh:
@@ -1144,10 +1310,10 @@ def _digest_markdown(payload: dict[str, Any], language: str) -> str:
         lines += ["", "## Active-region continuity (exact numbers only)"]
     if zh:
         lines.append(
-            f"- 文件：`{regions['source_path']}`；总行数 {regions['row_count']}；精确编号数 {regions['distinct_exact_region_count']}。编号不做 fuzzy matching。"
+            f"- 文件：`{regions['source_path']}`；总行数 {regions['row_count']}；精确编号数 {regions['distinct_exact_region_count']}。编号不做模糊匹配。"
         )
         lines.append(
-            "| 精确编号 | 首日 | 末日 | 出现天数 | 首末窗口缺失天数 | 原始位置 | 首/末行 |"
+            "| 精确编号 | 首日 | 末日 | 出现天数 | 首末窗口缺失天数 | 位置（首→末） | 首/末行 |"
         )
         lines.append("|---|---:|---:|---:|---:|---|---|---|")
     else:
@@ -1155,11 +1321,11 @@ def _digest_markdown(payload: dict[str, Any], language: str) -> str:
             f"- File: `{regions['source_path']}`; total rows {regions['row_count']}; exact distinct numbers {regions['distinct_exact_region_count']}. Numbers are not fuzzy-matched."
         )
         lines.append(
-            "| Exact number | First day | Last day | Days seen | Missing in first-last span | Raw positions | First/last rows |"
+            "| Exact number | First day | Last day | Days seen | Missing in first-last span | Positions (first→last) | First/last rows |"
         )
         lines.append("|---|---:|---:|---:|---:|---|---|---|")
     for number, item in regions["regions"].items():
-        positions = _compact([position["position"] for position in item["positions"]])
+        positions = _format_region_position_summary(item["positions"])
         first_ref = item["positions"][0]["source_ref"]
         last_ref = item["positions"][-1]["source_ref"]
         lines.append(
@@ -1169,9 +1335,9 @@ def _digest_markdown(payload: dict[str, Any], language: str) -> str:
         lines.append("| — | — | — | 0 | 0 | — | — |")
 
     if zh:
-        lines += ["", "## 遥测描述统计", "", f"采样大间隔规则：{_GAP_RULE}", ""]
+        lines += ["", "## 遥测描述统计", "", f"采样大间隔规则：{_GAP_RULE_ZH}", ""]
         lines.append(
-            "| 仪器/序列 | 行数/有效/非空 | 时间覆盖 | min/max/mean/median | 中位采样间隔 | 大间隔 |"
+            "| 仪器/序列 | 行数/有效/非空 | 时间覆盖 | 最小/最大/均值/中位数 | 中位采样间隔 | 大间隔 |"
         )
         lines.append("|---|---:|---|---|---:|---:|")
     else:
@@ -1199,14 +1365,20 @@ def _digest_markdown(payload: dict[str, Any], language: str) -> str:
                 f"| `{instrument}/{series_id}` | {series['row_count']}/{series['valid_numeric_count']}/{series['non_null_count']} | `{coverage_text}` | {stat_text} | {_fmt(series['median_sampling_interval_ms'])} ms | {series['large_sampling_gap_count']} |"
             )
             if series.get("max_point"):
-                lines.append(
-                    f"  - max `{_fmt(series['max_point']['value'])}` at `{series['max_point']['source_ref']}`"
-                    + (
-                        f" (GOES {series['max_point'].get('goes_class')})"
-                        if series["max_point"].get("goes_class")
-                        else ""
-                    )
+                goes_suffix = (
+                    f" (GOES {series['max_point'].get('goes_class')})"
+                    if series["max_point"].get("goes_class")
+                    else ""
                 )
+                if zh:
+                    lines.append(
+                        f"  - 最大值 `{_fmt(series['max_point']['value'])}`，来源 `{series['max_point']['source_ref']}`{goes_suffix}。"
+                    )
+                else:
+                    lines.append(
+                        f"  - max `{_fmt(series['max_point']['value'])}` at `{series['max_point']['source_ref']}`"
+                        + goes_suffix
+                    )
             for gap in series.get("large_sampling_gaps", [])[:3]:
                 if zh:
                     lines.append(
@@ -1235,16 +1407,21 @@ def _digest_markdown(payload: dict[str, Any], language: str) -> str:
                 }
                 if zh:
                     lines.append(
-                        f"  - threshold_exceedance_intervals（仅为阈值超出样本区间，非确认耀斑）：C={counts['C']}，M={counts['M']}，X={counts['X']}。"
+                        f"  - GOES 阈值超出区间（仅为阈值超出样本区间，非确认耀斑）：C={counts['C']}，M={counts['M']}，X={counts['X']}。"
                     )
                 else:
                     lines.append(
                         f"  - threshold_exceedance_intervals (sample-threshold intervals only, not confirmed flares): C={counts['C']}, M={counts['M']}, X={counts['X']}."
                     )
                 for interval in intervals[:6]:
-                    lines.append(
-                        f"    - {interval['threshold_class']}: `{interval['start_time']}` — `{interval['end_time']}`, peak `{_fmt(interval['peak_value'])}` ({interval['peak_goes_class']}) at `{interval['peak_source_ref']}`"
-                    )
+                    if zh:
+                        lines.append(
+                            f"    - {interval['threshold_class']}：`{interval['start_time']}` — `{interval['end_time']}`，峰值 `{_fmt(interval['peak_value'])}`（{interval['peak_goes_class']}），峰值来源 `{interval['peak_source_ref']}`"
+                        )
+                    else:
+                        lines.append(
+                            f"    - {interval['threshold_class']}: `{interval['start_time']}` — `{interval['end_time']}`, peak `{_fmt(interval['peak_value'])}` ({interval['peak_goes_class']}) at `{interval['peak_source_ref']}`"
+                        )
     if not telemetry["instruments"]:
         lines.append("| — | 0/0/0 | — | — | — | 0 |")
 
@@ -1253,9 +1430,14 @@ def _digest_markdown(payload: dict[str, Any], language: str) -> str:
     else:
         lines += ["", "## Image file index (no visual interpretation)"]
     for item in images["items"][:30]:
-        lines.append(
-            f"- `{item.get('date')}` `{item.get('kind')}` `{item.get('type')}` region=`{item.get('region')}` path=`{item.get('path')}` bytes={_fmt(item.get('bytes'))} source=`{item.get('source')}`"
-        )
+        if zh:
+            lines.append(
+                f"- 日期 `{item.get('date')}`；类别 `{item.get('kind')}`；类型 `{item.get('type')}`；活动区 `{item.get('region')}`；路径 `{item.get('path')}`；字节数 {_fmt(item.get('bytes'))}；来源 `{item.get('source')}`"
+            )
+        else:
+            lines.append(
+                f"- `{item.get('date')}` `{item.get('kind')}` `{item.get('type')}` region=`{item.get('region')}` path=`{item.get('path')}` bytes={_fmt(item.get('bytes'))} source=`{item.get('source')}`"
+            )
     if images["count"] > 30:
         lines.append(
             f"- 其余 {images['count'] - 30} 个图像条目见 `analysis.json`。"
@@ -1270,13 +1452,15 @@ def _digest_markdown(payload: dict[str, Any], language: str) -> str:
     else:
         lines += ["", "## Structured errors"]
     if input_errors or errors:
+        input_label = "输入" if zh else "input"
+        analysis_label = "分析" if zh else "analysis"
         for error in input_errors:
             lines.append(
-                f"- input `{error.get('code')}` {error.get('message') or _compact(error)}"
+                f"- {input_label} `{error.get('code')}` {error.get('message') or _compact(error)}"
             )
         for error in errors:
             lines.append(
-                f"- analysis `{error.get('code')}` {error.get('message') or _compact(error)}"
+                f"- {analysis_label} `{error.get('code')}` {error.get('message') or _compact(error)}"
             )
     else:
         lines.append("- 无。" if zh else "- None.")
@@ -1402,6 +1586,420 @@ def _copy_list(value: Any) -> list[Any]:
 
 def _copy_dict(value: Any) -> dict[str, Any]:
     return _json_safe(dict(value)) if isinstance(value, dict) else {}
+
+
+def _as_dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _as_list(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
+def _bounded_items(value: Any, limit: int) -> tuple[list[Any], int, int]:
+    items = _as_list(value)
+    returned = items[:limit]
+    return returned, len(returned), len(items)
+
+
+def _path_is_file(value: Any) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        return Path(value).is_file()
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def _noaa_event_time(day: Any, hhmm: Any) -> str | None:
+    day_text = str(day or "")
+    hhmm_text = str(hhmm or "")
+    if not re.fullmatch(r"\d{8}", day_text) or not re.fullmatch(r"\d{4}", hhmm_text):
+        return None
+    hour = int(hhmm_text[:2])
+    minute = int(hhmm_text[2:])
+    if hour > 23 or minute > 59:
+        return None
+    try:
+        stamp = datetime(
+            int(day_text[:4]),
+            int(day_text[4:6]),
+            int(day_text[6:8]),
+            hour,
+            minute,
+            tzinfo=UTC,
+        )
+    except ValueError:
+        return None
+    return stamp.isoformat().replace("+00:00", "Z")
+
+
+def _compact_max_noaa_xra(events: dict[str, Any]) -> dict[str, Any] | None:
+    maximum = events.get("max_flare")
+    if not isinstance(maximum, dict):
+        return None
+    row = maximum.get("row") if isinstance(maximum.get("row"), dict) else {}
+    day = row.get("date")
+    begin_time = _noaa_event_time(day, row.get("begin"))
+    max_time = _noaa_event_time(day, row.get("max"))
+    end_time = _noaa_event_time(day, row.get("end"))
+    if max_time is not None:
+        time = max_time
+        time_field = "max"
+    elif begin_time is not None:
+        time = begin_time
+        time_field = "begin"
+    else:
+        time = end_time
+        time_field = "end" if end_time is not None else None
+    return {
+        "class": maximum.get("class") or events.get("max_flare_class"),
+        "category": maximum.get("category"),
+        "value": maximum.get("magnitude"),
+        "magnitude": maximum.get("magnitude"),
+        "time": time,
+        "time_field": time_field,
+        "source_ref": maximum.get("source_ref"),
+        "source_path": maximum.get("source_path"),
+        "source_line": maximum.get("source_line"),
+        "event_type": maximum.get("event_type"),
+        "event_id": row.get("event_id"),
+        "region": row.get("region"),
+    }
+
+
+def _compact_point(point: Any) -> dict[str, Any] | None:
+    if not isinstance(point, dict):
+        return None
+    compact = {
+        "time": point.get("time"),
+        "value": point.get("value"),
+        "unit": point.get("unit"),
+        "source_ref": point.get("source_ref"),
+    }
+    if "goes_class" in point:
+        compact["goes_class"] = point.get("goes_class")
+    return compact
+
+
+def _compact_interval(interval: Any) -> list[Any]:
+    item = _as_dict(interval)
+    return [
+        item.get("threshold_class"),
+        item.get("start_time"),
+        item.get("end_time"),
+        item.get("peak_goes_class"),
+        item.get("peak_value"),
+        item.get("peak_time"),
+        item.get("start_source_ref"),
+        item.get("end_source_ref"),
+        item.get("peak_source_ref"),
+    ]
+
+
+def _compact_threshold_exceedances(series: dict[str, Any]) -> dict[str, Any] | None:
+    if "threshold_exceedance_intervals" not in series:
+        return None
+    intervals = _as_list(series.get("threshold_exceedance_intervals"))
+    counts = {
+        label: sum(
+            1
+            for interval in intervals
+            if isinstance(interval, dict) and interval.get("threshold_class") == label
+        )
+        for label in GOES_THRESHOLDS
+    }
+    returned, returned_count, total_count = _bounded_items(
+        intervals, COMPACT_INTERVAL_LIMIT
+    )
+    return {
+        "counts_by_class": counts,
+        "total_count": total_count,
+        "returned_count": returned_count,
+        "omitted_count": total_count - returned_count,
+        "truncated": returned_count < total_count,
+        "interval_fields": list(COMPACT_INTERVAL_FIELDS),
+        "intervals": [_compact_interval(interval) for interval in returned],
+    }
+
+
+def _compact_regions(active_regions: dict[str, Any]) -> dict[str, Any]:
+    region_map = _as_dict(active_regions.get("regions"))
+    region_keys = sorted(region_map)
+    compacted: dict[str, Any] = {}
+    for number in region_keys[:COMPACT_REGION_LIMIT]:
+        item = _as_dict(region_map[number])
+        missing_in_span = _as_list(item.get("missing_days_within_first_last_span"))
+        missing_bundle = _as_list(item.get("missing_bundle_days"))
+        positions = _as_list(item.get("positions"))
+        first_position = _as_dict(positions[0]) if positions else {}
+        last_position = _as_dict(positions[-1]) if positions else {}
+        compacted[number] = {
+            "row_count": item.get("row_count", 0),
+            "first_day": item.get("first_day"),
+            "last_day": item.get("last_day"),
+            "day_count": item.get("day_count", 0),
+            "missing_in_span_count": len(missing_in_span),
+            "missing_bundle_count": len(missing_bundle),
+            "continuous": item.get("continuous_within_first_last_span"),
+            "first_source_ref": first_position.get("source_ref"),
+            "last_source_ref": last_position.get("source_ref"),
+        }
+    returned_count = len(compacted)
+    total_count = len(region_keys)
+    return {
+        "row_count": active_regions.get("row_count", 0),
+        "distinct_exact_region_count": active_regions.get(
+            "distinct_exact_region_count", total_count
+        ),
+        "region_count": total_count,
+        "returned_region_count": returned_count,
+        "omitted_region_count": total_count - returned_count,
+        "regions_truncated": returned_count < total_count,
+        "regions": compacted,
+    }
+
+
+def _compact_time_coverage(value: Any) -> dict[str, Any]:
+    coverage = _as_dict(value)
+    return {"start": coverage.get("start"), "end": coverage.get("end")}
+
+
+def _compact_series(series: dict[str, Any]) -> dict[str, Any]:
+    compact = {
+        "row_count": series.get("row_count", 0),
+        "valid_numeric_count": series.get("valid_numeric_count", 0),
+        "time_coverage": _compact_time_coverage(series.get("time_coverage")),
+        "stats": _copy_dict(series.get("stats")),
+        "median_cadence_ms": series.get("median_sampling_interval_ms"),
+        "large_gap_count": series.get("large_sampling_gap_count", 0),
+        "max_point": _compact_point(series.get("max_point")),
+    }
+    thresholds = _compact_threshold_exceedances(series)
+    if thresholds is not None:
+        compact["goes_threshold_exceedances"] = thresholds
+    return compact
+
+
+def _compact_telemetry(telemetry: dict[str, Any]) -> dict[str, Any]:
+    instruments = _as_dict(telemetry.get("instruments"))
+    instrument_items = sorted(instruments.items())
+    total_series_count = 0
+    threshold_counts = dict.fromkeys(GOES_THRESHOLDS, 0)
+    threshold_total = 0
+    for _, instrument_item in instrument_items:
+        series_map = _as_dict(_as_dict(instrument_item).get("series"))
+        total_series_count += len(series_map)
+        for series in series_map.values():
+            intervals = _as_list(_as_dict(series).get("threshold_exceedance_intervals"))
+            threshold_total += len(intervals)
+            for label in GOES_THRESHOLDS:
+                threshold_counts[label] += sum(
+                    1
+                    for interval in intervals
+                    if isinstance(interval, dict)
+                    and interval.get("threshold_class") == label
+                )
+
+    compacted_instruments: dict[str, Any] = {}
+    returned_series_count = 0
+    series_budget = COMPACT_SERIES_ENTRY_LIMIT
+    for instrument, instrument_value in instrument_items[:COMPACT_INSTRUMENT_LIMIT]:
+        instrument_item = _as_dict(instrument_value)
+        series_map = _as_dict(instrument_item.get("series"))
+        compacted_series: dict[str, Any] = {}
+        for series_id in sorted(series_map):
+            if series_budget <= 0:
+                break
+            compacted_series[series_id] = _compact_series(
+                _as_dict(series_map[series_id])
+            )
+            returned_series_count += 1
+            series_budget -= 1
+        compacted_instruments[instrument] = {
+            "row_count": instrument_item.get("row_count", 0),
+            "series_count": instrument_item.get("series_count", len(series_map)),
+            "time_coverage": _compact_time_coverage(
+                instrument_item.get("time_coverage")
+            ),
+            "returned_series_count": len(compacted_series),
+            "series_truncated": len(compacted_series) < len(series_map),
+            "series": compacted_series,
+        }
+
+    returned_instrument_count = len(compacted_instruments)
+    total_instrument_count = len(instrument_items)
+    return {
+        "row_count": telemetry.get("row_count", 0),
+        "instrument_count": telemetry.get("instrument_count", total_instrument_count),
+        "returned_instrument_count": returned_instrument_count,
+        "omitted_instrument_count": total_instrument_count - returned_instrument_count,
+        "instruments_truncated": returned_instrument_count < total_instrument_count,
+        "total_series_count": total_series_count,
+        "returned_series_count": returned_series_count,
+        "omitted_series_count": total_series_count - returned_series_count,
+        "series_truncated": returned_series_count < total_series_count,
+        "series_entry_limit": COMPACT_SERIES_ENTRY_LIMIT,
+        "goes_threshold_exceedance_counts_by_class": threshold_counts,
+        "goes_threshold_exceedance_total_count": threshold_total,
+        "instruments": compacted_instruments,
+    }
+
+
+def _compact_images(images: dict[str, Any]) -> dict[str, Any]:
+    returned, returned_count, total_count = _bounded_items(
+        images.get("items"), COMPACT_IMAGE_LIMIT
+    )
+    items = []
+    for image in returned:
+        item = _as_dict(image)
+        items.append(
+            {
+                "date": item.get("date"),
+                "kind": item.get("kind"),
+                "type": item.get("type"),
+                "region": item.get("region"),
+                "source": item.get("source"),
+                "path": item.get("path"),
+                "bytes": item.get("bytes"),
+            }
+        )
+    return {
+        "count": images.get("count", total_count),
+        "returned_count": returned_count,
+        "omitted_count": total_count - returned_count,
+        "truncated": returned_count < total_count,
+        "items": items,
+    }
+
+
+def _compact_plots(analysis: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
+    plots = _as_dict(analysis.get("plots"))
+    plot_items = _as_list(plots.get("items"))
+    file_paths = {
+        item.get("path"): item
+        for item in _as_list(result.get("files"))
+        if isinstance(item, dict) and item.get("modality") == "analysis_plot"
+    }
+    returned, returned_count, total_count = _bounded_items(
+        plot_items, COMPACT_INSTRUMENT_LIMIT
+    )
+    items = []
+    for plot in returned:
+        item = _as_dict(plot)
+        file_item = _as_dict(file_paths.get(item.get("path")))
+        items.append(
+            {
+                "instrument": item.get("instrument"),
+                "path": item.get("path"),
+                "path_relative": item.get("path"),
+                "absolute_path": file_item.get("absolute_path"),
+                "bytes": item.get("bytes"),
+                "sha256": item.get("sha256"),
+            }
+        )
+    return {
+        "count": total_count,
+        "returned_count": returned_count,
+        "omitted_count": total_count - returned_count,
+        "truncated": returned_count < total_count,
+        "items": items,
+    }
+
+
+def compact_analysis_response(result: dict[str, Any]) -> dict[str, Any]:
+    """Project a full analysis artifact into the bounded MCP response contract."""
+    analysis = _as_dict(result.get("analysis"))
+    events = _as_dict(analysis.get("events"))
+    active_regions = _as_dict(analysis.get("active_regions"))
+    telemetry = _as_dict(analysis.get("telemetry"))
+    images = _as_dict(analysis.get("images"))
+
+    artifact_on_disk = _path_is_file(result.get("analysis_json_path"))
+    if artifact_on_disk:
+        artifact_note = (
+            "Headline metrics are already included in this compact response. "
+            "The full jw.solarmonitor.observation_analysis.v1 artifact is already on disk at "
+            "analysis_json_path; shell inspection of analysis.json is unnecessary for these fields."
+        )
+    else:
+        artifact_note = (
+            "The full analysis artifact is not present at analysis_json_path; inspect errors. "
+            "Any headline fields present here are already included in this compact response."
+        )
+
+    coverage_gaps, coverage_gap_returned, coverage_gap_count = _bounded_items(
+        result.get("coverage_gaps"), COMPACT_ISSUE_LIMIT
+    )
+    input_errors, input_error_returned, input_error_count = _bounded_items(
+        result.get("input_errors"), COMPACT_ISSUE_LIMIT
+    )
+    errors, error_returned, error_count = _bounded_items(
+        result.get("errors"), COMPACT_ISSUE_LIMIT
+    )
+    limitations, limitation_returned, limitation_count = _bounded_items(
+        result.get("limitations"), COMPACT_ISSUE_LIMIT
+    )
+
+    response = {
+        "schema_version": ANALYSIS_RESPONSE_SCHEMA_VERSION,
+        "artifact_schema_version": ANALYSIS_SCHEMA_VERSION,
+        "response_detail": "compact",
+        "status": result.get("status", "error"),
+        "created_at": result.get("created_at"),
+        "artifact_note": artifact_note,
+        "full_artifact_on_disk": artifact_on_disk,
+        "workspace": result.get("workspace"),
+        "bundle_dir": result.get("bundle_dir"),
+        "bundle_dir_relative": result.get("bundle_dir_relative"),
+        "manifest_path": result.get("manifest_path"),
+        "manifest_path_relative": result.get("manifest_path_relative"),
+        "analysis_dir": result.get("analysis_dir"),
+        "analysis_dir_relative": result.get("analysis_dir_relative"),
+        "analysis_json_path": result.get("analysis_json_path"),
+        "analysis_json_path_relative": result.get("analysis_json_path_relative"),
+        "digest_path": result.get("digest_path"),
+        "digest_path_relative": result.get("digest_path_relative"),
+        "plot_dir": result.get("plot_dir"),
+        "plot_dir_relative": result.get("plot_dir_relative"),
+        "input_manifest_sha256": result.get("input_manifest_sha256"),
+        "counts": _copy_dict(result.get("counts")),
+        "file_counts": _copy_dict(result.get("file_counts")),
+        "input_counts": _copy_dict(result.get("input_counts")),
+        "input_file_counts": _copy_dict(result.get("input_file_counts")),
+        "events": {
+            "row_count": events.get("row_count", 0),
+            "counts_by_type": _copy_dict(events.get("counts_by_type")),
+            "counts_by_day": _copy_dict(events.get("counts_by_day")),
+            "xra_rows_with_flare_class": events.get("xra_rows_with_flare_class", 0),
+            "max_noaa_xra": _compact_max_noaa_xra(events),
+        },
+        "active_regions": _compact_regions(active_regions),
+        "telemetry": _compact_telemetry(telemetry),
+        "images": _compact_images(images),
+        "plots": _compact_plots(analysis, result),
+        "coverage_gaps": coverage_gaps,
+        "coverage_gap_count": coverage_gap_count,
+        "coverage_gaps_returned_count": coverage_gap_returned,
+        "coverage_gaps_omitted_count": coverage_gap_count - coverage_gap_returned,
+        "coverage_gaps_truncated": coverage_gap_returned < coverage_gap_count,
+        "input_errors": input_errors,
+        "input_error_count": input_error_count,
+        "input_errors_returned_count": input_error_returned,
+        "input_errors_omitted_count": input_error_count - input_error_returned,
+        "input_errors_truncated": input_error_returned < input_error_count,
+        "errors": errors,
+        "error_count": error_count,
+        "errors_returned_count": error_returned,
+        "errors_omitted_count": error_count - error_returned,
+        "errors_truncated": error_returned < error_count,
+        "limitations": limitations,
+        "limitation_count": limitation_count,
+        "limitations_returned_count": limitation_returned,
+        "limitations_omitted_count": limitation_count - limitation_returned,
+        "limitations_truncated": limitation_returned < limitation_count,
+    }
+    return _json_safe(response)
 
 
 def analyze_observation_bundle(
@@ -1794,8 +2392,10 @@ def analyze_observation_bundle(
 
 
 __all__ = [
+    "ANALYSIS_RESPONSE_SCHEMA_VERSION",
     "ANALYSIS_SCHEMA_VERSION",
     "DEFAULT_MAX_PLOT_POINTS",
     "HARD_MAX_PLOT_POINTS",
     "analyze_observation_bundle",
+    "compact_analysis_response",
 ]
