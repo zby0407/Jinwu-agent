@@ -16,6 +16,7 @@ import {
 } from "@assistant-ui/react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { ArrowUp, Check, ChevronDown, ChevronUp, Circle, CircleCheck as CheckCircle, Clock, CornerDownRight, File as FileIcon, FolderOpen, GripVertical, ListX, MoreHorizontal as Ellipsis, Paperclip, Pencil, Plus, ShieldCheck, Sparkles, Square, Trash as Trash2, TriangleAlert, X } from "@/components/kubai-icons";
 import { CodexAssistantThread } from "@/app/components/CodexAssistantThread";
 import {
@@ -55,6 +56,11 @@ import {
   setThreadAutoApprove,
   migrateNewThreadAutoApprove,
 } from "@/lib/autoApprove";
+import {
+  getActiveProjectId,
+  setActiveProjectId,
+  projectIdFromWorkspacePath,
+} from "@/lib/projectSelection";
 import { generateAutomaticThreadTitle } from "@/app/hooks/useThreads";
 import { useStickToBottom } from "use-stick-to-bottom";
 import { FilesPopover } from "@/app/components/TasksFilesSidebar";
@@ -367,6 +373,85 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     const [workspaceDir, setWorkspaceDir] = useState<string | null>(null);
     const [workspaceMentionFiles, setWorkspaceMentionFiles] = useState<WorkspaceMentionFile[]>([]);
     const [workspaceMentionLoading, setWorkspaceMentionLoading] = useState(false);
+    const [activeProjectId, setActiveProjectIdState] = useState("default");
+    const [projectMenuOpen, setProjectMenuOpen] = useState(false);
+    const [projectRows, setProjectRows] = useState<
+      { id: string; createdAt: string; runs: number }[] | null
+    >(null);
+    const [projectsLoading, setProjectsLoading] = useState(false);
+    const [projectMenuError, setProjectMenuError] = useState<string | null>(null);
+    const [newProjectName, setNewProjectName] = useState("");
+    const [creatingProject, setCreatingProject] = useState(false);
+    const projectMenuRef = useRef<HTMLDivElement | null>(null);
+    useEffect(() => {
+      setActiveProjectIdState(getActiveProjectId());
+    }, []);
+    const boundProjectId = projectIdFromWorkspacePath(workspaceDir);
+    const displayedProjectId = threadId ? (boundProjectId ?? activeProjectId) : activeProjectId;
+    const projectBindingFixed = Boolean(threadId && boundProjectId);
+    const loadProjects = useCallback(async () => {
+      setProjectsLoading(true);
+      try {
+        const response = await fetch("/api/projects", { cache: "no-store" });
+        const data = response.ok
+          ? ((await response.json()) as {
+              projects?: { id: string; createdAt: string; runs: number }[];
+            })
+          : null;
+        if (!data?.projects) throw new Error("读取项目列表失败。");
+        setProjectRows(data.projects);
+        setProjectMenuError(null);
+      } catch (error) {
+        setProjectMenuError(
+          error instanceof Error ? error.message : "读取项目列表失败。"
+        );
+      } finally {
+        setProjectsLoading(false);
+      }
+    }, []);
+    const selectProject = useCallback((projectId: string) => {
+      setActiveProjectId(projectId);
+      setActiveProjectIdState(projectId);
+      setProjectMenuOpen(false);
+    }, []);
+    const createProject = useCallback(async () => {
+      const name = newProjectName.trim();
+      if (!name) return;
+      setCreatingProject(true);
+      try {
+        const response = await fetch("/api/projects", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name }),
+        });
+        const data = (await response.json().catch(() => null)) as {
+          project?: { id: string };
+          error?: string;
+        } | null;
+        if (!response.ok || !data?.project) {
+          throw new Error(data?.error || "创建项目失败。");
+        }
+        await loadProjects();
+        selectProject(data.project.id);
+        setNewProjectName("");
+        toast.success(`已创建项目 ${data.project.id}。`);
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "创建项目失败。");
+      } finally {
+        setCreatingProject(false);
+      }
+    }, [loadProjects, newProjectName, selectProject]);
+    useEffect(() => {
+      if (!projectMenuOpen) return;
+      void loadProjects();
+      const onPointerDown = (event: PointerEvent) => {
+        if (!projectMenuRef.current?.contains(event.target as Node)) {
+          setProjectMenuOpen(false);
+        }
+      };
+      document.addEventListener("pointerdown", onPointerDown);
+      return () => document.removeEventListener("pointerdown", onPointerDown);
+    }, [projectMenuOpen, loadProjects]);
 
     useEffect(() => {
       setWorkspaceDir(null);
@@ -761,7 +846,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               threadId: taskThreadId,
-              projectId: "default",
+              projectId: getActiveProjectId(),
             }),
           });
           const bindData = (await bindResponse.json().catch(() => null)) as {
@@ -2662,6 +2747,133 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                       aria-hidden="true"
                     />
                   </button>
+                  <div ref={projectMenuRef} className="relative">
+                    <button
+                      type="button"
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onClick={() => {
+                        setProjectMenuOpen((open) => !open);
+                        if (!projectMenuOpen) void loadProjects();
+                      }}
+                      disabled={hasPendingInterrupt}
+                      title={
+                        projectBindingFixed
+                          ? `本会话已使用项目工作区：${displayedProjectId}`
+                          : `新会话将共享项目工作区：${displayedProjectId}。点击选择项目`
+                      }
+                      aria-label="选择项目工作区"
+                      aria-haspopup="menu"
+                      aria-expanded={projectMenuOpen}
+                      className="inline-flex h-7 min-w-0 max-w-[min(10rem,42vw)] items-center gap-1 rounded-full border border-border/70 bg-background/60 px-2 text-xs text-muted-foreground shadow-sm backdrop-blur-md transition-colors hover:bg-accent/80 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <FolderOpen
+                        className="size-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span className="min-w-0 truncate font-medium text-foreground">
+                        {displayedProjectId}
+                      </span>
+                      <ChevronDown
+                        className="size-3 shrink-0 opacity-60"
+                        aria-hidden="true"
+                      />
+                    </button>
+                    {projectMenuOpen && (
+                      <div
+                        role="menu"
+                        aria-label="项目工作区"
+                        className="absolute bottom-full left-0 z-50 mb-2 w-72 overflow-hidden rounded-2xl border border-white/50 bg-background/85 p-1.5 shadow-2xl shadow-black/10 backdrop-blur-2xl dark:border-white/10 dark:shadow-black/40"
+                      >
+                        <div className="px-2.5 pb-1.5 pt-2 text-xs font-medium text-muted-foreground">
+                          项目工作区
+                        </div>
+                        {projectMenuError && (
+                          <div className="mx-1.5 mb-1 rounded-xl border border-red-500/30 bg-red-500/10 px-2.5 py-2 text-xs leading-5 text-red-700 dark:text-red-300">
+                            {projectMenuError}
+                          </div>
+                        )}
+                        <div className="max-h-56 overflow-y-auto">
+                          {(projectRows?.length ?? 0) === 0 && !projectsLoading && (
+                            <div className="px-2.5 py-2 text-xs text-muted-foreground">
+                              暂无项目
+                            </div>
+                          )}
+                          {(projectRows ?? []).map((row) => {
+                            const active = row.id === displayedProjectId;
+                            const blocked =
+                              projectBindingFixed && !active;
+                            return (
+                              <button
+                                key={row.id}
+                                type="button"
+                                role="menuitemradio"
+                                aria-checked={active}
+                                disabled={blocked}
+                                title={
+                                  blocked
+                                    ? "本会话已绑定其他项目的工作区，新建会话才能切换"
+                                    : undefined
+                                }
+                                onClick={() => void selectProject(row.id)}
+                                className="grid w-full grid-cols-[1fr_auto] items-center gap-3 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-accent/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                <span>
+                                  <span className="block text-sm font-medium text-foreground">
+                                    {row.id}
+                                  </span>
+                                  <span className="mt-0.5 block text-xs leading-5 text-muted-foreground">
+                                    {blocked
+                                      ? "本会话已绑定，无法切换"
+                                      : row.runs === 0
+                                        ? "尚无会话文件"
+                                        : `共享 ${row.runs} 个运行目录`}
+                                  </span>
+                                </span>
+                                {active && (
+                                  <Check
+                                    className="size-4 text-[var(--brand)]"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {projectBindingFixed ? (
+                          <div className="mx-1.5 mb-1 mt-1.5 rounded-xl border border-border/60 bg-muted/40 px-2.5 py-2 text-xs leading-5 text-muted-foreground">
+                            当前会话已绑定
+                            {displayedProjectId}
+                            的工作区；选择其他项目只影响之后新建的会话。
+                          </div>
+                        ) : (
+                          <form
+                            className="mt-1.5 flex items-center gap-1.5 px-1.5 pb-1"
+                            onSubmit={(event) => {
+                              event.preventDefault();
+                              void createProject();
+                            }}
+                          >
+                            <Input
+                              value={newProjectName}
+                              onChange={(event) =>
+                                setNewProjectName(event.target.value)
+                              }
+                              placeholder="新建项目，如 marketing"
+                              className="h-8 flex-1 border-border/60 bg-background/70 text-xs"
+                            />
+                            <Button
+                              type="submit"
+                              size="sm"
+                              disabled={!newProjectName.trim() || creatingProject}
+                              className="h-8 px-2.5 text-xs"
+                            >
+                              创建
+                            </Button>
+                          </form>
+                        )}
+                      </div>
+                    )}
+                  </div>
                   {currentModel && (
                     <div className="relative">
                       <button

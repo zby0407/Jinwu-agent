@@ -212,12 +212,12 @@ export async function ensureThreadWorkspace(
   }
   const base = await getBaseWorkspaceDir();
   const candidate = await getWorkspaceBinding(threadId, base) ??
-    await bindingFor(base, threadId, projectSlug(projectId), new Date().toISOString());
+    await bindingFor(base, threadId, projectSlug(projectId), new Date().toISOString(), { shared: true });
   if (!candidate) throw new Error("任务工作区路径无效。");
 
   const binding = await publishWorkspaceBinding(candidate);
   if (binding.legacy) return binding;
-  const { workspace, project_root, project_id, run_id, created_at } = binding;
+  const { workspace, project_root, project_id, run_id, workspace_mode, created_at } = binding;
   await Promise.all(
     ["inputs", "work", "deliverables"].map(name => fs.mkdir(join(workspace, name), { recursive: true }))
   );
@@ -228,7 +228,9 @@ export async function ensureThreadWorkspace(
       created_at,
       continuity_policy: {
         shared_root: "shared",
-        task_runs_are_isolated: true,
+        // Project workspaces are shared by every conversation of the project;
+        // the flag below only describes legacy per-thread run bindings.
+        task_runs_are_isolated: workspace_mode === "thread",
         prior_runs_are_not_implicitly_loaded: true,
       },
     }),
@@ -237,6 +239,7 @@ export async function ensureThreadWorkspace(
       thread_id: threadId,
       project_id,
       run_id,
+      workspace_mode,
       research_question: "",
       status: "active",
       created_at,
@@ -310,10 +313,18 @@ export async function readProjectInput(
  * a response. Uploaded inputs and the binding metadata are retained so the
  * replacement run can use the same source material; everything else is
  * deleted and the standard output directories are recreated empty.
+ *
+ * A project-shared workspace is skipped: its files belong to every
+ * conversation of the project, so wiping them from one session's regenerate
+ * would destroy another session's in-progress work.
  */
 export async function resetGeneratedWorkspace(
   threadId: string
 ): Promise<void> {
+  const baseWorkspace = await getBaseWorkspaceDir();
+  const binding = await getWorkspaceBinding(threadId, baseWorkspace);
+  if (!binding) throw new Error("此任务尚未绑定工作区。");
+  if (binding.workspace_mode === "project") return;
   const workspace = await getWorkspaceDir(threadId);
   const protectedEntries = new Set([
     "inputs",
