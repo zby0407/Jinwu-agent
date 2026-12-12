@@ -32,12 +32,14 @@ HARD_MAX_PLOT_POINTS = 20_000
 LARGE_GAP_FACTOR = 3.0
 GOES_THRESHOLDS = {"C": 1e-6, "M": 1e-5, "X": 1e-4}
 COMPACT_INTERVAL_LIMIT = 12
-COMPACT_IMAGE_LIMIT = 2
-COMPACT_REGION_LIMIT = 12
-COMPACT_ISSUE_LIMIT = 5
+COMPACT_IMAGE_LIMIT = 0
+COMPACT_REGION_LIMIT = 3
+COMPACT_ISSUE_LIMIT = 0
 COMPACT_INSTRUMENT_LIMIT = 8
-COMPACT_SERIES_ENTRY_LIMIT = 3
-COMPACT_PLOT_LIMIT = 2
+COMPACT_SERIES_ENTRY_LIMIT = 0
+COMPACT_PLOT_LIMIT = 0
+COMPACT_LIMITATION_LIMIT = 8
+COMPACT_FACT_ISSUE_LIMIT = 5
 PLOT_CJK_FONT_CANDIDATES = (
     "PingFang SC",
     "Hiragino Sans GB",
@@ -73,7 +75,9 @@ _ANALYSIS_LIMITATION_SUMMARIES = {
     "no_numeric_archive_reconstruction": ("Numeric gaps not reconstructed."),
     "no_image_interpretation": "Images not interpreted.",
     "exact_region_number_matching_only": ("Exact region numbers only."),
-    "threshold_exceedance_not_flare_detection": ("Not flare detections."),
+    "threshold_exceedance_not_flare_detection": (
+        "GOES thresholds are not flare detections."
+    ),
 }
 
 
@@ -1826,15 +1830,15 @@ def _compact_telemetry(telemetry: object) -> dict[str, object]:
         if series_budget >= 0:
             series_budget = max(series_budget - len(compacted_series), 0)
         returned_series_count += len(compacted_series)
-        compacted_instruments.append(
-            {
-                "instrument": instrument_name,
-                "rows": instrument.get("row_count"),
-                "series_count": len(series_map),
-                "series_truncated": len(compacted_series) < len(series_map),
-                "series": compacted_series,
-            }
-        )
+        instrument_summary: dict[str, object] = {
+            "instrument": instrument_name,
+            "rows": instrument.get("row_count"),
+            "series_count": len(series_map),
+            "series_truncated": len(compacted_series) < len(series_map),
+        }
+        if compacted_series:
+            instrument_summary["series"] = compacted_series
+        compacted_instruments.append(instrument_summary)
     omitted_series = max(total_series_count - returned_series_count, 0)
     return {
         "rows": telemetry_item.get("row_count", 0),
@@ -1888,7 +1892,7 @@ def _compact_plots(plots: object) -> dict[str, object]:
     }
 
 
-def _short_text(value: object, limit: int = 160) -> object:
+def _short_text(value: object, limit: int = 120) -> object:
     if not isinstance(value, str) or len(value) <= limit:
         return value
     return value[: max(limit - 1, 0)] + "…"
@@ -1906,6 +1910,10 @@ def _compact_issue(issue: object) -> dict[str, object]:
         "error_type",
         "modality",
         "date",
+        "instrument",
+        "image_type",
+        "region",
+        "omitted_points",
         "field",
         "path",
         "source_ref",
@@ -1930,9 +1938,17 @@ def _compact_issue_section(items: object) -> dict[str, object]:
     return section
 
 
+def _fact_issue_summaries(items: object) -> tuple[list[dict[str, object]], int, bool]:
+    compacted = [_compact_issue(item) for item in _as_list(items)]
+    return _bounded_items(compacted, COMPACT_FACT_ISSUE_LIMIT)
+
+
 def _limitation_summaries(
     limitations: object,
 ) -> tuple[list[dict[str, object]], int, bool]:
+    canonical_priority = {
+        code: index for index, code in enumerate(_ANALYSIS_LIMITATION_SUMMARIES)
+    }
     items: list[dict[str, object]] = []
     for limitation in _as_list(limitations):
         item = _as_dict(limitation)
@@ -1940,9 +1956,23 @@ def _limitation_summaries(
         if isinstance(code, str) and code in _ANALYSIS_LIMITATION_SUMMARIES:
             summary = _ANALYSIS_LIMITATION_SUMMARIES[code]
         else:
-            summary = _short_text(item.get("message", limitation), 140)
+            summary = _short_text(item.get("message", limitation), 120)
         items.append({"code": code, "summary": summary})
-    returned, omitted, truncated = _bounded_items(items, COMPACT_ISSUE_LIMIT)
+
+    canonical_items: dict[str, dict[str, object]] = {}
+    upstream_items: list[dict[str, object]] = []
+    for item in items:
+        code = item.get("code")
+        if isinstance(code, str) and code in canonical_priority:
+            canonical_items.setdefault(code, item)
+        else:
+            upstream_items.append(item)
+    prioritized = [
+        canonical_items[code]
+        for code in _ANALYSIS_LIMITATION_SUMMARIES
+        if code in canonical_items
+    ] + upstream_items
+    returned, omitted, truncated = _bounded_items(prioritized, COMPACT_LIMITATION_LIMIT)
     return returned, omitted, truncated
 
 
@@ -1964,6 +1994,15 @@ def compact_analysis_response(result: dict[str, object]) -> dict[str, object]:
     errors = _compact_issue_section(result.get("errors"))
     limitation_items, omitted_limitations, limitations_truncated = (
         _limitation_summaries(result.get("limitations"))
+    )
+    coverage_gap_summaries, omitted_coverage_gap_summaries, coverage_gaps_truncated = (
+        _fact_issue_summaries(result.get("coverage_gaps"))
+    )
+    input_error_summaries, omitted_input_error_summaries, input_errors_truncated = (
+        _fact_issue_summaries(result.get("input_errors"))
+    )
+    error_summaries, omitted_error_summaries, errors_truncated = _fact_issue_summaries(
+        result.get("errors")
     )
 
     for section in (active_regions, images, plots):
@@ -2008,18 +2047,31 @@ def compact_analysis_response(result: dict[str, object]) -> dict[str, object]:
         "goes_threshold_interval_count": intervals.get("total_count", 0),
         "goes_threshold_intervals": intervals.get("intervals", []),
         "goes_threshold_intervals_truncated": intervals.get("truncated", False),
-        "coverage_gap_count": coverage_gaps.get("count", 0),
-        "input_error_count": input_errors.get("count", 0),
-        "error_count": errors.get("count", 0),
         "limitation_count": len(_as_list(result.get("limitations"))),
-        "limitations": limitation_items,
+        "limitation_summaries": limitation_items,
         "limitations_truncated": limitations_truncated,
+        "coverage_gap_count": coverage_gaps.get("count", 0),
+        "coverage_gap_summaries": coverage_gap_summaries,
+        "input_error_count": input_errors.get("count", 0),
+        "input_error_summaries": input_error_summaries,
+        "error_count": errors.get("count", 0),
+        "error_summaries": error_summaries,
     }
 
     if intervals.get("truncated"):
         reporting_facts["goes_threshold_intervals_omitted_count"] = intervals.get(
             "omitted", 0
         )
+    if coverage_gaps_truncated:
+        reporting_facts["coverage_gap_summaries_omitted_count"] = (
+            omitted_coverage_gap_summaries
+        )
+    if input_errors_truncated:
+        reporting_facts["input_error_summaries_omitted_count"] = (
+            omitted_input_error_summaries
+        )
+    if errors_truncated:
+        reporting_facts["error_summaries_omitted_count"] = omitted_error_summaries
     if limitations_truncated:
         reporting_facts["limitations_omitted_count"] = omitted_limitations
 

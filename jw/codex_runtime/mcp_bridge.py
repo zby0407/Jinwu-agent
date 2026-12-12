@@ -831,12 +831,13 @@ def _solarmonitor_analyze_error_response(
         "jw.solarmonitor.observation_analysis.v1 evidence digest. The default "
         "compact jw.solarmonitor.observation_analysis_response.v1 JSON is "
         "reporting-first and already includes GOES threshold intervals plus all "
-        "headline counts, maxima, coverage/input/error counts, limitation "
+        "headline counts, maxima, coverage/input/error summaries, limitation "
         "summaries, and paths needed for final reporting. Do not use "
         "response_detail='full' merely to obtain threshold intervals or "
         "final-report counts; full is only for programmatic deep inspection. "
-        "The full artifact is already on disk at paths.relative.analysis_json, "
-        "so shell inspection of analysis.json is unnecessary."
+        "The full artifact is already on disk at paths.relative.analysis_json "
+        "under paths.workspace_absolute, so shell inspection of analysis.json "
+        "is unnecessary."
     ),
 )
 def jw_solarmonitor_analyze_bundle(

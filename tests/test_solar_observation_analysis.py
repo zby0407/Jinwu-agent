@@ -836,18 +836,25 @@ def test_compact_response_caps_repeated_sections_deterministically(
 
     errors = compact["errors"]
     assert errors["count"] == 30
-    assert len(errors["items"]) == 5
+    assert errors["items"] == []
     assert errors["truncated"] is True
-    assert errors["omitted"] == 25
+    assert errors["omitted"] == 30
+    facts = compact["reporting_facts"]
+    assert facts["error_count"] == 30
+    assert len(facts["error_summaries"]) == 5
+    assert facts["error_summaries_omitted_count"] == 25
     coverage_gaps = compact["coverage_gaps"]
     assert coverage_gaps["count"] == 30
-    assert len(coverage_gaps["items"]) == 5
+    assert coverage_gaps["items"] == []
     assert coverage_gaps["truncated"] is True
-    assert coverage_gaps["omitted"] == 25
-    assert len(compact["images"]["items"]) == 2
+    assert coverage_gaps["omitted"] == 30
+    assert facts["coverage_gap_count"] == 30
+    assert len(facts["coverage_gap_summaries"]) == 5
+    assert facts["coverage_gap_summaries_omitted_count"] == 25
+    assert compact["images"]["items"] == []
     assert compact["images"]["count"] == 35
     assert compact["images"]["truncated"] is True
-    assert compact["images"]["omitted"] == 33
+    assert compact["images"]["omitted"] == 35
 
 
 def test_mcp_compact_response_size_budget_and_reporting_order(tmp_path: Path) -> None:
@@ -892,7 +899,143 @@ def test_mcp_compact_response_size_budget_and_reporting_order(tmp_path: Path) ->
     assert facts["coverage_gap_count"] == 0
     assert facts["input_error_count"] == 0
     assert facts["error_count"] == 0
-    assert facts["limitations"]
+    assert facts["limitation_summaries"]
+
+
+def test_compact_reporting_facts_are_self_contained_for_realistic_inputs(
+    tmp_path: Path,
+) -> None:
+    import copy
+
+    from jw.workspaces import ensure_thread_workspace
+
+    binding = ensure_thread_workspace(
+        "solarmonitor-analysis-test",
+        tmp_path,
+        first_request="analyze a realistic SolarMonitor bundle",
+    )
+    bundle = make_synthetic_bundle(Path(binding.workspace))
+    result = analyze_observation_bundle(
+        bundle["relative"],
+        workspace_root=binding.workspace,
+        include_plots=True,
+        language="en",
+    )
+    result["input_errors"] = [
+        {
+            "code": "asset_unavailable",
+            "message": "no manifest image asset matches 'shmi_maglc'",
+            "image_type": "shmi_maglc",
+            "modality": "images",
+            "date": "20261211",
+        },
+        {
+            "code": "asset_unavailable",
+            "message": "no manifest image asset matches 'shmi_maglc'",
+            "image_type": "shmi_maglc",
+            "modality": "images",
+            "date": "20261212",
+        },
+    ]
+    result["coverage_gaps"] = [
+        {
+            "code": "archive_numeric_telemetry_unavailable",
+            "message": (
+                "Only archive plot metadata is available for this date; "
+                "numeric archive telemetry is not fabricated."
+            ),
+            "modality": "telemetry",
+            "date": day,
+            "instrument": "goes-xray",
+        }
+        for day in ("20261211", "20261212")
+    ]
+    result["errors"] = [
+        {
+            "code": "plot_write_error",
+            "message": "one derivative plot could not be written",
+            "modality": "analysis",
+        }
+    ]
+    result["limitations"] = [
+        {
+            "code": "input_window_limitation",
+            "message": "The input bundle covers a short two-day descriptive window.",
+        },
+        *result["limitations"],
+    ]
+
+    instruments = result["analysis"]["telemetry"]["instruments"]
+    extra = copy.deepcopy(instruments["ace-plasma"])
+    extra["row_count"] = 12
+    for series_id in ("extra-a", "extra-b", "extra-c"):
+        series = copy.deepcopy(extra["series"]["speed"])
+        series["series_id"] = series_id
+        extra["series"][series_id] = series
+    instruments["dscovr-plasma"] = extra
+    result["analysis"]["telemetry"]["row_count"] = 34
+    image_items = result["analysis"]["images"]["items"]
+    while len(image_items) < 6:
+        image = copy.deepcopy(image_items[-1])
+        image["path"] = f"bundles/demo/images/20261208/extra{len(image_items)}.png"
+        image_items.append(image)
+    result["analysis"]["images"]["count"] = 6
+    plot_items = result["analysis"]["plots"]["items"]
+    extra_plot = copy.deepcopy(plot_items[0])
+    extra_plot["instrument"] = "dscovr-plasma"
+    extra_plot["path"] = "bundles/demo/analysis/plots/dscovr-plasma.png"
+    plot_items.append(extra_plot)
+
+    compact = compact_analysis_response(result)
+    raw = json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
+    facts = compact["reporting_facts"]
+
+    assert len(raw) <= 6000
+    for key in (
+        "coverage_gap_summaries",
+        "input_error_summaries",
+        "error_summaries",
+        "limitation_summaries",
+    ):
+        assert key in facts
+    assert [item["date"] for item in facts["input_error_summaries"]] == [
+        "20261211",
+        "20261212",
+    ]
+    assert all(
+        item["code"] == "asset_unavailable" for item in facts["input_error_summaries"]
+    )
+    assert all(item["message"] for item in facts["input_error_summaries"])
+    assert len(facts["coverage_gap_summaries"]) == 2
+    assert facts["error_summaries"][0]["code"] == "plot_write_error"
+
+    limitation_codes = [item["code"] for item in facts["limitation_summaries"]]
+    assert limitation_codes[:5] == [
+        "deterministic_descriptive_slice",
+        "no_numeric_archive_reconstruction",
+        "no_image_interpretation",
+        "exact_region_number_matching_only",
+        "threshold_exceedance_not_flare_detection",
+    ]
+    assert "threshold_exceedance_not_flare_detection" in limitation_codes
+    critical = next(
+        item
+        for item in facts["limitation_summaries"]
+        if item["code"] == "threshold_exceedance_not_flare_detection"
+    )
+    assert "not flare detections" in critical["summary"]
+    assert "input_window_limitation" in limitation_codes
+
+    intervals = facts["goes_threshold_intervals"]
+    assert intervals
+    assert all(isinstance(interval, dict) for interval in intervals)
+    assert {"start_time", "end_time", "peak_source_ref"} <= set(intervals[0])
+
+    telemetry_instruments = compact["telemetry"]["instruments"]
+    assert all("series" not in item for item in telemetry_instruments)
+    assert compact["images"]["items"] == []
+    assert compact["plots"]["items"] == []
+    assert compact["input_errors"]["items"] == []
 
 
 def test_mcp_analyze_bundle_json_shape_and_bound_workspace(tmp_path: Path) -> None:
@@ -964,7 +1107,10 @@ def test_mcp_analyze_bundle_json_shape_and_bound_workspace(tmp_path: Path) -> No
         "coverage_gap_count",
         "input_error_count",
         "error_count",
-        "limitations",
+        "limitation_summaries",
+        "coverage_gap_summaries",
+        "input_error_summaries",
+        "error_summaries",
     ):
         assert key in facts
 
@@ -1029,10 +1175,10 @@ def test_mcp_analyze_bundle_json_shape_and_bound_workspace(tmp_path: Path) -> No
     assert facts["input_error_count"] == 0
     assert facts["error_count"] == 0
     assert facts["limitation_count"] == 5
-    limitation_codes = {item["code"] for item in facts["limitations"]}
+    limitation_codes = {item["code"] for item in facts["limitation_summaries"]}
     assert "deterministic_descriptive_slice" in limitation_codes
     assert "threshold_exceedance_not_flare_detection" in limitation_codes
-    assert all(item["summary"] for item in facts["limitations"])
+    assert all(item["summary"] for item in facts["limitation_summaries"])
 
     assert payload["events"]["counts_by_type"] == {"FLA": 1, "XRA": 3}
     regions = payload["active_regions"]
@@ -1050,20 +1196,24 @@ def test_mcp_analyze_bundle_json_shape_and_bound_workspace(tmp_path: Path) -> No
     goes = next(
         item for item in telemetry["instruments"] if item["instrument"] == "goes-xray"
     )
-    long_series = next(item for item in goes["series"] if item["series"] == "long")
-    assert long_series["rows"] == 9
-    assert long_series["start"] == "2026-12-07T00:00:00Z"
-    assert long_series["max"] == pytest.approx(1.2e-4)
-    assert long_series["cadence_ms"] == pytest.approx(3_600_000)
-    assert long_series["gaps"] == 1
+    assert goes["rows"] == 18
+    assert goes["series_count"] == 2
+    assert goes["series_truncated"] is True
+    assert "series" not in goes
+    assert telemetry["omitted_series"] == 3
 
-    assert payload["images"]["count"] == 2
-    assert payload["images"]["items"][0]["path"].endswith("fd.png")
-    assert payload["plots"]["count"] == 2
-    plot = next(
-        item for item in payload["plots"]["items"] if item["instrument"] == "goes-xray"
-    )
-    assert plot["path"] == "bundles/demo/analysis/plots/goes-xray.png"
+    assert payload["images"] == {
+        "count": 2,
+        "omitted": 2,
+        "truncated": True,
+        "items": [],
+    }
+    assert payload["plots"] == {
+        "count": 2,
+        "omitted": 2,
+        "truncated": True,
+        "items": [],
+    }
     assert payload["coverage_gaps"] == {"count": 0}
     assert payload["input_errors"] == {"count": 0}
     assert payload["errors"] == {"count": 0}
@@ -1077,8 +1227,9 @@ def test_mcp_analyze_bundle_json_shape_and_bound_workspace(tmp_path: Path) -> No
     )
     assert invalid["schema_version"] == ANALYSIS_RESPONSE_SCHEMA_VERSION
     assert invalid["status"] == "error"
-    assert invalid["errors"]["items"][0]["code"] == "path_escape"
+    assert invalid["errors"]["count"] == 1
     assert invalid["reporting_facts"]["error_count"] == 1
+    assert invalid["reporting_facts"]["error_summaries"][0]["code"] == "path_escape"
 
     invalid_full = json.loads(
         jw_solarmonitor_analyze_bundle(
@@ -1101,7 +1252,10 @@ def test_mcp_analyze_bundle_json_shape_and_bound_workspace(tmp_path: Path) -> No
     )
     assert bad_detail["schema_version"] == ANALYSIS_RESPONSE_SCHEMA_VERSION
     assert bad_detail["status"] == "error"
-    assert bad_detail["errors"]["items"][0]["code"] == "invalid_input"
+    assert bad_detail["errors"]["count"] == 1
+    assert (
+        bad_detail["reporting_facts"]["error_summaries"][0]["code"] == "invalid_input"
+    )
 
 
 def test_pretool_hook_rewrites_analyze_bundle_workspace() -> None:
