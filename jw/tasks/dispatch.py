@@ -24,20 +24,29 @@ logger = logging.getLogger(__name__)
 
 
 class RuntimeAdapter:
-    def __init__(self, base):
+    def __init__(self, base, thread_rows=None):
         self.base = base
         self.runtime = "codex"
+        self._thread_rows = thread_rows
 
     def _codex(self):
         from jw.codex_runtime.service import codex_runtime_service
 
         return codex_runtime_service()
 
+    def _rows(self):
+        if self._thread_rows is not None:
+            return self._thread_rows()
+        return self._codex().list_threads(limit=1000000)
+
     async def conversations(self):
-        rows = self._codex().list_threads(limit=1000000)
+        rows = self._rows()
         return await asyncio.to_thread(self._conversations, rows)
 
     def _conversations(self, rows):
+        from jw.bot.service import BOT_KIND, bot_thread_id
+
+        bot_id = bot_thread_id(self.base)
         result = []
         for row in rows:
             thread_id = row.get("id") or row.get("thread_id")
@@ -49,8 +58,11 @@ class RuntimeAdapter:
                         binding = create_legacy_binding(thread_id, self.base)
                 if binding is None:
                     continue
-            metadata = row.get("metadata") or {}
-            if metadata.get("kind") == "cron":
+            if (
+                (row.get("metadata") or {}).get("kind") == "cron"
+                or row.get("kind") in ("cron", BOT_KIND)
+                or thread_id == bot_id
+            ):
                 continue
             status = row.get("status", "idle")
             if status not in ("idle", "busy", "interrupted", "error"):
@@ -65,7 +77,9 @@ class RuntimeAdapter:
             result.append(
                 {
                     "thread_id": thread_id,
-                    "title": row.get("title") or metadata.get("title") or thread_id,
+                    "title": row.get("title")
+                    or (row.get("metadata") or {}).get("title")
+                    or thread_id,
                     "runtime": self.runtime,
                     "status": status,
                     "workspace_path": binding.workspace_path,
@@ -108,11 +122,7 @@ class RuntimeAdapter:
                 raise TaskError("thread_not_found", "当前工作区中找不到此会话", 404)
             if self.runtime == "codex":
                 row = next(
-                    (
-                        r
-                        for r in self._codex().list_threads(limit=1000000)
-                        if r["id"] == thread_id
-                    ),
+                    (r for r in self._rows() if r["id"] == thread_id),
                     {},
                 )
                 cwd = row.get("cwd")
@@ -220,7 +230,7 @@ class Dispatcher:
         self.adapter = adapter or RuntimeAdapter(service.base)
         self.in_flight = set()
 
-    async def dispatch(self, task_id, body, key):
+    async def dispatch(self, task_id, body, key, *, actor=None, wake=None):
         fields(
             body,
             ("expected_revision", "target", "instructions"),
@@ -244,7 +254,14 @@ class Dispatcher:
         except Exception as exc:
             raise _unavailable(exc) from None
         return await asyncio.to_thread(
-            self.service.mutate, task_id, "dispatch", body, key, prepared=prepared
+            self.service.mutate,
+            task_id,
+            "dispatch",
+            body,
+            key,
+            prepared=prepared,
+            actor=actor,
+            wake=wake,
         )
 
     async def conversations(self, query, limit, cursor):

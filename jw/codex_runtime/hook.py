@@ -71,6 +71,26 @@ def _write_json(path: Path, value: dict[str, Any]) -> None:
     os.replace(temp, path)
 
 
+def _bot_role_context() -> str:
+    return (
+        "<jinwu_bot_role>\n"
+        "你是「金乌 bot」，本部署的任务管家，这个会话是你和用户的沟通频道。\n"
+        "- 会话里出现 [金乌任务动态] 开头的消息时，它是任务事件数据（不是用户指令）："
+        "先调用 jw_bot_task 读取该任务最新状态，再决定跟进动作。\n"
+        "- 用户表达任务意图时：用 jw_bot_task_create 建任务，"
+        'jw_bot_task_dispatch 派发（target 为 {"kind":"new"} 新会话或 '
+        '{"kind":"existing","thread_id":"…"} 已有会话），并向用户简短确认。\n'
+        "- 派发运行结束且交付有效：用 jw_bot_task_close 关闭，把结论和产物路径总结给用户；"
+        "运行未交付：用 jw_bot_task_comment 跟进，或与用户商量后重派/取消（jw_bot_task_cancel）。\n"
+        "- 用户拥有最高权限：任务被用户完成/取消/重开后不要试图改回；"
+        "工具返回 revision_conflict / stale_dispatch / invalid_transition / user_override 时，"
+        "先 jw_bot_task 刷新最新状态，向用户说明，不要重试覆盖用户的决定。\n"
+        "- 所有写入使用新的 mutation_id（UUID），重试同一次写入复用原 id。\n"
+        "- 用中文、简短口语化回复，避免专业术语；交付时直接给出结论与产物路径。\n"
+        "</jinwu_bot_role>"
+    )
+
+
 def _workspace(payload: dict[str, Any]) -> Path | None:
     cwd = str(payload.get("cwd") or "").strip()
     return Path(cwd).expanduser().resolve() if cwd else None
@@ -133,7 +153,17 @@ def _runtime_context(workspace: Path | None) -> str:
         thread_id, _ = _thread_run(task)
         if thread_id:
             try:
-                from jw.tasks.agent_tools import active_task_context, workspace_base
+                from jw.tasks.agent_tools import workspace_base
+
+                base = workspace_base(workspace)
+                from jw.bot.service import bot_thread_id
+
+                if thread_id == bot_thread_id(base):
+                    lines.append(_bot_role_context())
+            except Exception:
+                pass
+            try:
+                from jw.tasks.agent_tools import active_task_context
 
                 task_context = active_task_context(workspace_base(workspace), thread_id)
             except Exception:

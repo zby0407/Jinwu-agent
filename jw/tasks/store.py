@@ -62,6 +62,17 @@ class TaskStore:
                     scope TEXT NOT NULL, key TEXT NOT NULL, hash TEXT NOT NULL, response TEXT NOT NULL,
                     PRIMARY KEY(scope, key)
                 )""")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS bot_outbox (
+                    batch TEXT PRIMARY KEY, task_id TEXT NOT NULL,
+                    cursor_from INTEGER NOT NULL, cursor_to INTEGER NOT NULL,
+                    state TEXT NOT NULL, turn_id TEXT, attempts INTEGER NOT NULL DEFAULT 0,
+                    message TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                )""")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS bot_task_cursor (
+                    task_id TEXT PRIMARY KEY, cursor INTEGER NOT NULL
+                )""")
             conn.execute("PRAGMA user_version=1")
 
     @contextmanager
@@ -93,3 +104,16 @@ class TaskStore:
         return conn.execute("SELECT value FROM meta WHERE name=?", (name,)).fetchone()[
             0
         ]
+
+    @staticmethod
+    def get_value(conn, name, default=0):
+        row = conn.execute("SELECT value FROM meta WHERE name=?", (name,)).fetchone()
+        return row[0] if row is not None else default
+
+    @staticmethod
+    def set_value(conn, name, value):
+        conn.execute(
+            "INSERT INTO meta(name,value) VALUES(?,?) "
+            "ON CONFLICT(name) DO UPDATE SET value=excluded.value",
+            (name, value),
+        )

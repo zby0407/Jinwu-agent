@@ -20,6 +20,7 @@ from starlette.routing import Route
 from jw.coding_plan_usage import collect_coding_plan_usage
 from jw.config import get_effective_config
 from jw.http_api.codex_api import CODEX_ROUTES
+from jw.http_api.bot_api import BOT_ROUTES
 from jw.http_api.data_sources_api import DATA_SOURCE_ROUTES
 from jw.http_api.daily_papers_api import DAILY_PAPERS_ROUTES
 from jw.http_api.knowledge_api import KB_ROUTES
@@ -253,6 +254,9 @@ async def lifespan(_app):
     try:
         await start_memory_maintenance()
         tasks.append(asyncio.create_task(run_task_dispatcher()))
+        from jw.bot.followup import run_bot_followup
+
+        tasks.append(asyncio.create_task(run_bot_followup()))
         if update_scheduler_enabled():
             tasks.append(asyncio.create_task(run_update_scheduler()))
         if cron_scheduler_enabled():
@@ -373,6 +377,7 @@ app = Starlette(
         ),
         *CODEX_ROUTES,
         *TASK_ROUTES,
+        *BOT_ROUTES,
         # Read-only knowledge-base surface (see knowledge_api.py).
         *DAILY_PAPERS_ROUTES,
         *KB_ROUTES,
