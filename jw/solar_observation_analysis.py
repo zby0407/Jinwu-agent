@@ -37,9 +37,10 @@ COMPACT_REGION_LIMIT = 3
 COMPACT_ISSUE_LIMIT = 0
 COMPACT_INSTRUMENT_LIMIT = 8
 COMPACT_SERIES_ENTRY_LIMIT = 0
-COMPACT_PLOT_LIMIT = 0
+COMPACT_PLOT_LIMIT = 8
 COMPACT_LIMITATION_LIMIT = 8
 COMPACT_FACT_ISSUE_LIMIT = 5
+COMPACT_RESPONSE_CHARACTER_LIMIT = 6000
 PLOT_CJK_FONT_CANDIDATES = (
     "PingFang SC",
     "Hiragino Sans GB",
@@ -1888,8 +1889,31 @@ def _compact_plots(plots: object) -> dict[str, object]:
         "count": len(compacted),
         "omitted": omitted,
         "truncated": truncated,
+        "path_base": "workspace_root",
         "items": returned,
     }
+
+
+def _compact_response_characters(response: dict[str, object]) -> int:
+    return len(json.dumps(response, ensure_ascii=False, separators=(",", ":")))
+
+
+def _fit_plots_to_compact_response_budget(response: dict[str, object]) -> None:
+    plots = _as_dict(response.get("plots"))
+    items = list(_as_list(plots.get("items")))
+    if not items:
+        return
+    count = plots.get("count")
+    if not isinstance(count, int) or count < len(items):
+        count = len(items)
+    while (
+        items
+        and _compact_response_characters(response) > COMPACT_RESPONSE_CHARACTER_LIMIT
+    ):
+        items.pop()
+        plots["items"] = items
+        plots["omitted"] = max(count - len(items), 0)
+        plots["truncated"] = True
 
 
 def _short_text(value: object, limit: int = 120) -> object:
@@ -2105,6 +2129,7 @@ def compact_analysis_response(result: dict[str, object]) -> dict[str, object]:
         "input_errors": input_errors,
         "errors": errors,
     }
+    _fit_plots_to_compact_response_budget(response)
     return response
 
 

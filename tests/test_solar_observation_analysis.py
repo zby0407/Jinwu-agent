@@ -857,6 +857,43 @@ def test_compact_response_caps_repeated_sections_deterministically(
     assert compact["images"]["omitted"] == 35
 
 
+def test_compact_plot_entries_are_bounded_and_strip_long_tail_metadata(
+    synthetic_bundle: dict,
+) -> None:
+    result = analyze_observation_bundle(
+        synthetic_bundle["relative"],
+        workspace_root=synthetic_bundle["workspace"],
+        include_plots=False,
+    )
+    result["analysis"]["plots"]["items"] = [
+        {
+            "instrument": f"instrument-{index}",
+            "path": f"bundles/demo/analysis/plots/instrument-{index}.png",
+            "bytes": 12345,
+            "sha256": "abc123",
+            "scale": "linear",
+            "series": [{"series_id": "long-tail"}],
+        }
+        for index in range(10)
+    ]
+
+    compact = compact_analysis_response(result)
+    raw = json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
+    plots = compact["plots"]
+
+    assert len(raw) <= 6000
+    assert plots["count"] == 10
+    assert plots["path_base"] == "workspace_root"
+    assert len(plots["items"]) == 8
+    assert plots["omitted"] == 2
+    assert plots["truncated"] is True
+    assert plots["items"][0] == {
+        "instrument": "instrument-0",
+        "path": "bundles/demo/analysis/plots/instrument-0.png",
+    }
+    assert all(set(item) == {"instrument", "path"} for item in plots["items"])
+
+
 def test_mcp_compact_response_size_budget_and_reporting_order(tmp_path: Path) -> None:
     from jw.codex_runtime.mcp_bridge import jw_solarmonitor_analyze_bundle
     from jw.workspaces import ensure_thread_workspace
@@ -1034,7 +1071,11 @@ def test_compact_reporting_facts_are_self_contained_for_realistic_inputs(
     telemetry_instruments = compact["telemetry"]["instruments"]
     assert all("series" not in item for item in telemetry_instruments)
     assert compact["images"]["items"] == []
-    assert compact["plots"]["items"] == []
+    plots = compact["plots"]
+    assert plots["count"] == 3
+    assert len(plots["items"]) <= 3
+    assert plots.get("omitted", 0) + len(plots["items"]) == 3
+    assert all(set(item) == {"instrument", "path"} for item in plots["items"])
     assert compact["input_errors"]["items"] == []
 
 
@@ -1210,10 +1251,24 @@ def test_mcp_analyze_bundle_json_shape_and_bound_workspace(tmp_path: Path) -> No
     }
     assert payload["plots"] == {
         "count": 2,
-        "omitted": 2,
-        "truncated": True,
-        "items": [],
+        "truncated": False,
+        "path_base": "workspace_root",
+        "items": [
+            {
+                "instrument": "ace-plasma",
+                "path": "bundles/demo/analysis/plots/ace-plasma.png",
+            },
+            {
+                "instrument": "goes-xray",
+                "path": "bundles/demo/analysis/plots/goes-xray.png",
+            },
+        ],
     }
+    for plot in payload["plots"]["items"]:
+        plot_path = workspace_absolute / plot["path"]
+        assert plot["path"].startswith("bundles/demo/analysis/plots/")
+        assert plot_path.is_file()
+        assert plot_path.resolve().is_relative_to(workspace.resolve())
     assert payload["coverage_gaps"] == {"count": 0}
     assert payload["input_errors"] == {"count": 0}
     assert payload["errors"] == {"count": 0}
