@@ -7,6 +7,7 @@ import React, {
   useEffect,
   useMemo,
   Fragment,
+  type ReactNode,
 } from "react";
 import {
   AssistantRuntimeProvider,
@@ -138,6 +139,10 @@ interface ChatInterfaceProps {
   // while hidden and refreshes when the chat becomes visible again, so task
   // counts reflect edits made in the other view.
   visible?: boolean;
+  // Replace the default welcome dashboard (used by the 金乌 bot view).
+  emptyState?: ReactNode;
+  // Expose composer control to the surrounding view (bot empty-state prompts).
+  onComposerReady?: (api: { setText: (text: string) => void; focus: () => void } | null) => void;
   // Register a "submit a message on THIS (main) thread" function up to page so
   // the Agents board can loop an async result back to the main agent. Returns
   // false if the main chat is mid-run (can't take a turn). Cleared on unmount.
@@ -310,6 +315,8 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     onToggleWorkspace,
     workspaceOpen,
     visible,
+    emptyState,
+    onComposerReady,
   }) => {
     useThreadListRefresh();
     const [metaOpen, setMetaOpen] = useState<"tasks" | "files" | null>(null);
@@ -1187,6 +1194,12 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     }, []);
 
     useEffect(() => {
+      if (!onComposerReady) return;
+      onComposerReady({ setText: setComposerText, focus: focusComposerTextarea });
+      return () => onComposerReady(null);
+    }, [focusComposerTextarea, onComposerReady, setComposerText]);
+
+    useEffect(() => {
       const stageFileAnnotation = (event: Event) => {
         const detail = (event as CustomEvent<FileFeedbackDetail>).detail;
         if (!detail || detail.threadId !== threadId || !detail.quote.trim()) return;
@@ -1986,6 +1999,9 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
             ) : (
               <>
                 {messages.length === 0 && !isLoading && (
+                  emptyState ? (
+                    <div className="bot-empty-wrap">{emptyState}</div>
+                  ) : (
                   <div className="flex min-h-[42vh] flex-col items-center justify-center px-3 pt-12 text-center sm:pt-16">
                     <h2 className="text-pretty text-xl font-semibold tracking-tight sm:text-2xl">
                       今天想做点什么？
@@ -1998,6 +2014,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                       />
                     )}
                   </div>
+                  )
                 )}
                   <CodexAssistantThread
                     threadId={threadId}

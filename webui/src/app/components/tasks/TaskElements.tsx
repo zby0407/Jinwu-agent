@@ -35,7 +35,7 @@ export function relativeTime(value: string) {
 }
 
 export function actorName(actor: TaskActor) {
-  return { user: "你", agent: "Agent", system: "系统" }[actor.kind];
+  return { user: "你", agent: "Agent", bot: "金乌 bot", system: "系统" }[actor.kind];
 }
 
 export function TaskMarkdown({ content }: { content: string }) {

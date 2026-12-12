@@ -3,7 +3,7 @@ export type TaskStatus = typeof taskStatuses[number];
 export type OpenTaskStatus = Exclude<TaskStatus, "done" | "canceled">;
 export const taskPriorities = ["urgent", "high", "normal", "low"] as const;
 export type TaskPriority = typeof taskPriorities[number];
-export type TaskActor = { kind: "user" | "agent" | "system"; thread_id: string | null };
+export type TaskActor = { kind: "user" | "agent" | "bot" | "system"; thread_id: string | null };
 export type TaskArtifactInput = { thread_id: string; path: string; label?: string };
 export type TaskArtifact = {
   id: string; label: string; filename: string; media_type: string; size_bytes: number;

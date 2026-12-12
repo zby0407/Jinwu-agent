@@ -23,6 +23,7 @@ export interface ThreadItem {
    *  resolve. Used by the sidebar to keep these threads in "Requiring
    *  Attention" even when auto-approve is on. */
   needsUserInput: boolean;
+  kind: "chat" | "cron" | "bot";
 }
 
 type ThreadStatus = "idle" | "busy" | "interrupted" | "error";
@@ -103,6 +104,7 @@ export function useThreads(props: {
             ? row.titleGenerationStatus
             : undefined,
         needsUserInput: row.needsUserInput === true,
+        kind: row.kind === "bot" || row.kind === "cron" ? row.kind : "chat",
       }));
     },
     {
