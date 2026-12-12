@@ -246,6 +246,9 @@ export function GitGraphPanel({
   const [limit, setLimit] = useState<number>(60);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [experimentName, setExperimentName] = useState("");
+  const [experimentHypothesis, setExperimentHypothesis] = useState("");
+  const [experimentBusy, setExperimentBusy] = useState(false);
 
   const [selectedSha, setSelectedSha] = useState<string | null>(null);
   const [detail, setDetail] = useState<GitCommitDetail | null>(null);
@@ -398,6 +401,36 @@ export function GitGraphPanel({
     }
   };
 
+  const mutateExperiment = async (action: string, values: Record<string, unknown>) => {
+    if (!threadId) return;
+    setExperimentBusy(true);
+    try {
+      const response = await fetch(
+        `${baseUrl}/api/workspace/git/experiments?threadId=${encodeURIComponent(threadId)}`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(apiKey ? { "X-Api-Key": apiKey } : {}),
+          },
+          body: JSON.stringify({ action, ...values }),
+        }
+      );
+      const body = await response.json();
+      if (!response.ok) throw new Error(body?.error || "实验操作失败。");
+      if (action === "start") {
+        setExperimentName("");
+        setExperimentHypothesis("");
+      }
+      await loadGraph(true);
+      toast.success(action === "promote" ? "实验已合入项目工作区" : action === "archive" ? "实验已归档" : "实验分支已创建");
+    } catch (reason) {
+      toast.error(reason instanceof Error ? reason.message : "实验操作失败。");
+    } finally {
+      setExperimentBusy(false);
+    }
+  };
+
   const commits = useMemo(() => graph?.commits ?? [], [graph]);
   const filteredCommits = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -491,6 +524,42 @@ export function GitGraphPanel({
           <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
         </button>
       </div>
+
+      {graph?.enabled && (
+        <section aria-label="项目实验" className="max-h-56 shrink-0 space-y-2 overflow-y-auto border-b border-border px-3 py-2">
+          <form
+            className="flex flex-wrap gap-1.5"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void mutateExperiment("start", { name: experimentName, hypothesis: experimentHypothesis });
+            }}
+          >
+            <input aria-label="实验名称" value={experimentName} onChange={(event) => setExperimentName(event.target.value)} placeholder="实验名称" className="h-7 min-w-24 flex-1 rounded border border-border bg-background px-2 text-[11px]" />
+            <input aria-label="实验假设" value={experimentHypothesis} onChange={(event) => setExperimentHypothesis(event.target.value)} placeholder="假设" className="h-7 min-w-28 flex-[2] rounded border border-border bg-background px-2 text-[11px]" />
+            <button disabled={experimentBusy || !experimentName.trim()} className="h-7 rounded bg-[var(--brand)] px-2 text-[11px] text-white disabled:opacity-50">开始实验</button>
+          </form>
+          {(graph.experiments ?? []).map((experiment) => (
+            <article key={experiment.branch} className="rounded border border-border/80 bg-background/70 px-2 py-1.5 text-[11px]">
+              <div className="flex items-center gap-2">
+                <GitBranch className="size-3 shrink-0 text-[var(--brand)]" />
+                <span className="font-medium">{experiment.name}</span>
+                <span className="font-mono text-muted-foreground">{experiment.branch}</span>
+                <span className="ml-auto text-muted-foreground">{experiment.status}</span>
+                {experiment.status === "active" && <>
+                  <button disabled={experimentBusy} onClick={() => void mutateExperiment("promote", { branch: experiment.branch })} className="rounded border border-border px-1.5 py-0.5 hover:bg-muted disabled:opacity-50">合入</button>
+                  <button disabled={experimentBusy} onClick={() => void mutateExperiment("archive", { branch: experiment.branch })} className="rounded border border-border px-1.5 py-0.5 hover:bg-muted disabled:opacity-50">归档</button>
+                </>}
+              </div>
+              {experiment.hypothesis && <p className="mt-1 text-muted-foreground">假设：{experiment.hypothesis}</p>}
+              <div className="mt-1 flex flex-wrap gap-x-3 text-muted-foreground">
+                {Object.entries(experiment.metrics ?? {}).map(([key, value]) => <span key={key}>{key}: {String(value)}</span>)}
+                {(experiment.diff?.files ?? []).map((file) => <span key={file.path}>{file.status} {file.path}</span>)}
+              </div>
+              {experiment.diff?.summary && <pre className="mt-1 whitespace-pre-wrap text-[10px] text-muted-foreground">{experiment.diff.summary}</pre>}
+            </article>
+          ))}
+        </section>
+      )}
 
       {graph?.enabled && commits.length > 0 && (
         <div className="flex shrink-0 items-center gap-1.5 border-b border-border/60 px-3 py-1.5">

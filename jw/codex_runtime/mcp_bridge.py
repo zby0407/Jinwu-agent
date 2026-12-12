@@ -27,6 +27,7 @@ from jw.memory import (
 )
 from jw.memory.project import resolve_project_id
 from jw.paths import MEMORIES_DIR, WORKSPACE_ROOT
+from jw import paths as jw_paths
 
 mcp = FastMCP(
     "jw",
@@ -128,6 +129,44 @@ def _workspace_config(workspace: str = "", agent: str = "codex") -> dict[str, An
     """Build the same task config shape LangGraph injected into legacy tools."""
     _, _, config = _task_execution_context(agent, workspace or str(WORKSPACE_ROOT))
     return config
+
+
+def _experiment_workspace(workspace: str = "", project: str = "", thread: str = "") -> Path:
+    value = workspace.strip()
+    if not value:
+        return jw_paths.active_workspace().resolve()
+    return Path(value).expanduser().resolve()
+
+
+async def _run_experiment(operation: str, workspace: str, project: str, thread: str, **arguments: Any) -> str:
+    import jw.workspace_git as workspace_git
+
+    root = _experiment_workspace(workspace, project, thread)
+    with jw_paths.workspace_context(root):
+        result = await asyncio.to_thread(
+            getattr(workspace_git, operation), workspace=str(root), **arguments
+        )
+    return result if isinstance(result, str) else _dump(result)
+
+
+@mcp.tool(name="exp_branch_start", description="Start a project-scoped isolated experiment worktree with hypothesis metadata.")
+async def exp_branch_start(name: str, hypothesis: str = "", workspace: str = "", project: str = "", thread: str = "", metrics: dict[str, Any] | None = None, context: dict[str, Any] | None = None) -> str:
+    return await _run_experiment("exp_branch_start", workspace, project, thread or str((context or {}).get("thread", "")), name=name, hypothesis=hypothesis, metrics=metrics)
+
+
+@mcp.tool(name="exp_branch_compare", annotations=_READ_ONLY, description="Compare active and archived project experiment branches, hypotheses, metrics, and diffs.")
+async def exp_branch_compare(workspace: str = "", project: str = "", thread: str = "", branches: list[str] | None = None, context: dict[str, Any] | None = None) -> str:
+    return await _run_experiment("exp_branch_compare", workspace, project, thread or str((context or {}).get("thread", "")), branches=branches)
+
+
+@mcp.tool(name="exp_branch_promote", description="Promote an experiment branch into the project main branch.")
+async def exp_branch_promote(branch: str, workspace: str = "", project: str = "", thread: str = "", context: dict[str, Any] | None = None) -> str:
+    return await _run_experiment("exp_branch_promote", workspace, project, thread or str((context or {}).get("thread", "")), branch=branch)
+
+
+@mcp.tool(name="exp_branch_archive", description="Archive an experiment branch with a durable tag and remove its temporary worktree.")
+async def exp_branch_archive(branch: str, reason: str = "", workspace: str = "", project: str = "", thread: str = "", context: dict[str, Any] | None = None) -> str:
+    return await _run_experiment("exp_branch_archive", workspace, project, thread or str((context or {}).get("thread", "")), branch=branch, reason=reason)
 
 
 @mcp.tool(
@@ -1305,112 +1344,6 @@ async def jw_specialist_tool_call(
     return await _invoke_specialist_tool_async(
         tool, arguments or {}, workspace or str(WORKSPACE_ROOT), agent
     )
-
-
-async def _invoke_experiment_primitive(
-    operation: str,
-    *,
-    workspace: str,
-    context: dict[str, Any] | None = None,
-    **arguments: Any,
-) -> str:
-    """Adapt the stable MCP contract to the project workspace primitives.
-
-    The primitive owns git/worktree behavior.  This bridge only supplies the
-    request context and forwards the JSON-compatible result unchanged.
-    """
-    try:
-        from jw import workspace_git
-
-        primitive = getattr(workspace_git, operation)
-    except (ImportError, AttributeError) as exc:
-        return _dump({"status": "error", "error": f"{type(exc).__name__}: {exc}"})
-
-    try:
-        workspace_path = (
-            Path(workspace or (context or {})["workspace"]).expanduser().resolve()
-        )
-        with jw_paths.workspace_context(workspace_path):
-            result = await asyncio.to_thread(
-                primitive, workspace=str(workspace_path), **arguments
-            )
-    except Exception as exc:
-        return _dump({"status": "error", "error": f"{type(exc).__name__}: {exc}"})
-    return result if isinstance(result, str) else _dump(result)
-
-
-@mcp.tool(
-    description="Start an isolated experiment branch through JW workspace primitives."
-)
-async def exp_branch_start(
-    project: str,
-    thread: str,
-    workspace: str,
-    name: str = "",
-    context: dict[str, Any] | None = None,
-    hypothesis: str = "",
-    metrics: dict[str, Any] | None = None,
-) -> str:
-    return await _invoke_experiment_primitive(
-        "exp_branch_start",
-        workspace=workspace,
-        name=name,
-        context=context,
-        hypothesis=hypothesis,
-        metrics=metrics,
-    )
-
-
-@mcp.tool(description="Compare an experiment branch through JW workspace primitives.")
-async def exp_branch_compare(
-    project: str,
-    thread: str,
-    workspace: str,
-    branches: list[str] | None = None,
-    context: dict[str, Any] | None = None,
-) -> str:
-    return await _invoke_experiment_primitive(
-        "exp_branch_compare",
-        workspace=workspace,
-        branches=branches,
-        context=context,
-    )
-
-
-@mcp.tool(description="Promote an experiment branch through JW workspace primitives.")
-async def exp_branch_promote(
-    project: str,
-    thread: str,
-    workspace: str,
-    branch: str = "",
-    context: dict[str, Any] | None = None,
-) -> str:
-    return await _invoke_experiment_primitive(
-        "exp_branch_promote",
-        workspace=workspace,
-        branch=branch,
-        context=context,
-    )
-
-
-@mcp.tool(description="Archive an experiment branch through JW workspace primitives.")
-async def exp_branch_archive(
-    project: str,
-    thread: str,
-    workspace: str,
-    branch: str = "",
-    context: dict[str, Any] | None = None,
-    reason: str = "",
-) -> str:
-    return await _invoke_experiment_primitive(
-        "exp_branch_archive",
-        workspace=workspace,
-        branch=branch,
-        context=context,
-        reason=reason,
-    )
-
-
 @mcp.tool(
     description="Start a Jinwu built-in specialist sub-agent as a bounded background job; wait with jw_subagent_wait."
 )
