@@ -330,6 +330,8 @@ _WORKSPACE_TOOL_INPUTS = {
     "jw_lit_distill",
     "jw_solarmonitor_snapshot",
     "jw_solarmonitor_materialize_images",
+    "jw_solarmonitor_build_bundle",
+    "jw_solarmonitor_analyze_bundle",
 }
 
 
@@ -360,6 +362,8 @@ def _rewritten_input(
             "jw_lit_distill",
             "jw_solarmonitor_snapshot",
             "jw_solarmonitor_materialize_images",
+            "jw_solarmonitor_build_bundle",
+            "jw_solarmonitor_analyze_bundle",
         }
     ):
         updated["workspace"] = cwd
