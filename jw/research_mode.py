@@ -16,7 +16,10 @@ def read_review(workspace: str | Path, session_id: str) -> dict[str, Any]:
     for candidate in candidates:
         try:
             value = json.loads(candidate.read_text(encoding="utf-8"))
-            if isinstance(value, dict) and session_id in (value.get("session_id"), value.get("critic_id")):
+            if isinstance(value, dict) and session_id in (
+                value.get("session_id"),
+                value.get("critic_id"),
+            ):
                 return value
         except (OSError, ValueError):
             continue
@@ -24,14 +27,20 @@ def read_review(workspace: str | Path, session_id: str) -> dict[str, Any]:
 
 
 def write_review(workspace: str | Path, value: dict[str, Any]) -> None:
-    path = Path(workspace) / ".research-reviews" / f"{Path(value['session_id']).name}.json"
+    path = (
+        Path(workspace) / ".research-reviews" / f"{Path(value['session_id']).name}.json"
+    )
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.write_text(
+        json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
     os.replace(temporary, path)
 
 
-def evidence_level(report: dict[str, Any], recalculations: list[dict[str, Any]] | None = None) -> str:
+def evidence_level(
+    report: dict[str, Any], recalculations: list[dict[str, Any]] | None = None
+) -> str:
     """Apply conservative product semantics to the critic's original fields."""
     verdict = report.get("verdict")
     checks = report.get("claim_checks")
@@ -49,7 +58,9 @@ def evidence_level(report: dict[str, Any], recalculations: list[dict[str, Any]] 
     if verdict not in ("pass", "pass_with_limits"):
         return "证据不足"
     reproduced = any(
-        isinstance(item, dict) and item.get("return_code") == 0 and item.get("input_unchanged") is True
+        isinstance(item, dict)
+        and item.get("return_code") == 0
+        and item.get("input_unchanged") is True
         and item.get("sandbox_discarded") is True
         and item.get("input_sha256_before")
         and item.get("input_sha256_before") == item.get("input_sha256_after")

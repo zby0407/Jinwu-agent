@@ -49,5 +49,9 @@ def test_robust_review_requires_complete_isolated_reproduction() -> None:
         "input_sha256_after": "same",
     }
 
-    assert evidence_level(_report("pass", "A", "confirmed"), [recalculation]) == "稳健复核"
-    assert evidence_level(_report("pass_with_limits", "A"), [recalculation]) == "初步支持"
+    assert (
+        evidence_level(_report("pass", "A", "confirmed"), [recalculation]) == "稳健复核"
+    )
+    assert (
+        evidence_level(_report("pass_with_limits", "A"), [recalculation]) == "初步支持"
+    )

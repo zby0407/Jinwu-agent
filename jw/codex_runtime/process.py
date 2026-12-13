@@ -136,6 +136,7 @@ def ensure_isolated_codex_home(codex_home: Path) -> None:
         codex_home.chmod(0o700)
     except OSError:
         pass
+    sync_codex_api_key_auth(codex_home)
     config_path = codex_home / "config.toml"
     if config_path.exists():
         return
@@ -145,7 +146,7 @@ def ensure_isolated_codex_home(codex_home: Path) -> None:
     config = get_effective_config()
     lines = [
         "# Managed by JW. This file is created once; later edits are preserved.",
-        f'model_reasoning_effort = {json.dumps(config.reasoning_effort or "high")}',
+        f"model_reasoning_effort = {json.dumps(config.reasoning_effort or 'high')}",
         "",
     ]
     if config.custom_openai_base_url and config.custom_openai_api_key:
@@ -161,6 +162,36 @@ def ensure_isolated_codex_home(codex_home: Path) -> None:
         )
     config_path.write_text("\n".join(lines), encoding="utf-8")
     config_path.chmod(0o600)
+
+
+def sync_codex_api_key_auth(codex_home: Path) -> None:
+    """Mirror the configured OpenAI API key into Codex auth.json.
+
+    The vendored Codex CLI authenticates the default openai provider from
+    auth.json inside its home; it does not fall back to the OPENAI_API_KEY
+    environment variable we inject. Without this file every turn fails with
+    401 Missing bearer or basic authentication in header. OAuth mode manages
+    its own token material in auth.json, so it is left untouched.
+    """
+    from jw.config import get_effective_config
+
+    config = get_effective_config()
+    if getattr(config, "openai_auth_mode", "api_key") != "api_key":
+        return
+    api_key = str(getattr(config, "openai_api_key", "") or "").strip()
+    if not api_key:
+        return
+    auth_path = codex_home / "auth.json"
+    payload = json.dumps({"OPENAI_API_KEY": api_key})
+    try:
+        if auth_path.read_text(encoding="utf-8").strip() == payload:
+            return
+    except (FileNotFoundError, OSError, UnicodeDecodeError):
+        pass
+    temporary = auth_path.with_name(".auth.json.tmp")
+    temporary.write_text(payload, encoding="utf-8")
+    temporary.chmod(0o600)
+    temporary.replace(auth_path)
 
 
 def migrate_legacy_sessions(

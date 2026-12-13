@@ -1150,7 +1150,9 @@ def _serialized_json_string_arguments(
             continue
         annotation = getattr(field, "annotation", None)
         origin = get_origin(annotation)
-        is_optional_string = origin in (Union, UnionType) and str in get_args(annotation)
+        is_optional_string = origin in (Union, UnionType) and str in get_args(
+            annotation
+        )
         if annotation is str or is_optional_string:
             updated[name] = json.dumps(value, ensure_ascii=False)
             normalized.append(name)

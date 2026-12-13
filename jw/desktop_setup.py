@@ -329,8 +329,17 @@ def config_from_payload(payload: Any):
     config.provider = provider
     config.model = model
     if reasoning_effort:
-        if reasoning_effort not in {"none", "minimal", "low", "medium", "high", "xhigh"}:
-            raise SetupError("reasoning_effort 必须是 none、minimal、low、medium、high 或 xhigh")
+        if reasoning_effort not in {
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+        }:
+            raise SetupError(
+                "reasoning_effort 必须是 none、minimal、low、medium、high 或 xhigh"
+            )
         config.reasoning_effort = reasoning_effort
     config.agent_model_overrides = agent_model_overrides
     config.ui_backend = "webui"

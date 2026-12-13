@@ -75,7 +75,9 @@ def _base_workspace_root() -> Path:
     return Path(jw_paths.WORKSPACE_ROOT).expanduser().resolve()
 
 
-def _resolve_thread_workspace(thread_id: str) -> tuple[Path | None, Any | None, str | None]:
+def _resolve_thread_workspace(
+    thread_id: str,
+) -> tuple[Path | None, Any | None, str | None]:
     """Resolve and validate the workspace directory bound to ``thread_id``."""
 
     cleaned = thread_id.strip()
@@ -641,7 +643,9 @@ async def mutate_workspace_experiment(request: Request) -> JSONResponse:
             )
         elif action == "promote":
             result = await asyncio.to_thread(
-                exp_branch_promote, workspace, str(payload.get("branch", "")),
+                exp_branch_promote,
+                workspace,
+                str(payload.get("branch", "")),
                 Path(binding.project_shared),
             )
         elif action == "archive":
@@ -663,12 +667,15 @@ async def get_workspace_ledger(request: Request) -> JSONResponse:
     thread_id = request.query_params.get("threadId", "")
     workspace, binding, err = _resolve_thread_workspace(thread_id)
     if err or workspace is None or binding is None:
-        return _json({"error": "无法定位该任务的工作区。", "reason": err}, status_code=404)
+        return _json(
+            {"error": "无法定位该任务的工作区。", "reason": err}, status_code=404
+        )
     try:
         limit = max(1, min(200, int(request.query_params.get("limit", "100"))))
     except ValueError:
         return _json({"error": "limit 参数无效。"}, status_code=400)
     from jw.experiment_ledger import read_entries
+
     entries = await asyncio.to_thread(read_entries, Path(binding.project_shared), limit)
     return _json({"entries": entries})
 
