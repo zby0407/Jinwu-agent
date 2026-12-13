@@ -25,7 +25,7 @@ import {
   useCodexAssistantRuntime,
 } from "@/lib/useCodexAssistantRuntime";
 import { CodexApprovalCard } from "@/app/components/CodexApprovalCard";
-import { ResearchModeControl } from "@/app/components/ResearchModeControl";
+import { ResearchModeReviewCard } from "@/app/components/ResearchModeReviewCard";
 import {
   ComposerCommandMenu,
   type ComposerMenuItem,
@@ -2695,7 +2695,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                   ))}
                 </div>
               )}
-              {runtime.agentRuntime === "codex" && <ResearchModeControl threadId={threadId} busy={isLoading} />}
+              {runtime.agentRuntime === "codex" && <ResearchModeReviewCard threadId={threadId} />}
               <div
                 role="separator"
                 aria-orientation="horizontal"

@@ -3,6 +3,7 @@
 import { useState, type ComponentType } from "react";
 import { KeyRound, Orbit, Sliders as SlidersHorizontal } from "@/components/kubai-icons";
 import { ModelSettings } from "@/app/components/ModelSettings";
+import { ResearchModeSettings } from "@/app/components/ResearchModeSettings";
 import { ScientificDataInterfaces } from "@/app/components/ScientificDataInterfaces";
 import { cn } from "@/lib/utils";
 import { useCollapseAgentActions } from "@/lib/uiSettings";
@@ -17,7 +18,7 @@ const sections: Array<{
 }> = [
   { id: "models", label: "模型与 API", description: "云端、兼容接口与本地模型", icon: Orbit },
   { id: "interfaces", label: "识别 API", description: "PDF、图表识别与数据源发现服务", icon: KeyRound },
-  { id: "preferences", label: "界面偏好", description: "会话界面显示偏好", icon: SlidersHorizontal },
+  { id: "preferences", label: "会话偏好", description: "会话界面与科研模式偏好", icon: SlidersHorizontal },
 ];
 
 
@@ -81,7 +82,12 @@ export function ModelManagement() {
               <p className="mt-1 text-sm text-muted-foreground">{active.description}</p>
             </div>
             {section === "interfaces" && <ScientificDataInterfaces />}
-            {section === "preferences" && <InterfacePreferences />}
+            {section === "preferences" && (
+              <div className="flex flex-col gap-4">
+                <InterfacePreferences />
+                <ResearchModeSettings />
+              </div>
+            )}
           </section>
         )}
       </div>
