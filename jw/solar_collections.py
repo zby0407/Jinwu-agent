@@ -363,7 +363,8 @@ def canonical_record_key(
         raise ValidationError(
             f"invalid record_type {record_type!r}; expected one of: {allowed}"
         )
-    clean_date = _normalize_req_str(date, "date")
+    raw_date = _normalize_req_str(date, "date")
+    clean_date = _compact_date_if_possible(raw_date)
 
     if record_key is not None:
         if not isinstance(record_key, str):
@@ -372,6 +373,9 @@ def canonical_record_key(
         if "\x00" in cleaned_key or "\n" in cleaned_key or "\r" in cleaned_key:
             raise ValidationError("record_key contains invalid control characters")
         if cleaned_key:
+            prefix = f"{record_type}:{raw_date}:"
+            if cleaned_key.startswith(prefix):
+                return f"{record_type}:{clean_date}:{cleaned_key.removeprefix(prefix)}"
             return cleaned_key
 
     if record_type == "full_disk":
@@ -1303,7 +1307,7 @@ def update_dataset(
                 target_ids = _normalize_id_list(payload["bookmark_ids"], "bookmark_ids")
                 records: list[dict[str, Any]] = []
                 for bid in target_ids:
-                    bm = bookmarks_by_id.get(bid) or existing_records_by_id.get(bid)
+                    bm = existing_records_by_id.get(bid) or bookmarks_by_id.get(bid)
                     if bm is None:
                         raise NotFoundError(f"bookmark not found: {bid}")
                     records.append(copy.deepcopy(bm))
@@ -1330,7 +1334,7 @@ def update_dataset(
                         current_ids.append(bid)
                 records = []
                 for bid in current_ids:
-                    bm = bookmarks_by_id.get(bid) or existing_records_by_id.get(bid)
+                    bm = existing_records_by_id.get(bid) or bookmarks_by_id.get(bid)
                     if bm is not None:
                         records.append(copy.deepcopy(bm))
         else:

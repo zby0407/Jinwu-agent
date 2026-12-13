@@ -92,6 +92,38 @@ def test_canonical_record_keys(kwargs: dict[str, str], expected: str) -> None:
     assert sc.canonical_record_key(**kwargs) == expected
 
 
+@pytest.mark.parametrize("explicit", [False, True])
+def test_equivalent_dates_upsert_one_bookmark(explicit: bool) -> None:
+    payload = {"record_type": "daily_snapshot", "date": "2026-12-07"}
+    if explicit:
+        payload["record_key"] = "daily_snapshot:2026-12-07:all"
+    _, first = sc.upsert_bookmark(payload)
+    created, second = sc.upsert_bookmark(
+        {"record_type": "daily_snapshot", "date": "20261207"}
+    )
+    assert not created
+    assert first["id"] == second["id"]
+    assert second["record_key"] == "daily_snapshot:20261207:all"
+
+
+def test_dataset_edits_preserve_existing_samples() -> None:
+    _, first = sc.upsert_bookmark(
+        {"record_type": "daily_snapshot", "date": "20261207", "note": "original"}
+    )
+    dataset = sc.create_dataset({"name": "sample", "bookmark_ids": [first["id"]]})
+    sc.update_bookmark(first["id"], {"note": "revised"})
+    renamed = sc.update_dataset(
+        dataset["id"], {"name": "renamed", "bookmark_ids": [first["id"]]}
+    )
+    assert renamed["records"] == dataset["records"]
+
+    _, second = sc.upsert_bookmark(
+        {"record_type": "daily_snapshot", "date": "20261208"}
+    )
+    expanded = sc.update_dataset(dataset["id"], {"add_bookmark_ids": [second["id"]]})
+    assert expanded["records"] == [first, second]
+
+
 @pytest.mark.parametrize(
     "bad_id",
     [

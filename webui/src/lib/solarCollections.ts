@@ -176,19 +176,20 @@ export function makeRecordKey(params: {
   coronal_hole?: string | null;
   event_id?: string | null;
 }): string {
+  const date = params.date.trim().replace(/^(\d{4})-?(\d{2})-?(\d{2})$/, "$1$2$3");
   switch (params.record_type) {
     case "full_disk":
-      return `full_disk:${params.date}:${params.instrument ?? ""}`;
+      return `full_disk:${date}:${params.instrument ?? ""}`;
     case "active_region":
-      return `active_region:${params.date}:${params.region ?? ""}:${params.instrument || "summary"}`;
+      return `active_region:${date}:${params.region ?? ""}:${params.instrument || "summary"}`;
     case "coronal_hole":
-      return `coronal_hole:${params.date}:${params.coronal_hole ?? ""}`;
+      return `coronal_hole:${date}:${params.coronal_hole ?? ""}`;
     case "swpc_event":
-      return `swpc_event:${params.date}:${params.event_id ?? ""}`;
+      return `swpc_event:${date}:${params.event_id ?? ""}`;
     case "telemetry":
-      return `telemetry:${params.date}:${params.instrument ?? ""}`;
+      return `telemetry:${date}:${params.instrument ?? ""}`;
     case "daily_snapshot":
-      return `daily_snapshot:${params.date}:all`;
+      return `daily_snapshot:${date}:all`;
   }
 }
 
