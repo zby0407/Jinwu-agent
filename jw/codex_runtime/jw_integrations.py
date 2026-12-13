@@ -145,6 +145,10 @@ def sync_jw_agents(
     all_skill_paths = _skill_config_paths(codex_home)
     written: list[str] = []
     roles: dict[str, dict[str, str]] = {}
+    from jw.config import get_effective_config
+    from jw.llm.patches import resolve_agent_model_route
+
+    route_config = get_effective_config()
     for spec in specs:
         name = str(spec.get("name") or "")
         if name not in exposed:
@@ -203,6 +207,15 @@ def sync_jw_agents(
             f"description = {_toml_basic_string(str(spec.get('description') or f'Jinwu {name} specialist'))}",
             f"developer_instructions = {_toml_basic_string(instructions)}",
         ]
+        route = resolve_agent_model_route(route_config, name)
+        if route.model and route.model != route_config.model:
+            lines.append(f"model = {_toml_basic_string(route.model)}")
+        if route.provider and route.provider != route_config.provider:
+            lines.append(f"model_provider = {_toml_basic_string(route.provider)}")
+        if route.reasoning_effort and route.reasoning_effort != route_config.reasoning_effort:
+            lines.append(
+                f"model_reasoning_effort = {_toml_basic_string(route.reasoning_effort)}"
+            )
         if spec.get("_restrict_tools"):
             lines.extend(["", "[features]", "shell_tool = false"])
         disabled_skill_paths = []
@@ -234,6 +247,9 @@ def sync_jw_agents(
             "modelCallLimit": model_call_limit
             if isinstance(model_call_limit, int)
             else None,
+            "model": route.model,
+            "modelProvider": route.provider,
+            "modelReasoningEffort": route.reasoning_effort,
         }
     metadata = {"count": len(written), "agents": sorted(written), "roles": roles}
     (codex_home / "jw-agents.json").write_text(

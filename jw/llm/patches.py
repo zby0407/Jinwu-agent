@@ -26,6 +26,7 @@ Utilities:
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 from typing import Any
 
 
@@ -948,9 +949,14 @@ def _patch_qwen_reasoning_passback(model: Any) -> None:
 _model_passthrough_patched = False
 
 
-def _resolve_agent_model(
-    cfg: Any, agent_name: str | None
-) -> tuple[str | None, str | None]:
+@dataclass(frozen=True)
+class AgentModelRoute:
+    model: str | None
+    provider: str | None
+    reasoning_effort: str | None
+
+
+def resolve_agent_model_route(cfg: Any, agent_name: str | None) -> AgentModelRoute:
     """Resolve the ``(model, provider)`` for one async sub-agent.
 
     Reads ``cfg.agent_model_overrides`` — a comma-separated
@@ -962,8 +968,9 @@ def _resolve_agent_model(
     """
     model = getattr(cfg, "model", None)
     provider = getattr(cfg, "provider", None)
+    effort = getattr(cfg, "reasoning_effort", None)
     if not agent_name:
-        return model, provider
+        return AgentModelRoute(model, provider, effort)
     raw = getattr(cfg, "agent_model_overrides", "") or ""
     for token in raw.split(","):
         token = token.strip()
@@ -972,11 +979,23 @@ def _resolve_agent_model(
         name, _, rest = token.partition(":")
         if name.strip() != agent_name:
             continue
-        override_model, _, override_provider = rest.partition(":")
+        parts = [part.strip() for part in rest.split(":")]
+        override_model = parts[0] if parts else ""
+        override_provider = parts[1] if len(parts) > 1 else ""
+        override_effort = parts[2] if len(parts) > 2 else ""
         if override_model.strip():
-            return override_model.strip(), override_provider.strip() or provider
-        return model, provider
-    return model, provider
+            return AgentModelRoute(
+                override_model, override_provider or provider, override_effort or effort
+            )
+        return AgentModelRoute(model, provider, effort)
+    return AgentModelRoute(model, provider, effort)
+
+
+def _resolve_agent_model(
+    cfg: Any, agent_name: str | None
+) -> tuple[str | None, str | None]:
+    route = resolve_agent_model_route(cfg, agent_name)
+    return route.model, route.provider
 
 
 def _read_cfg_configurable(agent_name: str | None = None) -> dict[str, str]:
@@ -1000,6 +1019,9 @@ def _read_cfg_configurable(agent_name: str | None = None) -> dict[str, str]:
         out["model"] = model
     if isinstance(provider, str) and provider:
         out["model_provider"] = provider
+    effort = resolve_agent_model_route(cfg, agent_name).reasoning_effort
+    if isinstance(effort, str) and effort:
+        out["model_reasoning_effort"] = effort
     # ``start_async_task`` creates a fresh remote thread.  Preserve the
     # originating task's workspace scope explicitly so that remote child uses
     # the parent's run directory instead of silently creating an unrelated one.
