@@ -43,7 +43,7 @@ jobs:
                   for failure in (*case.findall("failure"), *case.findall("error")):
                       name = f"{case.get('classname')}::{case.get('name')}"
                       detail = failure.text or failure.get("message", "")
-                      message = f"{name}\n{detail}"[:12000]
+                      message = f"{name}\n{failure.get('message', '')}\n{detail[-10000:]}"
                       message = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
                       print(f"::error title=Pytest failure::{message}")
           PY
