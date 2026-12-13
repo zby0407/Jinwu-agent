@@ -145,7 +145,7 @@ def ensure_isolated_codex_home(codex_home: Path) -> None:
     config = get_effective_config()
     lines = [
         "# Managed by JW. This file is created once; later edits are preserved.",
-        f'model_reasoning_effort = {json.dumps(config.reasoning_effort or "high")}',
+        f"model_reasoning_effort = {json.dumps(config.reasoning_effort or 'high')}",
         "",
     ]
     if config.custom_openai_base_url and config.custom_openai_api_key:

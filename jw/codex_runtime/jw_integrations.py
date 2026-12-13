@@ -213,7 +213,10 @@ def sync_jw_agents(
             lines.append(f"model = {_toml_basic_string(route.model)}")
         if route.provider and route.provider != route_config.provider:
             lines.append(f"model_provider = {_toml_basic_string(route.provider)}")
-        if route.reasoning_effort and route.reasoning_effort != route_config.reasoning_effort:
+        if (
+            route.reasoning_effort
+            and route.reasoning_effort != route_config.reasoning_effort
+        ):
             lines.append(
                 f"model_reasoning_effort = {_toml_basic_string(route.reasoning_effort)}"
             )
