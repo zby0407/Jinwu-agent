@@ -25,6 +25,7 @@ import {
   useCodexAssistantRuntime,
 } from "@/lib/useCodexAssistantRuntime";
 import { CodexApprovalCard } from "@/app/components/CodexApprovalCard";
+import { ResearchModeControl } from "@/app/components/ResearchModeControl";
 import {
   ComposerCommandMenu,
   type ComposerMenuItem,
@@ -2694,6 +2695,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                   ))}
                 </div>
               )}
+              {runtime.agentRuntime === "codex" && <ResearchModeControl threadId={threadId} busy={isLoading} />}
               <div
                 role="separator"
                 aria-orientation="horizontal"
@@ -2946,7 +2948,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                     activeProvider={modelOverride?.model_provider}
                     activeModel={modelOverride?.model ?? modelRegistry.defaultEntry?.name ?? null}
                   />
-                  <div ref={autoApproveMenuRef} className="relative">
+                  {runtime.agentRuntime !== "codex" && <div ref={autoApproveMenuRef} className="relative">
                     <button
                       type="button"
                       onPointerDown={(event) => event.stopPropagation()}
@@ -3021,7 +3023,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                         </div>
                       </div>
                     )}
-                  </div>
+                  </div>}
                 </div>
                 <div className="flex items-center justify-end gap-1.5">
                   <ContextUsageIndicator

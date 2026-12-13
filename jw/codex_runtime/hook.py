@@ -1092,6 +1092,20 @@ def _pretool_result(payload: dict[str, Any]) -> dict[str, Any]:
             return _deny_pretool(loop_reason)
 
     if not payload_agent_type and canonical == "spawn_agent":
+        from jw.research_mode import read_review
+
+        workspace = _workspace(payload)
+        review = read_review(workspace, str(payload.get("session_id") or "")) if workspace else {}
+        if review.get("mode") == "rigorous" and review.get("status") == "reviewing" and tool_input.get("agent_type") == "critic-agent":
+            if review.get("critic_id"):
+                return _deny_pretool("本轮独立 critic 已启动，请等待该 critic 的报告。")
+            blind_input = {key: value for key, value in tool_input.items() if key != "model"}
+            return _allow_with_input({**blind_input, "fork_context": False, "message": (
+                "JINWU_SPECIALIST:critic-agent\n独立盲审。研究问题：" + str(review.get("question") or "")
+                + "\n任务工作区：" + str(workspace)
+                + "\n独立读取相关代码、数据和日志，确定指标定义，用 critic_isolated_recalculate 复算。"
+                "不要读取 .research-reviews 或父会话记录。报告来源路径、数值和局限，按 critic JSON 契约交付。"
+            )})
         _action, reservation_error = _spawn_research_action(payload, tool_input)
         if reservation_error:
             return _deny_pretool(reservation_error)
@@ -1593,9 +1607,83 @@ def _launch_knowledge_growth() -> None:
         pass
 
 
+def _research_mode_hook(payload: dict[str, Any]) -> dict[str, Any]:
+    from jw.research_mode import evidence_level, read_review, write_review
+
+    workspace = _workspace(payload)
+    if workspace is None:
+        return {}
+    state = read_review(workspace, str(payload.get("session_id") or ""))
+    if state.get("mode") != "rigorous":
+        return {}
+    event = payload.get("hook_event_name")
+    if event == "UserPromptSubmit" and payload.get("session_id") == state.get("session_id") and not payload.get("agent_type"):
+        state["turn_id"] = payload.get("turn_id")
+        write_review(workspace, state)
+    # Subagent lifecycle events carry the child's turn ID with the parent's session ID.
+    if event not in ("SubagentStart", "SubagentStop") and payload.get("session_id") == state.get("session_id") and state.get("turn_id") and payload.get("turn_id") != state["turn_id"]:
+        return {}
+    role = str(payload.get("agent_type") or "") or _agent_type_from_transcript(
+        str(payload.get("transcript_path") or "")
+    )
+    if event == "SubagentStart" and role == "critic-agent" and state.get("status") == "reviewing" and not state.get("critic_id") and payload.get("agent_id"):
+        state["critic_id"] = payload.get("agent_id")
+        write_review(workspace, state)
+    if event == "PostToolUse" and role == "critic-agent" and state.get("status") == "reviewing" and state.get("critic_id") == payload.get("session_id"):
+        results = [item for item in _json_objects(payload.get("tool_response"))
+                   if "input_sha256_before" in item and "sandbox_discarded" in item]
+        if results:
+            state.setdefault("recalculations", []).extend(results)
+            write_review(workspace, state)
+    if event == "SubagentStop" and role == "critic-agent" and state.get("status") == "reviewing":
+        if not state.get("critic_id") or state.get("critic_id") != payload.get("agent_id"):
+            return {}
+        report = next(
+            (item for item in _json_objects(payload.get("last_assistant_message") or "")
+             if item.get("verdict") and item.get("evidence_grade")),
+            None,
+        )
+        state.update({"status": "completed" if report else "failed", "report": report,
+                      "level": evidence_level(report, state.get("recalculations")) if report else "证据不足"})
+        if not state.get("heterogeneous"):
+            state["limitation"] = "未配置异构 critic 模型，独立复核使用同一模型。"
+            if state["level"] == "稳健复核":
+                state["level"] = "初步支持"
+        write_review(workspace, state)
+        from jw.experiment_ledger import append_entry
+
+        thread_id, run_id = _thread_run(_task(workspace))
+        append_entry(_project_shared(workspace, _task(workspace)), "critic_review",
+                     **{**state, "thread_id": state.get("thread_id") or thread_id, "run_id": run_id})
+    if event != "Stop" or role or payload.get("session_id") != state.get("session_id"):
+        return {}
+    if state.get("status") == "pending":
+        state.update({"status": "reviewing"})
+        write_review(workspace, state)
+        return {"decision": "block", "reason": (
+            "严谨定论需要独立复核。现在调用 spawn_agent，agent_type=critic-agent，"
+            "fork_context=false，不传 model（角色路由已配置）。只传研究问题、代码/数据/日志路径和指标定义，"
+            "让 critic 独立读取输入，用 critic_isolated_recalculate 复算关键指标。"
+            "随后 wait_agent 等待完成。最终回复引用独立报告、证据等级、溯源和局限。"
+            "模型或路由不可用时明确报告失败。不要重复派发 critic。"
+        )}
+    if state.get("status") == "reviewing":
+        # One bounded recovery gives the parent a chance to wait for its child.
+        if not state.get("wait_requested"):
+            state["wait_requested"] = True
+            write_review(workspace, state)
+            return {"decision": "block", "reason": "critic 尚未交付。等待已派发的 critic 完成，再给出定级和溯源。若调度失败，明确说明证据不足。"}
+        state.update({"status": "failed", "level": "证据不足", "error": "独立复核未交付有效报告"})
+        write_review(workspace, state)
+    return {}
+
+
 def _handle(payload: dict[str, Any]) -> dict[str, Any]:
     event = str(payload.get("hook_event_name") or "")
     workspace = _workspace(payload)
+    research_result = _research_mode_hook(payload)
+    if research_result:
+        return research_result
     if event == "UserPromptSubmit":
         prompt = str(payload.get("prompt") or "")
         _update_research_question(workspace, prompt)

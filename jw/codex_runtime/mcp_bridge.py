@@ -9,7 +9,8 @@ import signal
 import sys
 import uuid
 from pathlib import Path
-from typing import Any, get_args
+from typing import Any, Union, get_args, get_origin
+from types import UnionType
 
 import yaml
 from mcp.server.fastmcp import Context, FastMCP
@@ -1148,7 +1149,9 @@ def _serialized_json_string_arguments(
         if field is None or not isinstance(value, (dict, list)):
             continue
         annotation = getattr(field, "annotation", None)
-        if annotation is str or str in get_args(annotation):
+        origin = get_origin(annotation)
+        is_optional_string = origin in (Union, UnionType) and str in get_args(annotation)
+        if annotation is str or is_optional_string:
             updated[name] = json.dumps(value, ensure_ascii=False)
             normalized.append(name)
     return updated, normalized

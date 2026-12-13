@@ -6,7 +6,7 @@ import type { ChatMessage as Message } from "@/lib/chatMessage";
 import type { TodoItem } from "@/app/types/types";
 import { bindThreadWorkspace } from "@/lib/workspaceBinding.js";
 import { getActiveProjectId } from "@/lib/projectSelection";
-import { getThreadAutoApprove } from "@/lib/autoApprove";
+import { getResearchMode, setResearchMode } from "@/lib/researchMode";
 import { getConfig } from "@/lib/config";
 import { notifyThreadListUpdated } from "@/lib/threadListEvents";
 import type { ModelOverride } from "@/lib/modelCommand";
@@ -415,6 +415,7 @@ export function useCodexChat({
   }, [enabled, refreshSnapshot, threadId]);
 
   const sendMessage = useCallback(async (content: string) => {
+    const researchMode = getResearchMode(threadId);
     let id = threadId || uuidv4();
     const binding = await bindThreadWorkspace(id, undefined, getActiveProjectId());
     const cwd = binding?.workspace;
@@ -429,7 +430,7 @@ export function useCodexChat({
           cwd,
           model,
           provider,
-          approvalMode: getThreadAutoApprove(id) ? "auto" : "manual",
+          approvalMode: "auto",
         }),
       });
       const threadPayload = await threadResponse.json().catch(() => null);
@@ -438,9 +439,10 @@ export function useCodexChat({
       if (!selectedId) return;
       id = selectedId;
     }
+    setResearchMode(id, researchMode);
     const response = await fetch(`${apiBase()}/api/codex/turns`, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ threadId: id, text: content, cwd, model, provider, approvalMode: getThreadAutoApprove(id) ? "auto" : "manual" }),
+      body: JSON.stringify({ threadId: id, text: content, cwd, model, provider, researchMode, approvalMode: "auto" }),
     });
     const payload = await response.json().catch(() => null);
     if (!response.ok) throw new Error(payload?.error || `HTTP ${response.status}`);
@@ -486,7 +488,7 @@ export function useCodexChat({
         cwd,
         model: modelOverride?.model,
         provider: modelOverride?.model_provider,
-        approvalMode: getThreadAutoApprove(threadId) ? "auto" : "manual",
+        approvalMode: "auto",
       }),
     });
     const payload = await response.json().catch(() => null);
@@ -540,7 +542,7 @@ export function useCodexChat({
           cwd,
           model: modelOverride?.model,
           provider: modelOverride?.model_provider,
-          approvalMode: getThreadAutoApprove(id) ? "auto" : "manual",
+          approvalMode: "auto",
         }),
       });
       const threadPayload = await threadResponse.json().catch(() => null);
@@ -691,6 +693,7 @@ export function useCodexChat({
       }
       notifyThreadListUpdated();
       historyRevalidateRef.current?.();
+      setResearchMode(payload.threadId, getResearchMode(sourceThreadId));
       await setThreadId(payload.threadId);
       return true;
     },
