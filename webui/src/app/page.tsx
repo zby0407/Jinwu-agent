@@ -428,7 +428,7 @@ function HomePageInner({
                 {view === "home" && <ResearchWorkbench onView={navigate} onNewResearch={startNewChat} onOpenThread={selectThread}
                   onOpenSolar={openSolarTarget} onOpenDraft={openResearchDraft} />}
                 {view === "observatories" && <PlatformPlaceholder title="观测设施" description="仪器实时遥测与设施控制尚未接入。可在数据中心查看已配置的科学数据接口。" image="/platform/huairou-telescope.jpg" onChat={showResearch} />}
-                {view === "solar" && <SolarActivity tab={solarTab} onTab={setSolarTab} onSelectLive={selectSolarTarget} liveTarget={{
+                {view === "solar" && <SolarActivity tab={solarTab} onTab={setSolarTab} onSelectLive={selectSolarTarget} onAskJinwu={openResearchDraft} liveTarget={{
                   section: solarTarget.solarSection ?? undefined,
                   region: solarTarget.solarRegion ?? undefined,
                   range: solarTarget.solarRange ?? undefined,

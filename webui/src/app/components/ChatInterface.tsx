@@ -2865,30 +2865,34 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                             的工作区；选择其他项目只影响之后新建的会话。
                           </div>
                         ) : (
-                          <form
-                            className="mt-1.5 flex items-center gap-1.5 px-1.5 pb-1"
-                            onSubmit={(event) => {
-                              event.preventDefault();
-                              void createProject();
-                            }}
-                          >
+                          <div className="mt-1.5 flex items-center gap-1.5 px-1.5 pb-1">
                             <Input
                               value={newProjectName}
                               onChange={(event) =>
                                 setNewProjectName(event.target.value)
                               }
+                              onKeyDown={(event) => {
+                                if (event.key === "Enter") {
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  if (newProjectName.trim() && !creatingProject) {
+                                    void createProject();
+                                  }
+                                }
+                              }}
                               placeholder="新建项目，如 marketing"
                               className="h-8 flex-1 border-border/60 bg-background/70 text-xs"
                             />
                             <Button
-                              type="submit"
+                              type="button"
                               size="sm"
                               disabled={!newProjectName.trim() || creatingProject}
+                              onClick={() => void createProject()}
                               className="h-8 px-2.5 text-xs"
                             >
                               创建
                             </Button>
-                          </form>
+                          </div>
                         )}
                       </div>
                     )}

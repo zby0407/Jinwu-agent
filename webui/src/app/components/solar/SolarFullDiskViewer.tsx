@@ -8,6 +8,8 @@ import {
   Eye,
   EyeOff,
   Layers,
+  PencilLine,
+  Star,
   ZoomIn,
 } from "@/components/kubai-icons";
 import { SolarMagnifierPlate } from "@/app/components/solar/SolarMagnifierPlate";
@@ -23,6 +25,7 @@ import {
   typeKey,
   type SolarMonitorManifest,
 } from "@/lib/solarMonitor";
+import { cn } from "@/lib/utils";
 
 export function SolarFullDiskViewer({
   date,
@@ -30,28 +33,41 @@ export function SolarFullDiskViewer({
   kind,
   type,
   zoomOn,
+  isBookmarked = false,
+  annotationCount = 0,
+  getBookmark,
   onToggleZoom,
   onSelectType,
   onOpenRegion,
   onBackToGrid,
   onDateChange,
+  onToggleBookmark,
+  onOpenAnnotation,
 }: {
   date: string;
   manifest: SolarMonitorManifest;
   kind: "fd" | "chimera";
   type: string;
   zoomOn: boolean;
+  isBookmarked?: boolean;
+  annotationCount?: number;
+  getBookmark?: (effectiveType: string) => { bookmarked: boolean; annotationCount: number } | undefined;
   onToggleZoom: () => void;
   onSelectType: (nextType: string, tabId: "1" | "2" | "3" | "4") => void;
   onOpenRegion: (regionNumber: string, currentType: string) => void;
   onBackToGrid: () => void;
   onDateChange: (ymd: string) => void;
+  onToggleBookmark?: (effectiveType: string) => void;
+  onOpenAnnotation?: (effectiveType: string) => void;
 }) {
   const [zoomAmount, setZoomAmount] = useState(3.5);
   const [showHotspots, setShowHotspots] = useState(true);
   const [switcherOpen, setSwitcherOpen] = useState(false);
 
   const effectiveType = type || (kind === "chimera" ? "saia_chimr" : "shmi_maglc");
+  const resolvedBm = getBookmark?.(effectiveType);
+  const activeBookmarked = resolvedBm?.bookmarked ?? isBookmarked;
+  const activeAnnotationCount = resolvedBm?.annotationCount ?? annotationCount;
   const key = typeKey(effectiveType);
   const inst = key.slice(0, 4);
   const meta = instrumentMeta(effectiveType);
@@ -194,6 +210,41 @@ export function SolarFullDiskViewer({
             <Layers className="size-3.5" aria-hidden="true" />
             <span>切换波段</span>
           </button>
+
+          {onToggleBookmark && (
+            <button
+              type="button"
+              onClick={() => onToggleBookmark(effectiveType)}
+              aria-pressed={activeBookmarked}
+              data-active={activeBookmarked ? "true" : undefined}
+              className={cn(
+                "sm-key text-xs",
+                activeBookmarked && "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+              )}
+              title={activeBookmarked ? `取消收藏 ${meta.labelZh}` : `收藏 ${meta.labelZh}`}
+            >
+              <Star
+                className={cn("size-3.5", activeBookmarked && "fill-amber-400 text-amber-500")}
+                aria-hidden="true"
+              />
+              <span>{activeBookmarked ? "已收藏" : "收藏"}</span>
+            </button>
+          )}
+
+          {onOpenAnnotation && (
+            <button
+              type="button"
+              onClick={() => onOpenAnnotation(effectiveType)}
+              className="sm-key text-xs"
+              title={`批注与标签 ${meta.labelZh}`}
+            >
+              <PencilLine className="size-3.5" aria-hidden="true" />
+              <span>批注</span>
+              {activeAnnotationCount > 0 && (
+                <span className="sm-dock-count">{activeAnnotationCount}</span>
+              )}
+            </button>
+          )}
         </div>
       </div>
 

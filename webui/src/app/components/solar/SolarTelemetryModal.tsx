@@ -12,7 +12,9 @@ import {
   ExternalLink,
   FileText,
   MessageSquareText,
+  PencilLine,
   Search,
+  Star,
   X,
 } from "@/components/kubai-icons";
 import {
@@ -27,8 +29,10 @@ import {
   shiftYmd,
   type SolarTelemetryResponse,
   type SolarTimeZone,
+  type SwpcEventRow,
   type TelemetryInstrument,
 } from "@/lib/solarMonitor";
+import { cn } from "@/lib/utils";
 
 const TELEMETRY_GROUPS: {
   group: string;
@@ -105,6 +109,39 @@ function InteractiveTelemetryChart({
     return { start, end, pMin, pMax, sMin, sMax };
   }, [data.series, isLog]);
 
+  const yTicks = useMemo(() => {
+    if (!bounds) return [];
+    if (isLog) {
+      const count = Math.min(8, Math.round(bounds.pMax - bounds.pMin) + 1);
+      return Array.from({ length: count }, (_, i) => bounds.pMin + i);
+    }
+    const step = (bounds.pMax - bounds.pMin) / 4;
+    return Array.from({ length: 5 }, (_, i) => bounds.pMin + i * step);
+  }, [bounds, isLog]);
+
+  const xTicks = useMemo(() => {
+    if (!bounds) return [];
+    const count = 5;
+    return Array.from(
+      { length: count },
+      (_, i) => bounds.start + ((bounds.end - bounds.start) * i) / (count - 1)
+    );
+  }, [bounds]);
+
+  const nearestReadout = useMemo(() => {
+    if (cursor === null) return null;
+    return data.series.map((s) => {
+      let best: [number, number] | null = null;
+      for (const [t, v] of s.points) {
+        if (v === null) continue;
+        if (!best || Math.abs(t - cursor) < Math.abs(best[0] - cursor)) {
+          best = [t, v];
+        }
+      }
+      return { series: s, point: best };
+    });
+  }, [cursor, data.series]);
+
   if (!bounds) {
     return (
       <p className="rounded-lg bg-muted/50 px-4 py-8 text-center text-xs text-muted-foreground">
@@ -140,37 +177,6 @@ function InteractiveTelemetryChart({
     }
     return d.trim();
   };
-
-  const yTicks = useMemo(() => {
-    if (isLog) {
-      const count = Math.min(8, Math.round(bounds.pMax - bounds.pMin) + 1);
-      return Array.from({ length: count }, (_, i) => bounds.pMin + i);
-    }
-    const step = (bounds.pMax - bounds.pMin) / 4;
-    return Array.from({ length: 5 }, (_, i) => bounds.pMin + i * step);
-  }, [bounds.pMax, bounds.pMin, isLog]);
-
-  const xTicks = useMemo(() => {
-    const count = 5;
-    return Array.from(
-      { length: count },
-      (_, i) => bounds.start + ((bounds.end - bounds.start) * i) / (count - 1)
-    );
-  }, [bounds.end, bounds.start]);
-
-  const nearestReadout = useMemo(() => {
-    if (cursor === null) return null;
-    return data.series.map((s) => {
-      let best: [number, number] | null = null;
-      for (const [t, v] of s.points) {
-        if (v === null) continue;
-        if (!best || Math.abs(t - cursor) < Math.abs(best[0] - cursor)) {
-          best = [t, v];
-        }
-      }
-      return { series: s, point: best };
-    });
-  }, [cursor, data.series]);
 
   const formatYLabel = (val: number) => {
     if (isLog) {
@@ -336,16 +342,24 @@ export function TelemetryModal({
   date,
   today,
   zone,
+  isBookmarked = false,
+  annotationCount = 0,
   onChangeInstrument,
   onDateChange,
+  onToggleBookmark,
+  onOpenAnnotation,
   onClose,
 }: {
   instrument: TelemetryInstrument;
   date: string;
   today: string;
   zone: SolarTimeZone;
+  isBookmarked?: boolean;
+  annotationCount?: number;
   onChangeInstrument: (next: TelemetryInstrument) => void;
   onDateChange: (ymd: string) => void;
+  onToggleBookmark?: (instrument: TelemetryInstrument, label?: string) => void;
+  onOpenAnnotation?: (instrument: TelemetryInstrument, label?: string) => void;
   onClose: () => void;
 }) {
   const { data, isLoading, error } = useSWR(
@@ -388,6 +402,37 @@ export function TelemetryModal({
             </span>
           </div>
           <div className="flex items-center gap-1.5">
+            {onToggleBookmark && (
+              <button
+                type="button"
+                onClick={() => onToggleBookmark(instrument, data?.label)}
+                aria-pressed={isBookmarked}
+                data-active={isBookmarked ? "true" : undefined}
+                className={cn(
+                  "sm-key text-xs",
+                  isBookmarked && "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                )}
+              >
+                <Star
+                  className={cn("size-3.5", isBookmarked && "fill-amber-400 text-amber-500")}
+                  aria-hidden="true"
+                />
+                <span>{isBookmarked ? "已收藏" : "收藏光变"}</span>
+              </button>
+            )}
+            {onOpenAnnotation && (
+              <button
+                type="button"
+                onClick={() => onOpenAnnotation(instrument, data?.label)}
+                className="sm-key text-xs"
+              >
+                <PencilLine className="size-3.5" aria-hidden="true" />
+                <span>批注</span>
+                {annotationCount > 0 && (
+                  <span className="sm-dock-count">{annotationCount}</span>
+                )}
+              </button>
+            )}
             <div className="sm-well sm-stepper-group">
               <button
                 type="button"
@@ -548,14 +593,20 @@ export function TelemetryModal({
 export function SwpcEventsModal({
   date,
   today,
+  getEventBookmark,
   onDateChange,
   onSelectRegion,
+  onToggleBookmark,
+  onOpenAnnotation,
   onClose,
 }: {
   date: string;
   today: string;
+  getEventBookmark?: (event: SwpcEventRow) => { bookmarked: boolean; annotationCount: number } | undefined;
   onDateChange: (ymd: string) => void;
   onSelectRegion: (regionNumber: string) => void;
+  onToggleBookmark?: (event: SwpcEventRow) => void;
+  onOpenAnnotation?: (event: SwpcEventRow) => void;
   onClose: () => void;
 }) {
   const { data, isLoading, error } = useSWR(
@@ -721,17 +772,22 @@ export function SwpcEventsModal({
                       <th>位置 / 频段</th>
                       <th>特征参数</th>
                       <th>活动区</th>
+                      <th>操作</th>
                     </tr>
                   </thead>
                   <tbody>
                     {filtered.length === 0 ? (
                       <tr>
-                        <td colSpan={7} className="py-6 text-center text-xs text-muted-foreground">
+                        <td colSpan={8} className="py-6 text-center text-xs text-muted-foreground">
                           没有符合筛选条件的爆发事件。
                         </td>
                       </tr>
                     ) : (
-                      filtered.map((ev, i) => (
+                      filtered.map((ev, i) => {
+                        const bm = getEventBookmark?.(ev);
+                        const bookmarked = bm?.bookmarked ?? false;
+                        const annotationCount = bm?.annotationCount ?? 0;
+                        return (
                         <tr key={`${ev.event_id}-${ev.begin}-${i}`}>
                           <td className="font-mono text-xs">
                             {ev.event_id}
@@ -767,8 +823,43 @@ export function SwpcEventsModal({
                               <span className="text-muted-foreground">—</span>
                             )}
                           </td>
+                          <td>
+                            <div className="flex items-center gap-1">
+                              {onToggleBookmark && (
+                                <button
+                                  type="button"
+                                  onClick={() => onToggleBookmark(ev)}
+                                  aria-pressed={bookmarked}
+                                  aria-label={bookmarked ? `取消收藏事件 ${ev.event_id}` : `收藏事件 ${ev.event_id}`}
+                                  data-active={bookmarked ? "true" : undefined}
+                                  title={bookmarked ? `取消收藏事件 #${ev.event_id}` : `收藏事件 #${ev.event_id}`}
+                                  className="sm-icon-action"
+                                >
+                                  <Star
+                                    className={cn("size-3", bookmarked && "fill-amber-400 text-amber-500")}
+                                    aria-hidden="true"
+                                  />
+                                </button>
+                              )}
+                              {onOpenAnnotation && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenAnnotation(ev)}
+                                  aria-label={`批注事件 ${ev.event_id}`}
+                                  title={`批注事件 #${ev.event_id}`}
+                                  className="sm-icon-action"
+                                >
+                                  <PencilLine className="size-3" aria-hidden="true" />
+                                  {annotationCount > 0 && (
+                                    <span className="font-mono text-[10px]">{annotationCount}</span>
+                                  )}
+                                </button>
+                              )}
+                            </div>
+                          </td>
                         </tr>
-                      ))
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
@@ -801,7 +892,7 @@ function LinkedBulletinText({ text }: { text: string }) {
     <div className="space-y-1.5 whitespace-pre-wrap font-mono text-xs leading-6 text-foreground">
       {lines.map((line, i) => {
         const parts: React.ReactNode[] = [];
-        const re = /https?:\/\/[A-Za-z0-9._~:/?#@!$&;=%+,*()\-]+/g;
+        const re = /https?:\/\/[A-Za-z0-9._~:/?#@!$&;=%+,*()-]+/g;
         let last = 0;
         let m: RegExpExecArray | null;
         while ((m = re.exec(line)) !== null) {

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, ExternalLink, Maximize, Sun } from "@/components/kubai-icons";
+import { ArrowLeft, ExternalLink, Maximize, PencilLine, Star, Sun } from "@/components/kubai-icons";
 import {
   SOHO_HOTSHOTS_URL,
   assetUrl,
@@ -27,7 +27,11 @@ function SolarPlateTile({
   zone,
   region,
   highPriority,
+  bookmarked = false,
+  annotationCount = 0,
   onOpen,
+  onToggleBookmark,
+  onOpenAnnotation,
 }: {
   date: string;
   manifest: SolarMonitorManifest;
@@ -35,7 +39,11 @@ function SolarPlateTile({
   zone: SolarTimeZone;
   region: string | null;
   highPriority: boolean;
+  bookmarked?: boolean;
+  annotationCount?: number;
   onOpen: () => void;
+  onToggleBookmark?: () => void;
+  onOpenAnnotation?: () => void;
 }) {
   const imgRef = useRef<HTMLImageElement>(null);
   const hoverTimerRef = useRef<number | null>(null);
@@ -155,19 +163,59 @@ function SolarPlateTile({
     );
   }
 
+  const actionTarget = meta.shortZh !== meta.labelZh ? meta.shortZh : panel.type;
+
   return (
-    <button
-      type="button"
-      disabled={!clickable}
-      onClick={onOpen}
-      onMouseEnter={scheduleFullResPrefetch}
-      onMouseLeave={cancelPrefetch}
-      onFocus={scheduleFullResPrefetch}
-      className="sm-tile group disabled:cursor-default disabled:opacity-85"
-      title={clickable ? `点击检视 ${meta.labelZh} 高清视图` : panel.caption}
-    >
-      {content}
-    </button>
+    <div className="sm-tile group">
+      <button
+        type="button"
+        disabled={!clickable}
+        onClick={onOpen}
+        onMouseEnter={scheduleFullResPrefetch}
+        onMouseLeave={cancelPrefetch}
+        onFocus={scheduleFullResPrefetch}
+        className="flex flex-1 flex-col text-left disabled:cursor-default disabled:opacity-85"
+        title={clickable ? `点击检视 ${meta.labelZh} 高清视图` : panel.caption}
+      >
+        {content}
+      </button>
+      {clickable && (onToggleBookmark || onOpenAnnotation) && (
+        <div className="flex items-center justify-end gap-1.5 border-t border-border/50 px-2.5 py-1.5">
+          {onToggleBookmark && (
+            <button
+              type="button"
+              onClick={onToggleBookmark}
+              aria-pressed={bookmarked}
+              aria-label={bookmarked ? `取消收藏 ${actionTarget}` : `收藏 ${actionTarget}`}
+              data-active={bookmarked ? "true" : undefined}
+              title={bookmarked ? `取消收藏 ${meta.labelZh}` : `收藏 ${meta.labelZh}`}
+              className="sm-icon-action"
+            >
+              <Star
+                className={cn("size-3", bookmarked && "fill-amber-400 text-amber-500")}
+                aria-hidden="true"
+              />
+              <span>{bookmarked ? "已收藏" : "收藏"}</span>
+            </button>
+          )}
+          {onOpenAnnotation && (
+            <button
+              type="button"
+              onClick={onOpenAnnotation}
+              aria-label={`批注 ${actionTarget}`}
+              title={`批注与标签 ${meta.labelZh}`}
+              className="sm-icon-action"
+            >
+              <PencilLine className="size-3" aria-hidden="true" />
+              <span>批注</span>
+              {annotationCount > 0 && (
+                <span className="sm-dock-count px-1 text-[10px]">{annotationCount}</span>
+              )}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -177,20 +225,26 @@ export function SolarImageGrid({
   activeTab,
   zone,
   region,
+  getPanelBookmark,
   onTabChange,
   onOpenFullDisk,
   onOpenRegionDetail,
   onClearRegion,
+  onTogglePanelBookmark,
+  onOpenPanelAnnotation,
 }: {
   date: string;
   manifest: SolarMonitorManifest;
   activeTab: "1" | "2" | "3" | "4";
   zone: SolarTimeZone;
   region: string | null;
+  getPanelBookmark?: (panel: SolarPanelItem) => { bookmarked: boolean; annotationCount: number } | undefined;
   onTabChange: (tab: "1" | "2" | "3" | "4") => void;
   onOpenFullDisk: (type: string, tab: "1" | "2" | "3" | "4") => void;
   onOpenRegionDetail: (regionNumber: string, type: string) => void;
   onClearRegion: () => void;
+  onTogglePanelBookmark?: (panel: SolarPanelItem) => void;
+  onOpenPanelAnnotation?: (panel: SolarPanelItem) => void;
 }) {
   const tabs = availableTabsForDate(date);
   const safeTab = tabs.some((t) => t.id === activeTab) ? activeTab : "1";
@@ -287,24 +341,31 @@ export function SolarImageGrid({
       )}
 
       <div className="sm-panel-grid">
-        {panels.map((panel, index) => (
-          <SolarPlateTile
-            key={`${date}-${region ?? "fd"}-${safeTab}-${panel.type}-${index}`}
-            date={date}
-            manifest={manifest}
-            panel={panel}
-            zone={zone}
-            region={region}
-            highPriority={index < 3}
-            onOpen={() => {
-              if (region) {
-                onOpenRegionDetail(region, panel.type);
-              } else {
-                onOpenFullDisk(panel.type, safeTab);
-              }
-            }}
-          />
-        ))}
+        {panels.map((panel, index) => {
+          const bmStatus = getPanelBookmark?.(panel);
+          return (
+            <SolarPlateTile
+              key={`${date}-${region ?? "fd"}-${safeTab}-${panel.type}-${index}`}
+              date={date}
+              manifest={manifest}
+              panel={panel}
+              zone={zone}
+              region={region}
+              highPriority={index < 3}
+              bookmarked={bmStatus?.bookmarked ?? false}
+              annotationCount={bmStatus?.annotationCount ?? 0}
+              onOpen={() => {
+                if (region) {
+                  onOpenRegionDetail(region, panel.type);
+                } else {
+                  onOpenFullDisk(panel.type, safeTab);
+                }
+              }}
+              onToggleBookmark={onTogglePanelBookmark ? () => onTogglePanelBookmark(panel) : undefined}
+              onOpenAnnotation={onOpenPanelAnnotation ? () => onOpenPanelAnnotation(panel) : undefined}
+            />
+          );
+        })}
       </div>
     </section>
   );

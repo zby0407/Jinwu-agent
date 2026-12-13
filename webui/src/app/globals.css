@@ -4119,6 +4119,107 @@ form:has(textarea[aria-label]) {
   border-radius: 10px;
 }
 
+/* Compact icon action button for bookmarks & annotations */
+.sm-icon-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 26px;
+  min-width: 26px;
+  padding: 0 7px;
+  border: 1px solid rgba(15, 23, 42, 0.11);
+  border-radius: 7px;
+  background: linear-gradient(180deg, #ffffff 0%, #f3f5f8 100%);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-weight: 580;
+  font-variant-numeric: tabular-nums;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 1px 1.5px rgba(15, 23, 42, 0.05);
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease, transform 90ms ease;
+}
+
+.sm-icon-action:hover:not(:disabled) {
+  border-color: rgba(14, 116, 144, 0.35);
+  background: linear-gradient(180deg, #ffffff 0%, #edf2f7 100%);
+  color: var(--color-text-primary);
+}
+
+.sm-icon-action:active:not(:disabled) {
+  transform: translateY(0.5px);
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.12);
+}
+
+.sm-icon-action:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.sm-icon-action[data-active="true"] {
+  border-color: rgba(217, 119, 6, 0.42);
+  background: linear-gradient(180deg, #fffbeb 0%, #fef3c7 100%);
+  color: #b45309;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    0 1px 2px rgba(217, 119, 6, 0.14);
+}
+
+:root.dark .sm-icon-action {
+  border-color: rgba(255, 255, 255, 0.11);
+  background: linear-gradient(180deg, #252a38 0%, #1a1e29 100%);
+  color: var(--color-text-secondary);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
+:root.dark .sm-icon-action:hover:not(:disabled) {
+  border-color: rgba(56, 189, 248, 0.4);
+  background: linear-gradient(180deg, #2c3344 0%, #202533 100%);
+  color: #f8fafc;
+}
+
+:root.dark .sm-icon-action[data-active="true"] {
+  border-color: rgba(251, 191, 36, 0.42);
+  background: linear-gradient(180deg, rgba(180, 83, 9, 0.34) 0%, rgba(120, 53, 15, 0.38) 100%);
+  color: #fcd34d;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+/* Slide-over annotation drawer */
+.sm-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 65;
+  display: flex;
+  justify-content: flex-end;
+  background: rgba(15, 23, 42, 0.48);
+  backdrop-filter: blur(4px);
+}
+
+:root.dark .sm-drawer-backdrop {
+  background: rgba(0, 0, 0, 0.66);
+}
+
+.sm-drawer {
+  display: flex;
+  flex-direction: column;
+  width: min(100vw, 520px);
+  height: 100%;
+  overflow: hidden;
+  border-left: 1px solid rgba(15, 23, 42, 0.12);
+  background: linear-gradient(180deg, #fcfcfd 0%, #f4f6f9 100%);
+  box-shadow: -12px 0 36px -12px rgba(15, 23, 42, 0.28);
+}
+
+:root.dark .sm-drawer {
+  border-left-color: rgba(255, 255, 255, 0.1);
+  background: linear-gradient(180deg, #1b1f2a 0%, #13161f 100%);
+  box-shadow: -16px 0 42px -10px rgba(0, 0, 0, 0.72);
+}
+
 /* ===== 用量统计 usage statistics ===== */
 .usage-page {
   --u-surface: var(--color-surface);

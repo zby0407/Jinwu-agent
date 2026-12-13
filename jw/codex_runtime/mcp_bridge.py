@@ -1001,6 +1001,84 @@ def jw_solarmonitor_analyze_bundle(
     return _dump_compact_json(compact_analysis_response(result))
 
 
+@mcp.tool(
+    annotations=_READ_ONLY,
+    description=(
+        "List saved SolarMonitor observation bookmarks and their structured "
+        "annotations from the user's solar collections store. Supports optional "
+        "filtering by date, record_type, region, tag, and free-text query q."
+    ),
+)
+def jw_solar_list_bookmarks(
+    date: str = "",
+    record_type: str = "",
+    region: str = "",
+    tag: str = "",
+    q: str = "",
+    limit: int = 50,
+) -> str:
+    try:
+        from jw.solar_collections import list_bookmarks
+
+        items = list_bookmarks(
+            date=date or None,
+            record_type=record_type or None,
+            region=region or None,
+            tag=tag or None,
+            q=q or None,
+        )
+        total = len(items)
+        bounded = items[:limit] if limit > 0 else []
+        return _dump({"status": "ok", "bookmarks": bounded, "total": total})
+    except Exception as exc:
+        return _dump({"status": "error", "error": f"{type(exc).__name__}: {exc}"})
+
+
+@mcp.tool(
+    annotations=_READ_ONLY,
+    description=(
+        "List user-curated solar research datasets built from bookmarked "
+        "observations, including dataset_dir, materialized files, date_range, "
+        "regions, and record/annotation counts."
+    ),
+)
+def jw_solar_list_user_datasets(
+    tag: str = "",
+    q: str = "",
+    limit: int = 50,
+) -> str:
+    try:
+        from jw.solar_collections import list_datasets
+
+        items = list_datasets(
+            tag=tag or None,
+            q=q or None,
+        )
+        total = len(items)
+        bounded = items[:limit] if limit > 0 else []
+        return _dump({"status": "ok", "datasets": bounded, "total": total})
+    except Exception as exc:
+        return _dump({"status": "error", "error": f"{type(exc).__name__}: {exc}"})
+
+
+@mcp.tool(
+    annotations=_READ_ONLY,
+    description=(
+        "Read one user-curated solar research dataset by dataset_id, including "
+        "its embedded observation records snapshot, structured annotations, "
+        "dataset_dir, and materialized file names."
+    ),
+)
+def jw_solar_get_user_dataset(dataset_id: str) -> str:
+    try:
+        from jw.solar_collections import get_dataset
+
+        detail = get_dataset(dataset_id)
+        return _dump({"status": "ok", "dataset": detail})
+    except Exception as exc:
+        return _dump({"status": "error", "error": f"{type(exc).__name__}: {exc}"})
+
+
 _SUBAGENT_SPEC_CACHE: dict[str, dict[str, Any]] = {}
 
 

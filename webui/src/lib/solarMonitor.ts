@@ -7,7 +7,7 @@ import { getConfig } from "@/lib/config";
 
 export type SolarTimeZone = "UTC" | "Asia/Shanghai";
 
-export type SolarViewMode = "index" | "full_disk" | "region" | "forecast" | "chimera";
+export type SolarViewMode = "index" | "full_disk" | "region" | "forecast" | "chimera" | "collections";
 
 export type TelemetryInstrument =
   | "goes-xray"

@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  BookMarked,
   BookOpen,
   Calendar,
   ChevronLeft,
@@ -10,6 +11,7 @@ import {
   Layers,
   RotateCw,
   Search,
+  Star,
   Sun,
   Telescope,
   X,
@@ -224,6 +226,7 @@ const MODE_ITEMS: { id: SolarViewMode; label: string; icon: typeof Layers }[] = 
   { id: "full_disk", label: "全日面检视", icon: Telescope },
   { id: "forecast", label: "耀斑预报", icon: Zap },
   { id: "chimera", label: "日冕洞分割", icon: CircleDot },
+  { id: "collections", label: "收藏与数据集", icon: BookMarked },
 ];
 
 export function SolarMonitorHeader({
@@ -233,6 +236,8 @@ export function SolarMonitorHeader({
   zone,
   region,
   isValidating,
+  collectionCount = 0,
+  dailyBookmarked = false,
   onModeChange,
   onDateChange,
   onToday,
@@ -240,6 +245,7 @@ export function SolarMonitorHeader({
   onSelectRegionLookup,
   onRefresh,
   onOpenHelp,
+  onToggleDailyBookmark,
 }: {
   date: string;
   today: string;
@@ -247,6 +253,8 @@ export function SolarMonitorHeader({
   zone: SolarTimeZone;
   region: string | null;
   isValidating: boolean;
+  collectionCount?: number;
+  dailyBookmarked?: boolean;
   onModeChange: (mode: SolarViewMode) => void;
   onDateChange: (ymd: string) => void;
   onToday: () => void;
@@ -254,6 +262,7 @@ export function SolarMonitorHeader({
   onSelectRegionLookup: (match: RegionLookupMatch) => void;
   onRefresh: () => void;
   onOpenHelp: () => void;
+  onToggleDailyBookmark?: () => void;
 }) {
   const [calOpen, setCalOpen] = useState(false);
   const [searchText, setSearchText] = useState("");
@@ -368,6 +377,9 @@ export function SolarMonitorHeader({
               >
                 <Icon className="size-3.5" aria-hidden="true" />
                 <span>{label}</span>
+                {id === "collections" && collectionCount > 0 && (
+                  <span className="sm-dock-count">{collectionCount}</span>
+                )}
               </button>
             ))}
           </nav>
@@ -396,6 +408,26 @@ export function SolarMonitorHeader({
               北京时间
             </button>
           </div>
+
+          {onToggleDailyBookmark && (
+            <button
+              type="button"
+              onClick={onToggleDailyBookmark}
+              aria-pressed={dailyBookmarked}
+              aria-label={dailyBookmarked ? "已收藏当日" : "收藏当日"}
+              title={dailyBookmarked ? `取消收藏 ${date} 当日观测快照` : `收藏 ${date} 当日观测快照`}
+              className={cn(
+                "sm-key px-2.5",
+                dailyBookmarked && "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+              )}
+            >
+              <Star
+                className={cn("size-3.5", dailyBookmarked && "fill-amber-400 text-amber-500")}
+                aria-hidden="true"
+              />
+              <span className="hidden sm:inline">{dailyBookmarked ? "已收藏当日" : "收藏当日"}</span>
+            </button>
+          )}
 
           <button
             type="button"
