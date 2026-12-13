@@ -27,7 +27,6 @@ from jw.memory import (
 )
 from jw.memory.project import resolve_project_id
 from jw.paths import MEMORIES_DIR, WORKSPACE_ROOT
-from jw import paths as jw_paths
 
 mcp = FastMCP(
     "jw",
