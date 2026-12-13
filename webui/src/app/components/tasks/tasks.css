@@ -80,7 +80,7 @@
 .task-form textarea { resize: vertical; min-height: 80px; line-height: 1.7; }
 .task-form-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .task-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
-.task-description { min-height: 38px; }
+.task-description { min-height: 38px; flex-shrink: 0; }
 .task-markdown { font-size: 13px !important; line-height: 1.85 !important; }
 .task-markdown blockquote { border: 0; border-radius: 5px; background: var(--surface-subtle); padding: 6px 10px; font-style: normal; }
 .task-detail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
