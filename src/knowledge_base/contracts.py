@@ -33,7 +33,7 @@ import ast
 import json
 import re
 from hashlib import sha256
-from pathlib import Path
+from pathlib import PureWindowsPath
 from typing import Any
 
 SCHEMA_VERSION = "knowledge-entry-v1"
@@ -341,7 +341,8 @@ def parse_self_test(value: Any) -> str:
         )
     for name in files:
         path = str(name)
-        if not path or Path(path).is_absolute() or ".." in Path(path).parts:
+        relative = PureWindowsPath(path)
+        if not path or relative.anchor or ".." in relative.parts:
             _fail(
                 f"content.self_test.files key {name!r} is not a safe relative "
                 "file name",
@@ -387,7 +388,8 @@ def parse_repro_data(value: Any) -> str:
     )
     for name in data:
         path = str(name)
-        if not path or Path(path).is_absolute() or ".." in Path(path).parts:
+        relative = PureWindowsPath(path)
+        if not path or relative.anchor or ".." in relative.parts:
             _fail(
                 f"content.repro_data key {name!r} is not a safe relative file name",
                 error_code="repro_data_key_unsafe",

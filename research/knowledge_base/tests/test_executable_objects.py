@@ -35,6 +35,8 @@ from knowledge_base import (  # noqa: E402
 )
 from knowledge_base.contracts import (  # noqa: E402
     ContractError,
+    parse_repro_data,
+    parse_self_test,
     parse_suite,
     suite_fingerprint,
     validate_entry,
@@ -159,6 +161,36 @@ class ExecutableContractTests(unittest.TestCase):
                 self_test={"files": {"../escape.txt": "x"}},
             )
         self.assertEqual(ctx.exception.error_code, "self_test_file_key_unsafe")
+
+    def test_attachment_paths_reject_roots_drives_and_traversal(self) -> None:
+        for filename in (
+            "",
+            "/abs/path.json",
+            r"\rooted\path.json",
+            r"C:\abs\path.json",
+            "C:relative.json",
+            r"\\server\share\path.json",
+            "../escape.json",
+            r"..\escape.json",
+        ):
+            with self.subTest(filename=filename):
+                with self.assertRaises(ContractError) as sample_error:
+                    parse_self_test({"files": {filename: "{}"}})
+                self.assertEqual(
+                    sample_error.exception.error_code, "self_test_file_key_unsafe"
+                )
+                with self.assertRaises(ContractError) as repro_error:
+                    parse_repro_data({filename: "{}"})
+                self.assertEqual(
+                    repro_error.exception.error_code, "repro_data_key_unsafe"
+                )
+        for filename in ("sample.json", "nested/sample.json", r"nested\sample.json"):
+            with self.subTest(filename=filename):
+                files = {filename: "{}"}
+                self.assertEqual(
+                    json.loads(parse_self_test({"files": files}))["files"], files
+                )
+                self.assertEqual(json.loads(parse_repro_data(files)), files)
 
     def test_probe_rejects_broken_script(self) -> None:
         with self.assertRaises(ContractError) as ctx:
