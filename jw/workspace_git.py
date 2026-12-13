@@ -365,7 +365,17 @@ def exp_branch_start(
         )
         if result.returncode != 0:
             raise RuntimeError(result.stderr.strip() or "git worktree add failed")
-        _protect_inputs(worktree)
+        try:
+            if (root / "inputs").is_dir():
+                shutil.copytree(
+                    root / "inputs", worktree / "inputs", dirs_exist_ok=True
+                )
+            _protect_inputs(worktree)
+        except OSError:
+            _unprotect_inputs(worktree)
+            _experiment_git(root, ["worktree", "remove", "--force", str(worktree)])
+            _experiment_git(root, ["branch", "-D", branch])
+            raise
         record = {
             "name": safe_name,
             "branch": branch,
@@ -424,17 +434,36 @@ def exp_branch_promote(workspace: str | Path, branch: str) -> dict[str, Any]:
         if record is None or record.get("status") != "active":
             raise ValueError("active experiment branch not found")
         branch_name = str(record["branch"])
+        worktree = _experiment_path(root, branch_name)
+        experiment_status = _experiment_git(
+            worktree, ["status", "--porcelain", "--untracked-files=all"]
+        )
+        if experiment_status.returncode != 0:
+            raise RuntimeError("unable to inspect experiment worktree")
+        if experiment_status.stdout.strip():
+            raise RuntimeError("experiment worktree has uncommitted changes")
         diff = _experiment_diff(root, branch_name)
         status = _experiment_git(root, ["status", "--porcelain"])
         if status.stdout.strip():
             raise RuntimeError("project workspace has uncommitted changes")
         merged = _experiment_git(
-            root, ["merge", "--no-ff", branch_name, "-m", f"Promote {branch_name}"]
+            root,
+            [
+                "-c",
+                "user.name=Jinwu Workspace",
+                "-c",
+                "user.email=jinwu-workspace@localhost",
+                "merge",
+                "--no-gpg-sign",
+                "--no-ff",
+                branch_name,
+                "-m",
+                f"Promote {branch_name}",
+            ],
         )
         if merged.returncode != 0:
             _experiment_git(root, ["merge", "--abort"])
             raise RuntimeError(merged.stderr.strip() or "experiment merge failed")
-        worktree = _experiment_path(root, branch_name)
         _unprotect_inputs(worktree)
         removed = _experiment_git(
             root, ["worktree", "remove", "--force", str(worktree)]
@@ -470,7 +499,19 @@ def exp_branch_archive(
         tag = f"archive/{branch_name.replace('/', '-')}-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
         tagged = _experiment_git(
             root,
-            ["tag", "-a", tag, branch_name, "-m", reason or f"Archive {branch_name}"],
+            [
+                "-c",
+                "user.name=Jinwu Workspace",
+                "-c",
+                "user.email=jinwu-workspace@localhost",
+                "tag",
+                "--no-sign",
+                "-a",
+                tag,
+                branch_name,
+                "-m",
+                reason or f"Archive {branch_name}",
+            ],
         )
         if tagged.returncode != 0:
             raise RuntimeError(tagged.stderr.strip() or "experiment archive tag failed")

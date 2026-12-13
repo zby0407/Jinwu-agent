@@ -158,6 +158,48 @@ def test_experiment_start_compare_archive_preserves_history_and_cleans_worktree(
     )
 
 
+def test_experiment_start_copies_untracked_inputs(tmp_path, monkeypatch):
+    workspace = _task_workspace(tmp_path)
+    ensure_workspace_git(workspace)
+    monkeypatch.setattr(workspace_git, "MAX_TRACKED_FILE_BYTES", 16)
+    source = workspace / "inputs" / "nested" / "large.bin"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"dataset" * 8)
+    checkpoint_workspace_git(workspace, "Add input")
+    assert "inputs/nested/large.bin" not in _git(workspace, "ls-files")
+
+    started = exp_branch_start(workspace, "large-input")
+    copied = Path(started["worktree"]) / "inputs/nested/large.bin"
+    assert copied.read_bytes() == source.read_bytes()
+    assert copied.stat().st_mode & 0o222 == 0
+    assert source.stat().st_mode & 0o200
+    exp_branch_archive(workspace, started["branch"])
+    assert source.read_bytes() == b"dataset" * 8
+
+
+@pytest.mark.parametrize("dirty_kind", ["tracked", "staged", "untracked"])
+def test_experiment_promote_preserves_uncommitted_work(tmp_path, dirty_kind):
+    workspace = _task_workspace(tmp_path)
+    ensure_workspace_git(workspace)
+    started = exp_branch_start(workspace, "unfinished")
+    worktree = Path(started["worktree"])
+    relative = "task.json" if dirty_kind == "tracked" else "result.txt"
+    output = worktree / relative
+    output.write_text("unfinished result\n", encoding="utf-8")
+    if dirty_kind == "staged":
+        _git(worktree, "add", relative)
+    original_head = _git(workspace, "rev-parse", "HEAD")
+
+    with pytest.raises(
+        RuntimeError, match="experiment worktree has uncommitted changes"
+    ):
+        exp_branch_promote(workspace, started["branch"])
+
+    assert output.read_text(encoding="utf-8") == "unfinished result\n"
+    assert _git(workspace, "rev-parse", "HEAD") == original_head
+    assert exp_branch_compare(workspace)["experiments"][0]["status"] == "active"
+
+
 def test_experiment_promote_merges_commit_and_preserves_diff_metadata(tmp_path):
     workspace = _task_workspace(tmp_path)
     ensure_workspace_git(workspace)
