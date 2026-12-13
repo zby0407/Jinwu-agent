@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 
@@ -33,6 +36,16 @@ def _default_workspace_root() -> Path:
 
 
 WORKSPACE_ROOT = _env_path("JW_WORKSPACE_DIR") or _default_workspace_root()
+
+# MCP calls can overlap in one process.  These bindings provide request-local
+# overrides for code that needs the active workspace without changing the
+# process-wide defaults used by the CLI.
+_workspace_root_context: ContextVar[Path | None] = ContextVar(
+    "jw_workspace_root", default=None
+)
+_active_workspace_context: ContextVar[Path | None] = ContextVar(
+    "jw_active_workspace", default=None
+)
 
 RUNS_DIR = _env_path("JW_RUNS_DIR") or (WORKSPACE_ROOT / "runs")
 USER_SKILLS_DIR = _env_path("JW_SKILLS_DIR") or (WORKSPACE_ROOT / "skills")
@@ -122,14 +135,54 @@ def ensure_dirs() -> None:
 
 def default_workspace_dir() -> Path:
     """Default workspace for non-CLI usage."""
-    return WORKSPACE_ROOT
+    return workspace_root()
+
+
+def workspace_root() -> Path:
+    """Return the workspace root bound to the current execution context."""
+    return _workspace_root_context.get() or WORKSPACE_ROOT
+
+
+def active_workspace() -> Path:
+    """Return the virtual-path root bound to the current execution context."""
+    return _active_workspace_context.get() or _active_workspace
+
+
+def user_skills_dir() -> Path:
+    """Return workspace-local skills, respecting an explicit directory override."""
+    root = _workspace_root_context.get()
+    if root is None:
+        return USER_SKILLS_DIR
+    return _env_path("JW_SKILLS_DIR") or (root / "skills")
+
+
+@contextmanager
+def workspace_context(
+    root: str | Path,
+    *,
+    active: str | Path | None = None,
+) -> Iterator[None]:
+    """Bind workspace paths for one call and restore them on exit."""
+    root_path = Path(root).expanduser().resolve()
+    active_path = (
+        Path(active).expanduser().resolve() if active is not None else root_path
+    )
+    root_token = _workspace_root_context.set(root_path)
+    active_token = _active_workspace_context.set(active_path)
+    try:
+        yield
+    finally:
+        _active_workspace_context.reset(active_token)
+        _workspace_root_context.reset(root_token)
 
 
 def new_run_dir(session_id: str | None = None) -> Path:
     """Create a new run directory name under RUNS_DIR (path only)."""
     if session_id is None:
         session_id = datetime.now().strftime("%Y%m%d_%H%M%S")
-    return RUNS_DIR / session_id
+    root = _workspace_root_context.get()
+    runs = RUNS_DIR if root is None else (_env_path("JW_RUNS_DIR") or root / "runs")
+    return runs / session_id
 
 
 # Active workspace (may differ from WORKSPACE_ROOT in per-session modes)
@@ -145,4 +198,4 @@ def set_active_workspace(path: str | Path) -> None:
 def resolve_virtual_path(virtual_path: str) -> Path:
     """Resolve a virtual workspace path (e.g. /image.png) to a real filesystem path."""
     vpath = virtual_path if virtual_path.startswith("/") else "/" + virtual_path
-    return (_active_workspace / vpath.lstrip("/")).resolve()
+    return (active_workspace() / vpath.lstrip("/")).resolve()

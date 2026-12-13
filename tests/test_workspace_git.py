@@ -11,7 +11,16 @@ import pytest
 
 import jw.workspace_git as workspace_git
 from jw.codex_runtime.service import CodexRuntimeService
-from jw.workspace_git import checkpoint_workspace_git, ensure_workspace_git
+from jw.workspace_git import (
+    checkpoint_workspace_git,
+    ensure_workspace_git,
+    exp_branch_archive,
+    exp_branch_compare,
+    exp_branch_promote,
+    exp_branch_start,
+)
+from jw.experiment_ledger import read_entries
+from jw.codex_runtime import hook
 
 
 def _git(workspace: Path, *args: str) -> str:
@@ -101,6 +110,175 @@ def test_checkpoint_skips_oversized_files_without_blocking_small_work(
     tracked = _git(workspace, "ls-files")
     assert "work/notes.md" in tracked
     assert "deliverables/large.bin" not in tracked
+
+
+def test_experiment_start_compare_archive_preserves_history_and_cleans_worktree(
+    tmp_path,
+):
+    workspace = _task_workspace(tmp_path)
+    (workspace / "inputs").mkdir()
+    (workspace / "inputs" / "source.csv").write_text("source\n", encoding="utf-8")
+    (workspace / "input_manifest.json").write_text(
+        json.dumps(
+            {"project_inputs": [{"path": "inputs/source.csv", "sha256": "a" * 64}]}
+        ),
+        encoding="utf-8",
+    )
+    ensure_workspace_git(workspace)
+
+    shared = tmp_path / "project" / "shared"
+    first = exp_branch_start(
+        workspace, "hypothesis-a", "A improves yield", {"yield": 0.4}, shared
+    )
+    second = exp_branch_start(workspace, "hypothesis-b", "B reduces error")
+    assert first["status"] == second["status"] == "active"
+    assert first["branch"] != second["branch"]
+    assert Path(first["worktree"]).is_dir() and Path(second["worktree"]).is_dir()
+    assert Path(first["worktree"], "inputs/source.csv").stat().st_mode & 0o222 == 0
+
+    (Path(first["worktree"]) / "result.txt").write_text("result\n", encoding="utf-8")
+    _git(Path(first["worktree"]), "add", "result.txt")
+    _git(
+        Path(first["worktree"]),
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-m",
+        "Experiment result",
+    )
+    comparison = exp_branch_compare(workspace)
+    experiment = next(
+        item for item in comparison["experiments"] if item["name"] == "hypothesis-a"
+    )
+    assert experiment["hypothesis"] == "A improves yield"
+    assert experiment["metrics"] == {"yield": 0.4}
+    assert experiment["diff"]["files"][0]["path"] == "result.txt"
+
+    archived = exp_branch_archive(workspace, first["branch"], "lower score", shared)
+    assert archived["status"] == "archived"
+    assert not Path(first["worktree"]).exists()
+    assert archived["tag"] in _git(workspace, "tag", "--list")
+    history = exp_branch_compare(workspace)["experiments"]
+    assert (
+        next(item for item in history if item["name"] == "hypothesis-a")["reason"]
+        == "lower score"
+    )
+    ledger = read_entries(shared)
+    assert [entry["event"] for entry in ledger] == [
+        "experiment_archived",
+        "experiment_started",
+    ]
+    assert ledger[0]["reason"] == "lower score"
+    assert ledger[0]["commit"] == archived["commit"]
+    assert archived["changed_variables"] == ["result.txt"]
+    assert archived["data_fingerprint"].startswith("sha256:")
+
+
+def test_experiment_start_copies_untracked_inputs(tmp_path, monkeypatch):
+    workspace = _task_workspace(tmp_path)
+    ensure_workspace_git(workspace)
+    monkeypatch.setattr(workspace_git, "MAX_TRACKED_FILE_BYTES", 16)
+    source = workspace / "inputs" / "nested" / "large.bin"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"dataset" * 8)
+    checkpoint_workspace_git(workspace, "Add input")
+    assert "inputs/nested/large.bin" not in _git(workspace, "ls-files")
+
+    started = exp_branch_start(workspace, "large-input")
+    copied = Path(started["worktree"]) / "inputs/nested/large.bin"
+    assert copied.read_bytes() == source.read_bytes()
+    assert copied.stat().st_mode & 0o222 == 0
+    assert source.stat().st_mode & 0o200
+    exp_branch_archive(workspace, started["branch"])
+    assert source.read_bytes() == b"dataset" * 8
+
+
+@pytest.mark.parametrize("dirty_kind", ["tracked", "staged", "untracked"])
+def test_experiment_promote_preserves_uncommitted_work(tmp_path, dirty_kind):
+    workspace = _task_workspace(tmp_path)
+    ensure_workspace_git(workspace)
+    started = exp_branch_start(workspace, "unfinished")
+    worktree = Path(started["worktree"])
+    relative = "task.json" if dirty_kind == "tracked" else "result.txt"
+    output = worktree / relative
+    output.write_text("unfinished result\n", encoding="utf-8")
+    if dirty_kind == "staged":
+        _git(worktree, "add", relative)
+    original_head = _git(workspace, "rev-parse", "HEAD")
+
+    with pytest.raises(
+        RuntimeError, match="experiment worktree has uncommitted changes"
+    ):
+        exp_branch_promote(workspace, started["branch"])
+
+    assert output.read_text(encoding="utf-8") == "unfinished result\n"
+    assert _git(workspace, "rev-parse", "HEAD") == original_head
+    assert exp_branch_compare(workspace)["experiments"][0]["status"] == "active"
+
+
+def test_experiment_promote_merges_commit_and_preserves_diff_metadata(tmp_path):
+    workspace = _task_workspace(tmp_path)
+    ensure_workspace_git(workspace)
+    shared = tmp_path / "project" / "shared"
+    started = exp_branch_start(
+        workspace, "improve-runtime", "less overhead", project_shared=shared
+    )
+    experiment_dir = Path(started["worktree"])
+    (experiment_dir / "runtime.txt").write_text("faster\n", encoding="utf-8")
+    _git(experiment_dir, "add", "runtime.txt")
+    _git(
+        experiment_dir,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-m",
+        "Improve runtime",
+    )
+
+    promoted = exp_branch_promote(workspace, started["branch"], shared)
+
+    assert promoted["status"] == "promoted"
+    assert promoted["diff"]["files"][0]["path"] == "runtime.txt"
+    assert (workspace / "runtime.txt").read_text(encoding="utf-8") == "faster\n"
+    assert not experiment_dir.exists()
+    assert _git(workspace, "log", "-1", "--pretty=%s") == f"Promote {started['branch']}"
+    ledger = read_entries(shared)
+    assert [entry["event"] for entry in ledger] == [
+        "experiment_promoted",
+        "experiment_started",
+    ]
+    assert ledger[0]["commit"] == _git(workspace, "rev-parse", "HEAD")
+
+
+def test_codex_lifecycle_hook_records_and_injects_project_ledger(tmp_path, monkeypatch):
+    workspace = tmp_path / "projects" / "shared-ledger" / "runs" / "run-one"
+    workspace.mkdir(parents=True)
+    shared = workspace.parents[1] / "shared"
+    (workspace / "task.json").write_text(
+        json.dumps({"thread_id": "ledger-hook-thread", "run_id": "run-one"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(hook, "_workspace", lambda _payload: workspace)
+
+    hook._record_ledger_event({}, "session_started")
+    hook._record_ledger_event(
+        {"reason": "subagent found no improvement"}, "subagent_completed"
+    )
+    context = hook._context({})
+
+    entries = read_entries(shared)
+    assert [entry["event"] for entry in entries] == [
+        "subagent_completed",
+        "session_started",
+    ]
+    assert entries[0]["thread_id"] == "ledger-hook-thread"
+    assert entries[0]["reason"] == "subagent found no improvement"
+    assert "<experiment_ledger_recent>" in context
+    assert "subagent_completed" in context
 
 
 @pytest.mark.asyncio

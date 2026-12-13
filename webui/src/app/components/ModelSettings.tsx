@@ -27,6 +27,8 @@ interface ModelConfigStatus {
   hasCredential: boolean;
   credentialProviders: string[];
   configPath: string | null;
+  reasoningEffort: string;
+  agentModelOverrides: string;
 }
 
 type Feedback = { tone: "success" | "error" | "info"; text: string };
@@ -153,6 +155,8 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
   const [model, setModel] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
+  const [reasoningEffort, setReasoningEffort] = useState("high");
+  const [agentModelOverrides, setAgentModelOverrides] = useState("");
   const [showApiKey, setShowApiKey] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
@@ -189,12 +193,16 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
           ? data.credentialProviders.filter((item): item is string => typeof item === "string")
           : [],
         configPath: typeof data.configPath === "string" ? data.configPath : null,
+        reasoningEffort: typeof data.reasoningEffort === "string" ? data.reasoningEffort : "high",
+        agentModelOverrides: typeof data.agentModelOverrides === "string" ? data.agentModelOverrides : "",
       };
       setStatus(next);
       setProvider(next.provider ?? next.schema[0]?.id ?? "");
       setModel(next.model ?? "");
       setApiKey("");
       setBaseUrl("");
+      setReasoningEffort(next.reasoningEffort);
+      setAgentModelOverrides(next.agentModelOverrides);
     } catch (error) {
       setStatus(null);
       setLoadError(error instanceof Error ? error.message : "读取模型配置失败。");
@@ -357,6 +365,8 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
       const payload: Record<string, string> = {
         provider,
         model: model.trim(),
+        reasoning_effort: reasoningEffort,
+        agent_model_overrides: agentModelOverrides.trim(),
       };
       if (apiKey.trim()) payload.api_key = apiKey.trim();
       if (showBaseUrl && baseUrl.trim()) payload.base_url = baseUrl.trim();
@@ -738,6 +748,35 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
                       </p>
                     </div>
                   )}
+
+                  <div className="grid gap-2 border-t border-border pt-5">
+                    <Label htmlFor="model-reasoning-effort">默认推理强度</Label>
+                    <select
+                      id="model-reasoning-effort"
+                      value={reasoningEffort}
+                      onChange={(event) => setReasoningEffort(event.target.value)}
+                      className="h-10 rounded-lg border border-border bg-background px-3 text-sm outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-100"
+                    >
+                      {[["none", "关闭"], ["minimal", "极低"], ["low", "低"], ["medium", "中"], ["high", "高"], ["xhigh", "极高"]].map(([value, label]) => (
+                        <option key={value} value={value}>{label}（{value}）</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="grid gap-2">
+                    <Label htmlFor="agent-model-overrides">团队分工模型映射</Label>
+                    <textarea
+                      id="agent-model-overrides"
+                      value={agentModelOverrides}
+                      onChange={(event) => setAgentModelOverrides(event.target.value)}
+                      placeholder="solar-planner:qwen3.8-max:dashscope-code:high, solar-data:qwen-plus:dashscope:medium"
+                      rows={3}
+                      className="w-full resize-y rounded-lg border border-border bg-background px-3 py-2 font-mono text-xs leading-5 outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-100"
+                    />
+                    <p className="text-xs leading-5 text-muted-foreground">
+                      每项使用 角色:model:provider:推理强度，逗号分隔。省略 provider 或推理强度时继承默认设置，留空则所有角色继承默认模型。
+                    </p>
+                  </div>
 
                   <div className="flex items-start gap-3 rounded-xl border border-border bg-background px-4 py-3 text-xs leading-5 text-muted-foreground">
                     <Cpu className="mt-0.5 size-4 shrink-0 text-[var(--brand)]" />

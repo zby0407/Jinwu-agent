@@ -124,6 +124,7 @@ async def post_codex_turn(request: Request) -> JSONResponse:
             model=model,
             provider=provider,
             approval_mode=_string(body, "approvalMode", required=False) or "manual",
+            research_mode=_string(body, "researchMode", required=False),
         )
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
     except Exception as exc:

@@ -153,6 +153,30 @@ class TestDataDir:
         assert paths.GLOBAL_MEMORIES_DIR == paths.DATA_DIR / "memories"
 
 
+def test_workspace_context_scopes_derived_paths_and_preserves_defaults(
+    tmp_path, monkeypatch
+):
+    monkeypatch.delenv("JW_RUNS_DIR", raising=False)
+    monkeypatch.delenv("JW_SKILLS_DIR", raising=False)
+    paths.set_active_workspace(tmp_path / "legacy-active")
+    original_root = paths.WORKSPACE_ROOT
+    with paths.workspace_context(tmp_path / "request", active=tmp_path / "task"):
+        assert paths.default_workspace_dir() == tmp_path / "request"
+        assert paths.resolve_virtual_path("/result.txt") == tmp_path / "task/result.txt"
+        assert paths.new_run_dir("run-a") == tmp_path / "request/runs/run-a"
+        assert paths.user_skills_dir() == tmp_path / "request/skills"
+        assert paths.WORKSPACE_ROOT == original_root
+        monkeypatch.setenv("JW_RUNS_DIR", str(tmp_path / "custom-runs"))
+        monkeypatch.setenv("JW_SKILLS_DIR", str(tmp_path / "custom-skills"))
+        assert paths.new_run_dir("run-a") == tmp_path / "custom-runs/run-a"
+        assert paths.user_skills_dir() == tmp_path / "custom-skills"
+    assert paths.workspace_root() == original_root
+    assert (
+        paths.resolve_virtual_path("/result.txt")
+        == tmp_path / "legacy-active/result.txt"
+    )
+
+
 def test_import_does_not_copy_legacy_session_database(tmp_path):
     legacy_dir = tmp_path / "config" / "jw"
     legacy_dir.mkdir(parents=True)

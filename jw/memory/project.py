@@ -33,7 +33,7 @@ def _run_git(args: list[str], cwd: Path) -> str | None:
 
 def resolve_project_id(workspace: str | Path | None = None) -> str:
     """Return the stable id used for this workspace's project memory."""
-    root = Path(workspace or _paths.WORKSPACE_ROOT).expanduser().resolve()
+    root = Path(workspace or _paths.workspace_root()).expanduser().resolve()
     git_root = _run_git(["rev-parse", "--show-toplevel"], root)
     if git_root:
         git_root_path = Path(git_root).expanduser().resolve()

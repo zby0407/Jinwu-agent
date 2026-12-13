@@ -32,8 +32,40 @@ export interface GitGraphPayload {
   clean?: boolean;
   changedFiles?: number;
   branches?: GitBranchEntry[];
+  experiments?: GitExperiment[];
   commits?: GitGraphCommit[];
   truncated?: boolean;
+}
+
+export interface ExperimentLedgerEntry {
+  schema_version: number;
+  event: string;
+  recorded_at: string;
+  name?: string;
+  branch?: string;
+  hypothesis?: string;
+  changed_variables?: string[];
+  data_fingerprint?: string;
+  metrics?: Record<string, unknown>;
+  status?: string;
+  reason?: string;
+  tag?: string;
+  commit?: string;
+  artifacts?: string[];
+  summary?: string;
+  thread_id?: string;
+  run_id?: string;
+  agent?: string;
+}
+
+export interface GitExperiment {
+  name: string;
+  branch: string;
+  hypothesis: string;
+  metrics: Record<string, unknown>;
+  status: "active" | "promoted" | "archived";
+  reason?: string;
+  diff: { summary: string; files: { status: string; path: string }[]; files_changed: number };
 }
 
 export interface GitCommitFileChange {

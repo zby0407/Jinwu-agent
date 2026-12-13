@@ -21,6 +21,7 @@ agents:
   - debug-agent
   - data-analysis-agent
   - writing-agent
+  - critic-agent
   - scheduler
 
 # Skills (under jw/skills/) that this bundle depends on. The

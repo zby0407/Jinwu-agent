@@ -41,6 +41,7 @@ import time
 from pathlib import Path
 
 import yaml
+from filelock import FileLock
 
 from .. import paths
 from ..skill_inventory import (
@@ -176,7 +177,7 @@ def installed_provenance() -> dict[str, dict[str, str | None]]:
     recorded commit no longer matches upstream.
     """
     out: dict[str, dict[str, str | None]] = {}
-    for dest_dir in (paths.USER_SKILLS_DIR, paths.GLOBAL_SKILLS_DIR):
+    for dest_dir in (paths.user_skills_dir(), paths.GLOBAL_SKILLS_DIR):
         dest = Path(dest_dir)
         if not dest.exists():
             continue
@@ -406,7 +407,7 @@ def install_skill(
         - error: error message (if failed)
     """
     dest_dir = dest_dir or (
-        str(paths.GLOBAL_SKILLS_DIR) if global_install else str(paths.USER_SKILLS_DIR)
+        str(paths.GLOBAL_SKILLS_DIR) if global_install else str(paths.user_skills_dir())
     )
     try:
         os.makedirs(dest_dir, exist_ok=True)
@@ -514,11 +515,14 @@ def _install_single_local(
             "error": f"Skill name escapes destination: {skill_info.name!r}",
         }
 
-    if target_path.exists():
-        shutil.rmtree(target_path)
+    # The manifest is shared by skills in this directory. Hold the same local
+    # lock through directory replacement and its read-modify-write update.
+    with FileLock(str(Path(dest_dir) / ".jw-skills.lock")):
+        if target_path.exists():
+            shutil.rmtree(target_path)
 
-    shutil.copytree(source_path, target_path, ignore=ignore_fn)
-    _record_install(dest_dir, skill_name, record_as, commit=record_commit)
+        shutil.copytree(source_path, target_path, ignore=ignore_fn)
+        _record_install(dest_dir, skill_name, record_as, commit=record_commit)
 
     return {
         "success": True,
@@ -675,7 +679,7 @@ def uninstall_skill(name: str) -> dict:
 
     # Search workspace tier first, then global tier
     search_dirs = [
-        Path(paths.USER_SKILLS_DIR).resolve(),
+        paths.user_skills_dir().resolve(),
         Path(paths.GLOBAL_SKILLS_DIR).resolve(),
     ]
 
@@ -683,25 +687,26 @@ def uninstall_skill(name: str) -> dict:
         if not search_dir.exists():
             continue
 
-        target_path = (search_dir / clean_name).resolve()
+        with FileLock(str(search_dir / ".jw-skills.lock")):
+            target_path = (search_dir / clean_name).resolve()
 
-        if not target_path.exists() or not _validate_skill_dir(target_path):
-            # Try to find by skill name in SKILL.md (dir name may differ)
-            for entry in search_dir.iterdir():
-                if entry.is_dir() and _validate_skill_dir(entry):
-                    info = _parse_skill_md(entry / "SKILL.md")
-                    if info.name == clean_name:
-                        target_path = entry.resolve()
-                        break
-            else:
-                continue
+            if not target_path.exists() or not _validate_skill_dir(target_path):
+                # Try to find by skill name in SKILL.md (dir name may differ)
+                for entry in search_dir.iterdir():
+                    if entry.is_dir() and _validate_skill_dir(entry):
+                        info = _parse_skill_md(entry / "SKILL.md")
+                        if info.name == clean_name:
+                            target_path = entry.resolve()
+                            break
+                else:
+                    continue
 
-        # Safety: resolved path must still be inside the search dir
-        if not target_path.is_relative_to(search_dir):
-            return {"success": False, "error": f"Invalid skill path: {name}"}
+            # Safety: resolved path must still be inside the search dir
+            if not target_path.is_relative_to(search_dir):
+                return {"success": False, "error": f"Invalid skill path: {name}"}
 
-        shutil.rmtree(target_path)
-        _record_uninstall(search_dir, target_path.name)
+            shutil.rmtree(target_path)
+            _record_uninstall(search_dir, target_path.name)
         return {"success": True, "name": name}
 
     # Check if it's a built-in skill (read-only, cannot be uninstalled)

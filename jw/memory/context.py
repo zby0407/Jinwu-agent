@@ -234,7 +234,7 @@ class MemoryContext:
         memory_scheduler: MemoryScheduler | None = None,
     ) -> None:
         self._memory_dir = Path(memory_dir).expanduser()
-        workspace = Path(workspace_dir or _paths.WORKSPACE_ROOT).expanduser()
+        workspace = Path(workspace_dir or _paths.workspace_root()).expanduser()
         self._workspace_dir = workspace
         self._project_id = self._resolve_project_id(workspace)
         self._enable_profile_memory = enable_profile_memory
