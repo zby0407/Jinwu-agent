@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useMemo, useState, useEffect, useRef } from "react";
-import { ChevronLeft, Clipboard, Download, ExternalLink, Eye, FileText, LoaderCircle as Loader2, Pencil, RotateCw as RefreshCw, Save, Trash as Trash2, ZoomIn, ZoomOut } from "@/components/kubai-icons";
+import { ChevronLeft, Clipboard, Download, ExternalLink, Eye, FileText, LoaderCircle as Loader2, Maximize2, Minimize2, Pencil, RotateCw as RefreshCw, Save, Trash as Trash2, ZoomIn, ZoomOut } from "@/components/kubai-icons";
 import {
   Dialog,
   DialogContent,
@@ -106,7 +106,18 @@ export const WorkspaceFileDialog = React.memo<{
   readOnly?: boolean;
   /** Render inside the current file browser instead of opening a modal. */
   inline?: boolean;
-}>(({ path, size, onClose, onChanged, readOnly = false, inline = false }) => {
+  expanded?: boolean;
+  onExpandedChange?: (expanded: boolean) => void;
+}>(({
+  path,
+  size,
+  onClose,
+  onChanged,
+  readOnly = false,
+  inline = false,
+  expanded = false,
+  onExpandedChange,
+}) => {
   const [threadId] = useQueryState("threadId");
   const previewRef = useRef<HTMLDivElement | null>(null);
   const [content, setContent] = useState<string | null>(null);
@@ -298,7 +309,8 @@ export const WorkspaceFileDialog = React.memo<{
                 if (previewRef.current?.querySelector("[data-jw-selection-popover]")) return;
                 event.preventDefault();
                 event.stopPropagation();
-                requestClose();
+                if (expanded) onExpandedChange?.(false);
+                else requestClose();
               },
             }
           : {
@@ -345,6 +357,24 @@ export const WorkspaceFileDialog = React.memo<{
               </span>
             </div>
             <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+              {inline && onExpandedChange && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-8 gap-1 px-2"
+                  onClick={() => onExpandedChange(!expanded)}
+                  aria-label={expanded ? "还原预览" : "放大预览"}
+                  title={expanded ? "还原预览" : "放大预览"}
+                >
+                  {expanded ? (
+                    <Minimize2 className="size-4" aria-hidden="true" />
+                  ) : (
+                    <Maximize2 className="size-4" aria-hidden="true" />
+                  )}
+                  <span>{expanded ? "还原" : "放大"}</span>
+                </Button>
+              )}
               {showEditing ? (
                 <>
                   <Button

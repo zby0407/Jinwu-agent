@@ -290,6 +290,43 @@ test("workspace files preview inside the sidebar and return to the list", async 
   await expect(tree.getByText("目录树")).toHaveCount(0);
   await expect(preview).toBeFocused();
 
+  const chatPanel = page.locator('[data-panel-id="chat"]');
+  const canvas = page.locator(".platform-canvas-frame");
+  const canvasBox = await canvas.boundingBox();
+  await expect(chatPanel).toBeVisible();
+  await preview.getByRole("button", { name: "放大预览" }).click();
+  await expect(drawer(page)).toHaveAttribute("data-preview-expanded", "true");
+  await expect(preview.getByRole("button", { name: "还原预览" })).toBeVisible();
+  await expect(chatPanel).toBeVisible();
+  await expect.poll(async () => Math.round((await drawer(page).boundingBox()).width)).toBe(Math.round(canvasBox.width));
+
+  await preview.getByRole("button", { name: "还原预览" }).click();
+  await expect(drawer(page)).not.toHaveAttribute("data-preview-expanded", "true");
+  await expect(preview.getByRole("button", { name: "放大预览" })).toBeVisible();
+
+  await preview.getByRole("button", { name: "放大预览" }).click();
+  await expect(drawer(page)).toHaveAttribute("data-preview-expanded", "true");
+  await page.keyboard.press("Escape");
+  await expect(drawer(page)).not.toHaveAttribute("data-preview-expanded", "true");
+  await expect(preview).toBeVisible();
+
+  const workspaceTab = drawer(page).getByRole("tab", { name: "工作区" });
+  await preview.getByRole("button", { name: "放大预览" }).click();
+  await workspaceTab.focus();
+  await page.keyboard.press("Escape");
+  await expect(drawer(page)).not.toHaveAttribute("data-preview-expanded", "true");
+  await expect(drawer(page)).toHaveAttribute("data-open", "true");
+
+  await preview.getByRole("button", { name: "放大预览" }).click();
+  await workspaceTab.focus();
+  await workspaceTab.press("ArrowRight");
+  await expect(drawer(page).getByRole("tab", { name: "git" })).toHaveAttribute("aria-selected", "true");
+  await expect(drawer(page)).not.toHaveAttribute("data-preview-expanded", "true");
+  await workspaceTab.click();
+  await expect(tree.getByRole("button", { name: "目录树", exact: true })).toBeVisible();
+  await tree.getByRole("button", { name: "analysis.py" }).click();
+  await expect(preview).toBeVisible();
+
   const drawerHeader = drawer(page).getByRole("tablist", { name: "研究工作区" });
   expect(
     await drawerHeader.evaluate((node) => node.scrollWidth <= node.clientWidth + 1)
@@ -352,6 +389,13 @@ test("mobile sidebar keeps the preview inside the drawer", async ({ page }) => {
   const previewBox = await preview.boundingBox();
   expect(previewBox.x).toBeGreaterThanOrEqual(drawerBox.x - 1);
   expect(previewBox.x + previewBox.width).toBeLessThanOrEqual(drawerBox.x + drawerBox.width + 1);
+
+  await preview.getByRole("button", { name: "放大预览" }).click();
+  await expect(drawer(page)).toHaveAttribute("data-preview-expanded", "true");
+  await expect(preview.getByRole("button", { name: "还原预览" })).toBeVisible();
+  await expect.poll(async () => Math.round((await drawer(page).boundingBox()).width)).toBe(Math.round((await page.locator(".platform-canvas-frame").boundingBox()).width));
+  await preview.getByRole("button", { name: "还原预览" }).click();
+  await expect(drawer(page)).not.toHaveAttribute("data-preview-expanded", "true");
 
   if (SHOTS) {
     await page.screenshot({ path: `${SHOTS}/workspace-preview-mobile.png`, animations: "disabled" });

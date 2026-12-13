@@ -3,7 +3,28 @@
 import { useEffect, useMemo, useState, useRef, useCallback } from "react";
 import Image from "next/image";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import { ArrowUpDown, ClipboardList, Ellipsis, LoaderCircle as Loader2, MessageSquare, Pencil, Pin, PinOff, RefreshCw, Search, Telescope, Trash as Trash2, X } from "@/components/kubai-icons";
+import {
+  ArrowUpDown,
+  Check,
+  ChevronRight,
+  ClipboardList,
+  Ellipsis,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  LoaderCircle as Loader2,
+  MessageSquare,
+  Pencil,
+  Pin,
+  PinOff,
+  Plus,
+  RefreshCw,
+  Search,
+  Settings,
+  Telescope,
+  Trash as Trash2,
+  X,
+} from "@/components/kubai-icons";
 import { useQueryState } from "nuqs";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -31,12 +52,25 @@ import {
   THREAD_TITLE_UPDATED_EVENT,
 } from "@/app/hooks/useThreads";
 import {
+  useActiveProjectId,
+  useProjects,
+  type ProjectItem,
+} from "@/app/hooks/useProjects";
+import {
   EmptyThreadTitleContextError,
   supportsThreadTitleCoordination,
   ThreadTitleCoordinationUnavailableError,
 } from "@/lib/threadTitleOperations";
 import { getThreadAutoApprove } from "@/lib/autoApprove";
-import { getActiveProjectId, projectIdFromWorkspacePath } from "@/lib/projectSelection";
+import {
+  DEFAULT_PROJECT_ID,
+  projectIdFromWorkspacePath,
+  setActiveProjectId,
+} from "@/lib/projectSelection";
+import {
+  DeleteProjectDialog,
+  ProjectEditorDialog,
+} from "@/app/components/ProjectDialogs";
 import {
   Dialog,
   DialogContent,
@@ -54,8 +88,9 @@ type StatusFilter = "all" | "idle" | "busy" | "interrupted" | "error";
 type SortOrder = "time" | "workspace" | "status";
 
 const SORT_STORAGE_KEY = "jw-thread-sort";
+const COLLAPSED_PROJECTS_STORAGE_KEY = "jw-collapsed-projects";
 
-/** Read the persisted sidebar sort; SSR renders with the "time" default. */
+/** Read the persisted sidebar sort; SSR renders with the "workspace" default. */
 function readStoredSortOrder(): SortOrder | null {
   if (typeof window === "undefined") return null;
   try {
@@ -63,6 +98,37 @@ function readStoredSortOrder(): SortOrder | null {
     return raw === "time" || raw === "workspace" || raw === "status" ? raw : null;
   } catch {
     return null;
+  }
+}
+
+function readStoredCollapsedProjects(): Set<string> {
+  if (typeof window === "undefined") return new Set();
+  try {
+    const raw = localStorage.getItem(COLLAPSED_PROJECTS_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return new Set(parsed.filter((item): item is string => typeof item === "string"));
+    }
+  } catch {
+    // Corrupt/unavailable storage → fall back to all expanded.
+  }
+  return new Set();
+}
+
+function writeStoredCollapsedProjects(collapsed: Set<string>): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (collapsed.size === 0) {
+      localStorage.removeItem(COLLAPSED_PROJECTS_STORAGE_KEY);
+    } else {
+      localStorage.setItem(
+        COLLAPSED_PROJECTS_STORAGE_KEY,
+        JSON.stringify(Array.from(collapsed))
+      );
+    }
+  } catch {
+    // Non-fatal storage error.
   }
 }
 
@@ -164,6 +230,8 @@ function ThreadRow({
   selected,
   pinBusy,
   menuContainer,
+  projectLabel,
+  showProjectBadge = true,
   onSelect,
   onPin,
   onRename,
@@ -175,6 +243,8 @@ function ThreadRow({
   selected: boolean;
   pinBusy: boolean;
   menuContainer: HTMLDivElement | null;
+  projectLabel?: string | null;
+  showProjectBadge?: boolean;
   onSelect: () => void;
   onPin: () => void;
   onRename: (trigger: HTMLButtonElement | null) => void;
@@ -186,7 +256,6 @@ function ThreadRow({
   const openingDialog = useRef(false);
   const pinLabel = thread.pinned ? "取消置顶" : "置顶";
   const PinMenuIcon = thread.pinned ? PinOff : Pin;
-  const projectId = projectIdFromWorkspacePath(thread.cwd);
   const titleGenerating =
     titleBusy || thread.titleGenerationStatus === "pending";
   const cannotRegenerateTitle =
@@ -217,12 +286,12 @@ function ThreadRow({
         <span className="thread-list-title min-w-0 flex-1 overflow-hidden whitespace-nowrap">
           {thread.title}
         </span>
-        {projectId && (
+        {showProjectBadge && projectLabel && (
           <span
-            title={`项目工作区：${projectId}`}
-            className="hidden shrink-0 rounded-full border border-border/60 bg-muted/50 px-1.5 py-px text-[10px] leading-4 text-muted-foreground group-hover:inline sm:inline"
+            title={`项目工作区：${projectLabel}`}
+            className="hidden max-w-24 shrink-0 truncate rounded-full border border-border/60 bg-muted/50 px-1.5 py-px text-[10px] leading-4 text-muted-foreground group-hover:inline sm:inline"
           >
-            {projectId}
+            {projectLabel}
           </span>
         )}
         {thread.status !== "idle" && (
@@ -328,8 +397,8 @@ function ThreadRow({
                 <Trash2 className="size-3.5" aria-hidden="true" />
                 删除
               </DropdownMenu.Item>
-          </DropdownMenu.Content>
-        </DropdownMenu.Portal>
+            </DropdownMenu.Content>
+          </DropdownMenu.Portal>
         </DropdownMenu.Root>
       </div>
       <span className="sr-only" role="status" aria-live="polite">
@@ -339,10 +408,184 @@ function ThreadRow({
   );
 }
 
+function ProjectFolderRow({
+  project,
+  threadCount,
+  isActive,
+  collapsed,
+  menuContainer,
+  onToggleCollapse,
+  onNewChatInProject,
+  onSetDefaultProject,
+  onManageProjects,
+  onDeleteProject,
+  children,
+}: {
+  project: ProjectItem;
+  threadCount: number;
+  isActive: boolean;
+  collapsed: boolean;
+  menuContainer: HTMLDivElement | null;
+  onToggleCollapse: () => void;
+  onNewChatInProject: () => void;
+  onSetDefaultProject: () => void;
+  onManageProjects?: () => void;
+  onDeleteProject: (trigger: HTMLButtonElement | null) => void;
+  children: React.ReactNode;
+}) {
+  const moreRef = useRef<HTMLButtonElement>(null);
+  const openingDialog = useRef(false);
+
+  return (
+    <div className="mb-1.5">
+      <div className="thread-list-row group relative min-w-0">
+        <button
+          type="button"
+          aria-expanded={!collapsed}
+          onClick={onToggleCollapse}
+          title={project.description || project.name}
+          className={cn(
+            "thread-list-open flex h-8 w-full min-w-0 items-center gap-1.5 rounded-lg pl-2 text-left text-[12px] font-medium transition-colors duration-150",
+            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+            isActive
+              ? "text-foreground group-hover:bg-[var(--surface-hover)]"
+              : "text-muted-foreground group-hover:bg-[var(--surface-hover)] group-hover:text-foreground"
+          )}
+        >
+          <ChevronRight
+            className={cn(
+              "size-3.5 shrink-0 text-muted-foreground/70 transition-transform duration-150",
+              !collapsed && "rotate-90"
+            )}
+            aria-hidden="true"
+          />
+          {collapsed ? (
+            <Folder
+              className={cn(
+                "size-3.5 shrink-0",
+                isActive ? "text-[var(--brand)]" : "text-muted-foreground"
+              )}
+              aria-hidden="true"
+            />
+          ) : (
+            <FolderOpen
+              className={cn(
+                "size-3.5 shrink-0",
+                isActive ? "text-[var(--brand)]" : "text-muted-foreground"
+              )}
+              aria-hidden="true"
+            />
+          )}
+          <span className="min-w-0 flex-1 truncate">{project.name}</span>
+          {project.isDefault && (
+            <span className="shrink-0 rounded border border-border/70 bg-muted/50 px-1 py-px text-[10px] font-normal leading-3.5 text-muted-foreground">
+              默认
+            </span>
+          )}
+          {isActive && (
+            <span
+              role="img"
+              aria-label="当前新会话默认项目"
+              title="当前新会话默认项目"
+              className="size-1.5 shrink-0 rounded-full bg-[var(--brand)]"
+            />
+          )}
+          <span className="project-folder-count shrink-0 pr-0.5 text-[11px] font-normal tabular-nums text-muted-foreground/75">
+            {threadCount}
+          </span>
+        </button>
+        <div className="thread-list-actions absolute inset-y-0 right-1 flex items-center gap-0.5 transition-opacity duration-150">
+          <button
+            type="button"
+            aria-label={`在项目“${project.name}”中新建会话`}
+            title="在此项目新建会话"
+            onClick={onNewChatInProject}
+            className={rowActionClass}
+          >
+            <Plus className="size-3.5" aria-hidden="true" />
+          </button>
+          <DropdownMenu.Root modal={false}>
+            <DropdownMenu.Trigger
+              ref={moreRef}
+              aria-label={`更多项目操作“${project.name}”`}
+              title="更多项目操作"
+              className={cn(
+                rowActionClass,
+                "data-[state=open]:bg-[var(--surface-active)] data-[state=open]:text-foreground"
+              )}
+            >
+              <Ellipsis className="size-4" aria-hidden="true" />
+            </DropdownMenu.Trigger>
+            <DropdownMenu.Portal container={menuContainer}>
+              <DropdownMenu.Content
+                align="end"
+                sideOffset={5}
+                collisionPadding={8}
+                hideWhenDetached
+                onCloseAutoFocus={(event) => {
+                  if (openingDialog.current) event.preventDefault();
+                  openingDialog.current = false;
+                }}
+                className="z-[60] min-w-36 rounded-xl border border-[var(--canvas-border)] bg-[var(--canvas-bg)] p-1 text-[13px] text-foreground shadow-lg"
+              >
+                <DropdownMenu.Item
+                  className={menuItemClass}
+                  onSelect={onNewChatInProject}
+                >
+                  <Plus className="size-3.5" aria-hidden="true" />
+                  在此项目新建会话
+                </DropdownMenu.Item>
+                <DropdownMenu.Item
+                  className={menuItemClass}
+                  disabled={isActive}
+                  onSelect={onSetDefaultProject}
+                >
+                  <Check className="size-3.5" aria-hidden="true" />
+                  {isActive ? "当前默认项目" : "设为当前默认项目"}
+                </DropdownMenu.Item>
+                {onManageProjects && (
+                  <DropdownMenu.Item
+                    className={menuItemClass}
+                    onSelect={onManageProjects}
+                  >
+                    <Settings className="size-3.5" aria-hidden="true" />
+                    管理项目
+                  </DropdownMenu.Item>
+                )}
+                {!project.isDefault && (
+                  <>
+                    <DropdownMenu.Separator className="my-1 h-px bg-border" />
+                    <DropdownMenu.Item
+                      className={cn(
+                        menuItemClass,
+                        "text-red-600 data-[highlighted]:bg-red-500/10 dark:text-red-400"
+                      )}
+                      onSelect={() => {
+                        openingDialog.current = true;
+                        onDeleteProject(moreRef.current);
+                      }}
+                    >
+                      <Trash2 className="size-3.5" aria-hidden="true" />
+                      删除项目
+                    </DropdownMenu.Item>
+                  </>
+                )}
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Root>
+        </div>
+      </div>
+      {!collapsed && children}
+    </div>
+  );
+}
+
 interface ThreadListProps {
   onThreadSelect: (id: string) => void;
   onClose?: () => void;
   onNewChat?: () => void;
+  onNewChatInProject?: (projectId: string) => void;
+  onManageProjects?: () => void;
   onMutateReady?: (mutate: (() => void) | null) => void;
   onInterruptCountChange?: (count: number) => void;
   botInfo?: BotInfo | null;
@@ -353,6 +596,8 @@ export function ThreadList({
   onThreadSelect,
   onClose,
   onNewChat,
+  onNewChatInProject,
+  onManageProjects,
   onMutateReady,
   onInterruptCountChange,
   botInfo,
@@ -362,16 +607,49 @@ export function ThreadList({
   const [view, setView] = useQueryState("view");
   const { backendReady, elapsedMs, agentRuntime } = useRuntimeStatus();
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
-  const [sortOrder, setSortOrder] = useState<SortOrder>("time");
+  const [sortOrder, setSortOrder] = useState<SortOrder>("workspace");
   const [search, setSearch] = useState("");
   const [renameTarget, setRenameTarget] = useState<ThreadItem | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<ThreadItem | null>(null);
+  const [createProjectOpen, setCreateProjectOpen] = useState(false);
+  const [deleteProjectTarget, setDeleteProjectTarget] =
+    useState<ProjectItem | null>(null);
+  const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(
+    () => new Set()
+  );
   const [actionBusy, setActionBusy] = useState(false);
   const [now, setNow] = useState(() => new Date());
   const [pinBusyIds, setPinBusyIds] = useState<Set<string>>(() => new Set());
   const [titleBusyIds, setTitleBusyIds] = useState<Set<string>>(() => new Set());
   const [menuContainer, setMenuContainer] = useState<HTMLDivElement | null>(null);
+
+  const { projects, isValidating: projectsValidating } = useProjects(backendReady);
+  const [activeProjectId] = useActiveProjectId();
+  const projectById = useMemo(
+    () => new Map(projects.map((p) => [p.id, p])),
+    [projects]
+  );
+
+  // Reconcile a stale localStorage project selection once projects are settled.
+  useEffect(() => {
+    if (
+      !projectsValidating &&
+      projects.length > 0 &&
+      activeProjectId !== DEFAULT_PROJECT_ID &&
+      !projectById.has(activeProjectId)
+    ) {
+      setActiveProjectId(DEFAULT_PROJECT_ID);
+    }
+  }, [activeProjectId, projectById, projects.length, projectsValidating]);
+
+  const projectDisplayName = useCallback(
+    (projectId: string | null) => {
+      if (!projectId) return null;
+      return projectById.get(projectId)?.name ?? projectId;
+    },
+    [projectById]
+  );
 
   const threads = useThreads({
     enabled: backendReady,
@@ -423,11 +701,12 @@ export function ThreadList({
     };
   }, []);
 
-  // Restore the persisted sort after mount so SSR and the first client render
-  // agree on the default.
+  // Restore the persisted sort and collapsed folders after mount so SSR and
+  // the first client render agree on the default.
   useEffect(() => {
     const stored = readStoredSortOrder();
     if (stored) setSortOrder(stored);
+    setCollapsedProjects(readStoredCollapsedProjects());
   }, []);
 
   const applySortOrder = useCallback((order: SortOrder) => {
@@ -439,29 +718,28 @@ export function ThreadList({
     }
   }, []);
 
+  const toggleProjectCollapsed = useCallback((projectKey: string) => {
+    setCollapsedProjects((current) => {
+      const next = new Set(current);
+      if (next.has(projectKey)) next.delete(projectKey);
+      else next.add(projectKey);
+      writeStoredCollapsedProjects(next);
+      return next;
+    });
+  }, []);
+
   const isLoadingMore =
     threads.size > 0 && threads.data?.[threads.size - 1] == null;
   const isEmpty = threads.data?.at(0)?.length === 0;
   const isReachingEnd = isEmpty || (threads.data?.at(-1)?.length ?? 0) < 20;
 
-  // Pinned threads float to a dedicated "Research" section at the top, sorted
+  // Pinned threads float to a dedicated "已置顶" section at the top, sorted
   // newest-first (same order as the time groups below). `filtered` already
   // arrives sorted by updated_at desc from the backend.
   const pinned = useMemo(() => filtered.filter((t) => t.pinned), [filtered]);
 
   // A thread belongs in "Requiring Attention" when its interrupt actually needs
   // the user. Single source of truth for both the bucket and the count badge.
-  //   - `needsUserInput` (an `ask_user` interrupt is active) - auto-approve can
-  //     NOT answer these, so the row must surface no matter what.
-  //   - A plain tool-approval interrupt that will NOT be auto-resolved: either
-  //     auto-approve is off (the user has to approve it), OR this is not the
-  //     currently-open thread. The auto-resume effect lives only in the mounted
-  //     ChatInterface (the open thread), so a backgrounded auto-approve thread
-  //     that hits a tool-approval interrupt is NOT resumed on its own - it must
-  //     keep surfacing here until the user opens it (which triggers the resume).
-  // Only the open auto-approve thread is exempted: lifting it out of its time
-  // group would make it jump around for a behaviour the user opted out of, and
-  // it really will resume a moment later.
   const needsAttention = useCallback(
     (thread: ThreadItem): boolean => {
       if (thread.needsUserInput) return true;
@@ -473,52 +751,98 @@ export function ThreadList({
     [currentThreadId]
   );
 
-  // Threads needing attention always float to their own top section; the sort
-  // choice only changes how the remaining threads group below it. Within a
-  // section the backend order (updated_at desc) is preserved.
-  const sections = useMemo(() => {
+  // Split non-pinned threads into attention + remaining.
+  const { attentionThreads, restThreads } = useMemo(() => {
     const attention: ThreadItem[] = [];
     const rest: ThreadItem[] = [];
     for (const thread of filtered) {
       if (thread.pinned) continue;
       (needsAttention(thread) ? attention : rest).push(thread);
     }
+    return { attentionThreads: attention, restThreads: rest };
+  }, [filtered, needsAttention]);
 
-    const out: Array<{ key: string; label: string; threads: ThreadItem[] }> = [];
-    if (attention.length > 0) {
-      out.push({
-        key: "attention",
-        label: GROUP_LABELS.interrupted,
-        threads: attention,
+  const isFilteredView = Boolean(search.trim()) || statusFilter !== "all";
+  const hasProjectFolders =
+    sortOrder === "workspace" && !isFilteredView && projects.length > 0;
+
+  const projectGroups = useMemo(() => {
+    if (sortOrder !== "workspace") return [];
+    const byProject = new Map<string, ThreadItem[]>();
+    for (const thread of restThreads) {
+      const key =
+        projectIdFromWorkspacePath(thread.cwd) ?? UNASSIGNED_PROJECT_KEY;
+      const bucket = byProject.get(key);
+      if (bucket) bucket.push(thread);
+      else byProject.set(key, [thread]);
+    }
+
+    const realKeys = new Set<string>();
+    if (!isFilteredView) {
+      for (const project of projects) {
+        realKeys.add(project.id);
+      }
+    }
+    for (const key of byProject.keys()) {
+      if (key !== UNASSIGNED_PROJECT_KEY) realKeys.add(key);
+    }
+
+    const resolveProject = (id: string): ProjectItem =>
+      projectById.get(id) ?? {
+        id,
+        name: id,
+        description: "",
+        createdAt: "",
+        runs: 0,
+        isDefault: id === DEFAULT_PROJECT_ID,
+      };
+
+    const sortedRealKeys = [...realKeys].sort((a, b) => {
+      const pa = resolveProject(a);
+      const pb = resolveProject(b);
+      if (pa.isDefault !== pb.isDefault) return pa.isDefault ? -1 : 1;
+      return pa.name.localeCompare(pb.name, "zh-CN") || a.localeCompare(b);
+    });
+
+    const groups: Array<{
+      key: string;
+      project: ProjectItem | null;
+      threads: ThreadItem[];
+    }> = [];
+
+    for (const key of sortedRealKeys) {
+      const bucket = byProject.get(key) ?? [];
+      if (isFilteredView && bucket.length === 0) continue;
+      groups.push({
+        key,
+        project: resolveProject(key),
+        threads: bucket,
       });
     }
 
-    if (sortOrder === "workspace") {
-      const active = getActiveProjectId();
-      const byProject = new Map<string, ThreadItem[]>();
-      for (const thread of rest) {
-        const key =
-          projectIdFromWorkspacePath(thread.cwd) ?? UNASSIGNED_PROJECT_KEY;
-        const bucket = byProject.get(key);
-        if (bucket) bucket.push(thread);
-        else byProject.set(key, [thread]);
-      }
-      const keys = [...byProject.keys()].sort((a, b) => {
-        // Active project first, then the rest alphabetically, legacy threads
-        // without a project workspace last.
-        if (a === UNASSIGNED_PROJECT_KEY) return 1;
-        if (b === UNASSIGNED_PROJECT_KEY) return -1;
-        if (a === active) return -1;
-        if (b === active) return 1;
-        return a.localeCompare(b);
+    const unassigned = byProject.get(UNASSIGNED_PROJECT_KEY) ?? [];
+    if (unassigned.length > 0) {
+      groups.push({
+        key: UNASSIGNED_PROJECT_KEY,
+        project: null,
+        threads: unassigned,
       });
-      for (const key of keys) {
-        out.push({
-          key,
-          label: key === UNASSIGNED_PROJECT_KEY ? "未关联项目" : key,
-          threads: byProject.get(key) ?? [],
-        });
-      }
+    }
+
+    return groups;
+  }, [isFilteredView, projectById, projects, restThreads, sortOrder]);
+
+  // Flat sections for "time" and "status" sort modes (plus "attention" header).
+  const sections = useMemo(() => {
+    const out: Array<{ key: string; label: string; threads: ThreadItem[] }> = [];
+    if (attentionThreads.length > 0) {
+      out.push({
+        key: "attention",
+        label: GROUP_LABELS.interrupted,
+        threads: attentionThreads,
+      });
+    }
+    if (sortOrder === "workspace") {
       return out;
     }
 
@@ -530,9 +854,9 @@ export function ThreadList({
         "idle",
       ];
       for (const status of statusOrder) {
-        const threads = rest.filter((t) => t.status === status);
-        if (threads.length > 0) {
-          out.push({ key: status, label: STATUS_LABELS[status], threads });
+        const list = restThreads.filter((t) => t.status === status);
+        if (list.length > 0) {
+          out.push({ key: status, label: STATUS_LABELS[status], threads: list });
         }
       }
       return out;
@@ -542,7 +866,7 @@ export function ThreadList({
       Exclude<keyof typeof GROUP_LABELS, "interrupted">,
       ThreadItem[]
     > = { today: [], yesterday: [], week: [], older: [] };
-    for (const thread of rest) {
+    for (const thread of restThreads) {
       const diff = now.getTime() - thread.updatedAt.getTime();
       const days = Math.floor(diff / (1000 * 60 * 60 * 24));
 
@@ -563,18 +887,13 @@ export function ThreadList({
       }
     }
     return out;
-  }, [filtered, needsAttention, now, sortOrder]);
+  }, [attentionThreads, now, restThreads, sortOrder]);
 
   const interruptedCount = useMemo(() => {
-    // Same predicate as the attention section so the badge matches the visible
-    // group exactly.
     return flattened.filter(needsAttention).length;
   }, [flattened, needsAttention]);
 
-  // Expose thread list revalidation to parent component
-  // Keep the refresh callback stable while SWR changes its bound mutate function.
   const mutateRef = useRef(threads.mutate);
-
   useEffect(() => {
     mutateRef.current = threads.mutate;
   }, [threads.mutate]);
@@ -600,18 +919,16 @@ export function ThreadList({
     return () => onMutateReady?.(null);
   }, [onMutateReady, mutateFn]);
 
-  // Notify parent of interrupt count changes
   useEffect(() => {
     onInterruptCountChange?.(interruptedCount);
   }, [interruptedCount, onInterruptCountChange]);
 
-  // Synchronous re-entry lock: `actionBusy` state only blocks after a re-render,
-  // so a fast second Enter could fire a mutation twice. The ref guards instantly.
   const actionBusyRef = useRef(false);
   const pinBusyIdsRef = useRef<Set<string>>(new Set());
   const titleBusyIdsRef = useRef<Set<string>>(new Set());
 
   const newChatRef = useRef<HTMLButtonElement>(null);
+  const newProjectButtonRef = useRef<HTMLButtonElement>(null);
   const dialogTriggerRef = useRef<HTMLButtonElement | null>(null);
   const pendingDeleteFocusRef = useRef(false);
 
@@ -626,6 +943,22 @@ export function ThreadList({
     }
     pendingDeleteFocusRef.current = false;
   };
+
+  const startChatInProject = useCallback(
+    (projectId: string) => {
+      setActiveProjectId(projectId);
+      if (onNewChatInProject) {
+        onNewChatInProject(projectId);
+      } else if (onNewChat) {
+        onNewChat();
+      } else {
+        setThreadId(null);
+        setView(null);
+      }
+      onClose?.();
+    },
+    [onClose, onNewChat, onNewChatInProject, setThreadId, setView]
+  );
 
   const submitRename = async () => {
     if (!renameTarget || actionBusyRef.current) return;
@@ -658,8 +991,6 @@ export function ThreadList({
     setActionBusy(true);
     try {
       await deleteThread(deleteTarget.id);
-      // If the open thread was deleted, take the SAME reset path as New Chat
-      // (which also remounts the chat session) instead of only clearing URL state.
       if (currentThreadId === deleteTarget.id) {
         if (onNewChat) {
           onNewChat();
@@ -668,7 +999,6 @@ export function ThreadList({
           setView(null);
         }
       }
-      // Hand focus to New Chat once the dialog closes (the trigger is gone).
       pendingDeleteFocusRef.current = true;
       setDeleteTarget(null);
       mutateFn();
@@ -742,7 +1072,7 @@ export function ThreadList({
     }
   };
 
-  const renderThreadCard = (thread: ThreadItem) => (
+  const renderThreadCard = (thread: ThreadItem, showProjectBadge = true) => (
     <ThreadRow
       key={thread.id}
       thread={thread}
@@ -750,6 +1080,8 @@ export function ThreadList({
       pinBusy={pinBusyIds.has(thread.id)}
       titleBusy={titleBusyIds.has(thread.id)}
       menuContainer={menuContainer}
+      projectLabel={projectDisplayName(projectIdFromWorkspacePath(thread.cwd))}
+      showProjectBadge={showProjectBadge}
       onSelect={() => onThreadSelect(thread.id)}
       onPin={() => togglePin(thread)}
       onRegenerateTitle={() => void regenerateTitle(thread)}
@@ -764,6 +1096,26 @@ export function ThreadList({
       }}
     />
   );
+
+  const showEmptyState =
+    !threads.error &&
+    !threads.isLoading &&
+    filtered.length === 0 &&
+    !search.trim() &&
+    !hasProjectFolders;
+
+  const showSearchEmptyState =
+    !threads.error &&
+    !threads.isLoading &&
+    threads.data &&
+    !isEmpty &&
+    Boolean(search.trim()) &&
+    filtered.length === 0;
+
+  const showThreadListContent =
+    !threads.error &&
+    ((!isEmpty && filtered.length > 0) ||
+      (!threads.isLoading && hasProjectFolders));
 
   return (
     <div ref={setMenuContainer} className="flex h-full min-h-0 min-w-0 flex-col">
@@ -832,7 +1184,22 @@ export function ThreadList({
       </div>
       <div className="grid flex-shrink-0 grid-cols-[1fr_auto] items-center gap-2 px-3 pb-1 pt-1.5">
         <h2 className="text-xs font-medium text-muted-foreground">会话</h2>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-0.5">
+          {backendReady && (
+            <button
+              ref={newProjectButtonRef}
+              type="button"
+              onClick={() => {
+                dialogTriggerRef.current = newProjectButtonRef.current;
+                setCreateProjectOpen(true);
+              }}
+              aria-label="新建项目"
+              title="新建项目"
+              className="grid size-6 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:hover:bg-white/[0.06]"
+            >
+              <FolderPlus className="size-3.5" aria-hidden="true" />
+            </button>
+          )}
           <Select
             value={sortOrder}
             onValueChange={(v) => applySortOrder(v as SortOrder)}
@@ -845,8 +1212,8 @@ export function ThreadList({
               <SelectValue />
             </SelectTrigger>
             <SelectContent align="end">
+              <SelectItem value="workspace">项目</SelectItem>
               <SelectItem value="time">时间</SelectItem>
-              <SelectItem value="workspace">工作区</SelectItem>
               <SelectItem value="status">完成状态</SelectItem>
             </SelectContent>
           </Select>
@@ -904,23 +1271,19 @@ export function ThreadList({
         <p role="status" className="p-4 text-sm text-muted-foreground">
           {elapsedMs === 0 ? "正在连接，稍候加载会话。" : "后端未连接，会话将在连接恢复后加载。"}
         </p>
-      ) : <ScrollArea className="thread-list-scroll h-0 min-h-0 min-w-0 flex-1">
-        {threads.error && <ErrorState message={threads.error.message} />}
+      ) : (
+        <ScrollArea className="thread-list-scroll h-0 min-h-0 min-w-0 flex-1">
+          {threads.error && <ErrorState message={threads.error.message} />}
 
-        {!threads.error && !threads.data && threads.isLoading && (
-          <div aria-live="polite">
-            <LoadingState />
-          </div>
-        )}
+          {!threads.error && !threads.data && threads.isLoading && (
+            <div aria-live="polite">
+              <LoadingState />
+            </div>
+          )}
 
-        {!threads.error && !threads.isLoading && filtered.length === 0 && !search.trim() && <EmptyState />}
+          {showEmptyState && <EmptyState />}
 
-        {!threads.error &&
-          !threads.isLoading &&
-          threads.data &&
-          !isEmpty &&
-          search.trim() &&
-          filtered.length === 0 && (
+          {showSearchEmptyState && (
             <div className="flex flex-col items-center justify-center p-8 text-center">
               <p className="text-sm text-muted-foreground">
                 没有匹配搜索条件的研究会话。
@@ -928,53 +1291,179 @@ export function ThreadList({
             </div>
           )}
 
-        {!threads.error && !isEmpty && filtered.length > 0 && (
-          <div className="box-border w-full max-w-full overflow-hidden px-2 pb-3 pt-0.5">
-            {/* Pinned threads — shown only when at least one thread is pinned. */}
-            {pinned.length > 0 && (
-              <div className="mb-2">
-                <h4 className="m-0 px-2.5 pb-1 pt-2 text-[11px] font-medium text-muted-foreground/80">
-                  已置顶
-                </h4>
-                <div className="flex flex-col gap-0.5">
-                  {pinned.map((thread) => renderThreadCard(thread))}
+          {showThreadListContent && (
+            <div className="box-border w-full max-w-full overflow-hidden px-2 pb-3 pt-0.5">
+              {/* Pinned threads */}
+              {pinned.length > 0 && (
+                <div className="mb-2">
+                  <h4 className="m-0 px-2.5 pb-1 pt-2 text-[11px] font-medium text-muted-foreground/80">
+                    已置顶
+                  </h4>
+                  <div className="flex flex-col gap-0.5">
+                    {pinned.map((thread) => renderThreadCard(thread, true))}
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
 
-            {sections.map((section) => (
-              <div key={section.key} className="mb-2">
-                <h4 className="m-0 px-2.5 pb-1 pt-2 text-[11px] font-medium text-muted-foreground/80">
-                  {section.label}
-                </h4>
-                <div className="flex flex-col gap-0.5">
-                  {section.threads.map((thread) => renderThreadCard(thread))}
+              {/* Attention + time/status groups */}
+              {sections.map((section) => (
+                <div key={section.key} className="mb-2">
+                  <h4 className="m-0 px-2.5 pb-1 pt-2 text-[11px] font-medium text-muted-foreground/80">
+                    {section.label}
+                  </h4>
+                  <div className="flex flex-col gap-0.5">
+                    {section.threads.map((thread) =>
+                      renderThreadCard(thread, true)
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              ))}
 
-            {!isReachingEnd && (
-              <div className="flex justify-center py-4">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => threads.setSize(threads.size + 1)}
-                  disabled={isLoadingMore}
-                >
-                  {isLoadingMore ? (
-                    <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      加载中…
-                    </>
-                  ) : (
-                    "加载更多"
-                  )}
-                </Button>
-              </div>
-            )}
-          </div>
-        )}
-      </ScrollArea>}
+              {/* Project folder groups when sorted by workspace/project */}
+              {sortOrder === "workspace" &&
+                projectGroups.map((group) => {
+                  const collapsed =
+                    !search.trim() && collapsedProjects.has(group.key);
+
+                  if (!group.project) {
+                    return (
+                      <div key={group.key} className="mb-1.5">
+                        <button
+                          type="button"
+                          aria-expanded={!collapsed}
+                          onClick={() => toggleProjectCollapsed(group.key)}
+                          className="flex h-8 w-full items-center gap-1.5 rounded-lg px-2 text-left text-[12px] font-medium text-muted-foreground transition-colors hover:bg-[var(--surface-hover)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                        >
+                          <ChevronRight
+                            className={cn(
+                              "size-3.5 shrink-0 text-muted-foreground/70 transition-transform duration-150",
+                              !collapsed && "rotate-90"
+                            )}
+                            aria-hidden="true"
+                          />
+                          <span className="min-w-0 flex-1 truncate">
+                            未关联项目
+                          </span>
+                          <span className="shrink-0 pr-0.5 text-[11px] font-normal tabular-nums text-muted-foreground/75">
+                            {group.threads.length}
+                          </span>
+                        </button>
+                        {!collapsed && (
+                          <div className="ml-3 mt-0.5 flex flex-col gap-0.5 border-l border-border/50 pl-1.5">
+                            {group.threads.map((thread) =>
+                              renderThreadCard(thread, false)
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  }
+
+                  const project = group.project;
+                  return (
+                    <ProjectFolderRow
+                      key={group.key}
+                      project={project}
+                      threadCount={group.threads.length}
+                      isActive={activeProjectId === project.id}
+                      collapsed={collapsed}
+                      menuContainer={menuContainer}
+                      onToggleCollapse={() => toggleProjectCollapsed(group.key)}
+                      onNewChatInProject={() => startChatInProject(project.id)}
+                      onSetDefaultProject={() => {
+                        setActiveProjectId(project.id);
+                        toast.success(`已将「${project.name}」设为当前默认项目。`);
+                      }}
+                      onManageProjects={
+                        onManageProjects
+                          ? () => {
+                              onManageProjects();
+                              onClose?.();
+                            }
+                          : undefined
+                      }
+                      onDeleteProject={(trigger) => {
+                        dialogTriggerRef.current = trigger;
+                        setDeleteProjectTarget(project);
+                      }}
+                    >
+                      <div className="ml-3 mt-0.5 flex flex-col gap-0.5 border-l border-border/50 pl-1.5">
+                        {group.threads.length > 0 ? (
+                          group.threads.map((thread) =>
+                            renderThreadCard(thread, false)
+                          )
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => startChatInProject(project.id)}
+                            className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-xs text-muted-foreground transition-colors hover:bg-[var(--surface-hover)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                          >
+                            <Plus className="size-3 shrink-0" aria-hidden="true" />
+                            <span>新建会话</span>
+                          </button>
+                        )}
+                      </div>
+                    </ProjectFolderRow>
+                  );
+                })}
+
+              {!isReachingEnd && (
+                <div className="flex justify-center py-4">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => threads.setSize(threads.size + 1)}
+                    disabled={isLoadingMore}
+                  >
+                    {isLoadingMore ? (
+                      <>
+                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                        加载中…
+                      </>
+                    ) : (
+                      "加载更多"
+                    )}
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+        </ScrollArea>
+      )}
+
+      {/* Create project dialog */}
+      <ProjectEditorDialog
+        open={createProjectOpen}
+        mode="create"
+        onOpenChange={setCreateProjectOpen}
+        onCloseAutoFocus={restoreDialogFocus}
+        onSaved={(created) => {
+          setActiveProjectId(created.id);
+          setCollapsedProjects((current) => {
+            if (!current.has(created.id)) return current;
+            const next = new Set(current);
+            next.delete(created.id);
+            writeStoredCollapsedProjects(next);
+            return next;
+          });
+          if (sortOrder !== "workspace") {
+            applySortOrder("workspace");
+          }
+          toast.success(`已创建项目「${created.name}」。`);
+        }}
+      />
+
+      {/* Delete project confirmation */}
+      <DeleteProjectDialog
+        project={deleteProjectTarget}
+        onOpenChange={(open) => {
+          if (!open) setDeleteProjectTarget(null);
+        }}
+        onCloseAutoFocus={restoreDialogFocus}
+        onDeleted={() => {
+          pendingDeleteFocusRef.current = true;
+        }}
+      />
 
       {/* Rename dialog */}
       <Dialog

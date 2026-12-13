@@ -744,6 +744,19 @@ async function installBackend(
         return json({ artifacts: [], truncated: false });
       if (method === "GET" && path === "/api/research-review/status")
         return json({ active: false });
+      if (method === "GET" && path === "/api/projects")
+        return json({
+          projects: [
+            {
+              id: "default",
+              name: "default",
+              description: "",
+              createdAt: "2026-01-01T00:00:00Z",
+              runs: 0,
+              isDefault: true,
+            },
+          ],
+        });
       observed.unexpected.push(`${method} ${path}`);
       return route.fulfill({
         status: 418,

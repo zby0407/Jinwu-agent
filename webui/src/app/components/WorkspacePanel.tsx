@@ -148,7 +148,15 @@ function visibleEntry(entry: WorkspaceEntry): boolean {
   );
 }
 
-export function WorkspacePanel() {
+type WorkspacePanelProps = {
+  previewExpanded?: boolean;
+  onPreviewExpandedChange?: (expanded: boolean) => void;
+};
+
+export function WorkspacePanel({
+  previewExpanded = false,
+  onPreviewExpandedChange,
+}: WorkspacePanelProps = {}) {
   const reduceMotion = useReducedMotion();
   const [threadId] = useQueryState("threadId");
   const [workspacePath, setWorkspacePath] = useQueryState("workspacePath");
@@ -242,6 +250,7 @@ export function WorkspacePanel() {
     setChildren({});
     setExpanded(new Set());
     setAllFiles(null);
+    onPreviewExpandedChange?.(false);
     setSelected(null);
     if (!threadId) {
       setError("请先开始或打开一个研究会话。");
@@ -253,7 +262,7 @@ export function WorkspacePanel() {
     void loadDir("")
       .catch(() => {})
       .finally(() => setRootLoading(false));
-  }, [threadId, loadDir, loadGitStatus]);
+  }, [threadId, loadDir, loadGitStatus, onPreviewExpandedChange]);
 
   // Checkpoint status is small and read-only; poll gently so the completion
   // checkpoint becomes visible without requiring a manual tree refresh.
@@ -491,8 +500,13 @@ export function WorkspacePanel() {
               inline
               path={selected.path}
               size={selected.size}
-              onClose={() => setSelected(null)}
+              onClose={() => {
+                onPreviewExpandedChange?.(false);
+                setSelected(null);
+              }}
               onChanged={refresh}
+              expanded={previewExpanded}
+              onExpandedChange={onPreviewExpandedChange}
             />
           </motion.div>
         ) : (

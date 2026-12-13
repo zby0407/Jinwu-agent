@@ -36,6 +36,7 @@ export function InspectorPanel({ open, tab, deploymentUrl, apiKey, size, onTabCh
   const slideDuration = reduceMotion ? 0 : 240;
   const [keepContent, setKeepContent] = useState(open);
   const [dragging, setDragging] = useState(false);
+  const [previewExpanded, setPreviewExpanded] = useState(false);
   const canResize = open && !!size;
 
   useEffect(() => {
@@ -43,6 +44,7 @@ export function InspectorPanel({ open, tab, deploymentUrl, apiKey, size, onTabCh
       setKeepContent(true);
       return;
     }
+    setPreviewExpanded(false);
     // Keep the selected tab visible while the drawer slides out.
     const timer = window.setTimeout(() => setKeepContent(false), slideDuration);
     return () => window.clearTimeout(timer);
@@ -55,10 +57,16 @@ export function InspectorPanel({ open, tab, deploymentUrl, apiKey, size, onTabCh
   const dockStyle = {
     "--workspace-drawer-width": size ? `${size.width}px` : undefined,
     "--workspace-slide-duration": canResize && dragging ? "0ms" : `${slideDuration}ms`,
+    position: previewExpanded ? "absolute" : undefined,
+    inset: previewExpanded ? 0 : undefined,
+    zIndex: previewExpanded ? 30 : undefined,
+    width: previewExpanded ? "100%" : undefined,
+    marginLeft: previewExpanded ? 0 : undefined,
   } as CSSProperties;
 
   const close = () => {
     document.getElementById("workspace-sidebar-toggle")?.focus();
+    setPreviewExpanded(false);
     onToggle();
   };
 
@@ -66,6 +74,7 @@ export function InspectorPanel({ open, tab, deploymentUrl, apiKey, size, onTabCh
     <aside
       className="chat-workspace-dock"
       data-open={open}
+      data-preview-expanded={previewExpanded || undefined}
       style={dockStyle}
       aria-label="研究工具"
       onKeyDown={event => {
@@ -74,10 +83,14 @@ export function InspectorPanel({ open, tab, deploymentUrl, apiKey, size, onTabCh
           !event.currentTarget.contains(event.target as Node)
         ) return;
         event.preventDefault();
+        if (previewExpanded) {
+          setPreviewExpanded(false);
+          return;
+        }
         close();
       }}
     >
-      {open && size && (
+      {open && size && !previewExpanded && (
         <SidebarResizeHandle
           side="right"
           label="调整右侧工作区宽度"
@@ -100,7 +113,10 @@ export function InspectorPanel({ open, tab, deploymentUrl, apiKey, size, onTabCh
                     aria-selected={tab === id}
                     aria-controls={`${panelId}-content`}
                     tabIndex={tab === id ? 0 : -1}
-                    onClick={() => onTabChange(id)}
+                    onClick={() => {
+                      if (id !== "workspace") setPreviewExpanded(false);
+                      onTabChange(id);
+                    }}
                     onKeyDown={event => {
                       const next = ({
                         ArrowLeft: (index + tabs.length - 1) % tabs.length,
@@ -110,6 +126,7 @@ export function InspectorPanel({ open, tab, deploymentUrl, apiKey, size, onTabCh
                       } as Record<string, number>)[event.key];
                       if (typeof next !== "number") return;
                       event.preventDefault();
+                      if (tabs[next].id !== "workspace") setPreviewExpanded(false);
                       onTabChange(tabs[next].id);
                       event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>("[role=tab]")[next]?.focus();
                     }}
@@ -132,7 +149,7 @@ export function InspectorPanel({ open, tab, deploymentUrl, apiKey, size, onTabCh
               </button>
             </div>
             <div id={`${panelId}-content`} role="tabpanel" aria-labelledby={`${panelId}-${tab}`} className="min-h-0 flex-1 overflow-hidden">
-              {tab === "workspace" && <div className="h-full min-h-0 p-3"><WorkspacePanel /></div>}
+              {tab === "workspace" && <div className="h-full min-h-0 p-3"><WorkspacePanel previewExpanded={previewExpanded} onPreviewExpandedChange={setPreviewExpanded} /></div>}
               {tab === "git" && <GitGraphPanel threadId={threadId} deploymentUrl={deploymentUrl} apiKey={apiKey} />}
               {tab === "activity" && <RealtimeActivityPanel />}
               {tab === "resources" && (
