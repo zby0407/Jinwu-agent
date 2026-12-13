@@ -15,6 +15,7 @@ import yaml
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ToolAnnotations
 
+from jw import paths as jw_paths
 from jw.memory import (
     MemoryScope,
     MemorySourceType,
@@ -127,6 +128,115 @@ def _workspace_config(workspace: str = "", agent: str = "codex") -> dict[str, An
     """Build the same task config shape LangGraph injected into legacy tools."""
     _, _, config = _task_execution_context(agent, workspace or str(WORKSPACE_ROOT))
     return config
+
+
+def _experiment_workspace(
+    workspace: str = "", project: str = "", thread: str = ""
+) -> Path:
+    value = workspace.strip()
+    if not value:
+        return jw_paths.active_workspace().resolve()
+    return Path(value).expanduser().resolve()
+
+
+async def _run_experiment(
+    operation: str, workspace: str, project: str, thread: str, **arguments: Any
+) -> str:
+    import jw.workspace_git as workspace_git
+
+    root = _experiment_workspace(workspace, project, thread)
+    with jw_paths.workspace_context(root):
+        result = await asyncio.to_thread(
+            getattr(workspace_git, operation), workspace=str(root), **arguments
+        )
+    return result if isinstance(result, str) else _dump(result)
+
+
+@mcp.tool(
+    name="exp_branch_start",
+    description="Start a project-scoped isolated experiment worktree with hypothesis metadata.",
+)
+async def exp_branch_start(
+    name: str,
+    hypothesis: str = "",
+    workspace: str = "",
+    project: str = "",
+    thread: str = "",
+    metrics: dict[str, Any] | None = None,
+    context: dict[str, Any] | None = None,
+) -> str:
+    return await _run_experiment(
+        "exp_branch_start",
+        workspace,
+        project,
+        thread or str((context or {}).get("thread", "")),
+        name=name,
+        hypothesis=hypothesis,
+        metrics=metrics,
+    )
+
+
+@mcp.tool(
+    name="exp_branch_compare",
+    annotations=_READ_ONLY,
+    description="Compare active and archived project experiment branches, hypotheses, metrics, and diffs.",
+)
+async def exp_branch_compare(
+    workspace: str = "",
+    project: str = "",
+    thread: str = "",
+    branches: list[str] | None = None,
+    context: dict[str, Any] | None = None,
+) -> str:
+    return await _run_experiment(
+        "exp_branch_compare",
+        workspace,
+        project,
+        thread or str((context or {}).get("thread", "")),
+        branches=branches,
+    )
+
+
+@mcp.tool(
+    name="exp_branch_promote",
+    description="Promote an experiment branch into the project main branch.",
+)
+async def exp_branch_promote(
+    branch: str,
+    workspace: str = "",
+    project: str = "",
+    thread: str = "",
+    context: dict[str, Any] | None = None,
+) -> str:
+    return await _run_experiment(
+        "exp_branch_promote",
+        workspace,
+        project,
+        thread or str((context or {}).get("thread", "")),
+        branch=branch,
+    )
+
+
+@mcp.tool(
+    name="exp_branch_archive",
+    description="Archive an experiment branch with a durable tag and remove its temporary worktree.",
+)
+async def exp_branch_archive(
+    branch: str,
+    reason: str = "",
+    workspace: str = "",
+    project: str = "",
+    thread: str = "",
+    context: dict[str, Any] | None = None,
+) -> str:
+    return await _run_experiment(
+        "exp_branch_archive",
+        workspace,
+        project,
+        thread or str((context or {}).get("thread", "")),
+        branch=branch,
+        reason=reason,
+    )
 
 
 @mcp.tool(
@@ -890,7 +1000,6 @@ def jw_solarmonitor_analyze_bundle(
 
 
 _SUBAGENT_SPEC_CACHE: dict[str, dict[str, Any]] = {}
-_SPECIALIST_TOOL_LOCK = asyncio.Lock()
 
 
 def _load_native_subagent_spec(agent: str) -> dict[str, Any] | None:
@@ -1063,8 +1172,6 @@ def _with_argument_normalization(result: str, normalized: list[str]) -> str:
 async def _invoke_specialist_tool_async(
     tool: Any, arguments: dict[str, Any], workspace: str, agent: str = ""
 ) -> str:
-    from jw import paths as jw_paths
-
     arguments, normalized_json_fields = _serialized_json_string_arguments(
         tool, arguments
     )
@@ -1079,26 +1186,17 @@ async def _invoke_specialist_tool_async(
         )
         if authorization is not None:
             config["configurable"]["curated_solar_acquisition"] = authorization
-    old_root = jw_paths.WORKSPACE_ROOT
-    old_active = jw_paths._active_workspace
     try:
-        jw_paths.set_workspace_root(base)
-        jw_paths.set_active_workspace(task_workspace)
-        if getattr(tool, "coroutine", None) is not None:
-            result = await tool.ainvoke(arguments, config=config)
-        else:
-            result = await asyncio.to_thread(tool.invoke, arguments, config=config)
+        with jw_paths.workspace_context(base, active=task_workspace):
+            if getattr(tool, "coroutine", None) is not None:
+                result = await tool.ainvoke(arguments, config=config)
+            else:
+                result = await asyncio.to_thread(tool.invoke, arguments, config=config)
     except Exception as exc:
         return _with_argument_normalization(
             _dump({"status": "error", "error": f"{type(exc).__name__}: {exc}"}),
             normalized_json_fields,
         )
-    finally:
-        try:
-            jw_paths.set_workspace_root(old_root)
-            jw_paths.set_active_workspace(old_active)
-        except Exception:
-            pass
     rendered = result if isinstance(result, str) else _dump(result)
     return _with_argument_normalization(rendered, normalized_json_fields)
 
@@ -1313,10 +1411,9 @@ async def jw_specialist_tool_call(
                 "available": [getattr(entry, "name", "tool") for entry in tools],
             }
         )
-    async with _SPECIALIST_TOOL_LOCK:
-        return await _invoke_specialist_tool_async(
-            tool, arguments or {}, workspace or str(WORKSPACE_ROOT), agent
-        )
+    return await _invoke_specialist_tool_async(
+        tool, arguments or {}, workspace or str(WORKSPACE_ROOT), agent
+    )
 
 
 @mcp.tool(

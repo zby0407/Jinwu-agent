@@ -32,7 +32,7 @@ class MemoryBackend:
         self.proposals = proposals
         self.timeout = timeout
         self.skill_roots = (
-            Path(paths.USER_SKILLS_DIR).expanduser().resolve(),
+            paths.user_skills_dir().expanduser().resolve(),
             Path(paths.GLOBAL_SKILLS_DIR).expanduser().resolve(),
             *_builtin_skill_roots(),
         )

@@ -62,7 +62,7 @@ def installed_skill_roots() -> tuple[Path, ...]:
     """
 
     roots: list[Path] = []
-    for tier in (paths.USER_SKILLS_DIR, paths.GLOBAL_SKILLS_DIR):
+    for tier in (paths.user_skills_dir(), paths.GLOBAL_SKILLS_DIR):
         if tier is None:
             continue
         roots.append(Path(tier))

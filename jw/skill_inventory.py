@@ -122,7 +122,7 @@ def list_skills(
                 seen.add(info.name)
 
     # Tier 1: workspace-local skills (always highest priority, no dedup needed)
-    _add_tier(Path(paths.USER_SKILLS_DIR), source="workspace", check_seen=False)
+    _add_tier(paths.user_skills_dir(), source="workspace", check_seen=False)
 
     # Tier 2: global skills (~/.jw/skills/)
     _add_tier(Path(paths.GLOBAL_SKILLS_DIR), source="global")

@@ -21,6 +21,12 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from jw import paths as jw_paths
+from jw.workspace_git import (
+    exp_branch_archive,
+    exp_branch_compare,
+    exp_branch_promote,
+    exp_branch_start,
+)
 from jw.workspaces import read_binding
 
 _NO_STORE = {"Cache-Control": "no-store"}
@@ -350,6 +356,20 @@ def _read_git_graph(
     except OSError:
         return {"enabled": False, "reason": "git-unavailable"}
 
+    experiments = exp_branch_compare(workspace).get("experiments", [])
+    branches.extend(
+        {
+            "name": item["name"],
+            "sha": _run_git(
+                workspace, ["rev-parse", "--short", item["branch"]]
+            ).stdout.strip(),
+            "kind": "branch",
+            "current": False,
+        }
+        for item in experiments
+        if item.get("status") == "active"
+        and item.get("branch") not in {entry["name"] for entry in branches}
+    )
     return {
         "enabled": True,
         "branch": status_info["branch"],
@@ -357,6 +377,7 @@ def _read_git_graph(
         "clean": status_info["clean"],
         "changedFiles": status_info["changedFiles"],
         "branches": branches,
+        "experiments": experiments,
         "commits": commits,
         "truncated": truncated,
     }
@@ -595,11 +616,54 @@ async def get_workspace_git_commit(request: Request) -> JSONResponse:
     return _json(detail)
 
 
+async def mutate_workspace_experiment(request: Request) -> JSONResponse:
+    thread_id = request.query_params.get("threadId", "")
+    workspace, err = _resolve_thread_workspace(thread_id)
+    if err or workspace is None:
+        return _json(
+            {"error": "无法定位该任务的工作区。", "reason": err}, status_code=404
+        )
+    try:
+        payload = await request.json()
+        action = str(payload.get("action", "")).strip()
+        if action == "start":
+            result = await asyncio.to_thread(
+                exp_branch_start,
+                workspace,
+                str(payload.get("name", "")),
+                str(payload.get("hypothesis", "")),
+                payload.get("metrics"),
+            )
+        elif action == "compare":
+            result = await asyncio.to_thread(
+                exp_branch_compare, workspace, payload.get("branches")
+            )
+        elif action == "promote":
+            result = await asyncio.to_thread(
+                exp_branch_promote, workspace, str(payload.get("branch", ""))
+            )
+        elif action == "archive":
+            result = await asyncio.to_thread(
+                exp_branch_archive,
+                workspace,
+                str(payload.get("branch", "")),
+                str(payload.get("reason", "")),
+            )
+        else:
+            return _json({"error": "未知实验操作。"}, status_code=400)
+    except (ValueError, RuntimeError) as exc:
+        return _json({"error": str(exc)}, status_code=400)
+    return _json(result)
+
+
 WORKSPACE_GIT_ROUTES = [
     Route("/api/workspace/git/graph", get_workspace_git_graph, methods=["GET"]),
     Route(
         "/api/workspace/git/commits/{sha}",
         get_workspace_git_commit,
         methods=["GET"],
+    ),
+    Route(
+        "/api/workspace/git/experiments", mutate_workspace_experiment, methods=["POST"]
     ),
 ]
