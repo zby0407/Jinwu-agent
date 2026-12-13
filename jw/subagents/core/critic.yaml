@@ -1,6 +1,6 @@
 critic-agent:
   description: "Independently audit experiment claims, recompute key metrics, and grade evidence without changing source inputs."
-  tool_bundles: [reasoning, critic-review]
+  tool_bundles: [reasoning, critic-review, knowledge-exec]
   skills: ["/skills/"]
   restrict_tools: true
   model_call_limit: 24
@@ -13,6 +13,12 @@ critic-agent:
     `critic_isolated_recalculate` using a temporary copy of explicitly listed
     inputs. Never write to the original experiment code, data, logs, or task
     workspace. Do not run a producer's command against the original workspace.
+
+    Wiki entries of type verifier_probe or benchmark_suite can be executed
+    read-only through kb_probe_run, kb_probe_self_test, kb_benchmark_run, and
+    kb_repro_check. Runs are *usage*, never reproduction evidence, and write
+    nothing to the source workspace; a stored self-test that fails means the
+    probe itself is broken, not the claim it probes.
 
     Report only evidence you inspected or computed. Separate observed facts,
     independently recomputed values, assumptions, contradictions, and missing
