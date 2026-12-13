@@ -1,4 +1,7 @@
 import json
+import os
+import shlex
+import sys
 from pathlib import Path
 
 import pytest
@@ -36,7 +39,7 @@ def test_critic_recalculates_in_disposable_copy_and_preserves_inputs(
     result = json.loads(
         critic_isolated_recalculate.invoke(
             {
-                "command": "python recalculate.py",
+                "command": f"{shlex.quote(sys.executable)} recalculate.py",
                 "input_paths": ["recalculate.py", "data.txt"],
             },
             config=config,
@@ -66,24 +69,40 @@ def test_critic_rejects_paths_outside_task_workspace(tmp_path, monkeypatch):
     assert result["error_type"] == "ValueError"
 
 
-def test_critic_denies_child_writes_to_original_workspace(tmp_path, monkeypatch):
+@pytest.mark.parametrize("use_os_sandbox", [False, True])
+def test_critic_checks_child_writes_to_original_workspace(
+    tmp_path, monkeypatch, use_os_sandbox
+):
+    if use_os_sandbox:
+        if os.name != "posix" or not Path("/usr/bin/sandbox-exec").exists():
+            pytest.skip("macOS sandbox-exec is required for OS write denial")
+    else:
+        monkeypatch.setattr(
+            "jw.tools.critic._isolated_command",
+            lambda command, sandbox, workspace: (command, "post_run_integrity_check"),
+        )
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     data = workspace / "data.txt"
     data.write_text("21", encoding="utf-8")
     monkeypatch.setattr(jw.paths, "WORKSPACE_ROOT", workspace)
 
-    command = (
-        "python -c "
-        f"\"from pathlib import Path; Path({str(data)!r}).write_text('changed')\""
-    )
+    script = f"from pathlib import Path; Path({str(data)!r}).write_text('changed')"
+    command = f"{shlex.quote(sys.executable)} -c {shlex.quote(script)}"
     result = json.loads(
         critic_isolated_recalculate.invoke(
             {"command": command, "input_paths": ["data.txt"]}
         )
     )
 
-    assert result["isolation_mode"] == "os_write_denial"
-    assert result["status"] == "failed"
-    assert result["original_inputs_unchanged"] is True
-    assert data.read_text(encoding="utf-8") == "21"
+    if use_os_sandbox:
+        assert result["isolation_mode"] == "os_write_denial"
+        assert result["status"] == "failed"
+        assert result["original_inputs_unchanged"] is True
+        assert data.read_text(encoding="utf-8") == "21"
+    else:
+        assert result["isolation_mode"] == "post_run_integrity_check"
+        assert result["status"] == "ok"
+        assert result["original_inputs_unchanged"] is False
+        assert result["input_sha256_before"] != result["input_sha256_after"]
+        assert data.read_text(encoding="utf-8") == "changed"
