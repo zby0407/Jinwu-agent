@@ -3046,6 +3046,11 @@ button {
   }
 }
 
+.platform-canvas-frame .chat-workspace-dock[data-preview-expanded="true"] .chat-workspace-drawer {
+  inset: 0;
+  width: 100%;
+}
+
 /* 3. Chat Surface & Composer Refinement */
 .chat-surface {
   background-color: var(--canvas-bg);
