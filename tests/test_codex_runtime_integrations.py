@@ -59,7 +59,7 @@ def test_sync_jw_agents_generates_native_roles_and_registration_overrides(tmp_pa
 
     result = sync_jw_agents(home)
 
-    assert result["count"] == 14
+    assert result["count"] == 15
     assert "scientific-data" in result["agents"]
     role_path = home / "agents" / "scientific-data.toml"
     role = tomllib.loads(role_path.read_text(encoding="utf-8"))
@@ -125,13 +125,14 @@ def test_mcp_bridge_lists_builtin_workflow_and_domain_subagents():
 
     assert payload["status"] == "ok"
     names = [agent["name"] for agent in payload["agents"]]
-    assert names[:6] == [
+    assert names[:7] == [
         "planner-agent",
         "research-agent",
         "code-agent",
         "debug-agent",
         "data-analysis-agent",
         "writing-agent",
+        "critic-agent",
     ]
     assert "scientific-data" in names
     assert "research-influence" in names
@@ -389,6 +390,7 @@ async def test_experiment_bridge_forwards_context_and_json_result(
 
 def test_specialist_bridge_serializes_structured_values_for_json_string_parameters():
     from jw.codex_runtime.mcp_bridge import _serialized_json_string_arguments
+    from jw.tools import critic_isolated_recalculate
     from jw.tools.scientific_data import sci_data_acquire_only
 
     updated, normalized = _serialized_json_string_arguments(
@@ -404,6 +406,13 @@ def test_specialist_bridge_serializes_structured_values_for_json_string_paramete
     assert json.loads(updated["request_json"]) == {"research_goal": "locate data"}
     assert json.loads(updated["urls_json"]) == [{"url": "https://example.org/data.csv"}]
     assert updated["allow_network"] is False
+
+    critic_arguments, critic_normalized = _serialized_json_string_arguments(
+        critic_isolated_recalculate,
+        {"command": "python -c 'print(1)'", "input_paths": ["data.csv"]},
+    )
+    assert critic_normalized == []
+    assert critic_arguments["input_paths"] == ["data.csv"]
 
 
 @pytest.mark.asyncio

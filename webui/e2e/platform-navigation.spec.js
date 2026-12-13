@@ -353,8 +353,10 @@ test("model management hides agent collaboration and consolidates system setting
   await expect(page.getByRole("heading", { name: "识别 API", exact: true })).toBeVisible();
   await page.getByRole("button", { name: /PDF 表格识别/ }).click();
   await expect(page.getByLabel("表格识别服务")).toBeVisible();
-  await page.getByRole("tab", { name: "界面偏好" }).click();
+  await page.getByRole("tab", { name: "会话偏好" }).click();
   await expect(page.getByLabel("默认折叠 Agent 操作")).toBeVisible();
+  await expect(page.getByTestId("research-mode")).toBeVisible();
+  await expect(page.getByTestId("research-mode").getByRole("button", { name: "自由探索" })).toHaveAttribute("aria-pressed", "true");
 
   await settings.getByRole("button", { name: "连接" }).click();
   await expect(page).toHaveURL(/view=tools/);

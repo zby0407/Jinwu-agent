@@ -6,6 +6,7 @@ to work unchanged thanks to these re-exports.
 
 from .automatic_experiment import AUTOMATIC_EXPERIMENT_TOOLS
 from .b1_flare import B1_FLARE_TOOLS, run_b1_flare_case
+from .critic import CRITIC_TOOLS, critic_isolated_recalculate
 from .flare_forecast import forecast_flare_24h
 from .influence import INFLUENCE_TOOLS
 from .knowledge_base import KB_READONLY_TOOLS, KB_TOOLS
@@ -44,6 +45,7 @@ from .think import think_tool
 __all__ = [
     "AUTOMATIC_EXPERIMENT_TOOLS",
     "B1_FLARE_TOOLS",
+    "CRITIC_TOOLS",
     "INFLUENCE_TOOLS",
     "KB_READONLY_TOOLS",
     "KB_TOOLS",
@@ -64,6 +66,7 @@ __all__ = [
     "dataset_statistics",
     "engineer_solar_features",
     "fetch_webpage_content",
+    "critic_isolated_recalculate",
     "forecast_flare_24h",
     "get_builtin_tool_registry",
     "get_main_agent_tools",
