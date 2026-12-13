@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { LoaderCircle as Loader2, TriangleAlert as AlertTriangle } from "@/components/kubai-icons";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -220,6 +220,7 @@ export function DeleteProjectDialog({
   onCloseAutoFocus?: (event: Event) => void;
 }) {
   const [loadingThreads, setLoadingThreads] = useState(false);
+  const [threadsVerified, setThreadsVerified] = useState(false);
   const [threadSummary, setThreadSummary] = useState<{
     threads: ProjectThreadSummary[];
     busyCount: number;
@@ -228,21 +229,37 @@ export function DeleteProjectDialog({
   const [error, setError] = useState<string | null>(null);
   const busyRef = useRef(false);
 
-  useEffect(() => {
+  const loadThreads = useCallback(() => {
     if (!project) return;
     let cancelled = false;
     setError(null);
     setLoadingThreads(true);
+    setThreadsVerified(false);
     setThreadSummary({ threads: [], busyCount: 0 });
-    void fetchProjectThreads(project.id).then((summary) => {
-      if (cancelled) return;
-      setThreadSummary(summary);
-      setLoadingThreads(false);
-    });
+    void fetchProjectThreads(project.id)
+      .then((summary) => {
+        if (cancelled) return;
+        setThreadSummary(summary);
+        setThreadsVerified(true);
+        setLoadingThreads(false);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(
+          err instanceof Error
+            ? err.message
+            : "获取会话列表失败，暂时不能确认项目内会话状态。"
+        );
+        setLoadingThreads(false);
+      });
     return () => {
       cancelled = true;
     };
   }, [project]);
+
+  useEffect(() => {
+    return loadThreads();
+  }, [loadThreads]);
 
   const handleConfirm = async () => {
     if (!project || project.isDefault || busyRef.current) return;
@@ -325,9 +342,18 @@ export function DeleteProjectDialog({
             {error && (
               <div
                 role="alert"
-                className="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs leading-5 text-red-700 dark:text-red-300"
+                className="flex items-center justify-between gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs leading-5 text-red-700 dark:text-red-300"
               >
-                {error}
+                <span>{error}</span>
+                {!busy && (
+                  <button
+                    type="button"
+                    className="shrink-0 font-medium underline underline-offset-2 hover:opacity-80"
+                    onClick={() => loadThreads()}
+                  >
+                    重试
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -346,7 +372,7 @@ export function DeleteProjectDialog({
             type="button"
             variant="destructive"
             onClick={() => void handleConfirm()}
-            disabled={busy || loadingThreads || hasBusyThreads}
+            disabled={busy || loadingThreads || hasBusyThreads || !threadsVerified}
           >
             {busy && <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />}
             {busy ? "删除中…" : "确认删除"}

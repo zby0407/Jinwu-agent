@@ -209,21 +209,26 @@ export async function fetchProjectThreads(
 ): Promise<{ threads: ProjectThreadSummary[]; busyCount: number }> {
   const config = getConfig();
   if (!config?.deploymentUrl) {
-    return { threads: [], busyCount: 0 };
+    throw new Error("无法连接后端服务，暂时不能确认项目内会话状态。");
   }
-  try {
+  const base = config.deploymentUrl.replace(/\/+$/, "");
+  const threads: ProjectThreadSummary[] = [];
+  const seen = new Set<string>();
+  const pageSize = 100;
+  for (let offset = 0; ; offset += pageSize) {
     const response = await fetch(
-      `${config.deploymentUrl.replace(/\/+$/, "")}/api/codex/threads/list?limit=500`,
+      `${base}/api/codex/threads/list?limit=${pageSize}&offset=${offset}`,
       { cache: "no-store" }
     );
-    if (!response.ok) return { threads: [], busyCount: 0 };
+    if (!response.ok) {
+      throw new Error("获取会话列表失败，暂时不能确认项目内会话状态。");
+    }
     const payload = (await response.json().catch(() => null)) as {
       threads?: unknown;
     } | null;
     if (!Array.isArray(payload?.threads)) {
-      return { threads: [], busyCount: 0 };
+      throw new Error("会话列表响应异常，暂时不能确认项目内会话状态。");
     }
-    const threads: ProjectThreadSummary[] = [];
     for (const raw of payload.threads) {
       if (!raw || typeof raw !== "object") continue;
       const row = raw as Record<string, unknown>;
@@ -231,7 +236,8 @@ export async function fetchProjectThreads(
       const cwd = typeof row.cwd === "string" ? row.cwd : null;
       if (projectIdFromWorkspacePath(cwd) !== projectId) continue;
       const id = typeof row.id === "string" ? row.id : "";
-      if (!id) continue;
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
       threads.push({
         id,
         title:
@@ -241,11 +247,10 @@ export async function fetchProjectThreads(
         status: typeof row.status === "string" ? row.status : "idle",
       });
     }
-    const busyCount = threads.filter((t) => t.status === "busy").length;
-    return { threads, busyCount };
-  } catch {
-    return { threads: [], busyCount: 0 };
+    if (payload.threads.length < pageSize) break;
   }
+  const busyCount = threads.filter((t) => t.status === "busy").length;
+  return { threads, busyCount };
 }
 
 export async function deleteProjectCascade(
