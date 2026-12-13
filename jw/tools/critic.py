@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 from hashlib import sha256
 from pathlib import Path
+
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 
@@ -42,13 +43,15 @@ def _copy_input(source: Path, sandbox: Path, relative: str) -> None:
         shutil.copy2(source, target)
 
 
-def _isolated_command(command: list[str], sandbox: Path, workspace: Path) -> tuple[list[str], str]:
+def _isolated_command(
+    command: list[str], sandbox: Path, workspace: Path
+) -> tuple[list[str], str]:
     """Deny child-process writes to the source workspace where supported."""
     if os.name != "posix" or not Path("/usr/bin/sandbox-exec").exists():
         return command, "post_run_integrity_check"
     escaped_workspace = str(workspace).replace("\\", "\\\\").replace('"', '\\"')
     profile = (
-        '(version 1) (allow default) '
+        "(version 1) (allow default) "
         f'(deny file-write* (subpath "{escaped_workspace}"))'
     )
     return ["/usr/bin/sandbox-exec", "-p", profile, "--", *command], "os_write_denial"
@@ -59,7 +62,7 @@ def critic_isolated_recalculate(
     command: str,
     input_paths: list[str],
     timeout_seconds: int = 120,
-    config: RunnableConfig | None = None,
+    config: RunnableConfig = None,
 ) -> str:
     """Run a reproducible command against a temporary copy of task inputs.
 
@@ -82,7 +85,9 @@ def critic_isolated_recalculate(
         for raw_path in input_paths:
             relative = Path(raw_path)
             if relative.is_absolute() or ".." in relative.parts:
-                raise ValueError(f"input path must stay within the task workspace: {raw_path}")
+                raise ValueError(
+                    f"input path must stay within the task workspace: {raw_path}"
+                )
             source = resolve_scoped_path(raw_path, config)
             if not source.exists() or source.is_symlink():
                 raise ValueError(f"input path is missing or symbolic: {raw_path}")
@@ -125,7 +130,11 @@ def critic_isolated_recalculate(
             )
     except subprocess.TimeoutExpired as exc:
         return json.dumps(
-            {"status": "timeout", "timeout_seconds": bounded_timeout, "error": str(exc)},
+            {
+                "status": "timeout",
+                "timeout_seconds": bounded_timeout,
+                "error": str(exc),
+            },
             ensure_ascii=False,
         )
     except Exception as exc:

@@ -8,11 +8,9 @@ import httpx
 import pytest
 from starlette.applications import Starlette
 
-from jw.config import JWConfig
-from jw.langgraph_dev import codex_api as codex_api_module
+from jw.codex_runtime import host as host_module
 from jw.codex_runtime import process as process_module
 from jw.codex_runtime import server as server_module
-from jw.codex_runtime import host as host_module
 from jw.codex_runtime.host import _write_workspace_sidecar, runtime_host_paths
 from jw.codex_runtime.process import (
     CodexAppServerError,
@@ -26,6 +24,8 @@ from jw.codex_runtime.process import (
     migrate_legacy_sessions,
 )
 from jw.codex_runtime.server import codex_root_app
+from jw.config import JWConfig
+from jw.langgraph_dev import codex_api as codex_api_module
 
 
 def test_runtime_start_interrupt_stops_owned_process(tmp_path, monkeypatch):
@@ -156,6 +156,7 @@ def test_isolated_home_seeds_custom_provider_once(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "jw.config.get_effective_config",
         lambda: SimpleNamespace(
+            reasoning_effort="low",
             custom_openai_base_url="http://127.0.0.1:3425/v1",
             custom_openai_api_key="test-secret",
         ),
@@ -165,6 +166,7 @@ def test_isolated_home_seeds_custom_provider_once(tmp_path, monkeypatch):
     ensure_isolated_codex_home(home)
 
     config = (home / "config.toml").read_text(encoding="utf-8")
+    assert 'model_reasoning_effort = "low"' in config
     assert "[model_providers.custom]" in config
     assert 'base_url = "http://127.0.0.1:3425/v1"' in config
     assert 'env_key = "JW_CUSTOM_OPENAI_API_KEY"' in config

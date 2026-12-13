@@ -1,12 +1,26 @@
 import json
+from pathlib import Path
 
-from jw.tools import critic_isolated_recalculate
+import pytest
+
 import jw.paths
+from jw.tools import critic_isolated_recalculate
+from jw.workspaces import ensure_thread_workspace
 
 
-def test_critic_recalculates_in_disposable_copy_and_preserves_inputs(tmp_path, monkeypatch):
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
+@pytest.mark.parametrize("threaded", [False, True])
+def test_critic_recalculates_in_disposable_copy_and_preserves_inputs(
+    tmp_path, monkeypatch, threaded
+):
+    base = tmp_path / "workspace"
+    base.mkdir()
+    monkeypatch.setattr(jw.paths, "WORKSPACE_ROOT", base)
+    config = None
+    workspace = base
+    if threaded:
+        binding = ensure_thread_workspace("critic-review", base_workspace=base)
+        workspace = Path(binding.workspace)
+        config = {"configurable": {"thread_id": "critic-review"}}
     script = workspace / "recalculate.py"
     data = workspace / "data.txt"
     script.write_text(
@@ -18,14 +32,14 @@ def test_critic_recalculates_in_disposable_copy_and_preserves_inputs(tmp_path, m
         encoding="utf-8",
     )
     data.write_text("21", encoding="utf-8")
-    monkeypatch.setattr(jw.paths, "WORKSPACE_ROOT", workspace)
 
     result = json.loads(
         critic_isolated_recalculate.invoke(
             {
                 "command": "python recalculate.py",
                 "input_paths": ["recalculate.py", "data.txt"],
-            }
+            },
+            config=config,
         )
     )
 
