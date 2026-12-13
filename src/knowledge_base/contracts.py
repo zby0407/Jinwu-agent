@@ -10,7 +10,8 @@ Entry shape (stored as one row in ``entries``, JSON text in ``content`` /
     {
         "id": "kb_<type>_<slug>_<seq>",
         "type": "concept" | "mechanism" | "data_source" | "experiment_paradigm"
-                | "hypothesis_template" | "finding" | "counterexample" | "lesson",
+                | "hypothesis_template" | "finding" | "counterexample" | "lesson"
+                | "verifier_probe" | "benchmark_suite",
         "title": str,
         "content": {...},                # per-type sub-fields, see CONTENT_FIELDS
         "source_type": "literature" | "textbook" | "dataset_doc"
@@ -28,7 +29,11 @@ Entry shape (stored as one row in ``entries``, JSON text in ``content`` /
 
 from __future__ import annotations
 
+import ast
+import json
 import re
+from hashlib import sha256
+from pathlib import Path
 from typing import Any
 
 SCHEMA_VERSION = "knowledge-entry-v1"
@@ -42,6 +47,8 @@ ENTRY_TYPES = {
     "finding",
     "counterexample",
     "lesson",
+    "verifier_probe",
+    "benchmark_suite",
 }
 SOURCE_TYPES = {
     "literature",
@@ -106,7 +113,12 @@ CONTENT_FIELDS: dict[str, dict[str, Any]] = {
     },
     "counterexample": {
         "required": ("statement", "run_id"),
-        "optional": ("effect_size", "uncertainty"),
+        "optional": (
+            "effect_size",
+            "uncertainty",
+            "repro_script",
+            "repro_data",
+        ),
         "list_fields": set(),
     },
     "lesson": {
@@ -114,11 +126,51 @@ CONTENT_FIELDS: dict[str, dict[str, Any]] = {
         "optional": ("failure_mode", "remediation", "uncertainty"),
         "list_fields": set(),
     },
+    "verifier_probe": {
+        "required": ("purpose", "script", "self_test"),
+        "optional": ("expectations", "notes"),
+        "list_fields": {"expectations"},
+    },
+    "benchmark_suite": {
+        "required": ("purpose", "suite"),
+        "optional": ("fingerprint", "script", "notes"),
+        "list_fields": set(),
+    },
 }
+
+# Content sub-fields that hold structured JSON objects (plan §M3). The model
+# may pass a real object through MCP clients; storage keeps the canonical
+# compact-JSON string so fingerprints and round-trips stay deterministic.
+STRUCTURED_CONTENT_FIELDS = {"self_test", "suite", "repro_data"}
+
+# Minimal self-test sample contract for verifier_probe (plan §M3): the
+# stored sample lets any agent confirm a probe still runs before relying
+# on it. Defaults are filled in so execution is deterministic. ``files``
+# carries tiny inline sample inputs so the probe's own quick check never
+# depends on workspace state.
+SELF_TEST_KEYS = (
+    "argv",
+    "stdin",
+    "expect_exit_code",
+    "expect_stdout_contains",
+    "files",
+)
+
+# Benchmark suites carry the SHA-256 fingerprint of their canonical suite
+# definition (the 口径). The fingerprint is always recomputed by code;
+# a supplied value can never override it.
+SUITE_FINGERPRINT_ALGORITHM = "sha256"
+
+# A caliber change is either a new ruler (``measure``: the definition itself
+# changed, so the fingerprint must change) or a new method (``method``: the
+# ruler is untouched and only the computation path changed). The distinction
+# is what makes 新旧口径双记账 auditable.
+CALIBER_CHANGE_KINDS = {"method", "measure"}
 
 _ENTRY_ID_PATTERN = re.compile(
     r"^kb_(?P<type>concept|mechanism|data_source|experiment_paradigm|"
-    r"hypothesis_template|finding|counterexample|lesson)"
+    r"hypothesis_template|finding|counterexample|lesson|verifier_probe|"
+    r"benchmark_suite)"
     r"_(?P<slug>[A-Za-z0-9][A-Za-z0-9_-]{0,127})_(?P<seq>\d{3,})$"
 )
 
@@ -155,6 +207,235 @@ def parse_entry_id(entry_id: str) -> re.Match[str] | None:
     return _ENTRY_ID_PATTERN.match(entry_id or "")
 
 
+# ----------------------------------------------------------------------
+# Executable knowledge object contracts (plan §M3)
+# ----------------------------------------------------------------------
+def canonical_json(value: Any) -> str:
+    """Compact, key-sorted JSON: the storage form of structured fields."""
+
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def suite_fingerprint(suite_canonical: str) -> str:
+    """SHA-256 fingerprint of the canonical benchmark suite definition."""
+
+    return sha256(suite_canonical.encode("utf-8")).hexdigest()
+
+
+def validate_python_source(field: str, source: Any) -> str:
+    """Return ``source`` as text, rejecting anything that will not compile."""
+
+    if not isinstance(source, str) or not source.strip():
+        _fail(
+            f"content.{field} must be non-empty runnable Python source",
+            error_code="script_empty",
+            field_path=f"content.{field}",
+            suggestion="提供可直接运行的完整 Python 源码（纯标准库即可）。",
+        )
+    try:
+        ast.parse(source)
+    except SyntaxError as exc:
+        _fail(
+            f"content.{field} is not valid Python: line {exc.lineno}: {exc.msg}",
+            error_code="script_compile_failed",
+            field_path=f"content.{field}",
+            suggestion="修正脚本语法错误；探针必须能被直接解析运行。",
+        )
+    return source
+
+
+def _structured_object(value: Any, *, field: str, error_code: str) -> dict[str, Any]:
+    """Accept a JSON object given as an object or a JSON string."""
+
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = json.loads(value)
+        except json.JSONDecodeError as exc:
+            _fail(
+                f"content.{field} must be a JSON object: {exc.msg}",
+                error_code=error_code,
+                field_path=f"content.{field}",
+                suggestion=f"content.{field} 必须是 JSON 对象（对象或其 JSON 字符串均可）。",
+            )
+        if isinstance(parsed, dict):
+            return parsed
+    _fail(
+        f"content.{field} must be a JSON object",
+        error_code=error_code,
+        field_path=f"content.{field}",
+        suggestion=f"content.{field} 必须是 JSON 对象（对象或其 JSON 字符串均可）。",
+    )
+
+
+def parse_self_test(value: Any) -> str:
+    """Validate a minimal self-test sample; return canonical JSON text.
+
+    Allowed keys: ``argv`` (list[str]), ``stdin`` (str),
+    ``expect_exit_code`` (int, default 0), ``expect_stdout_contains``
+    (str, default ""), ``files`` ({name: content}, default {}) for tiny
+    inline sample inputs. Unknown keys are rejected so the stored sample
+    stays the executable contract an agent can rely on.
+    """
+
+    field = "self_test"
+    sample = _structured_object(value, field=field, error_code="self_test_not_object")
+    unknown = [key for key in sample if key not in SELF_TEST_KEYS]
+    if unknown:
+        _fail(
+            f"content.{field} has unknown keys: {unknown}",
+            error_code="self_test_key_unknown",
+            field_path=f"content.{field}.{unknown[0]}",
+            suggestion=f"self_test 仅允许字段 {list(SELF_TEST_KEYS)}。",
+        )
+    argv = sample.get("argv", [])
+    if isinstance(argv, str):
+        argv = [argv]
+    if not isinstance(argv, list) or not all(isinstance(item, str) for item in argv):
+        _fail(
+            "content.self_test.argv must be a list of strings",
+            error_code="self_test_argv_invalid",
+            field_path=f"{field}.argv",
+            suggestion="argv 是传给探针脚本的字符串参数数组，例如 []。",
+        )
+    stdin = sample.get("stdin", "")
+    if stdin is None:
+        stdin = ""
+    if not isinstance(stdin, str):
+        _fail(
+            "content.self_test.stdin must be a string",
+            error_code="self_test_stdin_invalid",
+            field_path=f"{field}.stdin",
+            suggestion="stdin 是喂给脚本的字符串，默认空。",
+        )
+    exit_code = sample.get("expect_exit_code", 0)
+    if exit_code is None:
+        exit_code = 0
+    if isinstance(exit_code, bool) or not isinstance(exit_code, int):
+        _fail(
+            "content.self_test.expect_exit_code must be an integer",
+            error_code="self_test_exit_code_invalid",
+            field_path=f"{field}.expect_exit_code",
+            suggestion="expect_exit_code 是预期的进程退出码，默认 0。",
+        )
+    contains = sample.get("expect_stdout_contains", "")
+    if contains is None:
+        contains = ""
+    if not isinstance(contains, str):
+        _fail(
+            "content.self_test.expect_stdout_contains must be a string",
+            error_code="self_test_contains_invalid",
+            field_path=f"{field}.expect_stdout_contains",
+            suggestion="expect_stdout_contains 是 stdout 必须包含的子串，默认空。",
+        )
+    files = sample.get("files", {})
+    if files is None:
+        files = {}
+    if not isinstance(files, dict):
+        _fail(
+            "content.self_test.files must be an object of {file: content}",
+            error_code="self_test_files_invalid",
+            field_path=f"{field}.files",
+            suggestion="files 是样例内联输入文件 {文件名: 内容}，默认空。",
+        )
+    for name in files:
+        path = str(name)
+        if not path or Path(path).is_absolute() or ".." in Path(path).parts:
+            _fail(
+                f"content.self_test.files key {name!r} is not a safe relative "
+                "file name",
+                error_code="self_test_file_key_unsafe",
+                field_path=f"{field}.files",
+                suggestion="files 的键必须是安全的相对文件名（不含绝对路径或 ..）。",
+            )
+        if not isinstance(files[name], str):
+            _fail(
+                f"content.self_test.files[{name!r}] must be a string",
+                error_code="self_test_file_value_invalid",
+                field_path=f"{field}.files.{name}",
+                suggestion="files 的值是样例文件的字符串内容。",
+            )
+    return canonical_json(
+        {
+            "argv": [str(item) for item in argv],
+            "stdin": stdin,
+            "expect_exit_code": int(exit_code),
+            "expect_stdout_contains": contains,
+            "files": {str(key): str(value) for key, value in files.items()},
+        }
+    )
+
+
+def parse_suite(value: Any) -> str:
+    """Validate a benchmark suite definition; return canonical JSON text."""
+
+    return canonical_json(
+        _structured_object(value, field="suite", error_code="suite_not_object")
+    )
+
+
+def parse_repro_data(value: Any) -> str:
+    """Validate a counterexample data slice; return canonical JSON text.
+
+    The slice maps workspace-relative file names to their textual content so
+    the quick-check runner can rebuild the exact inputs in its sandbox.
+    """
+
+    data = _structured_object(
+        value, field="repro_data", error_code="repro_data_not_object"
+    )
+    for name in data:
+        path = str(name)
+        if not path or Path(path).is_absolute() or ".." in Path(path).parts:
+            _fail(
+                f"content.repro_data key {name!r} is not a safe relative file name",
+                error_code="repro_data_key_unsafe",
+                field_path="content.repro_data",
+                suggestion="repro_data 的键必须是安全的相对文件名（不含绝对路径或 ..）。",
+            )
+        if not isinstance(data[name], str):
+            _fail(
+                f"content.repro_data[{name!r}] must be a string (file content)",
+                error_code="repro_data_value_invalid",
+                field_path=f"content.repro_data.{name}",
+                suggestion="repro_data 的值是文件的字符串内容（数据切片）。",
+            )
+    return canonical_json({str(key): str(value_) for key, value_ in data.items()})
+
+
+def _validate_verifier_probe(normalized: dict[str, Any]) -> dict[str, Any]:
+    validate_python_source("script", normalized.get("script", ""))
+    normalized["self_test"] = parse_self_test(normalized.get("self_test"))
+    return normalized
+
+
+def _validate_benchmark_suite(normalized: dict[str, Any]) -> dict[str, Any]:
+    suite = parse_suite(normalized.get("suite"))
+    normalized["suite"] = suite
+    # Deterministic code owns the fingerprint: always recomputed, never
+    # trusted from the model or from hand-edited files.
+    normalized["fingerprint"] = suite_fingerprint(suite)
+    if normalized.get("script") is not None:
+        validate_python_source("script", normalized.get("script", ""))
+    return normalized
+
+
+def _validate_counterexample(normalized: dict[str, Any]) -> dict[str, Any]:
+    if normalized.get("repro_script") is not None:
+        validate_python_source("repro_script", normalized.get("repro_script", ""))
+    if normalized.get("repro_data") is not None:
+        normalized["repro_data"] = parse_repro_data(normalized.get("repro_data"))
+    return normalized
+
+
+_CONTENT_POST_VALIDATORS: dict[str, Any] = {
+    "verifier_probe": _validate_verifier_probe,
+    "benchmark_suite": _validate_benchmark_suite,
+    "counterexample": _validate_counterexample,
+}
+
+
 def normalize_content(entry_type: str, content: Any) -> dict[str, Any]:
     """Drop empty optional fields and coerce list fields to ``list[str]``."""
 
@@ -172,6 +453,16 @@ def normalize_content(entry_type: str, content: Any) -> dict[str, Any]:
     for key, value in content.items():
         if key not in known:
             continue  # unknown fields are rejected in validate_content
+        if key in STRUCTURED_CONTENT_FIELDS and isinstance(value, (dict, list)):
+            # MCP clients pass structured JSON directly; store the canonical
+            # string form so fingerprints and markdown round-trips stay fixed.
+            try:
+                normalized[key] = canonical_json(value)
+            except (TypeError, ValueError):
+                text = str(value)
+                if text.strip():
+                    normalized[key] = text
+            continue
         if key in list_fields:
             if isinstance(value, str):
                 value = [value]
@@ -238,6 +529,9 @@ def validate_content(entry_type: str, content: Any) -> dict[str, Any]:
                 field_path=f"content.{key}",
                 suggestion=f"把 content.{key} 改为字符串数组。",
             )
+    post_validator = _CONTENT_POST_VALIDATORS.get(entry_type)
+    if post_validator is not None:
+        normalized = post_validator(normalized)
     return normalized
 
 

@@ -429,6 +429,147 @@ def jw_kb_propose(
 
 
 @mcp.tool(
+    annotations=_READ_ONLY,
+    description="Run a stored Jinwu verifier_probe entry in an isolated sandbox against optional task-workspace inputs. Execution is usage, never reproduction evidence.",
+)
+def jw_kb_probe_run(
+    entry_id: str,
+    argv: list[str] | None = None,
+    stdin: str = "",
+    input_paths: list[str] | None = None,
+    timeout_seconds: int = 120,
+    workspace: str = "",
+) -> str:
+    from jw.tools.knowledge_base import kb_probe_run
+
+    return _invoke_tool(
+        kb_probe_run,
+        {
+            "entry_id": entry_id,
+            "argv": argv or [],
+            "stdin": stdin,
+            "input_paths": input_paths or [],
+            "timeout_seconds": timeout_seconds,
+            "agent": "codex",
+        },
+        config=_workspace_config(workspace),
+        timeout_seconds=630.0,
+    )
+
+
+@mcp.tool(
+    annotations=_READ_ONLY,
+    description="Run a stored verifier_probe's minimal self-test sample and report pass/fail against the stored expectations.",
+)
+def jw_kb_probe_self_test(
+    entry_id: str,
+    timeout_seconds: int = 60,
+    workspace: str = "",
+) -> str:
+    from jw.tools.knowledge_base import kb_probe_self_test
+
+    return _invoke_tool(
+        kb_probe_self_test,
+        {
+            "entry_id": entry_id,
+            "timeout_seconds": timeout_seconds,
+            "agent": "codex",
+        },
+        config=_workspace_config(workspace),
+        timeout_seconds=630.0,
+    )
+
+
+@mcp.tool(
+    annotations=_READ_ONLY,
+    description="Execute a Jinwu benchmark_suite entry under its frozen 口径; the SHA-256 suite fingerprint is recomputed before the run and a mismatch refuses to start.",
+)
+def jw_kb_benchmark_run(
+    entry_id: str,
+    argv: list[str] | None = None,
+    stdin: str = "",
+    input_paths: list[str] | None = None,
+    timeout_seconds: int = 180,
+    workspace: str = "",
+) -> str:
+    from jw.tools.knowledge_base import kb_benchmark_run
+
+    return _invoke_tool(
+        kb_benchmark_run,
+        {
+            "entry_id": entry_id,
+            "argv": argv or [],
+            "stdin": stdin,
+            "input_paths": input_paths or [],
+            "timeout_seconds": timeout_seconds,
+            "agent": "codex",
+        },
+        config=_workspace_config(workspace),
+        timeout_seconds=630.0,
+    )
+
+
+@mcp.tool(
+    annotations=_READ_ONLY,
+    description="Quick-check a Jinwu counterexample's minimal reproduction script and data slice; reports whether the failure still reproduces in a disposable sandbox.",
+)
+def jw_kb_repro_check(
+    entry_id: str,
+    timeout_seconds: int = 60,
+    workspace: str = "",
+) -> str:
+    from jw.tools.knowledge_base import kb_repro_check
+
+    return _invoke_tool(
+        kb_repro_check,
+        {
+            "entry_id": entry_id,
+            "timeout_seconds": timeout_seconds,
+            "agent": "codex",
+        },
+        config=_workspace_config(workspace),
+        timeout_seconds=630.0,
+    )
+
+
+@mcp.tool(
+    annotations=_READ_ONLY,
+    description="Read one Jinwu benchmark_suite entry's full 口径变更记录: old and new suite definitions, old and new SHA-256 fingerprints, method-vs-measure kind, and reasons.",
+)
+def jw_kb_caliber_log(entry_id: str) -> str:
+    from jw.tools.knowledge_base import kb_caliber_log
+
+    return _invoke_tool(kb_caliber_log, {"entry_id": entry_id})
+
+
+@mcp.tool(
+    description="Rebook a Jinwu benchmark_suite's 口径: measure (改尺子, suite must change and a new fingerprint is issued) or method (改方法, suite must stay identical); old and new calibers are both kept in the log.",
+)
+def jw_kb_caliber_change(
+    entry_id: str,
+    change_kind: str,
+    reason: str,
+    new_suite: dict[str, Any],
+    new_script: str = "",
+    workspace: str = "",
+) -> str:
+    from jw.tools.knowledge_base import kb_caliber_change
+
+    return _invoke_tool(
+        kb_caliber_change,
+        {
+            "entry_id": entry_id,
+            "change_kind": change_kind,
+            "reason": reason,
+            "new_suite": new_suite,
+            "new_script": new_script,
+            "changed_by": "codex",
+        },
+        config=_workspace_config(workspace),
+    )
+
+
+@mcp.tool(
     description="Search external literature through Jinwu's cached multi-provider literature library."
 )
 def jw_lit_search(

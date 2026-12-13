@@ -235,6 +235,24 @@ CREATE TABLE IF NOT EXISTS entry_conflict_adjudications (
   FOREIGN KEY (candidate_id) REFERENCES entries(id),
   FOREIGN KEY (canonical_id) REFERENCES entries(id)
 );
+CREATE TABLE IF NOT EXISTS entry_caliber_changes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  entry_id TEXT NOT NULL,
+  changed_at TEXT NOT NULL,
+  changed_by TEXT NOT NULL DEFAULT '',
+  change_kind TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  old_fingerprint TEXT NOT NULL DEFAULT '',
+  new_fingerprint TEXT NOT NULL DEFAULT '',
+  old_suite TEXT NOT NULL DEFAULT '',
+  new_suite TEXT NOT NULL DEFAULT '',
+  version INTEGER NOT NULL,
+  run_id TEXT NOT NULL DEFAULT '',
+  UNIQUE (entry_id, version),
+  FOREIGN KEY (entry_id) REFERENCES entries(id)
+);
+CREATE INDEX IF NOT EXISTS idx_caliber_changes_entry
+  ON entry_caliber_changes(entry_id, changed_at);
 CREATE VIRTUAL TABLE IF NOT EXISTS entries_fts USING fts5(id UNINDEXED, title, content);
 """
 
@@ -819,6 +837,7 @@ class KnowledgeStore:
     # ------------------------------------------------------------------
     # entries
     # ------------------------------------------------------------------
+    @_locked
     def get_entry(self, entry_id: str) -> dict[str, Any] | None:
         row = self._conn.execute(
             "SELECT * FROM entries WHERE id = ?", (entry_id,)
@@ -1199,6 +1218,72 @@ class KnowledgeStore:
             sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY created_at, adjudication_id"
         return [dict(row) for row in self._conn.execute(sql, tuple(params))]
+
+    # ------------------------------------------------------------------
+    # benchmark caliber changes (新旧口径双记账)
+    # ------------------------------------------------------------------
+    @_locked
+    def add_caliber_change(
+        self,
+        entry_id: str,
+        *,
+        change_kind: str,
+        reason: str,
+        old_fingerprint: str,
+        new_fingerprint: str,
+        old_suite: str,
+        new_suite: str,
+        version: int,
+        changed_by: str = "",
+        run_id: str = "",
+    ) -> dict[str, Any]:
+        """Append one caliber change record; both books are kept.
+
+        The old suite and fingerprint stay in the log (双记账) so results
+        recorded under the old 口径 remain attributable to it. One record
+        per entry version: the UNIQUE(entry_id, version) constraint makes a
+        concurrent double-append impossible.
+        """
+
+        changed_at = utc_now()
+        self._conn.execute(
+            "INSERT INTO entry_caliber_changes ("
+            "entry_id, changed_at, changed_by, change_kind, reason, "
+            "old_fingerprint, new_fingerprint, old_suite, new_suite, version, run_id"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                entry_id,
+                changed_at,
+                changed_by,
+                change_kind,
+                reason,
+                old_fingerprint,
+                new_fingerprint,
+                old_suite,
+                new_suite,
+                int(version),
+                run_id,
+            ),
+        )
+        self._conn.commit()
+        row = self._conn.execute(
+            "SELECT * FROM entry_caliber_changes WHERE entry_id = ? AND version = ?",
+            (entry_id, int(version)),
+        ).fetchone()
+        return dict(row) if row else {}
+
+    @_locked
+    def list_caliber_changes(self, entry_id: str) -> list[dict[str, Any]]:
+        """Return the 口径变更记录 for one entry, oldest first."""
+
+        return [
+            dict(row)
+            for row in self._conn.execute(
+                "SELECT * FROM entry_caliber_changes WHERE entry_id = ? "
+                "ORDER BY version, id",
+                (entry_id,),
+            )
+        ]
 
     # ------------------------------------------------------------------
     # growth jobs (deterministic maintenance/compilation queue)
