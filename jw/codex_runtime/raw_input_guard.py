@@ -686,7 +686,7 @@ def analyze_command(
 
     # Expand ``$(pwd)``/``$PWD`` so composed targets like ``$(pwd)/inputs/x``
     # resolve; other command substitutions are analyzed recursively below.
-    command = _PWD_SUB_RE.sub(str(workspace), command)
+    command = _PWD_SUB_RE.sub(lambda _match: workspace.as_posix(), command)
 
     cleaned, substitutions = _split_substitutions(command)
     tokens, error = _tokenize(cleaned)

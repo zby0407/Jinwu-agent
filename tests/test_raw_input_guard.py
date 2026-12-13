@@ -30,6 +30,13 @@ def _layout(tmp_path: Path) -> tuple[Path, Path, Path]:
     return run, shared, tmp_path
 
 
+def test_guard_handles_backslashes_in_workspace_path(tmp_path):
+    run, shared, _ = _layout(tmp_path / r"workspace\Users\runner")
+
+    assert not guard.bash_guard_reason("cat inputs/raw.csv", run, shared)
+    assert guard.bash_guard_reason("echo x > inputs/raw.csv", run, shared)
+
+
 def test_guard_denies_writes_into_raw_inputs(tmp_path):
     run, shared, _ = _layout(tmp_path)
     denied = [
