@@ -28,6 +28,24 @@ jobs:
       - name: Install dependencies
         run: uv sync --dev --extra solar
       - name: Run pytest
-        run: uv run pytest -v --timeout=30
+        run: uv run pytest -v --timeout=30 --junitxml=pytest-results.xml
+      - name: Report pytest failures
+        if: failure()
+        shell: bash
+        run: |
+          uv run python - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          report = Path("pytest-results.xml")
+          if report.is_file():
+              for case in ET.parse(report).iter("testcase"):
+                  for failure in (*case.findall("failure"), *case.findall("error")):
+                      name = f"{case.get('classname')}::{case.get('name')}"
+                      detail = failure.text or failure.get("message", "")
+                      message = f"{name}\n{failure.get('message', '')}\n{detail[-10000:]}"
+                      message = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+                      print(f"::error title=Pytest failure::{message}")
+          PY
       - name: Run knowledge-base wiring tests
         run: uv run pytest -v --timeout=30 --import-mode=importlib research/knowledge_base/tests
