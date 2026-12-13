@@ -130,14 +130,18 @@ def _workspace_config(workspace: str = "", agent: str = "codex") -> dict[str, An
     return config
 
 
-def _experiment_workspace(workspace: str = "", project: str = "", thread: str = "") -> Path:
+def _experiment_workspace(
+    workspace: str = "", project: str = "", thread: str = ""
+) -> Path:
     value = workspace.strip()
     if not value:
         return jw_paths.active_workspace().resolve()
     return Path(value).expanduser().resolve()
 
 
-async def _run_experiment(operation: str, workspace: str, project: str, thread: str, **arguments: Any) -> str:
+async def _run_experiment(
+    operation: str, workspace: str, project: str, thread: str, **arguments: Any
+) -> str:
     import jw.workspace_git as workspace_git
 
     root = _experiment_workspace(workspace, project, thread)
@@ -148,24 +152,91 @@ async def _run_experiment(operation: str, workspace: str, project: str, thread: 
     return result if isinstance(result, str) else _dump(result)
 
 
-@mcp.tool(name="exp_branch_start", description="Start a project-scoped isolated experiment worktree with hypothesis metadata.")
-async def exp_branch_start(name: str, hypothesis: str = "", workspace: str = "", project: str = "", thread: str = "", metrics: dict[str, Any] | None = None, context: dict[str, Any] | None = None) -> str:
-    return await _run_experiment("exp_branch_start", workspace, project, thread or str((context or {}).get("thread", "")), name=name, hypothesis=hypothesis, metrics=metrics)
+@mcp.tool(
+    name="exp_branch_start",
+    description="Start a project-scoped isolated experiment worktree with hypothesis metadata.",
+)
+async def exp_branch_start(
+    name: str,
+    hypothesis: str = "",
+    workspace: str = "",
+    project: str = "",
+    thread: str = "",
+    metrics: dict[str, Any] | None = None,
+    context: dict[str, Any] | None = None,
+) -> str:
+    return await _run_experiment(
+        "exp_branch_start",
+        workspace,
+        project,
+        thread or str((context or {}).get("thread", "")),
+        name=name,
+        hypothesis=hypothesis,
+        metrics=metrics,
+    )
 
 
-@mcp.tool(name="exp_branch_compare", annotations=_READ_ONLY, description="Compare active and archived project experiment branches, hypotheses, metrics, and diffs.")
-async def exp_branch_compare(workspace: str = "", project: str = "", thread: str = "", branches: list[str] | None = None, context: dict[str, Any] | None = None) -> str:
-    return await _run_experiment("exp_branch_compare", workspace, project, thread or str((context or {}).get("thread", "")), branches=branches)
+@mcp.tool(
+    name="exp_branch_compare",
+    annotations=_READ_ONLY,
+    description="Compare active and archived project experiment branches, hypotheses, metrics, and diffs.",
+)
+async def exp_branch_compare(
+    workspace: str = "",
+    project: str = "",
+    thread: str = "",
+    branches: list[str] | None = None,
+    context: dict[str, Any] | None = None,
+) -> str:
+    return await _run_experiment(
+        "exp_branch_compare",
+        workspace,
+        project,
+        thread or str((context or {}).get("thread", "")),
+        branches=branches,
+    )
 
 
-@mcp.tool(name="exp_branch_promote", description="Promote an experiment branch into the project main branch.")
-async def exp_branch_promote(branch: str, workspace: str = "", project: str = "", thread: str = "", context: dict[str, Any] | None = None) -> str:
-    return await _run_experiment("exp_branch_promote", workspace, project, thread or str((context or {}).get("thread", "")), branch=branch)
+@mcp.tool(
+    name="exp_branch_promote",
+    description="Promote an experiment branch into the project main branch.",
+)
+async def exp_branch_promote(
+    branch: str,
+    workspace: str = "",
+    project: str = "",
+    thread: str = "",
+    context: dict[str, Any] | None = None,
+) -> str:
+    return await _run_experiment(
+        "exp_branch_promote",
+        workspace,
+        project,
+        thread or str((context or {}).get("thread", "")),
+        branch=branch,
+    )
 
 
-@mcp.tool(name="exp_branch_archive", description="Archive an experiment branch with a durable tag and remove its temporary worktree.")
-async def exp_branch_archive(branch: str, reason: str = "", workspace: str = "", project: str = "", thread: str = "", context: dict[str, Any] | None = None) -> str:
-    return await _run_experiment("exp_branch_archive", workspace, project, thread or str((context or {}).get("thread", "")), branch=branch, reason=reason)
+@mcp.tool(
+    name="exp_branch_archive",
+    description="Archive an experiment branch with a durable tag and remove its temporary worktree.",
+)
+async def exp_branch_archive(
+    branch: str,
+    reason: str = "",
+    workspace: str = "",
+    project: str = "",
+    thread: str = "",
+    context: dict[str, Any] | None = None,
+) -> str:
+    return await _run_experiment(
+        "exp_branch_archive",
+        workspace,
+        project,
+        thread or str((context or {}).get("thread", "")),
+        branch=branch,
+        reason=reason,
+    )
 
 
 @mcp.tool(
@@ -1343,6 +1414,8 @@ async def jw_specialist_tool_call(
     return await _invoke_specialist_tool_async(
         tool, arguments or {}, workspace or str(WORKSPACE_ROOT), agent
     )
+
+
 @mcp.tool(
     description="Start a Jinwu built-in specialist sub-agent as a bounded background job; wait with jw_subagent_wait."
 )

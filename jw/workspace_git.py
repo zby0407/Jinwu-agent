@@ -246,7 +246,9 @@ def _utc_now() -> str:
 def _experiment_name(value: str) -> str:
     name = _SAFE_EXPERIMENT_NAME.sub("-", value.strip()).strip("-._")
     if not name or name in {".", ".."} or len(name) > 80:
-        raise ValueError("experiment name must contain letters, numbers, '.', '_' or '-'")
+        raise ValueError(
+            "experiment name must contain letters, numbers, '.', '_' or '-'"
+        )
     return name
 
 
@@ -281,7 +283,9 @@ def _write_experiments(workspace: Path, records: list[dict[str, Any]]) -> None:
     os.replace(temporary, path)
 
 
-def _experiment_git(workspace: Path, args: list[str], *, timeout: float = 30.0) -> subprocess.CompletedProcess[str]:
+def _experiment_git(
+    workspace: Path, args: list[str], *, timeout: float = 30.0
+) -> subprocess.CompletedProcess[str]:
     return _git(workspace, args, timeout=timeout)
 
 
@@ -312,7 +316,9 @@ def _experiment_diff(workspace: Path, branch: str) -> dict[str, Any]:
     base = _experiment_git(workspace, ["symbolic-ref", "--short", "HEAD"])
     base_branch = base.stdout.strip() if base.returncode == 0 else "main"
     diff = _experiment_git(workspace, ["diff", "--stat", f"{base_branch}...{branch}"])
-    name_status = _experiment_git(workspace, ["diff", "--name-status", f"{base_branch}...{branch}"])
+    name_status = _experiment_git(
+        workspace, ["diff", "--name-status", f"{base_branch}...{branch}"]
+    )
     files = []
     for line in name_status.stdout.splitlines():
         parts = line.split("\t")
@@ -337,11 +343,16 @@ def exp_branch_start(
     with _LOCK:
         ensured = _ensure_workspace_git_locked(root)
         if not ensured.get("enabled"):
-            return {"status": "error", "error": ensured.get("reason", "git unavailable")}
+            return {
+                "status": "error",
+                "error": ensured.get("reason", "git unavailable"),
+            }
         safe_name = _experiment_name(name)
         branch = f"{_EXPERIMENT_PREFIX}{safe_name}"
         records = _read_experiments(root)
-        existing = next((item for item in records if item.get("branch") == branch), None)
+        existing = next(
+            (item for item in records if item.get("branch") == branch), None
+        )
         if existing and existing.get("status") == "active":
             return {**existing, "worktree": str(_experiment_path(root, branch))}
         worktree = _experiment_path(root, branch)
@@ -349,7 +360,9 @@ def exp_branch_start(
             raise ValueError(f"experiment worktree already exists: {safe_name}")
         base = _experiment_git(root, ["symbolic-ref", "--short", "HEAD"])
         base_branch = base.stdout.strip() if base.returncode == 0 else "main"
-        result = _experiment_git(root, ["worktree", "add", "-b", branch, str(worktree), base_branch])
+        result = _experiment_git(
+            root, ["worktree", "add", "-b", branch, str(worktree), base_branch]
+        )
         if result.returncode != 0:
             raise RuntimeError(result.stderr.strip() or "git worktree add failed")
         _protect_inputs(worktree)
@@ -381,7 +394,11 @@ def exp_branch_compare(
         result = []
         for record in records:
             branch = str(record.get("branch", ""))
-            if selected and branch not in selected and record.get("name") not in selected:
+            if (
+                selected
+                and branch not in selected
+                and record.get("name") not in selected
+            ):
                 continue
             item = dict(record)
             if item.get("status") == "active":
@@ -396,7 +413,14 @@ def exp_branch_promote(workspace: str | Path, branch: str) -> dict[str, Any]:
     root = Path(workspace).expanduser().resolve()
     with _LOCK:
         records = _read_experiments(root)
-        record = next((item for item in records if item.get("branch") in {branch, f"{_EXPERIMENT_PREFIX}{branch}"}), None)
+        record = next(
+            (
+                item
+                for item in records
+                if item.get("branch") in {branch, f"{_EXPERIMENT_PREFIX}{branch}"}
+            ),
+            None,
+        )
         if record is None or record.get("status") != "active":
             raise ValueError("active experiment branch not found")
         branch_name = str(record["branch"])
@@ -404,39 +428,69 @@ def exp_branch_promote(workspace: str | Path, branch: str) -> dict[str, Any]:
         status = _experiment_git(root, ["status", "--porcelain"])
         if status.stdout.strip():
             raise RuntimeError("project workspace has uncommitted changes")
-        merged = _experiment_git(root, ["merge", "--no-ff", branch_name, "-m", f"Promote {branch_name}"])
+        merged = _experiment_git(
+            root, ["merge", "--no-ff", branch_name, "-m", f"Promote {branch_name}"]
+        )
         if merged.returncode != 0:
             _experiment_git(root, ["merge", "--abort"])
             raise RuntimeError(merged.stderr.strip() or "experiment merge failed")
         worktree = _experiment_path(root, branch_name)
         _unprotect_inputs(worktree)
-        removed = _experiment_git(root, ["worktree", "remove", "--force", str(worktree)])
+        removed = _experiment_git(
+            root, ["worktree", "remove", "--force", str(worktree)]
+        )
         if removed.returncode != 0 and worktree.exists():
-            raise RuntimeError(removed.stderr.strip() or "experiment worktree cleanup failed")
+            raise RuntimeError(
+                removed.stderr.strip() or "experiment worktree cleanup failed"
+            )
         record.update({"status": "promoted", "promoted_at": _utc_now(), "diff": diff})
         _write_experiments(root, records)
         return record
 
 
-def exp_branch_archive(workspace: str | Path, branch: str, reason: str = "") -> dict[str, Any]:
+def exp_branch_archive(
+    workspace: str | Path, branch: str, reason: str = ""
+) -> dict[str, Any]:
     """Tag and archive an experiment while removing its temporary worktree."""
 
     root = Path(workspace).expanduser().resolve()
     with _LOCK:
         records = _read_experiments(root)
-        record = next((item for item in records if item.get("branch") in {branch, f"{_EXPERIMENT_PREFIX}{branch}"}), None)
+        record = next(
+            (
+                item
+                for item in records
+                if item.get("branch") in {branch, f"{_EXPERIMENT_PREFIX}{branch}"}
+            ),
+            None,
+        )
         if record is None or record.get("status") != "active":
             raise ValueError("active experiment branch not found")
         branch_name = str(record["branch"])
         tag = f"archive/{branch_name.replace('/', '-')}-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
-        tagged = _experiment_git(root, ["tag", "-a", tag, branch_name, "-m", reason or f"Archive {branch_name}"])
+        tagged = _experiment_git(
+            root,
+            ["tag", "-a", tag, branch_name, "-m", reason or f"Archive {branch_name}"],
+        )
         if tagged.returncode != 0:
             raise RuntimeError(tagged.stderr.strip() or "experiment archive tag failed")
         worktree = _experiment_path(root, branch_name)
         _unprotect_inputs(worktree)
-        removed = _experiment_git(root, ["worktree", "remove", "--force", str(worktree)])
+        removed = _experiment_git(
+            root, ["worktree", "remove", "--force", str(worktree)]
+        )
         if removed.returncode != 0 and worktree.exists():
-            raise RuntimeError(removed.stderr.strip() or "experiment worktree cleanup failed")
-        record.update({"status": "archived", "reason": reason.strip(), "tag": tag, "archived_at": _utc_now(), "diff": _experiment_diff(root, branch_name)})
+            raise RuntimeError(
+                removed.stderr.strip() or "experiment worktree cleanup failed"
+            )
+        record.update(
+            {
+                "status": "archived",
+                "reason": reason.strip(),
+                "tag": tag,
+                "archived_at": _utc_now(),
+                "diff": _experiment_diff(root, branch_name),
+            }
+        )
         _write_experiments(root, records)
         return record

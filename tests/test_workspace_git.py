@@ -110,13 +110,17 @@ def test_checkpoint_skips_oversized_files_without_blocking_small_work(
     assert "deliverables/large.bin" not in tracked
 
 
-def test_experiment_start_compare_archive_preserves_history_and_cleans_worktree(tmp_path):
+def test_experiment_start_compare_archive_preserves_history_and_cleans_worktree(
+    tmp_path,
+):
     workspace = _task_workspace(tmp_path)
     (workspace / "inputs").mkdir()
     (workspace / "inputs" / "source.csv").write_text("source\n", encoding="utf-8")
     ensure_workspace_git(workspace)
 
-    first = exp_branch_start(workspace, "hypothesis-a", "A improves yield", {"yield": 0.4})
+    first = exp_branch_start(
+        workspace, "hypothesis-a", "A improves yield", {"yield": 0.4}
+    )
     second = exp_branch_start(workspace, "hypothesis-b", "B reduces error")
     assert first["status"] == second["status"] == "active"
     assert first["branch"] != second["branch"]
@@ -125,9 +129,20 @@ def test_experiment_start_compare_archive_preserves_history_and_cleans_worktree(
 
     (Path(first["worktree"]) / "result.txt").write_text("result\n", encoding="utf-8")
     _git(Path(first["worktree"]), "add", "result.txt")
-    _git(Path(first["worktree"]), "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "Experiment result")
+    _git(
+        Path(first["worktree"]),
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-m",
+        "Experiment result",
+    )
     comparison = exp_branch_compare(workspace)
-    experiment = next(item for item in comparison["experiments"] if item["name"] == "hypothesis-a")
+    experiment = next(
+        item for item in comparison["experiments"] if item["name"] == "hypothesis-a"
+    )
     assert experiment["hypothesis"] == "A improves yield"
     assert experiment["metrics"] == {"yield": 0.4}
     assert experiment["diff"]["files"][0]["path"] == "result.txt"
@@ -137,7 +152,10 @@ def test_experiment_start_compare_archive_preserves_history_and_cleans_worktree(
     assert not Path(first["worktree"]).exists()
     assert archived["tag"] in _git(workspace, "tag", "--list")
     history = exp_branch_compare(workspace)["experiments"]
-    assert next(item for item in history if item["name"] == "hypothesis-a")["reason"] == "lower score"
+    assert (
+        next(item for item in history if item["name"] == "hypothesis-a")["reason"]
+        == "lower score"
+    )
 
 
 def test_experiment_promote_merges_commit_and_preserves_diff_metadata(tmp_path):
@@ -147,7 +165,16 @@ def test_experiment_promote_merges_commit_and_preserves_diff_metadata(tmp_path):
     experiment_dir = Path(started["worktree"])
     (experiment_dir / "runtime.txt").write_text("faster\n", encoding="utf-8")
     _git(experiment_dir, "add", "runtime.txt")
-    _git(experiment_dir, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "Improve runtime")
+    _git(
+        experiment_dir,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-m",
+        "Improve runtime",
+    )
 
     promoted = exp_branch_promote(workspace, started["branch"])
 
