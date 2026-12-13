@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import json
+import hashlib
 import re
 import shutil
 import subprocess
@@ -331,11 +332,41 @@ def _experiment_diff(workspace: Path, branch: str) -> dict[str, Any]:
     }
 
 
+def _experiment_data_fingerprint(workspace: Path) -> str | None:
+    try:
+        manifest = json.loads(
+            (workspace / "input_manifest.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError, json.JSONDecodeError):
+        return None
+    inputs = manifest.get("project_inputs") if isinstance(manifest, dict) else None
+    if not isinstance(inputs, list):
+        return None
+    material = [
+        {"path": item.get("path"), "sha256": item.get("sha256")}
+        for item in inputs
+        if isinstance(item, dict) and item.get("path") and item.get("sha256")
+    ]
+    if not material:
+        return None
+    encoded = json.dumps(
+        sorted(material, key=lambda item: item["path"]),
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return "sha256:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _experiment_changed_variables(diff: dict[str, Any]) -> list[str]:
+    return [str(item["path"]) for item in diff.get("files", []) if item.get("path")]
+
+
 def exp_branch_start(
     workspace: str | Path,
     name: str,
     hypothesis: str = "",
     metrics: dict[str, Any] | None = None,
+    project_shared: str | Path | None = None,
 ) -> dict[str, Any]:
     """Lazily create an isolated project experiment worktree."""
 
@@ -386,9 +417,23 @@ def exp_branch_start(
             "created_at": _utc_now(),
             "worktree": str(worktree),
         }
+        fingerprint = _experiment_data_fingerprint(root)
+        if fingerprint:
+            record["data_fingerprint"] = fingerprint
+        head = _experiment_git(worktree, ["rev-parse", "HEAD"])
+        if head.returncode == 0:
+            record["commit"] = head.stdout.strip()
         records = [item for item in records if item.get("branch") != branch]
         records.append(record)
         _write_experiments(root, records)
+        try:
+            from jw.experiment_ledger import append_entry
+
+            append_entry(
+                project_shared or root.parent / "shared", "experiment_started", **record
+            )
+        except OSError:
+            pass
         return record
 
 
@@ -417,7 +462,9 @@ def exp_branch_compare(
         return {"status": "ok", "experiments": result}
 
 
-def exp_branch_promote(workspace: str | Path, branch: str) -> dict[str, Any]:
+def exp_branch_promote(
+    workspace: str | Path, branch: str, project_shared: str | Path | None = None
+) -> dict[str, Any]:
     """Merge an active experiment into the project main branch."""
 
     root = Path(workspace).expanduser().resolve()
@@ -472,13 +519,36 @@ def exp_branch_promote(workspace: str | Path, branch: str) -> dict[str, Any]:
             raise RuntimeError(
                 removed.stderr.strip() or "experiment worktree cleanup failed"
             )
-        record.update({"status": "promoted", "promoted_at": _utc_now(), "diff": diff})
+        record.update(
+            {
+                "status": "promoted",
+                "promoted_at": _utc_now(),
+                "diff": diff,
+                "changed_variables": _experiment_changed_variables(diff),
+            }
+        )
+        head = _experiment_git(root, ["rev-parse", "HEAD"])
+        if head.returncode == 0:
+            record["commit"] = head.stdout.strip()
         _write_experiments(root, records)
+        try:
+            from jw.experiment_ledger import append_entry
+
+            append_entry(
+                project_shared or root.parent / "shared",
+                "experiment_promoted",
+                **record,
+            )
+        except OSError:
+            pass
         return record
 
 
 def exp_branch_archive(
-    workspace: str | Path, branch: str, reason: str = ""
+    workspace: str | Path,
+    branch: str,
+    reason: str = "",
+    project_shared: str | Path | None = None,
 ) -> dict[str, Any]:
     """Tag and archive an experiment while removing its temporary worktree."""
 
@@ -496,6 +566,9 @@ def exp_branch_archive(
         if record is None or record.get("status") != "active":
             raise ValueError("active experiment branch not found")
         branch_name = str(record["branch"])
+        head = _experiment_git(root, ["rev-parse", branch_name])
+        if head.returncode == 0:
+            record["commit"] = head.stdout.strip()
         tag = f"archive/{branch_name.replace('/', '-')}-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
         tagged = _experiment_git(
             root,
@@ -524,14 +597,26 @@ def exp_branch_archive(
             raise RuntimeError(
                 removed.stderr.strip() or "experiment worktree cleanup failed"
             )
+        diff = _experiment_diff(root, branch_name)
         record.update(
             {
                 "status": "archived",
                 "reason": reason.strip(),
                 "tag": tag,
                 "archived_at": _utc_now(),
-                "diff": _experiment_diff(root, branch_name),
+                "diff": diff,
+                "changed_variables": _experiment_changed_variables(diff),
             }
         )
         _write_experiments(root, records)
+        try:
+            from jw.experiment_ledger import append_entry
+
+            append_entry(
+                project_shared or root.parent / "shared",
+                "experiment_archived",
+                **record,
+            )
+        except OSError:
+            pass
         return record

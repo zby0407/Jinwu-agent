@@ -496,8 +496,9 @@ function HomePageContent() {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 3000);
     void (async () => {
-      let resolved = getConfig();
+      let resolved: DeploymentConfig | null = null;
       try {
+        resolved = getConfig();
         const response = await fetch("/api/jw-config", { signal: controller.signal, cache: "no-store" });
         const detected = response.ok ? await response.json() : null;
         if (detected?.gatewayManaged) {

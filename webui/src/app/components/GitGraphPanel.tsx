@@ -12,6 +12,7 @@ import {
   type GitGraphPayload,
   type GitGraphRow,
   type GitRefBadge,
+  type ExperimentLedgerEntry,
 } from "@/lib/gitGraph";
 import { useResearchRunActive } from "@/lib/researchRunStatus";
 
@@ -249,6 +250,7 @@ export function GitGraphPanel({
   const [experimentName, setExperimentName] = useState("");
   const [experimentHypothesis, setExperimentHypothesis] = useState("");
   const [experimentBusy, setExperimentBusy] = useState(false);
+  const [ledger, setLedger] = useState<ExperimentLedgerEntry[]>([]);
 
   const [selectedSha, setSelectedSha] = useState<string | null>(null);
   const [detail, setDetail] = useState<GitCommitDetail | null>(null);
@@ -309,6 +311,25 @@ export function GitGraphPanel({
     [threadId, baseUrl, apiKey, limit, branchFilter]
   );
 
+  const loadLedger = useCallback(async () => {
+    if (!threadId) {
+      setLedger([]);
+      return;
+    }
+    try {
+      const params = new URLSearchParams({ threadId, limit: "100" });
+      const res = await fetch(`${baseUrl}/api/workspace/ledger?${params.toString()}`, {
+        cache: "no-store",
+        headers: apiKey ? { "X-Api-Key": apiKey } : undefined,
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(body?.error || "无法加载实验台账。");
+      setLedger(Array.isArray(body?.entries) ? body.entries : []);
+    } catch {
+      setLedger([]);
+    }
+  }, [threadId, baseUrl, apiKey]);
+
   const loadCommitDetail = useCallback(
     async (sha: string) => {
       if (!threadId) return;
@@ -360,6 +381,7 @@ export function GitGraphPanel({
     setBranchFilter("");
     setSearchQuery("");
     setLimit(60);
+    setLedger([]);
   }, [threadId]);
 
   useEffect(() => {
@@ -371,15 +393,25 @@ export function GitGraphPanel({
   }, [loadGraph]);
 
   useEffect(() => {
-    if (!isRunning) return;
-    const timer = window.setInterval(() => void loadGraph(false), 8000);
-    return () => window.clearInterval(timer);
-  }, [isRunning, loadGraph]);
+    void loadLedger();
+  }, [loadLedger]);
 
   useEffect(() => {
-    if (wasRunning.current && !isRunning) void loadGraph(false);
+    if (!isRunning) return;
+    const timer = window.setInterval(() => {
+      void loadGraph(false);
+      void loadLedger();
+    }, 8000);
+    return () => window.clearInterval(timer);
+  }, [isRunning, loadGraph, loadLedger]);
+
+  useEffect(() => {
+    if (wasRunning.current && !isRunning) {
+      void loadGraph(false);
+      void loadLedger();
+    }
     wasRunning.current = isRunning;
-  }, [isRunning, loadGraph]);
+  }, [isRunning, loadGraph, loadLedger]);
 
   const handleSelectCommit = (sha: string) => {
     if (selectedSha === sha) {
@@ -558,6 +590,33 @@ export function GitGraphPanel({
               {experiment.diff?.summary && <pre className="mt-1 whitespace-pre-wrap text-[10px] text-muted-foreground">{experiment.diff.summary}</pre>}
             </article>
           ))}
+        </section>
+      )}
+
+      {ledger.length > 0 && (
+        <section aria-label="实验台账" className="max-h-56 shrink-0 overflow-y-auto border-b border-border px-3 py-2">
+          <div className="mb-1.5 flex items-center justify-between">
+            <h3 className="text-[11px] font-medium">实验台账</h3>
+            <span className="text-[10px] text-muted-foreground">{ledger.length} 条记录</span>
+          </div>
+          <div className="space-y-1.5">
+            {ledger.map((entry, index) => (
+              <article key={`${entry.recorded_at}-${index}`} className="rounded border border-border/70 bg-background/70 px-2 py-1 text-[10px]">
+                <div className="flex items-center gap-2">
+                  <span className="font-medium">{entry.name || entry.branch || entry.event}</span>
+                  <span className="text-muted-foreground">{entry.status || entry.event}</span>
+                  <time className="ml-auto text-muted-foreground" dateTime={entry.recorded_at}>{new Date(entry.recorded_at).toLocaleString()}</time>
+                </div>
+                {(entry.hypothesis || entry.reason) && <p className="mt-0.5 text-muted-foreground">{entry.hypothesis || entry.reason}</p>}
+                {entry.changed_variables?.length ? <p className="mt-0.5 text-muted-foreground">改动变量：{entry.changed_variables.join(", ")}</p> : null}
+                {entry.data_fingerprint && <p className="mt-0.5 truncate font-mono text-muted-foreground">数据指纹：{entry.data_fingerprint}</p>}
+                {entry.metrics && Object.keys(entry.metrics).length > 0 && <p className="mt-0.5 text-muted-foreground">指标：{Object.entries(entry.metrics).map(([key, value]) => `${key} ${String(value)}`).join(" · ")}</p>}
+                {entry.tag && <p className="mt-0.5 font-mono text-muted-foreground">标签：{entry.tag}</p>}
+                {entry.commit && <button type="button" onClick={() => handleSelectCommit(entry.commit!)} className="mt-0.5 font-mono text-[var(--brand)] hover:underline">提交 {entry.commit.slice(0, 7)}</button>}
+                {entry.artifacts?.map((artifact) => <a key={artifact} href={artifact} className="mt-0.5 block truncate text-[var(--brand)] hover:underline">{artifact}</a>)}
+              </article>
+            ))}
+          </div>
         </section>
       )}
 

@@ -37,6 +37,27 @@ export interface GitGraphPayload {
   truncated?: boolean;
 }
 
+export interface ExperimentLedgerEntry {
+  schema_version: number;
+  event: string;
+  recorded_at: string;
+  name?: string;
+  branch?: string;
+  hypothesis?: string;
+  changed_variables?: string[];
+  data_fingerprint?: string;
+  metrics?: Record<string, unknown>;
+  status?: string;
+  reason?: string;
+  tag?: string;
+  commit?: string;
+  artifacts?: string[];
+  summary?: string;
+  thread_id?: string;
+  run_id?: string;
+  agent?: string;
+}
+
 export interface GitExperiment {
   name: string;
   branch: string;

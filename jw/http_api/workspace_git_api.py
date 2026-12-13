@@ -75,33 +75,33 @@ def _base_workspace_root() -> Path:
     return Path(jw_paths.WORKSPACE_ROOT).expanduser().resolve()
 
 
-def _resolve_thread_workspace(thread_id: str) -> tuple[Path | None, str | None]:
+def _resolve_thread_workspace(thread_id: str) -> tuple[Path | None, Any | None, str | None]:
     """Resolve and validate the workspace directory bound to ``thread_id``."""
 
     cleaned = thread_id.strip()
     if not cleaned:
-        return None, "missing-thread-id"
+        return None, None, "missing-thread-id"
     if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned):
-        return None, "invalid-thread-id"
+        return None, None, "invalid-thread-id"
 
     base = _base_workspace_root()
     try:
         binding = read_binding(cleaned, base)
     except Exception:
-        return None, "binding-unavailable"
+        return None, None, "binding-unavailable"
     if binding is None:
-        return None, "unbound-thread"
+        return None, None, "unbound-thread"
 
     try:
         workspace = Path(binding.workspace).expanduser().resolve()
     except OSError:
-        return None, "workspace-unavailable"
+        return None, None, "workspace-unavailable"
 
     if workspace != base and base not in workspace.parents:
-        return None, "workspace-out-of-scope"
+        return None, None, "workspace-out-of-scope"
     if not workspace.is_dir():
-        return None, "workspace-missing"
-    return workspace, None
+        return None, None, "workspace-missing"
+    return workspace, binding, None
 
 
 def _run_git(
@@ -559,7 +559,7 @@ def _read_commit_detail(
 
 async def get_workspace_git_graph(request: Request) -> JSONResponse:
     thread_id = request.query_params.get("threadId", "")
-    workspace, err = _resolve_thread_workspace(thread_id)
+    workspace, _, err = _resolve_thread_workspace(thread_id)
     if err or workspace is None:
         if err == "missing-thread-id":
             return _json({"error": "尚未选择任务会话。"}, status_code=400)
@@ -592,7 +592,7 @@ async def get_workspace_git_commit(request: Request) -> JSONResponse:
     if not _SAFE_SHA.fullmatch(sha):
         return _json({"error": "无效的提交哈希。"}, status_code=400)
 
-    workspace, err = _resolve_thread_workspace(thread_id)
+    workspace, _, err = _resolve_thread_workspace(thread_id)
     if err or workspace is None:
         status = 400 if err == "missing-thread-id" else 404
         return _json(
@@ -618,7 +618,7 @@ async def get_workspace_git_commit(request: Request) -> JSONResponse:
 
 async def mutate_workspace_experiment(request: Request) -> JSONResponse:
     thread_id = request.query_params.get("threadId", "")
-    workspace, err = _resolve_thread_workspace(thread_id)
+    workspace, binding, err = _resolve_thread_workspace(thread_id)
     if err or workspace is None:
         return _json(
             {"error": "无法定位该任务的工作区。", "reason": err}, status_code=404
@@ -633,6 +633,7 @@ async def mutate_workspace_experiment(request: Request) -> JSONResponse:
                 str(payload.get("name", "")),
                 str(payload.get("hypothesis", "")),
                 payload.get("metrics"),
+                Path(binding.project_shared),
             )
         elif action == "compare":
             result = await asyncio.to_thread(
@@ -640,7 +641,8 @@ async def mutate_workspace_experiment(request: Request) -> JSONResponse:
             )
         elif action == "promote":
             result = await asyncio.to_thread(
-                exp_branch_promote, workspace, str(payload.get("branch", ""))
+                exp_branch_promote, workspace, str(payload.get("branch", "")),
+                Path(binding.project_shared),
             )
         elif action == "archive":
             result = await asyncio.to_thread(
@@ -648,12 +650,27 @@ async def mutate_workspace_experiment(request: Request) -> JSONResponse:
                 workspace,
                 str(payload.get("branch", "")),
                 str(payload.get("reason", "")),
+                Path(binding.project_shared),
             )
         else:
             return _json({"error": "未知实验操作。"}, status_code=400)
     except (ValueError, RuntimeError) as exc:
         return _json({"error": str(exc)}, status_code=400)
     return _json(result)
+
+
+async def get_workspace_ledger(request: Request) -> JSONResponse:
+    thread_id = request.query_params.get("threadId", "")
+    workspace, binding, err = _resolve_thread_workspace(thread_id)
+    if err or workspace is None or binding is None:
+        return _json({"error": "无法定位该任务的工作区。", "reason": err}, status_code=404)
+    try:
+        limit = max(1, min(200, int(request.query_params.get("limit", "100"))))
+    except ValueError:
+        return _json({"error": "limit 参数无效。"}, status_code=400)
+    from jw.experiment_ledger import read_entries
+    entries = await asyncio.to_thread(read_entries, Path(binding.project_shared), limit)
+    return _json({"entries": entries})
 
 
 WORKSPACE_GIT_ROUTES = [
@@ -666,4 +683,5 @@ WORKSPACE_GIT_ROUTES = [
     Route(
         "/api/workspace/git/experiments", mutate_workspace_experiment, methods=["POST"]
     ),
+    Route("/api/workspace/ledger", get_workspace_ledger, methods=["GET"]),
 ]

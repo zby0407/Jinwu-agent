@@ -104,6 +104,48 @@ def _thread_run(task: dict[str, Any]) -> tuple[str, str]:
     return str(task.get("thread_id") or ""), str(task.get("run_id") or "")
 
 
+def _project_shared(workspace: Path, task: dict[str, Any]) -> Path:
+    if workspace.parent.name == "runs":
+        return workspace.parent.parent / "shared"
+
+    from jw.workspaces import binding_from_config
+
+    thread_id, _ = _thread_run(task)
+    if thread_id:
+        binding = binding_from_config(
+            {"configurable": {"thread_id": thread_id}}, workspace.parents[3]
+        )
+        if binding is not None:
+            return Path(binding.project_shared)
+    return workspace.parent / "shared"
+
+
+def _record_ledger_event(payload: dict[str, Any], event: str) -> None:
+    workspace = _workspace(payload)
+    if workspace is None:
+        return
+    task = _task(workspace)
+    thread_id, run_id = _thread_run(task)
+    try:
+        shared = _project_shared(workspace, task)
+        from jw.experiment_ledger import append_entry
+
+        append_entry(
+            shared,
+            event,
+            thread_id=thread_id or None,
+            run_id=run_id or None,
+            agent=str(payload.get("agent_type") or "codex") or "codex",
+            summary=str(
+                payload.get("last_assistant_message") or payload.get("summary") or ""
+            ).strip()
+            or None,
+            reason=str(payload.get("reason") or "").strip() or None,
+        )
+    except OSError:
+        pass
+
+
 def _update_research_question(workspace: Path | None, prompt: str) -> None:
     if workspace is None or not prompt.strip():
         return
@@ -294,6 +336,20 @@ def _context(payload: dict[str, Any], *, agent_type: str = "", prompt: str = "")
         _memory_context(workspace, agent_type or "codex"),
         _wiki_context(workspace, agent_type, prompt),
     ]
+    if workspace is not None:
+        try:
+            from jw.experiment_ledger import read_entries, summary
+
+            shared = _project_shared(workspace, _task(workspace))
+            ledger = summary(read_entries(shared, limit=8))
+            if ledger:
+                parts.append(
+                    "<experiment_ledger_recent>\n"
+                    + ledger
+                    + "\n</experiment_ledger_recent>"
+                )
+        except OSError:
+            pass
     if prompt and not agent_type:
         try:
             from jw.flare_forecast.chat import is_live_request
@@ -1550,6 +1606,7 @@ def _handle(payload: dict[str, Any]) -> dict[str, Any]:
             return {}
         return _additional_context(event, _context(payload, prompt=prompt))
     if event == "SessionStart":
+        _record_ledger_event(payload, "session_started")
         return _additional_context(event, _context(payload))
     if event == "SubagentStart":
         agent_type = str(payload.get("agent_type") or "")
@@ -1559,6 +1616,7 @@ def _handle(payload: dict[str, Any]) -> dict[str, Any]:
     if event == "PostToolUse":
         return _posttool_result(payload)
     if event == "SubagentStop":
+        _record_ledger_event(payload, "subagent_completed")
         from jw.scientific_data.handoff import persist_native_reply
 
         persist_native_reply(payload)
@@ -1566,6 +1624,7 @@ def _handle(payload: dict[str, Any]) -> dict[str, Any]:
         _launch_memory_worker(payload, source_type="subagent")
         return {}
     if event == "Stop":
+        _record_ledger_event(payload, "session_stopped")
         _launch_memory_worker(payload, source_type="turn")
         _launch_knowledge_growth()
         return {}
