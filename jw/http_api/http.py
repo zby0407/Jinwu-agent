@@ -41,6 +41,7 @@ from jw.http_api.scientific_data_interfaces_api import (
     SCIENTIFIC_DATA_INTERFACE_ROUTES,
 )
 from jw.http_api.solar_activity_api import SOLAR_ACTIVITY_ROUTES
+from jw.http_api.solar_collections_api import SOLAR_COLLECTIONS_ROUTES
 from jw.http_api.solar_live_api import SOLAR_LIVE_ROUTES
 from jw.http_api.solarmonitor_api import SOLARMONITOR_ROUTES
 from jw.http_api.thread_title_api import THREAD_TITLE_ROUTES
@@ -397,6 +398,8 @@ app = Starlette(
         *SOLAR_LIVE_ROUTES,
         # SolarMonitor.org full observatory routes (solarmonitor.py).
         *SOLARMONITOR_ROUTES,
+        # Solar observation bookmarks, annotations, and user datasets.
+        *SOLAR_COLLECTIONS_ROUTES,
         *THREAD_TITLE_ROUTES,
         # Read-only git graph & commit diff for task workspaces.
         *WORKSPACE_GIT_ROUTES,

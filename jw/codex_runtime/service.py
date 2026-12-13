@@ -7,6 +7,7 @@ import json
 import os
 import threading
 import time
+import tomllib
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -499,13 +500,14 @@ class CodexRuntimeService:
         model: str | None,
         provider: str | None,
         approval_mode: str = "manual",
+        research_mode: str | None = None,
     ) -> dict[str, Any]:
         if thread_id in self._starting_turns or thread_id in self._active_turns:
             raise CodexRuntimeError("This thread already has an active turn.")
         self._starting_turns.add(thread_id)
         try:
             return await self._start_turn(
-                thread_id, text, cwd, model, provider, approval_mode
+                thread_id, text, cwd, model, provider, approval_mode, research_mode
             )
         finally:
             self._starting_turns.discard(thread_id)
@@ -518,6 +520,7 @@ class CodexRuntimeService:
         model: str | None,
         provider: str | None,
         approval_mode: str = "manual",
+        research_mode: str | None = None,
     ) -> dict[str, Any]:
         if not text.strip():
             raise CodexRuntimeError("Message text is required.")
@@ -527,6 +530,35 @@ class CodexRuntimeService:
         record = await self.ensure_thread(
             thread_id, cwd, model, provider, approval_mode
         )
+        mode = research_mode or record.get("researchMode") or "explore"
+        if mode not in {"explore", "rigorous"}:
+            raise CodexRuntimeError("researchMode must be explore or rigorous.")
+        from jw.research_mode import write_review
+
+        record["researchMode"] = mode
+        mapped = map_jw_model(provider, model)
+        critic_config = self.process.codex_home / "agents" / "critic-agent.toml"
+        critic_route = (
+            tomllib.loads(critic_config.read_text()) if critic_config.is_file() else {}
+        )
+        parent_model = mapped[1] if mapped else record.get("model")
+        critic_model = critic_route.get("model") or parent_model
+        write_review(
+            cwd,
+            {
+                "mode": mode,
+                "review_id": uuid.uuid4().hex,
+                "thread_id": thread_id,
+                "session_id": record["codexThreadId"],
+                "question": text,
+                "status": "pending",
+                "producer_model": parent_model,
+                "critic_model": critic_model,
+                "heterogeneous": bool(
+                    parent_model and critic_model and parent_model != critic_model
+                ),
+            },
+        )
         display_text, prompt_text, mention_warnings = resolve_file_mentions(text, cwd)
         try:
             # UserPromptSubmit performs the full runtime/memory/Wiki context
@@ -535,8 +567,7 @@ class CodexRuntimeService:
             _update_research_question(Path(cwd).expanduser().resolve(), text)
         except Exception:
             pass
-        mapped = map_jw_model(provider, model)
-        approval_policy = "never" if approval_mode == "auto" else "on-request"
+        approval_policy = "never"
         sandbox_policy: dict[str, Any] = {
             "type": "workspaceWrite",
             "writableRoots": [cwd],
@@ -550,12 +581,23 @@ class CodexRuntimeService:
             "sandboxPolicy": sandbox_policy,
         }
         if mapped:
-            params["model"] = mapped[1]
+            params["modelProvider"], params["model"] = mapped
         record["pendingTurnInput"] = display_text
         try:
             response = await client.request("turn/start", params, timeout=30)
         except CodexRpcError as exc:
             record.pop("pendingTurnInput", None)
+            write_review(
+                cwd,
+                {
+                    "mode": mode,
+                    "thread_id": thread_id,
+                    "session_id": record["codexThreadId"],
+                    "status": "failed",
+                    "level": "证据不足",
+                    "error": str(exc),
+                },
+            )
             raise CodexRuntimeError(f"Unable to start Codex turn: {exc}") from exc
         turn = response.get("turn") if isinstance(response, dict) else None
         turn_id = turn.get("id") if isinstance(turn, dict) else None
@@ -703,10 +745,16 @@ class CodexRuntimeService:
             ):
                 return dict(record), False
 
+        if "researchMode" in patch and patch["researchMode"] not in (
+            "explore",
+            "rigorous",
+        ):
+            raise CodexRuntimeError("researchMode must be explore or rigorous.")
         for key in (
             "title",
             "pinned",
             "modelOverride",
+            "researchMode",
             "kind",
             "titleSource",
             "titleGenerationStatus",
@@ -732,6 +780,7 @@ class CodexRuntimeService:
                 "titleOperationId",
                 "pinned",
                 "modelOverride",
+                "researchMode",
                 "model",
                 "provider",
             )
@@ -1114,6 +1163,7 @@ class CodexRuntimeService:
             "cwd": cwd,
             "model": model,
             "provider": provider,
+            "researchMode": source.get("researchMode", "explore"),
             "createdAt": time.time(),
         }
         included_turn_ids = {
@@ -1785,6 +1835,13 @@ class CodexRuntimeService:
 
     def snapshot(self, thread_id: str, after: int = 0) -> dict[str, Any]:
         record = self._threads.get(thread_id)
+        from jw.research_mode import read_review
+
+        review = (
+            read_review(record["cwd"], record["codexThreadId"])
+            if record and record.get("cwd")
+            else {}
+        )
         # Hydrate persisted native collab items after a backend restart as well as
         # newly completed ones. Scheduling is keyed per child thread, so repeated
         # snapshot reads do not duplicate in-flight hydration work.
@@ -1809,6 +1866,9 @@ class CodexRuntimeService:
             "threadId": thread_id,
             "codexThreadId": record.get("codexThreadId") if record else None,
             "thread": dict(record) if record else None,
+            "researchReview": review
+            if review.get("mode") == "rigorous" and review.get("thread_id") == thread_id
+            else None,
             "messages": self._messages.get(thread_id, []),
             "items": self._items.get(thread_id, []),
             "events": [
@@ -2512,6 +2572,24 @@ class CodexRuntimeService:
                 self._active_turns.pop(jw_thread_id, None)
             record = self._threads.get(jw_thread_id)
             if record is not None and completed_turn:
+                from jw.research_mode import read_review, write_review
+
+                if record.get("cwd"):
+                    review = read_review(record["cwd"], record["codexThreadId"])
+                    if (
+                        review.get("mode") == "rigorous"
+                        and review.get("status") in ("pending", "reviewing")
+                        and review.get("turn_id") in (None, completed_turn)
+                    ):
+                        review.update(
+                            {
+                                "status": "failed",
+                                "level": "证据不足",
+                                "error": "本轮结束时独立复核未完成",
+                                "turn_status": turn.get("status"),
+                            }
+                        )
+                        write_review(record["cwd"], review)
                 statuses = record.setdefault("completedTurns", {})
                 if isinstance(statuses, dict):
                     statuses[completed_turn] = str(turn.get("status") or "unknown")

@@ -243,6 +243,8 @@ def configuration_status() -> dict[str, Any]:
         "configured": configured,
         "provider": config.provider,
         "model": config.model,
+        "reasoningEffort": config.reasoning_effort,
+        "agentModelOverrides": config.agent_model_overrides,
         "configPath": str(get_config_path()),
         "configExists": get_config_path().is_file(),
         "schema": provider_schema(),
@@ -306,6 +308,8 @@ def config_from_payload(payload: Any):
         )
 
     model = _clean_text(payload, "model", MAX_MODEL_CHARS) or spec.default_model
+    reasoning_effort = _clean_text(payload, "reasoning_effort", 20)
+    agent_model_overrides = _clean_text(payload, "agent_model_overrides", 20_000)
     api_key = _clean_text(payload, "api_key", MAX_API_KEY_CHARS)
     base_url = _clean_text(payload, "base_url", MAX_BASE_URL_CHARS)
 
@@ -324,6 +328,20 @@ def config_from_payload(payload: Any):
 
     config.provider = provider
     config.model = model
+    if reasoning_effort:
+        if reasoning_effort not in {
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+        }:
+            raise SetupError(
+                "reasoning_effort 必须是 none、minimal、low、medium、high 或 xhigh"
+            )
+        config.reasoning_effort = reasoning_effort
+    config.agent_model_overrides = agent_model_overrides
     config.ui_backend = "webui"
     if spec.requires_api_key:
         setattr(config, spec.api_key_field, api_key)
@@ -346,6 +364,8 @@ def configure_from_payload(payload: Any) -> dict[str, Any]:
         "configured": is_configured(get_effective_config()),
         "provider": config.provider,
         "model": config.model,
+        "reasoningEffort": config.reasoning_effort,
+        "agentModelOverrides": config.agent_model_overrides,
         "configPath": str(get_config_path()),
         **proxy_status(),
     }

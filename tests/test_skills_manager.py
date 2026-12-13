@@ -79,6 +79,37 @@ This skill has no YAML frontmatter.
 # =============================================================================
 
 
+def test_concurrent_workspace_skill_installs_preserve_manifest(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from jw import paths
+
+    monkeypatch.delenv("JW_SKILLS_DIR", raising=False)
+    monkeypatch.setattr(paths, "GLOBAL_SKILLS_DIR", tmp_path / "global-skills")
+    sources = []
+    for index in range(16):
+        source = tmp_path / f"source-{index}"
+        source.mkdir()
+        (source / "SKILL.md").write_text(
+            f"---\nname: skill-{index}\ndescription: Concurrent install probe\n---\n"
+        )
+        sources.append(str(source))
+
+    def install(source):
+        with paths.workspace_context(tmp_path / "workspace"):
+            return install_skill(source, global_install=False)
+
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        results = list(executor.map(install, sources))
+
+    assert all(result["success"] for result in results)
+    with paths.workspace_context(tmp_path / "workspace"):
+        assert installed_sources() == set(sources)
+        assert {skill.name for skill in list_skills()} >= {
+            f"skill-{index}" for index in range(16)
+        }
+
+
 class TestParseSkillMd:
     """Tests for _parse_skill_md function."""
 

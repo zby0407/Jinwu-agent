@@ -191,6 +191,41 @@ def test_git_graph_validation_and_unbound_threads(tmp_path, monkeypatch):
         assert res.status_code == 400, f"expected 400 for {invalid!r}"
 
 
+def test_project_ledger_is_available_without_git_and_shared_across_project_threads(
+    tmp_path, monkeypatch
+):
+    from jw.experiment_ledger import append_entry
+
+    base = tmp_path / "ws_base"
+    base.mkdir()
+    monkeypatch.setenv("JW_WORKSPACE_DIR", str(base))
+    first = ensure_thread_workspace(
+        "ledger-thread-one", base_workspace=base, project_id="shared-ledger"
+    )
+    second = ensure_thread_workspace(
+        "ledger-thread-two", base_workspace=base, project_id="shared-ledger"
+    )
+    assert second.project_shared == first.project_shared
+    append_entry(
+        first.project_shared,
+        "experiment_archived",
+        name="solver-cache-v2",
+        reason="did not improve residuals",
+    )
+
+    graph = client.get(
+        "/api/workspace/git/graph", params={"threadId": "ledger-thread-two"}
+    )
+    ledger = client.get(
+        "/api/workspace/ledger", params={"threadId": "ledger-thread-two"}
+    )
+
+    assert graph.status_code == 200 and graph.json()["enabled"] is False
+    assert ledger.status_code == 200
+    assert ledger.json()["entries"][0]["name"] == "solver-cache-v2"
+    assert ledger.json()["entries"][0]["reason"] == "did not improve residuals"
+
+
 def test_git_graph_accepts_underscore_and_valid_branch_names(tmp_path, monkeypatch):
     base, ws = _create_branched_workspace(tmp_path, "thread-branch-chars")
     monkeypatch.setenv("JW_WORKSPACE_DIR", str(base))

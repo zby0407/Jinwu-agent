@@ -1,9 +1,11 @@
+import asyncio
 import json
 import sys
 import tomllib
 from pathlib import Path
 
 import pytest
+from langchain_core.runnables import RunnableConfig
 
 from jw.codex_runtime.jw_integrations import (
     discover_jw_skill_dirs,
@@ -57,7 +59,7 @@ def test_sync_jw_agents_generates_native_roles_and_registration_overrides(tmp_pa
 
     result = sync_jw_agents(home)
 
-    assert result["count"] == 14
+    assert result["count"] == 15
     assert "scientific-data" in result["agents"]
     role_path = home / "agents" / "scientific-data.toml"
     role = tomllib.loads(role_path.read_text(encoding="utf-8"))
@@ -123,13 +125,14 @@ def test_mcp_bridge_lists_builtin_workflow_and_domain_subagents():
 
     assert payload["status"] == "ok"
     names = [agent["name"] for agent in payload["agents"]]
-    assert names[:6] == [
+    assert names[:7] == [
         "planner-agent",
         "research-agent",
         "code-agent",
         "debug-agent",
         "data-analysis-agent",
         "writing-agent",
+        "critic-agent",
     ]
     assert "scientific-data" in names
     assert "research-influence" in names
@@ -229,8 +232,165 @@ async def test_specialist_tool_invocation_supports_async_langchain_tools(tmp_pat
     assert result == "async:ok"
 
 
+@pytest.mark.parametrize("synchronous", [False, True])
+@pytest.mark.parametrize("bound_task", [False, True])
+@pytest.mark.asyncio
+async def test_specialist_tool_calls_run_concurrently_with_isolated_path_context(
+    tmp_path,
+    monkeypatch,
+    synchronous,
+    bound_task,
+):
+    from jw import paths
+    from jw.codex_runtime import mcp_bridge
+    from langchain_core.tools import tool
+
+    workspace_a = tmp_path / "workspace-a"
+    workspace_b = tmp_path / "workspace-b"
+    workspace_a.mkdir()
+    workspace_b.mkdir()
+    if bound_task:
+        from jw.workspaces import ensure_thread_workspace
+
+        workspace_a = Path(
+            ensure_thread_workspace("same-thread", workspace_a).workspace
+        )
+        workspace_b = Path(
+            ensure_thread_workspace("same-thread", workspace_b).workspace
+        )
+    entered = {"a": asyncio.Event(), "b": asyncio.Event()}
+    original = (paths.workspace_root(), paths.active_workspace())
+
+    def write_probe(key, config):
+        from jw.workspaces import workspace_root_from_config
+
+        expected = workspace_a if key == "a" else workspace_b
+        assert paths.active_workspace() == expected
+        base = tmp_path / ("workspace-a" if key == "a" else "workspace-b")
+        assert paths.workspace_root() == base
+        assert workspace_root_from_config(config) == expected
+        target = paths.resolve_virtual_path("/probe.txt")
+        target.write_text(key)
+        return str(target)
+
+    @tool
+    async def concurrent_probe(key: str, config: RunnableConfig) -> str:
+        """Write a marker after both workspace calls enter."""
+        entered[key].set()
+        await asyncio.wait_for(
+            asyncio.gather(*(event.wait() for event in entered.values())), timeout=3
+        )
+        return write_probe(key, config)
+
+    if synchronous:
+        import threading
+
+        barrier = threading.Barrier(2, timeout=3)
+
+        @tool
+        def concurrent_probe(key: str, config: RunnableConfig) -> str:
+            """Write a marker after both worker threads enter."""
+            barrier.wait()
+            return write_probe(key, config)
+
+    monkeypatch.setattr(
+        mcp_bridge,
+        "_load_native_subagent_spec",
+        lambda _: {"tools": [concurrent_probe]},
+    )
+
+    results = await asyncio.gather(
+        mcp_bridge.jw_specialist_tool_call(
+            "research-agent", "concurrent_probe", {"key": "a"}, str(workspace_a)
+        ),
+        mcp_bridge.jw_specialist_tool_call(
+            "research-agent", "concurrent_probe", {"key": "b"}, str(workspace_b)
+        ),
+    )
+
+    assert results == [
+        str(workspace_a / "probe.txt"),
+        str(workspace_b / "probe.txt"),
+    ]
+    assert (workspace_a / "probe.txt").read_text() == "a"
+    assert (workspace_b / "probe.txt").read_text() == "b"
+    assert (paths.workspace_root(), paths.active_workspace()) == original
+
+
+@pytest.mark.asyncio
+async def test_specialist_context_restored_after_failure_and_cancellation(tmp_path):
+    from jw import paths
+    from jw.codex_runtime import mcp_bridge
+
+    class FailingProbe:
+        coroutine = True
+
+        async def ainvoke(self, arguments, config=None):
+            assert paths.active_workspace() == tmp_path
+            if arguments["cancel"]:
+                raise asyncio.CancelledError
+            raise ValueError("probe failure")
+
+    with paths.workspace_context(tmp_path / "outer", active=tmp_path / "active"):
+        result = await mcp_bridge._invoke_specialist_tool_async(
+            FailingProbe(), {"cancel": False}, str(tmp_path)
+        )
+        assert json.loads(result)["error"] == "ValueError: probe failure"
+        with pytest.raises(asyncio.CancelledError):
+            await mcp_bridge._invoke_specialist_tool_async(
+                FailingProbe(), {"cancel": True}, str(tmp_path)
+            )
+        assert paths.workspace_root() == tmp_path / "outer"
+        assert paths.active_workspace() == tmp_path / "active"
+
+
+@pytest.mark.asyncio
+async def test_experiment_bridge_forwards_context_and_json_result(
+    monkeypatch, tmp_path
+):
+    import jw
+    from jw.codex_runtime import mcp_bridge
+
+    captured = {}
+
+    def exp_branch_start(workspace, name, hypothesis="", metrics=None):
+        from jw import paths
+
+        captured.update(
+            workspace=workspace, name=name, hypothesis=hypothesis, metrics=metrics
+        )
+        assert paths.workspace_root() == tmp_path
+        return '{"status": "ok", "branch": "experiment-a"}'
+
+    monkeypatch.setattr(
+        jw,
+        "workspace_git",
+        type("WorkspaceGit", (), {"exp_branch_start": exp_branch_start}),
+        raising=False,
+    )
+    raw = await mcp_bridge.exp_branch_start(
+        project="project-a",
+        thread="thread-a",
+        workspace=str(tmp_path),
+        name="experiment-a",
+        hypothesis="test hypothesis",
+        metrics={"score": 0.7},
+        context={"request_id": "req-1"},
+    )
+
+    assert json.loads(raw) == {"status": "ok", "branch": "experiment-a"}
+    assert raw == '{"status": "ok", "branch": "experiment-a"}'
+    assert captured == {
+        "workspace": str(tmp_path),
+        "name": "experiment-a",
+        "hypothesis": "test hypothesis",
+        "metrics": {"score": 0.7},
+    }
+
+
 def test_specialist_bridge_serializes_structured_values_for_json_string_parameters():
     from jw.codex_runtime.mcp_bridge import _serialized_json_string_arguments
+    from jw.tools import critic_isolated_recalculate
     from jw.tools.scientific_data import sci_data_acquire_only
 
     updated, normalized = _serialized_json_string_arguments(
@@ -246,6 +406,13 @@ def test_specialist_bridge_serializes_structured_values_for_json_string_paramete
     assert json.loads(updated["request_json"]) == {"research_goal": "locate data"}
     assert json.loads(updated["urls_json"]) == [{"url": "https://example.org/data.csv"}]
     assert updated["allow_network"] is False
+
+    critic_arguments, critic_normalized = _serialized_json_string_arguments(
+        critic_isolated_recalculate,
+        {"command": "python -c 'print(1)'", "input_paths": ["data.csv"]},
+    )
+    assert critic_normalized == []
+    assert critic_arguments["input_paths"] == ["data.csv"]
 
 
 @pytest.mark.asyncio

@@ -1,15 +1,18 @@
 "use client";
 
-import { CircleDot, ExternalLink, Sun, Zap } from "@/components/kubai-icons";
+import { CircleDot, ExternalLink, PencilLine, Star, Sun, Zap } from "@/components/kubai-icons";
 import {
   flareGradeFromLabel,
   formatIssueTime,
   haleBadgeTone,
   safeExternalUrl,
+  type SolarActiveRegionRow,
+  type SolarCoronalHoleRow,
   type SolarEventLink,
   type SolarMonitorManifest,
   type SolarTimeZone,
 } from "@/lib/solarMonitor";
+import { cn } from "@/lib/utils";
 
 function FlareEventChip({ item }: { item: SolarEventLink }) {
   const grade = flareGradeFromLabel(item.label);
@@ -66,12 +69,18 @@ export function ActiveRegionTable({
   manifest,
   zone,
   selectedRegion,
+  getRowBookmark,
   onSelectRegion,
+  onToggleBookmark,
+  onOpenAnnotation,
 }: {
   manifest: SolarMonitorManifest;
   zone: SolarTimeZone;
   selectedRegion: string | null;
+  getRowBookmark?: (regionNumber: string) => { bookmarked: boolean; annotationCount: number } | undefined;
   onSelectRegion: (regionNumber: string) => void;
+  onToggleBookmark?: (row: SolarActiveRegionRow) => void;
+  onOpenAnnotation?: (row: SolarActiveRegionRow) => void;
 }) {
   const rows = manifest.ar_summary;
   const naEvents = manifest.na_events;
@@ -123,18 +132,19 @@ export function ActiveRegionTable({
               <th title="与该活动区关联的近期 GOES X 射线耀斑（点击查看 SolarSoft 详情）">
                 近期耀斑
               </th>
+              <th title="收藏或添加科研批注">操作</th>
             </tr>
           </thead>
           <tbody>
             {!rows ? (
               <tr>
-                <td colSpan={7} className="py-6 text-center text-xs text-muted-foreground">
+                <td colSpan={8} className="py-6 text-center text-xs text-muted-foreground">
                   当日暂无 NOAA 活动区报告数据（No Data Available For This Day）。
                 </td>
               </tr>
             ) : rows.length === 0 ? (
               <tr>
-                <td colSpan={7} className="py-6 text-center text-xs text-muted-foreground">
+                <td colSpan={8} className="py-6 text-center text-xs text-muted-foreground">
                   当日日面无编号 NOAA 活动区。
                 </td>
               </tr>
@@ -142,6 +152,9 @@ export function ActiveRegionTable({
               rows.map((row) => {
                 const tone = haleBadgeTone(row.hale[0] || row.hale[1]);
                 const selected = selectedRegion === row.number;
+                const bm = getRowBookmark?.(row.number);
+                const bookmarked = bm?.bookmarked ?? false;
+                const annotationCount = bm?.annotationCount ?? 0;
                 return (
                   <tr key={row.number} data-selected={selected ? "true" : undefined}>
                     <td>
@@ -186,6 +199,40 @@ export function ActiveRegionTable({
                         </div>
                       )}
                     </td>
+                    <td>
+                      <div className="flex items-center gap-1">
+                        {onToggleBookmark && (
+                          <button
+                            type="button"
+                            onClick={() => onToggleBookmark(row)}
+                            aria-pressed={bookmarked}
+                            aria-label={bookmarked ? `取消收藏 NOAA ${row.number}` : `收藏 NOAA ${row.number}`}
+                            data-active={bookmarked ? "true" : undefined}
+                            title={bookmarked ? `取消收藏 NOAA ${row.number}` : `收藏 NOAA ${row.number}`}
+                            className="sm-icon-action"
+                          >
+                            <Star
+                              className={cn("size-3", bookmarked && "fill-amber-400 text-amber-500")}
+                              aria-hidden="true"
+                            />
+                          </button>
+                        )}
+                        {onOpenAnnotation && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenAnnotation(row)}
+                            aria-label={`批注 NOAA ${row.number}`}
+                            title={`批注 NOAA ${row.number}`}
+                            className="sm-icon-action"
+                          >
+                            <PencilLine className="size-3" aria-hidden="true" />
+                            {annotationCount > 0 && (
+                              <span className="font-mono text-[10px]">{annotationCount}</span>
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    </td>
                   </tr>
                 );
               })
@@ -229,9 +276,15 @@ export function ActiveRegionTable({
 export function CoronalHoleTable({
   manifest,
   zone,
+  getRowBookmark,
+  onToggleBookmark,
+  onOpenAnnotation,
 }: {
   manifest: SolarMonitorManifest;
   zone: SolarTimeZone;
+  getRowBookmark?: (holeNumber: string) => { bookmarked: boolean; annotationCount: number } | undefined;
+  onToggleBookmark?: (row: SolarCoronalHoleRow) => void;
+  onOpenAnnotation?: (row: SolarCoronalHoleRow) => void;
 }) {
   const rows = manifest.ch_summary;
   const issueValid = manifest.issue_time?.[1];
@@ -261,17 +314,22 @@ export function CoronalHoleTable({
               <th title="日冕洞面积占全日面面积的百分比">日面面积占比 [%]</th>
               <th title="日冕洞边界内平均视向磁场强度（Gauss）">平均磁场 &lt;B&gt; [G]</th>
               <th title="日冕洞边界内平均磁通量（Maxwell）">平均磁通量 &lt;Φ&gt; [Mx]</th>
+              <th title="收藏或添加科研批注">操作</th>
             </tr>
           </thead>
           <tbody>
             {!rows || rows.length === 0 ? (
               <tr>
-                <td colSpan={6} className="py-6 text-center text-xs text-muted-foreground">
+                <td colSpan={7} className="py-6 text-center text-xs text-muted-foreground">
                   当日暂无 CHIMERA 日冕洞物理参数表（可切换前一日或历史日期查看）。
                 </td>
               </tr>
             ) : (
-              rows.map((row) => (
+              rows.map((row) => {
+                const bm = getRowBookmark?.(row.number);
+                const bookmarked = bm?.bookmarked ?? false;
+                const annotationCount = bm?.annotationCount ?? 0;
+                return (
                 <tr key={row.number}>
                   <td>
                     <span className="sm-ar-pill">CH {row.number}</span>
@@ -291,8 +349,43 @@ export function CoronalHoleTable({
                   <td className="font-mono font-semibold">{row.area}%</td>
                   <td className="font-mono">{row.mB}</td>
                   <td className="font-mono">{row.phi}</td>
+                  <td>
+                    <div className="flex items-center gap-1">
+                      {onToggleBookmark && (
+                        <button
+                          type="button"
+                          onClick={() => onToggleBookmark(row)}
+                          aria-pressed={bookmarked}
+                          aria-label={bookmarked ? `取消收藏 CH ${row.number}` : `收藏 CH ${row.number}`}
+                          data-active={bookmarked ? "true" : undefined}
+                          title={bookmarked ? `取消收藏 CH ${row.number}` : `收藏 CH ${row.number}`}
+                          className="sm-icon-action"
+                        >
+                          <Star
+                            className={cn("size-3", bookmarked && "fill-amber-400 text-amber-500")}
+                            aria-hidden="true"
+                          />
+                        </button>
+                      )}
+                      {onOpenAnnotation && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenAnnotation(row)}
+                          aria-label={`批注 CH ${row.number}`}
+                          title={`批注 CH ${row.number}`}
+                          className="sm-icon-action"
+                        >
+                          <PencilLine className="size-3" aria-hidden="true" />
+                          {annotationCount > 0 && (
+                            <span className="font-mono text-[10px]">{annotationCount}</span>
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  </td>
                 </tr>
-              ))
+                );
+              })
             )}
           </tbody>
         </table>

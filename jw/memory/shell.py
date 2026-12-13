@@ -646,7 +646,7 @@ def _skills_tier_paths() -> tuple[Path, Path | None, Path]:
     the resolver and the backend can't silently drift out of order.
     """
     builtin_root = _shell_settings.get()[1] or _BUILTIN_SKILLS_DIR
-    return (paths.USER_SKILLS_DIR, paths.GLOBAL_SKILLS_DIR, builtin_root)
+    return (paths.user_skills_dir(), paths.GLOBAL_SKILLS_DIR, builtin_root)
 
 
 def _builtin_skill_roots(root: Path | None = None) -> tuple[Path, ...]:
@@ -1331,7 +1331,7 @@ def prepare_sandbox_command(
     # Skills/memory dirs must be allowlisted: the workspace-literal replace above runs
     # before the resolver, so any absolute path it later injects reaches validate unstripped.
     allow_prefixes = (
-        str(paths.USER_SKILLS_DIR),
+        str(paths.user_skills_dir()),
         str(paths.GLOBAL_SKILLS_DIR),
         str(paths.MEMORIES_DIR),
         str(_BUILTIN_SKILLS_DIR),

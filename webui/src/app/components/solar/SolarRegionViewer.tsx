@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Download, Layers, ZoomIn } from "@/components/kubai-icons";
+import { ArrowLeft, Download, Layers, PencilLine, Star, ZoomIn } from "@/components/kubai-icons";
 import { SolarMagnifierPlate } from "@/app/components/solar/SolarMagnifierPlate";
 import {
   REGION_TYPES,
@@ -13,6 +13,7 @@ import {
   typeKey,
   type SolarMonitorManifest,
 } from "@/lib/solarMonitor";
+import { cn } from "@/lib/utils";
 
 export function SolarRegionViewer({
   date,
@@ -21,11 +22,16 @@ export function SolarRegionViewer({
   type,
   probMode,
   zoomOn,
+  isBookmarked = false,
+  annotationCount = 0,
+  getBookmark,
   onToggleZoom,
   onChangeType,
   onToggleProbMode,
   onBackToRegionGrid,
   onBackToFullDisk,
+  onToggleBookmark,
+  onOpenAnnotation,
 }: {
   date: string;
   manifest: SolarMonitorManifest;
@@ -33,11 +39,16 @@ export function SolarRegionViewer({
   type: string;
   probMode: boolean;
   zoomOn: boolean;
+  isBookmarked?: boolean;
+  annotationCount?: number;
+  getBookmark?: (effectiveType: string) => { bookmarked: boolean; annotationCount: number } | undefined;
   onToggleZoom: () => void;
   onChangeType: (nextType: string) => void;
   onToggleProbMode: (prob: boolean) => void;
   onBackToRegionGrid: () => void;
   onBackToFullDisk: () => void;
+  onToggleBookmark?: (effectiveType: string) => void;
+  onOpenAnnotation?: (effectiveType: string) => void;
 }) {
   const [zoomAmount, setZoomAmount] = useState(3.0);
   const [stripReady, setStripReady] = useState(false);
@@ -83,6 +94,9 @@ export function SolarRegionViewer({
       : null;
   const downloadHref = file ? assetUrl(date, "pngs", inst, file, true) : null;
   const meta = instrumentMeta(effectiveType);
+  const resolvedBm = getBookmark?.(effectiveType);
+  const activeBookmarked = resolvedBm?.bookmarked ?? isBookmarked;
+  const activeAnnotationCount = resolvedBm?.annotationCount ?? annotationCount;
 
   // Give the primary 604px cutout exclusive network priority before loading the 15+ strip thumbnails.
   useEffect(() => {
@@ -163,6 +177,41 @@ export function SolarRegionViewer({
               <Download className="size-3.5" aria-hidden="true" />
               <span>下载 PNG</span>
             </a>
+          )}
+
+          {onToggleBookmark && (
+            <button
+              type="button"
+              onClick={() => onToggleBookmark(effectiveType)}
+              aria-pressed={activeBookmarked}
+              data-active={activeBookmarked ? "true" : undefined}
+              className={cn(
+                "sm-key text-xs",
+                activeBookmarked && "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+              )}
+              title={activeBookmarked ? `取消收藏活动区 NOAA ${region}` : `收藏活动区 NOAA ${region}`}
+            >
+              <Star
+                className={cn("size-3.5", activeBookmarked && "fill-amber-400 text-amber-500")}
+                aria-hidden="true"
+              />
+              <span>{activeBookmarked ? "已收藏" : "收藏活动区"}</span>
+            </button>
+          )}
+
+          {onOpenAnnotation && (
+            <button
+              type="button"
+              onClick={() => onOpenAnnotation(effectiveType)}
+              className="sm-key text-xs"
+              title={`批注活动区 NOAA ${region}`}
+            >
+              <PencilLine className="size-3.5" aria-hidden="true" />
+              <span>批注</span>
+              {activeAnnotationCount > 0 && (
+                <span className="sm-dock-count">{activeAnnotationCount}</span>
+              )}
+            </button>
           )}
         </div>
       </div>

@@ -1302,7 +1302,7 @@ def binding_from_config(
 
     from . import paths as paths_mod
 
-    current = Path(paths_mod.WORKSPACE_ROOT).expanduser().resolve()
+    current = paths_mod.workspace_root().expanduser().resolve()
     binding = read_binding(thread_id, current)
     if binding is not None:
         return binding

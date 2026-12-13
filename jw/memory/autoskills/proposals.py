@@ -352,7 +352,7 @@ def _find_installed_user_skill(
     roots = (
         [Path(skills_dir).expanduser()]
         if skills_dir is not None
-        else [Path(paths.USER_SKILLS_DIR).expanduser(), Path(paths.GLOBAL_SKILLS_DIR)]
+        else [paths.user_skills_dir().expanduser(), Path(paths.GLOBAL_SKILLS_DIR)]
     )
     for root in roots:
         if not root.exists():
@@ -609,7 +609,7 @@ def approve_skill_proposal(
     if skills_dir is not None:
         destination_root = Path(skills_dir).expanduser()
     else:
-        destination_root = Path(paths.USER_SKILLS_DIR).expanduser()
+        destination_root = paths.user_skills_dir().expanduser()
     destination = destination_root / skill_name
     base_skill_dir: Path | None = None
     if operation == "create" and destination.exists():
