@@ -59,6 +59,7 @@ import {
   Flask as FlaskRaw,
   Folder as FolderRaw,
   FolderOpen as FolderOpenRaw,
+  FolderPlus as FolderPlusRaw,
   FolderSearch as FolderSearchRaw,
   FolderUp as FolderUpRaw,
   Gauge as GaugeRaw,
@@ -233,6 +234,7 @@ export const Fingerprint = wrap(FingerprintRaw, "Fingerprint");
 export const Flask = wrap(FlaskRaw, "Flask");
 export const Folder = wrap(FolderRaw, "Folder");
 export const FolderOpen = wrap(FolderOpenRaw, "FolderOpen");
+export const FolderPlus = wrap(FolderPlusRaw, "FolderPlus");
 export const FolderSearch = wrap(FolderSearchRaw, "FolderSearch");
 export const FolderUp = wrap(FolderUpRaw, "FolderUp");
 export const Gauge = wrap(GaugeRaw, "Gauge");

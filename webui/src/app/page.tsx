@@ -35,6 +35,7 @@ import { InspectorPanel, type InspectorTab } from "@/app/components/InspectorPan
 import { SidebarResizeHandle } from "@/app/components/SidebarResizeHandle";
 import { PlatformNavigation, ResearchWorkbench, PlatformPlaceholder } from "@/app/components/ResearchPlatform";
 import { PlatformSettings, resolveSettingsSection } from "@/app/components/PlatformSettings";
+import { ProjectsSettings } from "@/app/components/ProjectsSettings";
 import { Connections } from "@/app/components/Connections";
 import { ModelManagement } from "@/app/components/ModelManagement";
 import { DataCenter } from "@/app/components/DataCenter";
@@ -46,6 +47,7 @@ import { BotWorkspace, botRailSlotId } from "@/app/components/bot/BotWorkspace";
 import { BotHeader } from "@/app/components/bot/BotHeader";
 import { BotEmptyState } from "@/app/components/bot/BotEmptyState";
 import { useBotInfo } from "@/app/hooks/useBotInfo";
+import { PROJECT_DELETED_EVENT, setActiveProjectId } from "@/lib/projectSelection";
 
 const historySidebarId = "research-history-sidebar";
 const compactNavigationWidth = 60;
@@ -208,6 +210,26 @@ function HomePageInner({
     setChatDraft("");
     setChatSessionRevision((revision) => revision + 1);
   }, [setThreadId, setView]);
+  const startNewChatInProject = useCallback((projectId: string) => {
+    setActiveProjectId(projectId);
+    startNewChat();
+  }, [startNewChat]);
+  useEffect(() => {
+    const onProjectDeleted = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{ projectId?: string; deletedThreadIds?: string[] }>
+      ).detail;
+      const deletedIds = detail?.deletedThreadIds ?? [];
+      if (threadId && deletedIds.includes(threadId)) {
+        setThreadAutoApprove(null, false);
+        void setThreadId(null);
+        setChatDraft("");
+        setChatSessionRevision((revision) => revision + 1);
+      }
+    };
+    window.addEventListener(PROJECT_DELETED_EVENT, onProjectDeleted);
+    return () => window.removeEventListener(PROJECT_DELETED_EVENT, onProjectDeleted);
+  }, [setThreadId, threadId]);
   const openResearchDraft = useCallback((prompt: string) => {
     startNewChat();
     setChatDraft(prompt);
@@ -224,6 +246,7 @@ function HomePageInner({
         | { view: "schedule" }
         | { view: "tasks" }
         | { view: "workspace" }
+        | { view: "projects" }
     ) => {
       if (target.view === "memory") {
         setMemoryTab(target.tab);
@@ -234,6 +257,8 @@ function HomePageInner({
         setView("schedule");
       } else if (target.view === "tasks") {
         setView("tasks");
+      } else if (target.view === "projects") {
+        setView("projects");
       } else {
         openWorkspace();
       }
@@ -329,7 +354,7 @@ function HomePageInner({
                 <DialogContent className="platform-mobile-drawer" aria-describedby={undefined}>
                   <DialogTitle className="shrink-0 px-4 pb-2 pt-5">研究会话</DialogTitle>
                   <div className="min-h-0 flex-1">
-                    <ThreadList onNewChat={startNewChat} onThreadSelect={async id => { await selectThread(id); closeMobileSidebar(); }} onOpenBot={() => { openBotConversation(); closeMobileSidebar(); }} botInfo={bot.info} onClose={closeMobileSidebar} onMutateReady={registerHistoryRefresh} />
+                    <ThreadList onNewChat={startNewChat} onNewChatInProject={startNewChatInProject} onManageProjects={() => navigate("projects")} onThreadSelect={async id => { await selectThread(id); closeMobileSidebar(); }} onOpenBot={() => { openBotConversation(); closeMobileSidebar(); }} botInfo={bot.info} onClose={closeMobileSidebar} onMutateReady={registerHistoryRefresh} />
                   </div>
                 </DialogContent>
               </Dialog>
@@ -375,7 +400,7 @@ function HomePageInner({
                     className="platform-history-sidebar relative h-full min-h-0 shrink-0 border-l border-black/[0.04] bg-transparent dark:border-white/[0.05]"
                     style={{ width: historyCollapsed ? 0 : historyWidth }}
                   >
-                    <ThreadList onNewChat={startNewChat} onThreadSelect={selectThread} onOpenBot={openBotConversation} botInfo={bot.info} onMutateReady={registerHistoryRefresh} />
+                    <ThreadList onNewChat={startNewChat} onNewChatInProject={startNewChatInProject} onManageProjects={() => navigate("projects")} onThreadSelect={selectThread} onOpenBot={openBotConversation} botInfo={bot.info} onMutateReady={registerHistoryRefresh} />
                     {sessionsSidebarVisible && !historyCollapsed && (
                       <SidebarResizeHandle
                         side="left"
@@ -437,6 +462,7 @@ function HomePageInner({
                 {settingsSection && (
                   <PlatformSettings active={settingsSection} onSelect={navigate}>
                     {settingsSection === "models" && <main className="h-full overflow-y-auto" aria-label="模型管理"><ModelManagement /></main>}
+                    {settingsSection === "projects" && <ProjectsSettings onStartChatInProject={startNewChatInProject} />}
                     {settingsSection === "tools" && <Connections />}
                     {settingsSection === "skills" && <SkillsMarketplace />}
                     {settingsSection === "memory" && (

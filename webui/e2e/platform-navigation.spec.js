@@ -52,11 +52,18 @@ function updateCenterPayload() {
 
 test.beforeEach(async ({ page }) => {
   await page.route("**/api/jw-config", route => route.fulfill({ json: { desktopManaged: false } }));
+  await page.route("**/api/projects", route => route.fulfill({
+    json: {
+      projects: [
+        { id: "default", name: "default", description: "", createdAt: "2026-01-01T00:00:00Z", runs: 0, isDefault: true },
+      ],
+    },
+  }));
   await page.route(`${config.deploymentUrl}/**`, route => route.abort());
   await page.addInitScript((value) => localStorage.setItem("jw-config", JSON.stringify(value)), config);
 });
 
-const settingsSections = ["模型管理", "连接", "技能", "金乌记忆", "定时任务"];
+const settingsSections = ["模型管理", "项目管理", "连接", "技能", "金乌记忆", "定时任务", "用量统计"];
 
 async function openSettings(page) {
   await page.getByRole("button", { name: "设置", exact: true }).click();
@@ -185,13 +192,15 @@ test("settings groups five sections and preserves their addresses on refresh", a
   await expect(navigation).toHaveAttribute("data-compact", "true");
   await expect(settings.getByRole("button")).toHaveText(settingsSections);
   await expect(settings.getByRole("button", { name: "模型管理" })).toHaveAttribute("aria-current", "page");
-  const views = ["models", "tools", "skills", "memory", "schedule"];
+  const views = ["models", "projects", "tools", "skills", "memory", "schedule", "usage"];
   const content = [
     page.getByRole("tab", { name: "模型与 API" }),
+    page.getByRole("heading", { name: "项目管理" }),
     page.getByRole("main", { name: "连接" }),
     page.getByRole("heading", { name: "JW Skills" }),
     page.getByRole("heading", { name: "金乌记忆" }),
     page.getByRole("heading", { name: "定时任务" }),
+    page.getByRole("heading", { name: "用量统计" }),
   ];
   for (const [index, name] of settingsSections.entries()) {
     const section = settings.getByRole("button", { name, exact: true });
