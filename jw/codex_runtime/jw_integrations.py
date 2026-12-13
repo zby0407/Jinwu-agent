@@ -131,6 +131,7 @@ def sync_jw_agents(
         "debug-agent",
         "data-analysis-agent",
         "writing-agent",
+        "critic-agent",
         "scientific-data",
         "research-influence",
         "solar-planner",

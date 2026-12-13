@@ -59,7 +59,7 @@ def test_sync_jw_agents_generates_native_roles_and_registration_overrides(tmp_pa
 
     result = sync_jw_agents(home)
 
-    assert result["count"] == 14
+    assert result["count"] == 15
     assert "scientific-data" in result["agents"]
     role_path = home / "agents" / "scientific-data.toml"
     role = tomllib.loads(role_path.read_text(encoding="utf-8"))
@@ -125,13 +125,14 @@ def test_mcp_bridge_lists_builtin_workflow_and_domain_subagents():
 
     assert payload["status"] == "ok"
     names = [agent["name"] for agent in payload["agents"]]
-    assert names[:6] == [
+    assert names[:7] == [
         "planner-agent",
         "research-agent",
         "code-agent",
         "debug-agent",
         "data-analysis-agent",
         "writing-agent",
+        "critic-agent",
     ]
     assert "scientific-data" in names
     assert "research-influence" in names

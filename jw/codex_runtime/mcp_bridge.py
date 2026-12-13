@@ -47,6 +47,7 @@ _SUBAGENT_NAMES = (
     "debug-agent",
     "data-analysis-agent",
     "writing-agent",
+    "critic-agent",
     # Domain specialists.
     "scientific-data",
     "research-influence",
