@@ -219,6 +219,8 @@ export async function mockBotBackend(page, { messages = [], infoDelayMs = 0 } = 
 
   return {
     tasks,
+    conversations,
+    event,
     requests,
     get enableCalls() { return enableCalls; },
     setPaused(value) { paused = value; },
