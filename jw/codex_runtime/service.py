@@ -88,6 +88,29 @@ _NETWORK_REQUEST_MARKERS = (
 )
 
 
+def _workspace_permissions(cwd: str) -> dict[str, Any]:
+    root = Path(cwd)
+    if root.parent.name != "runs" and not (root / "inputs").is_dir():
+        return {}
+    filesystem: dict[str, Any] = {
+        ":root": "read",
+        ":workspace_roots": {".": "write", "inputs": "read"},
+        ":tmpdir": "write",
+        ":slash_tmp": "write",
+    }
+    if root.parent.name == "runs":
+        filesystem[str((root.parent.parent / "shared/data").resolve())] = "read"
+    return {
+        "config": {
+            "default_permissions": "jw-local",
+            "permissions": {
+                name: {"filesystem": filesystem, "network": {"enabled": online}}
+                for name, online in (("jw-local", False), ("jw-online", True))
+            },
+        }
+    }
+
+
 def _user_requested_network_access(text: str) -> bool:
     """Whether the user explicitly asked this turn to use the network."""
     lowered = text.lower()
@@ -440,7 +463,11 @@ class CodexRuntimeService:
                 try:
                     await client.request(
                         "thread/resume",
-                        {"threadId": codex_thread_id, "cwd": cwd},
+                        {
+                            "threadId": codex_thread_id,
+                            "cwd": cwd,
+                            **_workspace_permissions(cwd),
+                        },
                         timeout=20,
                     )
                     self._loaded_codex_threads.add(codex_thread_id)
@@ -462,7 +489,7 @@ class CodexRuntimeService:
         approval_policy = "never" if approval_mode == "auto" else "on-request"
         params: dict[str, Any] = {
             "cwd": cwd,
-            "sandbox": "workspace-write",
+            **(_workspace_permissions(cwd) or {"sandbox": "workspace-write"}),
             "approvalPolicy": approval_policy,
             "ephemeral": False,
             "serviceName": "jw",
@@ -568,18 +595,20 @@ class CodexRuntimeService:
         except Exception:
             pass
         approval_policy = "never"
-        sandbox_policy: dict[str, Any] = {
-            "type": "workspaceWrite",
-            "writableRoots": [cwd],
-        }
-        if _user_requested_network_access(text):
-            sandbox_policy["networkAccess"] = True
+        online = _user_requested_network_access(text)
         params: dict[str, Any] = {
             "threadId": record["codexThreadId"],
             "input": [{"type": "text", "text": prompt_text}],
             "approvalPolicy": approval_policy,
-            "sandboxPolicy": sandbox_policy,
         }
+        if "config" in _workspace_permissions(cwd):
+            params["permissions"] = "jw-online" if online else "jw-local"
+        else:
+            params["sandboxPolicy"] = {
+                "type": "workspaceWrite",
+                "writableRoots": [cwd],
+                "networkAccess": online,
+            }
         if mapped:
             params["modelProvider"], params["model"] = mapped
         record["pendingTurnInput"] = display_text
@@ -1139,6 +1168,7 @@ class CodexRuntimeService:
                     {
                         "threadId": str(source["codexThreadId"]),
                         "lastTurnId": last_turn_id,
+                        **_workspace_permissions(cwd),
                     },
                     timeout=30,
                 )
