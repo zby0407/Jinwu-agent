@@ -19,11 +19,14 @@ import json
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any
 
-from jw.recompute_sandbox import calculation_env, isolated_command
+from jw.recompute_sandbox import (
+    calculation_directory,
+    calculation_env,
+    isolated_command,
+)
 
 from .contracts import ContractError, parse_suite, suite_fingerprint
 from .store import KnowledgeStore
@@ -155,8 +158,7 @@ def _execute_script(
 
     bounded_timeout = max(1, min(int(timeout_seconds), MAX_TIMEOUT_SECONDS))
     before = {relative: _digest(path) for path, relative in input_sources}
-    with tempfile.TemporaryDirectory(prefix="jw-kb-exec-") as temporary:
-        sandbox = Path(temporary)
+    with calculation_directory("jw-kb-exec-") as sandbox:
 
         def destination(name: str) -> Path:
             target = (sandbox / name).resolve()
@@ -187,7 +189,7 @@ def _execute_script(
         try:
             completed = subprocess.run(
                 launcher,
-                cwd=sandbox,
+                cwd=None if sys.platform == "win32" else sandbox,
                 env=calculation_env(sandbox),
                 input=stdin,
                 capture_output=True,

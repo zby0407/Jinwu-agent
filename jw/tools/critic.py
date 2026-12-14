@@ -6,14 +6,18 @@ import json
 import shlex
 import shutil
 import subprocess
-import tempfile
+import sys
 from hashlib import sha256
 from pathlib import Path
 
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 
-from jw.recompute_sandbox import calculation_env, isolated_command
+from jw.recompute_sandbox import (
+    calculation_directory,
+    calculation_env,
+    isolated_command,
+)
 
 from jw.workspaces import resolve_scoped_path, workspace_root_from_config
 
@@ -87,8 +91,7 @@ def critic_isolated_recalculate(
             sources.append((source, raw_path))
             before[raw_path] = _digest(source)
 
-        with tempfile.TemporaryDirectory(prefix="jw-critic-") as temporary:
-            sandbox = Path(temporary)
+        with calculation_directory("jw-critic-") as sandbox:
             for source, relative in sources:
                 _copy_input(source, sandbox, relative)
             isolated_command, isolation_mode = _isolated_command(
@@ -96,7 +99,7 @@ def critic_isolated_recalculate(
             )
             completed = subprocess.run(
                 isolated_command,
-                cwd=sandbox,
+                cwd=None if sys.platform == "win32" else sandbox,
                 env=calculation_env(sandbox),
                 capture_output=True,
                 text=True,

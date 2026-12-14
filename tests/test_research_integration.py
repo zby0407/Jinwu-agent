@@ -107,6 +107,27 @@ def test_bubblewrap_mounts_only_scratch_writable(tmp_path, monkeypatch, platform
     assert args[-1] == "recalculate.py"
 
 
+def test_recompute_retries_transient_windows_directory_lock(monkeypatch):
+    from jw import recompute_sandbox
+
+    remove = recompute_sandbox.shutil.rmtree
+    attempts = []
+
+    def locked_once(path):
+        attempts.append(path)
+        if len(attempts) == 1:
+            error = PermissionError("directory in use")
+            error.winerror = 32
+            raise error
+        remove(path)
+
+    monkeypatch.setattr(recompute_sandbox.shutil, "rmtree", locked_once)
+    with recompute_sandbox.calculation_directory("jw-test-") as directory:
+        (directory / "output").write_text("result")
+    assert attempts == [directory, directory]
+    assert not directory.exists()
+
+
 def test_no_unconfined_fallback(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "platform", "unsupported")
     with pytest.raises(RuntimeError, match="refusing"):

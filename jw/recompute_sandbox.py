@@ -6,6 +6,25 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
+from contextlib import contextmanager
+
+
+@contextmanager
+def calculation_directory(prefix: str):
+    directory = Path(tempfile.mkdtemp(prefix=prefix)).resolve()
+    try:
+        yield directory
+    finally:
+        for attempt in range(7):
+            try:
+                shutil.rmtree(directory)
+                break
+            except PermissionError as exc:
+                if getattr(exc, "winerror", None) not in {5, 32} or attempt == 6:
+                    raise
+                time.sleep(0.05 * 2**attempt)
 
 
 def isolated_command(command: list[str], sandbox: Path) -> list[str]:
@@ -34,7 +53,7 @@ def isolated_command(command: list[str], sandbox: Path) -> list[str]:
         ).strip()
         if not root.startswith("/mnt/") or not root.endswith(sandbox.name):
             raise RuntimeError("Cannot map temporary recomputation directory to WSL")
-        prefix = ["wsl.exe", "--exec", "/usr/bin/bwrap"]
+        prefix = ["wsl.exe", "--cd", "/", "--exec", "/usr/bin/bwrap"]
         command = ["/usr/bin/python3", *command[1:]]
     else:
         raise RuntimeError("No supported write sandbox; refusing to run unisolated")
