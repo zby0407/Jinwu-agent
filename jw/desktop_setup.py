@@ -21,12 +21,22 @@ from __future__ import annotations
 import json
 import os
 import sys
+import uuid
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
 from .config import get_config_path, get_effective_config, load_config, save_config
 from .config.onboard.constants import VALID_PROVIDERS
+from .config.settings import JWConfig, external_env_value, refresh_custom_openai_env
+from .model_accounts import (
+    CUSTOM,
+    AccountError,
+    accounts,
+    endpoint,
+    is_named,
+    is_scoped_model,
+)
 
 MAX_PAYLOAD_CHARS = 64_000
 MAX_API_KEY_CHARS = 8_192
@@ -220,6 +230,9 @@ def provider_schema() -> list[dict[str, Any]]:
 
 
 def _effective_key(config: Any, provider: str) -> str:
+    if is_named(provider):
+        account = accounts(config).get(provider)
+        return account.api_key if account else ""
     field = _KEY_FIELD_BY_PROVIDER.get(provider)
     if field is None:
         return ""
@@ -239,9 +252,12 @@ def configuration_status() -> dict[str, Any]:
     """Secret-free status plus the setup schema."""
     config = get_effective_config()
     configured = is_configured(config)
+    custom = config.provider == CUSTOM or is_named(config.provider)
+    saved = accounts(config)
     return {
         "configured": configured,
-        "provider": config.provider,
+        "provider": CUSTOM if custom else config.provider,
+        "defaultAccountId": config.provider if custom else None,
         "model": config.model,
         "reasoningEffort": config.reasoning_effort,
         "agentModelOverrides": config.agent_model_overrides,
@@ -249,8 +265,11 @@ def configuration_status() -> dict[str, Any]:
         "configExists": get_config_path().is_file(),
         "schema": provider_schema(),
         "hasCredential": bool(_effective_key(config, config.provider)),
+        "customOpenAIAccounts": [a.public() for a in saved.values()],
         "credentialProviders": [
-            p for p in _KEY_FIELD_BY_PROVIDER if _effective_key(config, p)
+            p
+            for p in _KEY_FIELD_BY_PROVIDER
+            if _effective_key(config, p) or (p == CUSTOM and saved)
         ],
         **proxy_status(),
     }
@@ -293,7 +312,106 @@ def _validate_base_url(value: str) -> str:
     return value.rstrip("/")
 
 
-def config_from_payload(payload: Any):
+def _account_draft(
+    config: JWConfig,
+    effective: JWConfig,
+    payload: dict[str, Any],
+    model: str,
+    api_key: str,
+    base_url: str,
+    for_list: bool,
+) -> None:
+    account_id = (
+        _clean_text(payload, "account_id", 80) if "account_id" in payload else CUSTOM
+    )
+    saved = accounts(effective)
+    current = saved.get(account_id)
+    if account_id == "initial":
+        if CUSTOM in saved:
+            raise SetupError("已有主账号，请重新读取配置后添加账号。")
+        account_id = CUSTOM
+    elif account_id not in (CUSTOM, "new") and not current:
+        raise SetupError("模型账号不可用，请重新读取配置。")
+    if account_id == "new" and not saved:
+        raise SetupError("请先配置主账号。")
+    old_url = current.base_url if current else ""
+    old_key = current.api_key if current else ""
+    if account_id == CUSTOM:
+        old_url = effective.custom_openai_base_url.rstrip("/")
+        old_key = effective.custom_openai_api_key
+    base_url = endpoint(base_url or old_url, api_key or old_key)
+    if old_url and old_url != base_url and not api_key:
+        raise SetupError("更改接口地址后，请重新填写 API Key。")
+    if not api_key and (not old_url or not old_key):
+        raise SetupError("自定义 OpenAI 兼容接口需要 API Key")
+    if for_list:
+        config.provider = CUSTOM
+        config.model = model
+        config.custom_openai_base_url = base_url
+        config.custom_openai_api_key = api_key or old_key
+        return
+    name = (
+        _clean_text(payload, "account_name", 40)
+        if "account_name" in payload
+        else (current.name if current else "主账号" if account_id == CUSTOM else "")
+    )
+    if not name or not name.isprintable():
+        raise SetupError("请填写账号名称。")
+    if any(
+        a.id != account_id and a.name.casefold() == name.casefold()
+        for a in saved.values()
+    ):
+        raise SetupError("账号名称已存在，请换一个名称。")
+    if any(
+        secret and secret in value
+        for secret in (api_key, old_key)
+        for value in (name, model, base_url)
+    ):
+        raise SetupError("请勿在账号名称、模型或接口地址中填写密钥。")
+    if (
+        "account_id" in payload
+        and not is_scoped_model(model)
+        and (not current or current.model != model)
+    ):
+        raise SetupError("请填写提供方/模型格式的模型 ID。")
+    config.custom_openai_revision = uuid.uuid4().hex
+    if account_id == CUSTOM:
+        env_url = external_env_value("CUSTOM_OPENAI_BASE_URL")
+        env_key = external_env_value("CUSTOM_OPENAI_API_KEY")
+        if env_url and base_url != old_url:
+            raise SetupError("主账号地址由环境变量管理，请添加新账号或修改环境变量。")
+        if api_key and env_key and api_key != old_key:
+            raise SetupError("主账号密钥由环境变量管理，请添加新账号或修改环境变量。")
+        if api_key and not env_key:
+            config.custom_openai_api_key = api_key
+        if not env_url:
+            config.custom_openai_base_url = base_url
+        config.custom_openai_name = name
+        config.custom_openai_model = model
+    else:
+        if account_id == "new":
+            account_id = f"{CUSTOM}-{uuid.uuid4().hex}"
+        config.custom_openai_accounts[account_id] = {
+            "name": name,
+            "base_url": base_url,
+            "api_key": api_key or old_key,
+            "model": model,
+        }
+
+    # Old clients always applied the single slot. Saving a different account
+    # should only change the deployment default when explicitly requested.
+    if (
+        account_id == config.provider
+        or "account_id" not in payload
+        or payload.get("account_id") == "initial"
+        or payload.get("account_action") == "apply"
+    ):
+        config.provider = account_id
+        config.model = model
+        config.ui_backend = "webui"
+
+
+def config_from_payload(payload: Any, *, for_list: bool = False):
     """Validate a draft without persisting it or exposing its credentials."""
     if not isinstance(payload, dict):
         raise SetupError("配置必须是 JSON 对象")
@@ -307,27 +425,15 @@ def config_from_payload(payload: Any):
             f"{provider!r} 暂不支持桌面配置向导，请使用 `jw onboard` 完成配置"
         )
 
-    model = _clean_text(payload, "model", MAX_MODEL_CHARS) or spec.default_model
-    reasoning_effort = _clean_text(payload, "reasoning_effort", 20)
-    agent_model_overrides = _clean_text(payload, "agent_model_overrides", 20_000)
+    model = _clean_text(payload, "model", MAX_MODEL_CHARS)
+    if not model and "account_id" in payload and not for_list:
+        raise SetupError("请填写模型名称。")
+    model = model or spec.default_model
     api_key = _clean_text(payload, "api_key", MAX_API_KEY_CHARS)
     base_url = _clean_text(payload, "base_url", MAX_BASE_URL_CHARS)
 
     config = load_config()
-    effective = get_effective_config()
-    if not api_key:
-        api_key = _effective_key(effective, provider)
-    if not base_url and spec.base_url_field:
-        base_url = str(getattr(effective, spec.base_url_field, "") or "")
-    if spec.requires_api_key and not api_key:
-        raise SetupError(f"{spec.label} 需要 API Key")
-    if spec.requires_base_url and not base_url:
-        raise SetupError(f"{spec.label} 需要 Base URL")
-    if base_url:
-        base_url = _validate_base_url(base_url)
-
-    config.provider = provider
-    config.model = model
+    reasoning_effort = _clean_text(payload, "reasoning_effort", 20)
     if reasoning_effort:
         if reasoning_effort not in {
             "none",
@@ -341,7 +447,38 @@ def config_from_payload(payload: Any):
                 "reasoning_effort 必须是 none、minimal、low、medium、high 或 xhigh"
             )
         config.reasoning_effort = reasoning_effort
-    config.agent_model_overrides = agent_model_overrides
+    if "agent_model_overrides" in payload:
+        config.agent_model_overrides = _clean_text(
+            payload, "agent_model_overrides", 20_000
+        )
+
+    effective = get_effective_config()
+    if config.provider == CUSTOM:
+        # Older files only stored the primary account's model in `model`.
+        config.custom_openai_model = config.model
+    if provider == CUSTOM:
+        try:
+            _account_draft(
+                config, effective, payload, model, api_key, base_url, for_list
+            )
+        except AccountError as exc:
+            raise SetupError(str(exc)) from None
+        return config
+    if "account_id" in payload:
+        raise SetupError("账号与提供方不匹配。")
+    if not api_key:
+        api_key = _effective_key(effective, provider)
+    if not base_url and spec.base_url_field:
+        base_url = str(getattr(effective, spec.base_url_field, "") or "")
+    if spec.requires_api_key and not api_key:
+        raise SetupError(f"{spec.label} 需要 API Key")
+    if spec.requires_base_url and not base_url:
+        raise SetupError(f"{spec.label} 需要 Base URL")
+    if base_url:
+        base_url = _validate_base_url(base_url)
+
+    config.provider = provider
+    config.model = model
     config.ui_backend = "webui"
     if spec.requires_api_key:
         setattr(config, spec.api_key_field, api_key)
@@ -356,8 +493,15 @@ def config_from_payload(payload: Any):
 
 
 def configure_from_payload(payload: Any) -> dict[str, Any]:
-    config = config_from_payload(payload)
-    save_config(config)
+    from filelock import FileLock
+
+    path = get_config_path()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with FileLock(str(path) + ".lock", timeout=10):
+        config = config_from_payload(payload)
+        save_config(config)
+        if payload["provider"].strip() == CUSTOM:
+            refresh_custom_openai_env(config)
 
     # The caller only gets non-secret fields; API keys never cross stdout.
     return {
@@ -378,7 +522,7 @@ async def test_connection(payload: Any) -> dict[str, Any]:
 
     from .provider_diagnostics import diagnose_provider_error
 
-    config = config_from_payload(payload)
+    config = config_from_payload(payload, for_list=True)
     started = time.monotonic()
     route_info = proxy_status()
     route = (
@@ -537,15 +681,17 @@ def _filter_chat_models(model_ids: list[str]) -> list[str]:
 
 
 def _list_openai_compatible_models(api_key: str, base_url: str) -> list[str]:
+    import httpx
     import openai
 
-    client = openai.OpenAI(
+    with openai.OpenAI(
         api_key=api_key,
         base_url=base_url or None,
         timeout=_MODEL_LIST_TIMEOUT_S,
         max_retries=0,
-    )
-    return [str(item.id) for item in client.models.list().data]
+        http_client=httpx.Client(follow_redirects=False),
+    ) as client:
+        return [str(item.id) for item in client.models.list().data]
 
 
 def _list_anthropic_models(api_key: str, base_url: str) -> list[str]:
@@ -574,7 +720,7 @@ def list_provider_models(payload: Any) -> dict[str, Any]:
     draft ``api_key`` / ``base_url``); a blank or omitted credential falls back
     to the saved one. Nothing is persisted.
     """
-    config = config_from_payload(payload)
+    config = config_from_payload(payload, for_list=True)
     provider = config.provider
     kind, base_url = _resolve_model_endpoint(provider, config)
     api_key = _effective_key(config, provider)
@@ -596,9 +742,17 @@ def list_provider_models(payload: Any) -> dict[str, Any]:
     except SetupError:
         raise
     except Exception as exc:
+        if provider == CUSTOM:
+            raise SetupError(
+                "获取模型列表失败，请检查此账号的接口地址和密钥。"
+            ) from None
         raise SetupError(f"获取模型列表失败：{_redact_error(exc, api_key)}") from None
 
-    models = _filter_chat_models(model_ids)[:_MODEL_LIST_LIMIT]
+    models = [
+        name
+        for name in _filter_chat_models(model_ids)
+        if not api_key or api_key not in name
+    ][:_MODEL_LIST_LIMIT]
     if not models:
         raise SetupError("接口没有返回可用的对话模型，请手动填写模型名称。")
     return {"provider": provider, "models": models}

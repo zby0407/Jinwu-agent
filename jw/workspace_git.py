@@ -361,6 +361,13 @@ def _experiment_changed_variables(diff: dict[str, Any]) -> list[str]:
     return [str(item["path"]) for item in diff.get("files", []) if item.get("path")]
 
 
+def _ledger_root(root: Path, project_shared: str | Path | None) -> Path:
+    if project_shared:
+        return Path(project_shared)
+    project = root.parent.parent if root.parent.name == "runs" else root.parent
+    return project / "shared"
+
+
 def exp_branch_start(
     workspace: str | Path,
     name: str,
@@ -430,7 +437,7 @@ def exp_branch_start(
             from jw.experiment_ledger import append_entry
 
             append_entry(
-                project_shared or root.parent / "shared", "experiment_started", **record
+                _ledger_root(root, project_shared), "experiment_started", **record
             )
         except OSError:
             pass
@@ -535,7 +542,7 @@ def exp_branch_promote(
             from jw.experiment_ledger import append_entry
 
             append_entry(
-                project_shared or root.parent / "shared",
+                _ledger_root(root, project_shared),
                 "experiment_promoted",
                 **record,
             )
@@ -613,7 +620,7 @@ def exp_branch_archive(
             from jw.experiment_ledger import append_entry
 
             append_entry(
-                project_shared or root.parent / "shared",
+                _ledger_root(root, project_shared),
                 "experiment_archived",
                 **record,
             )

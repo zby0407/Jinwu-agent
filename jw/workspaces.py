@@ -53,6 +53,8 @@ from typing import Any
 
 SCHEMA_VERSION = 2
 BINDING_SCHEMA_VERSION = 4
+DERIVED_LINEAGE_SCHEMA_VERSION = "derived-lineage-v1"
+DERIVED_LINEAGE_FILENAME = "derived_lineage.jsonl"
 _BINDINGS_SUBDIR = ".jw-workspace-bindings"
 DEFAULT_PROJECT_ID = "default"
 _LOCK = threading.RLock()
@@ -960,6 +962,394 @@ def register_project_data_file(
         )
         _PROJECT_INPUT_CACHE.pop(str(shared.resolve()), None)
         return dict(record)
+
+
+def derived_lineage_path(project_shared: str | Path) -> Path:
+    """Location of the project's derived-output lineage store."""
+
+    return Path(project_shared) / DERIVED_LINEAGE_FILENAME
+
+
+def _normalize_lineage_output(path: str | Path) -> str:
+    text = str(path).strip()
+    parts = [part for part in text.split("/") if part not in ("", ".")]
+    if not text or text.startswith("/") or ".." in parts:
+        raise ValueError("output_path must be a run-relative path without traversal")
+    if parts[0] not in {"work", "deliverables"}:
+        raise ValueError("output_path must live under work/ or deliverables/")
+    return "/".join(parts)
+
+
+def _normalize_lineage_source(path: str | Path) -> str:
+    text = str(path).strip()
+    if not text:
+        raise ValueError("source path is required")
+    if text.startswith("/project/data/"):
+        relative = [part for part in text.split("/") if part not in ("", ".")]
+        if ".." in relative:
+            raise ValueError("project data path must not traverse upward")
+        return "/project/data/" + "/".join(relative[2:])
+    parts = [part for part in text.split("/") if part not in ("", ".")]
+    if text.startswith("/") or ".." in parts:
+        raise ValueError("source path must be run-relative or /project/data/...")
+    if parts[0] not in {"inputs", "work", "deliverables"}:
+        raise ValueError("source path must live under inputs/, work/, or deliverables/")
+    return "/".join(parts)
+
+
+def _infer_lineage_source_kind(relative: str) -> str:
+    if relative.startswith("/project/data/"):
+        return "project_data"
+    if relative.split("/", 1)[0] == "inputs":
+        return "raw_input"
+    return "derived"
+
+
+def _resolve_lineage_source_file(
+    shared: Path, run_root: Path | None, relative: str
+) -> Path | None:
+    if relative.startswith("/project/data/"):
+        return shared / "data" / relative.removeprefix("/project/data/")
+    if run_root is None:
+        return None
+    return run_root / relative
+
+
+def _lineage_run_root(shared: Path, run_id: str) -> Path | None:
+    for candidate in (shared / "runs" / run_id, shared.parent / "runs" / run_id):
+        if candidate.is_dir():
+            return candidate
+    if (shared.parent / "runs").is_dir():
+        return shared.parent / "runs" / run_id
+    return None
+
+
+def record_derived_lineage(
+    project_shared: str | Path,
+    *,
+    run_id: str,
+    run_root: str | Path,
+    output_path: str | Path,
+    sources: Sequence[Mapping[str, Any]],
+    output_sha256: str | None = None,
+    thread_id: str = "",
+    agent: str = "",
+    transformation: str = "",
+) -> dict[str, Any]:
+    """Append one derived-output lineage record to the project store.
+
+    The record pins the output's SHA-256 and each source's SHA-256 at record
+    time, so later verification detects raw-data tampering, missing inputs,
+    and unregistered project data. Re-recording identical content is a no-op;
+    a changed record for the same output supersedes the earlier one at
+    verification time.
+    """
+
+    shared = Path(project_shared).expanduser().resolve()
+    run_root_path = Path(run_root).expanduser().resolve()
+    run_key = str(run_id).strip()
+    if not run_key:
+        raise ValueError("run_id is required")
+    output_relative = _normalize_lineage_output(output_path)
+    output_file = run_root_path / output_relative
+    if output_sha256 is None:
+        if not output_file.is_file():
+            raise FileNotFoundError(f"derived output does not exist: {output_relative}")
+        output_sha256 = _sha256_file(output_file)
+    output_bytes = output_file.stat().st_size if output_file.is_file() else None
+
+    normalized_sources: list[dict[str, Any]] = []
+    for position, source in enumerate(sources):
+        if not isinstance(source, Mapping):
+            raise ValueError(f"sources[{position}] must be a mapping")
+        relative = _normalize_lineage_source(source.get("path", ""))
+        kind = str(source.get("kind") or _infer_lineage_source_kind(relative))
+        source_file = _resolve_lineage_source_file(shared, run_root_path, relative)
+        sha256 = source.get("sha256")
+        byte_size = source.get("bytes")
+        if sha256 is None and source_file is not None and source_file.is_file():
+            sha256 = _sha256_file(source_file)
+        if byte_size is None and source_file is not None and source_file.is_file():
+            byte_size = source_file.stat().st_size
+        entry: dict[str, Any] = {"path": relative, "kind": kind}
+        if sha256 is not None:
+            entry["sha256"] = str(sha256)
+        if byte_size is not None:
+            entry["bytes"] = int(byte_size)
+        normalized_sources.append(entry)
+
+    record: dict[str, Any] = {
+        "schema_version": DERIVED_LINEAGE_SCHEMA_VERSION,
+        "run_id": run_key,
+        "output_path": output_relative,
+        "output_sha256": str(output_sha256),
+        "output_bytes": output_bytes,
+        "sources": normalized_sources,
+        "thread_id": str(thread_id or ""),
+        "agent": str(agent or ""),
+        "transformation": str(transformation or ""),
+        "recorded_at": utc_now(),
+    }
+    core = {
+        key: record[key]
+        for key in (
+            "run_id",
+            "output_path",
+            "output_sha256",
+            "sources",
+            "thread_id",
+            "agent",
+            "transformation",
+        )
+    }
+    canonical = json.dumps(
+        core, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    )
+    record["record_id"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+    store = derived_lineage_path(shared)
+    store.parent.mkdir(parents=True, exist_ok=True)
+    with _run_file_lock(store):
+        known_ids: set[str] = set()
+        try:
+            with store.open("r", encoding="utf-8") as stream:
+                for line in stream:
+                    text = line.strip()
+                    if not text:
+                        continue
+                    try:
+                        item = json.loads(text)
+                    except ValueError:
+                        continue
+                    if isinstance(item, Mapping):
+                        known_ids.add(str(item.get("record_id") or ""))
+        except OSError:
+            pass
+        if record["record_id"] not in known_ids:
+            with store.open("a", encoding="utf-8") as stream:
+                # A crashed writer can leave a torn tail without a newline;
+                # start a fresh line so this record stays independently
+                # parseable and the corrupt tail remains recoverable.
+                if store.stat().st_size > 0:
+                    with store.open("rb") as probe:
+                        probe.seek(-1, os.SEEK_END)
+                        if probe.read(1) != b"\n":
+                            stream.write("\n")
+                stream.write(
+                    json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n"
+                )
+                stream.flush()
+                os.fsync(stream.fileno())
+    return dict(record)
+
+
+def read_derived_lineage(
+    project_shared: str | Path, *, run_id: str | None = None
+) -> dict[str, Any]:
+    """Read lineage records, reporting unreadable lines instead of failing."""
+
+    shared = Path(project_shared).expanduser().resolve()
+    store = derived_lineage_path(shared)
+    records: list[dict[str, Any]] = []
+    read_errors: list[str] = []
+    if store.is_file():
+        try:
+            with store.open("r", encoding="utf-8") as stream:
+                for number, line in enumerate(stream, start=1):
+                    text = line.strip()
+                    if not text:
+                        continue
+                    try:
+                        item = json.loads(text)
+                    except ValueError:
+                        read_errors.append(f"line {number}: unreadable lineage record")
+                        continue
+                    if (
+                        not isinstance(item, Mapping)
+                        or str(item.get("schema_version"))
+                        != DERIVED_LINEAGE_SCHEMA_VERSION
+                    ):
+                        read_errors.append(f"line {number}: unsupported lineage record")
+                        continue
+                    if run_id is not None and str(item.get("run_id")) != str(run_id):
+                        continue
+                    records.append(dict(item))
+        except OSError as exc:
+            read_errors.append(f"lineage store unreadable ({exc.__class__.__name__})")
+    return {
+        "schema_version": DERIVED_LINEAGE_SCHEMA_VERSION,
+        "store": str(store),
+        "records": records,
+        "read_errors": read_errors,
+    }
+
+
+def _project_data_catalog_by_path(shared: Path) -> dict[str, dict[str, Any]]:
+    catalog_path = shared / "project_data_catalog.json"
+    try:
+        catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+    except (OSError, TypeError, ValueError, json.JSONDecodeError):
+        return {}
+    raw_files = catalog.get("files", []) if isinstance(catalog, Mapping) else []
+    return {
+        str(item.get("path")): dict(item)
+        for item in raw_files
+        if isinstance(item, Mapping) and item.get("path")
+    }
+
+
+def _check_lineage_record(
+    record: Mapping[str, Any],
+    shared: Path,
+    catalog: Mapping[str, Mapping[str, Any]],
+    effective: Mapping[tuple[str, str], Mapping[str, Any]],
+    visited: frozenset[tuple[str, str]],
+    depth: int,
+) -> dict[str, Any]:
+    run_key = str(record.get("run_id") or "")
+    output_relative = str(record.get("output_path") or "")
+    problems: list[str] = []
+    run_root = _lineage_run_root(shared, run_key)
+    output_file = (
+        _resolve_lineage_source_file(shared, run_root, output_relative)
+        if run_root is not None
+        else None
+    )
+    if run_root is None:
+        output_status = "run_missing"
+        problems.append("run directory for this record no longer exists")
+    elif output_file is None or not output_file.is_file():
+        output_status = "missing"
+        problems.append(f"output file is missing: {output_relative}")
+    elif _sha256_file(output_file) != str(record.get("output_sha256") or ""):
+        output_status = "changed"
+        problems.append(f"output file changed since recording: {output_relative}")
+    else:
+        output_status = "ok"
+
+    sources_report: list[dict[str, Any]] = []
+    for source in record.get("sources") or []:
+        if not isinstance(source, Mapping):
+            continue
+        relative = str(source.get("path") or "")
+        kind = str(source.get("kind") or _infer_lineage_source_kind(relative))
+        entry: dict[str, Any] = {"path": relative, "kind": kind, "status": "ok"}
+        source_file = (
+            _resolve_lineage_source_file(shared, run_root, relative)
+            if run_root is not None
+            else None
+        )
+        if source_file is None or not source_file.is_file():
+            entry["status"] = "missing"
+            problems.append(f"source is missing: {relative}")
+        elif kind == "derived":
+            parent_key = (run_key, relative)
+            parent = effective.get(parent_key)
+            if parent is None:
+                entry["status"] = "missing"
+                problems.append(f"chained source has no lineage record: {relative}")
+            elif parent_key in visited or depth >= 8:
+                entry["status"] = "cycle"
+                problems.append(f"chained lineage for {relative} is cyclic or too deep")
+            else:
+                parent_report = _check_lineage_record(
+                    parent,
+                    shared,
+                    catalog,
+                    effective,
+                    visited | {parent_key},
+                    depth + 1,
+                )
+                if parent_report["status"] != "valid":
+                    entry["status"] = "parent_invalid"
+                    problems.extend(
+                        f"chained {relative}: {problem}"
+                        for problem in parent_report["problems"]
+                    )
+        else:
+            recorded_sha = str(source.get("sha256") or "")
+            actual = _sha256_file(source_file)
+            if recorded_sha and actual != recorded_sha:
+                entry["status"] = "mismatch"
+                problems.append(f"source changed since recording: {relative}")
+            if relative.startswith("/project/data/"):
+                catalog_entry = catalog.get(relative.removeprefix("/project/data/"))
+                if catalog_entry is None:
+                    if entry["status"] == "ok":
+                        entry["status"] = "unregistered"
+                    problems.append(
+                        f"project data source is not registered in the catalog: {relative}"
+                    )
+                elif str(catalog_entry.get("sha256")) not in {recorded_sha, actual}:
+                    entry["status"] = "mismatch"
+                    problems.append(
+                        f"project data source disagrees with the catalog: {relative}"
+                    )
+        sources_report.append(entry)
+
+    return {
+        "run_id": run_key,
+        "output_path": output_relative,
+        "output_sha256": str(record.get("output_sha256") or ""),
+        "transformation": str(record.get("transformation") or ""),
+        "recorded_at": str(record.get("recorded_at") or ""),
+        "output": output_status,
+        "sources": sources_report,
+        "problems": problems,
+        "status": "valid" if not problems else "invalid",
+    }
+
+
+def verify_derived_lineage(
+    project_shared: str | Path,
+    *,
+    run_id: str | None = None,
+    limit: int | None = None,
+) -> dict[str, Any]:
+    """Verify recorded lineage against the current filesystem and catalog.
+
+    For each effective record (the latest per output path; earlier records for
+    the same output are superseded) the output file and every source are
+    re-hashed. Chained derivations recurse into the parent record with cycle
+    and depth protection. Unreadable store lines are reported as recovery
+    errors instead of aborting the check.
+    """
+
+    shared = Path(project_shared).expanduser().resolve()
+    payload = read_derived_lineage(shared, run_id=run_id)
+    effective: dict[tuple[str, str], dict[str, Any]] = {}
+    superseded = 0
+    for record in payload["records"]:
+        key = (str(record.get("run_id") or ""), str(record.get("output_path") or ""))
+        if key in effective:
+            superseded += 1
+            effective.pop(key)
+        effective[key] = record
+    selected = list(effective.values())
+    if limit is not None and limit >= 0:
+        selected = selected[-limit:]
+    catalog = _project_data_catalog_by_path(shared)
+    reports = [
+        _check_lineage_record(record, shared, catalog, effective, frozenset(), 0)
+        for record in selected
+    ]
+    valid = sum(1 for report in reports if report["status"] == "valid")
+    invalid = len(reports) - valid
+    if not reports:
+        status = "empty" if not payload["read_errors"] else "invalid"
+    else:
+        status = "valid" if invalid == 0 and not payload["read_errors"] else "invalid"
+    return {
+        "schema_version": DERIVED_LINEAGE_SCHEMA_VERSION,
+        "run_id": run_id,
+        "status": status,
+        "checked": len(reports),
+        "valid": valid,
+        "invalid": invalid,
+        "superseded": superseded,
+        "read_errors": payload["read_errors"],
+        "records": reports,
+    }
 
 
 def _project_input_records(binding: WorkspaceBinding) -> list[dict[str, Any]]:

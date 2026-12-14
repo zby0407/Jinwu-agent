@@ -18,7 +18,7 @@
   "properties": {
     "id": {
       "type": "string",
-      "pattern": "^kb_(concept|mechanism|data_source|experiment_paradigm|hypothesis_template|finding|counterexample|lesson)_[A-Za-z0-9][A-Za-z0-9_-]{0,127}_[0-9]{3,}$"
+      "pattern": "^kb_(concept|mechanism|data_source|experiment_paradigm|hypothesis_template|finding|counterexample|lesson|verifier_probe|benchmark_suite)_[A-Za-z0-9][A-Za-z0-9_-]{0,127}_[0-9]{3,}$"
     },
     "type": {
       "type": "string",
@@ -30,7 +30,9 @@
         "hypothesis_template",
         "finding",
         "counterexample",
-        "lesson"
+        "lesson",
+        "verifier_probe",
+        "benchmark_suite"
       ]
     },
     "title": {"type": "string", "minLength": 1, "maxLength": 500},

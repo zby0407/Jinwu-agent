@@ -15,23 +15,17 @@ export function useCodexConversation({
 }) {
   const [threadId, setThreadId] = useQueryState("threadId");
   const runtime = useRuntimeStatus();
-  const [modelOverride, setModelOverrideState] = useState<ModelOverride | null>(null);
-  const pendingOverrideRef = useRef<{ override: ModelOverride | null } | null>(null);
+  const [selection, setSelection] = useState<{
+    threadId: string | null;
+    override: ModelOverride | null;
+  }>({ threadId: null, override: null });
+  const modelOverride = selection.threadId === threadId ? selection.override : null;
   const modelRequestRef = useRef(0);
 
   useEffect(() => {
     const requestId = ++modelRequestRef.current;
-    if (!threadId) {
-      if (!pendingOverrideRef.current) setModelOverrideState(null);
-      return;
-    }
-    if (pendingOverrideRef.current) {
-      const pending = pendingOverrideRef.current.override;
-      pendingOverrideRef.current = null;
-      void setThreadModelOverride(threadId, pending).catch(() => undefined);
-      return;
-    }
-    setModelOverrideState(null);
+    setSelection({ threadId, override: null });
+    if (!threadId) return;
     const controller = new AbortController();
     const base = getConfig()?.deploymentUrl?.replace(/\/+$/, "") || "/be";
     void fetch(`${base}/api/codex/threads/${encodeURIComponent(threadId)}/metadata`, {
@@ -42,20 +36,21 @@ export function useCodexConversation({
       .then((metadata) => {
         if (controller.signal.aborted || modelRequestRef.current !== requestId || !metadata) return;
         const override = metadata.modelOverride;
-        setModelOverrideState(override && typeof override.model === "string" ? {
-          model: override.model,
-          model_provider: typeof override.model_provider === "string" ? override.model_provider : undefined,
-        } : null);
+        if (override && typeof override.model === "string") {
+          setSelection({ threadId, override: {
+            model: override.model,
+            model_provider: typeof override.model_provider === "string" ? override.model_provider : undefined,
+          } });
+        }
       })
       .catch(() => undefined);
     return () => controller.abort();
   }, [threadId]);
 
   const setModelOverride = useCallback(async (next: ModelOverride | null) => {
-    modelRequestRef.current += 1;
-    setModelOverrideState(next);
-    pendingOverrideRef.current = threadId ? null : { override: next };
+    const requestId = ++modelRequestRef.current;
     if (threadId) await setThreadModelOverride(threadId, next);
+    if (requestId === modelRequestRef.current) setSelection({ threadId, override: next });
   }, [threadId]);
 
   const chat = useCodexChat({

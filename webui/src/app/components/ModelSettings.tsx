@@ -8,6 +8,9 @@ import { Label } from "@/components/ui/label";
 import { MODEL_MANAGEMENT_CHANGED_EVENT } from "@/app/hooks/useAvailableModels";
 import { cn } from "@/lib/utils";
 import { BrandLogoSvg, PROVIDER_ICONS } from "@/lib/providerIcons";
+import { CUSTOM_OPENAI, customAccounts, isScopedModel, type ModelAccount } from "@/lib/modelAccounts";
+import { REASONING_LEVELS } from "@/lib/reasoningEffort";
+import { ModelAccountTabs } from "./ModelAccountTabs";
 
 interface ProviderSpec {
   id: string;
@@ -29,6 +32,8 @@ interface ModelConfigStatus {
   configPath: string | null;
   reasoningEffort: string;
   agentModelOverrides: string;
+  accounts?: ModelAccount[];
+  defaultAccountId: string | null;
 }
 
 type Feedback = { tone: "success" | "error" | "info"; text: string };
@@ -157,6 +162,8 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
   const [baseUrl, setBaseUrl] = useState("");
   const [reasoningEffort, setReasoningEffort] = useState("high");
   const [agentModelOverrides, setAgentModelOverrides] = useState("");
+  const [accountId, setAccountId] = useState("initial");
+  const [accountName, setAccountName] = useState("");
   const [showApiKey, setShowApiKey] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
@@ -170,10 +177,15 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
   const modelPickerRef = useRef<HTMLDivElement>(null);
   const credentialsRef = useRef({ apiKey: "", baseUrl: "" });
   credentialsRef.current = { apiKey, baseUrl };
-  const providerRef = useRef(provider);
-  providerRef.current = provider;
+  const listRequest = useRef(0);
+  const isCustom = provider === CUSTOM_OPENAI && status?.accounts !== undefined;
+  const savedAccount = isCustom ? status.accounts?.find((a) => a.id === accountId) : undefined;
+  const separate = isCustom && accountId !== status.defaultAccountId && accountId !== "initial";
+  const addressChanged = savedAccount && savedAccount.baseUrl !== baseUrl.trim().replace(/\/+$/, "");
+  const source = isCustom ? accountId : provider;
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (savedName?: string) => {
+    ++listRequest.current;
     setLoading(true);
     setLoadError(null);
     try {
@@ -195,14 +207,28 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
         configPath: typeof data.configPath === "string" ? data.configPath : null,
         reasoningEffort: typeof data.reasoningEffort === "string" ? data.reasoningEffort : "high",
         agentModelOverrides: typeof data.agentModelOverrides === "string" ? data.agentModelOverrides : "",
+        accounts: Array.isArray(data.customOpenAIAccounts) ? customAccounts(data.customOpenAIAccounts) : undefined,
+        defaultAccountId: typeof data.defaultAccountId === "string" ? data.defaultAccountId
+          : data.provider === CUSTOM_OPENAI ? CUSTOM_OPENAI : null,
       };
       setStatus(next);
-      setProvider(next.provider ?? next.schema[0]?.id ?? "");
-      setModel(next.model ?? "");
+      const selected = savedName ? next.accounts?.find((a) => a.name === savedName) : undefined;
+      const target = selected ? CUSTOM_OPENAI : next.provider ?? next.schema[0]?.id ?? "";
+      const account = selected ?? next.accounts?.find((a) => a.id === next.defaultAccountId);
+      setProvider(target);
+      setAccountId(account?.id ?? "initial");
+      setAccountName(account?.name ?? "主账号");
+      setModel(account?.model || next.model || "");
       setApiKey("");
-      setBaseUrl("");
       setReasoningEffort(next.reasoningEffort);
       setAgentModelOverrides(next.agentModelOverrides);
+      setShowApiKey(false);
+      setBaseUrl(account?.baseUrl ?? "");
+      setModelOptionsOpen(false);
+      setOnlineModels([]);
+      setModelsProvider(null);
+      setModelsLoading(false);
+      setModelsError(null);
     } catch (error) {
       setStatus(null);
       setLoadError(error instanceof Error ? error.message : "读取模型配置失败。");
@@ -219,7 +245,7 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
   const currentSpec = specs.find((spec) => spec.id === provider) ?? null;
   const isLocalProvider = currentSpec?.id === "ollama";
   const showBaseUrl = Boolean(currentSpec?.requiresBaseUrl || isLocalProvider);
-  const knownCredential = Boolean(
+  const knownCredential = isCustom ? !!savedAccount : Boolean(
     currentSpec && (status?.credentialProviders ?? []).includes(currentSpec.id)
   );
 
@@ -245,12 +271,13 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
 
   const suggestions = useMemo(() => {
     const names = new Set<string>();
-    if (currentSpec?.defaultModel) names.add(currentSpec.defaultModel);
-    if (modelsProvider === provider) {
+    if (savedAccount?.model) names.add(savedAccount.model);
+    if (!isCustom && currentSpec?.defaultModel) names.add(currentSpec.defaultModel);
+    if (modelsProvider === source) {
       for (const name of onlineModels) names.add(name);
     }
     return [...names].slice(0, 200);
-  }, [provider, currentSpec?.defaultModel, modelsProvider, onlineModels]);
+  }, [source, savedAccount, isCustom, currentSpec?.defaultModel, modelsProvider, onlineModels]);
 
   const visibleModelSuggestions = useMemo(() => {
     const query = model.trim().toLowerCase();
@@ -280,11 +307,13 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
 
   const loadOnlineModels = useCallback(async (targetProvider: string) => {
     if (!targetProvider) return;
+    const request = ++listRequest.current;
     const { apiKey: typedKey, baseUrl: typedBase } = credentialsRef.current;
     setModelsLoading(true);
     setModelsError(null);
     try {
       const payload: Record<string, string> = { provider: targetProvider };
+      if (isCustom) payload.account_id = accountId;
       if (typedKey.trim()) payload.api_key = typedKey.trim();
       if (typedBase.trim()) payload.base_url = typedBase.trim();
       const response = await fetch("/api/model-config/models", {
@@ -301,54 +330,75 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
         );
       }
       const list = Array.isArray(data.models)
-        ? data.models.filter((item): item is string => typeof item === "string")
+        ? data.models.filter((item): item is string => typeof item === "string" && (!isCustom || isScopedModel(item)))
         : [];
       if (!list.length) throw new Error("接口没有返回可用的对话模型。");
-      if (providerRef.current !== targetProvider) return;
+      if (request !== listRequest.current) return;
       setOnlineModels(list);
-      setModelsProvider(targetProvider);
+      setModelsProvider(source);
     } catch (error) {
-      if (providerRef.current !== targetProvider) return;
+      if (request !== listRequest.current) return;
       setOnlineModels([]);
       setModelsProvider(null);
       setModelsError(error instanceof Error ? error.message : "获取模型列表失败。");
     } finally {
-      if (providerRef.current === targetProvider) setModelsLoading(false);
+      if (request === listRequest.current) setModelsLoading(false);
     }
-  }, []);
+  }, [accountId, isCustom, source]);
 
   useEffect(() => {
     if (!status || !provider) return;
     const spec = status.schema.find((item) => item.id === provider);
     if (!spec) return;
-    const known = status.credentialProviders.includes(provider);
-    if (spec.requiresApiKey && !known) return;
+    if (spec.requiresApiKey && !knownCredential) return;
     void loadOnlineModels(provider);
-  }, [status, provider, loadOnlineModels]);
+  }, [status, provider, knownCredential, loadOnlineModels]);
 
-  const onProviderChange = (nextProvider: string) => {
-    setProvider(nextProvider);
-    setFeedback(null);
+  const clearModels = () => {
+    ++listRequest.current;
     setOnlineModels([]);
     setModelsProvider(null);
     setModelsError(null);
     setModelsLoading(false);
+  };
+
+  const onProviderChange = (nextProvider: string, id = status?.defaultAccountId ?? CUSTOM_OPENAI) => {
+    if (saving) return;
+    clearModels();
+    setProvider(nextProvider);
+    setFeedback(null);
     const spec = specs.find((item) => item.id === nextProvider);
-    setModel(spec?.defaultModel ?? "");
+    const custom = nextProvider === CUSTOM_OPENAI && status?.accounts;
+    const account = custom ? custom.find((a) => a.id === id) : undefined;
+    setAccountId(account?.id ?? (id === "new" ? id : "initial"));
+    setAccountName(account?.name ?? (id === "new" ? "" : "主账号"));
+    setModel(custom ? account?.model ?? "" : spec?.defaultModel ?? "");
     setModelOptionsOpen(false);
     setActiveModelIndex(0);
     setApiKey("");
-    setBaseUrl("");
+    setBaseUrl(account?.baseUrl ?? "");
     setShowApiKey(false);
   };
 
-  const handleSave = async () => {
+  const handleSave = async (apply = false) => {
     if (!provider) {
       setFeedback({ tone: "error", text: "请选择模型提供商。" });
       return;
     }
+    if (isCustom && !accountName.trim()) {
+      setFeedback({ tone: "error", text: "请填写账号名称。" });
+      return;
+    }
     if (!model.trim()) {
       setFeedback({ tone: "error", text: "请填写模型名称。" });
+      return;
+    }
+    if (isCustom && model.trim() !== savedAccount?.model && !isScopedModel(model.trim())) {
+      setFeedback({ tone: "error", text: "请填写提供方/模型格式的模型 ID，例如 lab/research。" });
+      return;
+    }
+    if (addressChanged && !apiKey.trim()) {
+      setFeedback({ tone: "error", text: "更改接口地址后，请重新填写 API Key。" });
       return;
     }
     if (currentSpec?.requiresApiKey && !apiKey.trim() && !knownCredential) {
@@ -365,9 +415,18 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
       const payload: Record<string, string> = {
         provider,
         model: model.trim(),
-        reasoning_effort: reasoningEffort,
-        agent_model_overrides: agentModelOverrides.trim(),
       };
+      if (reasoningEffort !== status?.reasoningEffort) {
+        payload.reasoning_effort = reasoningEffort;
+      }
+      if (agentModelOverrides.trim() !== status?.agentModelOverrides.trim()) {
+        payload.agent_model_overrides = agentModelOverrides.trim();
+      }
+      if (isCustom) {
+        payload.account_id = accountId;
+        payload.account_name = accountName.trim();
+        if (apply) payload.account_action = "apply";
+      }
       if (apiKey.trim()) payload.api_key = apiKey.trim();
       if (showBaseUrl && baseUrl.trim()) payload.base_url = baseUrl.trim();
       const response = await fetch("/api/model-config", {
@@ -390,13 +449,20 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
             : "已保存，正在重启模型服务以应用新配置；当前界面与草稿会保留。",
       });
       window.dispatchEvent(new Event(MODEL_MANAGEMENT_CHANGED_EVENT));
+      if (isCustom) {
+        if (data.pending !== true) await load(accountName.trim());
+        return;
+      }
       setStatus((prev) =>
         prev
           ? {
               ...prev,
               configured: true,
               provider,
+              defaultAccountId: null,
               model: model.trim(),
+              reasoningEffort,
+              agentModelOverrides: agentModelOverrides.trim(),
               hasCredential:
                 prev.hasCredential || Boolean(apiKey.trim()) || !currentSpec?.requiresApiKey,
               credentialProviders: apiKey.trim()
@@ -545,7 +611,7 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <h3 className="text-xl font-semibold tracking-tight">{currentSpec.label}</h3>
-                        {status.provider === currentSpec.id && (
+                        {!isCustom && status.provider === currentSpec.id && (
                           <span className="rounded-full bg-accent px-2 py-0.5 text-xs font-semibold text-[var(--brand)]">当前默认</span>
                         )}
                         {isLocalProvider && (
@@ -570,6 +636,17 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
                 </div>
 
                 <div className="grid max-w-3xl gap-5 px-5 py-6 sm:px-7">
+                  {isCustom && (
+                    <ModelAccountTabs
+                      accounts={status.accounts ?? []}
+                      selected={accountId}
+                      name={accountName}
+                      defaultId={status.defaultAccountId}
+                      disabled={saving}
+                      onChange={(id) => onProviderChange(provider, id)}
+                      onName={(value) => { setAccountName(value); setFeedback(null); }}
+                    />
+                  )}
                   <div className="grid gap-2">
                     <div className="flex items-center justify-between gap-2">
                       <Label htmlFor="model-name">模型</Label>
@@ -595,7 +672,7 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
                         aria-controls="model-name-options"
                         autoComplete="off"
                         spellCheck={false}
-                        placeholder={currentSpec.defaultModel || "例如 qwen3:8b"}
+                        placeholder={isCustom ? "例如 lab/research" : currentSpec.defaultModel || "例如 qwen3:8b"}
                         value={model}
                         className="pr-9"
                         onFocus={() => setModelOptionsOpen(true)}
@@ -674,11 +751,11 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
                     <p className="text-xs leading-5 text-muted-foreground">
                       {modelsLoading
                         ? `正在从 ${currentSpec.label} 获取模型列表…`
-                        : modelsProvider === provider && onlineModels.length > 0
+                        : modelsProvider === source && onlineModels.length > 0
                           ? `已获取 ${onlineModels.length} 个可用模型，也可直接输入任意受支持的模型 ID。`
                           : modelsError
                             ? modelsError
-                            : "可填写提供商支持的任意模型 ID。"}
+                            : isCustom ? "填写提供方/模型格式的模型 ID，例如 lab/research。" : "可填写提供商支持的任意模型 ID。"}
                     </p>
                   </div>
 
@@ -700,13 +777,14 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
                           spellCheck={false}
                           className="pl-9 pr-10"
                           placeholder={
-                            knownCredential
+                            knownCredential && !addressChanged
                               ? "留空则沿用已保存的密钥"
                               : currentSpec.placeholder ?? "sk-..."
                           }
                           value={apiKey}
                           onChange={(event) => {
                             setApiKey(event.target.value);
+                            clearModels();
                             if (feedback) setFeedback(null);
                           }}
                         />
@@ -738,11 +816,12 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
                         value={baseUrl}
                         onChange={(event) => {
                           setBaseUrl(event.target.value);
+                          clearModels();
                           if (feedback) setFeedback(null);
                         }}
                       />
                       <p className="text-xs leading-5 text-muted-foreground">
-                        {isLocalProvider
+                        {savedAccount ? "更改接口地址时，请重新填写 API Key。" : isLocalProvider
                           ? "留空则沿用已保存地址；未保存时使用默认本机 Ollama 地址 http://127.0.0.1:11434，也可填写局域网或自定义本地推理服务地址。"
                           : "自定义兼容接口必须填写 Base URL。"}
                       </p>
@@ -757,7 +836,7 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
                       onChange={(event) => setReasoningEffort(event.target.value)}
                       className="h-10 rounded-lg border border-border bg-background px-3 text-sm outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-100"
                     >
-                      {[["none", "关闭"], ["minimal", "极低"], ["low", "低"], ["medium", "中"], ["high", "高"], ["xhigh", "极高"]].map(([value, label]) => (
+                      {REASONING_LEVELS.map(([value, label]) => (
                         <option key={value} value={value}>{label}（{value}）</option>
                       ))}
                     </select>
@@ -781,7 +860,7 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
                   <div className="flex items-start gap-3 rounded-xl border border-border bg-background px-4 py-3 text-xs leading-5 text-muted-foreground">
                     <Cpu className="mt-0.5 size-4 shrink-0 text-[var(--brand)]" />
                     <div>
-                      保存后会把该提供商设为本机金乌的默认模型，并重启后端应用配置。
+                      {separate ? "保存账号不会更改默认模型。你可以在会话中按账号选择模型。" : "保存后会把该配置设为本机金乌的默认模型，并重启后端应用配置。"}
                       {status.configPath ? <span className="mt-1 block break-all">配置文件：{status.configPath}</span> : null}
                     </div>
                   </div>
@@ -810,8 +889,13 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
                 <div className="flex flex-wrap items-center gap-2 border-t border-border bg-background/70 px-5 py-4 sm:px-7">
                   <Button size="sm" onClick={() => void handleSave()} disabled={saving}>
                     {saving ? <Loader2 className="mr-2 size-3.5 animate-spin" /> : null}
-                    保存并应用
+                    {separate ? "保存账号" : "保存并应用"}
                   </Button>
+                  {separate && (
+                    <Button variant="outline" size="sm" onClick={() => void handleSave(true)} disabled={saving}>
+                      保存并设为默认
+                    </Button>
+                  )}
                   <Button variant="outline" size="sm" onClick={() => void load()} disabled={saving}>
                     <RefreshCw className="mr-2 size-3.5" />
                     重新读取

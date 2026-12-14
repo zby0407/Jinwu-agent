@@ -67,7 +67,7 @@ const FILE_BODIES = {
 };
 
 async function mockBackend(page) {
-  const requests = { files: [], sentMessages: [], runtime: "deepagents" };
+  const requests = { files: [], sentMessages: [], runtime: "deepagents", items: [] };
   const json = (route, body, status = 200) =>
     route.fulfill({ status, json: body });
 
@@ -152,7 +152,7 @@ async function mockBackend(page) {
       return json(route, { threads: [{ id: THREAD_ID, status: "idle", title: "太阳周期 25 峰值实验" }] });
     }
     if (path === `/api/codex/threads/${THREAD_ID}`) {
-      return json(route, { messages: [], items: [], pendingApprovals: [], turnStatuses: {}, activeTurnId: null });
+      return json(route, { messages: [], items: requests.items, pendingApprovals: [], turnStatuses: {}, activeTurnId: null });
     }
     if (path === `/api/codex/threads/${THREAD_ID}/events`) {
       return route.fulfill({ contentType: "text/event-stream", body: "retry: 60000\n\n" });
@@ -766,6 +766,11 @@ test("URL history navigation clears staged file annotations before entering anot
 
 for (const width of [1440, 390]) {
   test(`chat-linked Markdown modal keeps annotation controls visible and supports Escape at ${width}px`, async ({ page }) => {
+    backend.runtime = "codex";
+    backend.items.push({
+      id: "m2", type: "agentMessage", turnId: "turn-1", phase: "final",
+      text: "预测已完成，报告写入 `deliverables/report.md`。",
+    });
     await page.setViewportSize({ width, height: 900 });
     await page.goto(`/?threadId=${THREAD_ID}`);
     await page.getByTitle("打开 deliverables/report.md", { exact: true }).click();

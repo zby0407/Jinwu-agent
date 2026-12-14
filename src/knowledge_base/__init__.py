@@ -32,7 +32,14 @@ from .literature import (
     record_literature_entry_impact,
     search_literature,
 )
+from .probes import (
+    check_counterexample,
+    run_benchmark_suite,
+    run_probe_self_test,
+    run_verifier_probe,
+)
 from .service import (
+    caliber_log,
     conflicts,
     deprecate,
     grounding_warnings,
@@ -41,6 +48,7 @@ from .service import (
     propose,
     propose_literature_patch,
     read,
+    record_caliber_change,
     record_reproduction,
     search,
     usage_log,
@@ -57,6 +65,8 @@ __all__ = [
     "ContractError",
     "KnowledgeStore",
     "build_literature_task_bundle",
+    "caliber_log",
+    "check_counterexample",
     "check_status_transition",
     "conflicts",
     "default_db_path",
@@ -73,6 +83,10 @@ __all__ = [
     "quote_is_grounded",
     "read",
     "read_literature_task_bundle",
+    "run_benchmark_suite",
+    "run_probe_self_test",
+    "run_verifier_probe",
+    "record_caliber_change",
     "record_literature_entry_impact",
     "record_reproduction",
     "search",

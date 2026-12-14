@@ -80,6 +80,7 @@ import { CodingPlanUsageIndicator } from "@/app/components/CodingPlanUsageIndica
 import { ContextUsageIndicator } from "@/app/components/ContextUsageIndicator";
 import { computeContextUsage } from "@/lib/contextUsage";
 import { ModelPickerDialog, type ManagedModelOption } from "@/app/components/ModelPickerDialog";
+import { canonicalProvider, isScopedModel } from "@/lib/modelAccounts";
 import { BrandLogoSvg, modelBrandIcon } from "@/lib/providerIcons";
 import { getConfig } from "@/lib/config";
 import {
@@ -522,6 +523,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     const [autoApproveMenuOpen, setAutoApproveMenuOpen] = useState(false);
     const [retryingAgentInitialization, setRetryingAgentInitialization] = useState(false);
     const [modelPickerOpen, setModelPickerOpen] = useState(false);
+    const modelTriggerRef = useRef<HTMLButtonElement>(null);
     const {
       registry: modelRegistry,
       loading: modelRegistryLoading,
@@ -564,6 +566,8 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       summarizationEvent,
       modelOverride,
       setModelOverride,
+      reasoningEffort,
+      setReasoningEffort,
       canSend,
       runtime,
       failure,
@@ -574,19 +578,22 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     } = useChatContext();
     // Picker source: only the provider-native models exposed by model
     // management. There is deliberately no static registry or curated fallback.
+    const selectedProvider = canonicalProvider(modelOverride?.model_provider ?? modelRegistry.defaultEntry?.provider ?? undefined);
+    const selectedAccount = modelRegistry.accounts?.find((account) => account.id === selectedProvider);
     const pickerModels = useMemo(() => {
       return modelRegistry.entries
         .filter((e) => {
-          const provider = e.provider.toLowerCase();
-          if (provider === "openai" || provider === "codex") return true;
-          if (provider === "custom-openai" || provider === "openai-compatible" || provider === "custom") {
-            return e.name.includes("/");
+          const provider = canonicalProvider(e.provider.toLowerCase());
+          if (provider === "openai") return true;
+          if (e.accountName || provider === "custom-openai") {
+            return isScopedModel(e.name);
           }
           return false;
         })
         .map((e) => ({
           model: e.name,
           model_provider: e.provider,
+          accountName: e.accountName,
         }));
     }, [modelRegistry.entries]);
     // What model will the next turn use? The pill is forward-looking — it
@@ -603,14 +610,15 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     // persist usage_metadata, so it isn't reliably available here.
     const currentModel = useMemo(() => {
       if (modelOverride) {
-        return formatModel(modelOverride.model, modelOverride.model_provider);
+        return formatModel(modelOverride.model, selectedAccount?.name ?? modelOverride.model_provider);
       }
       if (modelRegistry.defaultEntry) {
         return formatModel(
           modelRegistry.defaultEntry.name,
-          modelRegistry.defaultEntry.provider ?? undefined
+          selectedAccount?.name ?? modelRegistry.defaultEntry.provider ?? undefined
         );
       }
+      if (pickerModels.length) return { name: "选择模型", provider: null };
       for (let i = messages.length - 1; i >= 0; i--) {
         const m = messages[i];
         if (m.type !== "ai") continue;
@@ -626,6 +634,8 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       messages,
       modelOverride,
       modelRegistry.defaultEntry,
+      selectedAccount,
+      pickerModels,
     ]);
 
     const contextUsage = useMemo(
@@ -941,7 +951,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
           await setModelOverride(next);
           toast.success(
             `模型已切换为 ${managed.model}${
-              managed.model_provider ? ` (${managed.model_provider})` : ""
+              managed.model_provider ? ` (${managed.accountName ?? managed.model_provider})` : ""
             }。`
           );
           return true;
@@ -995,11 +1005,17 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
               toast.error("模型管理列表仍在加载，请稍后重试。");
               return;
             }
-            const managed = pickerModels.find(
+            const matches = pickerModels.filter(
               (item) =>
                 item.model === cmd.model &&
-                (!cmd.provider || item.model_provider === cmd.provider)
+                (!cmd.provider || item.model_provider === cmd.provider || item.accountName === cmd.provider)
             );
+            if (matches.length > 1) {
+              toast.error("多个账号提供该模型，请在模型列表中选择账号。");
+              setModelPickerOpen(true);
+              return;
+            }
+            const managed = matches[0];
             if (!managed) {
               toast.error(
                 "该模型不在模型管理的可用模型列表中，请先在模型与 API 中配置。"
@@ -1971,7 +1987,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
             onTextChange={setInput}
             registerSetText={registerComposerSetText}
           />
-        <div className="flex flex-1 flex-col overflow-hidden" data-jw-queued-count={queuedMessages.length}>
+        <div className="relative flex flex-1 flex-col overflow-hidden" data-jw-queued-count={queuedMessages.length}>
         {codexCommandResult && (
           <div
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-sm"
@@ -2012,7 +2028,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         <SelectionActionMenu containerRef={scrollRef} />
         <ImageLightbox />
         {onToggleWorkspace && (
-          <div className="relative z-10 flex shrink-0 justify-end px-4 pt-2 sm:px-5">
+          <div className="chat-workspace-controls relative z-10 flex shrink-0 justify-end px-4 pt-2 sm:px-5">
             <button
               id="workspace-sidebar-toggle"
               type="button"
@@ -2328,7 +2344,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
           </AnimatePresence>
           <div
             className={cn(
-              "relative z-10 mx-auto mb-2 flex w-[calc(100%-16px)] max-w-[960px] flex-shrink-0 flex-col overflow-visible rounded-[1.4rem] border border-white/50 bg-background/80 shadow-xl shadow-black/5 backdrop-blur-2xl transition-colors duration-200 ease-in-out dark:border-white/10 dark:shadow-black/30 sm:mb-4 sm:w-[calc(100%-24px)]",
+              "relative z-10 mx-auto mb-2 flex w-[calc(100%-16px)] max-w-[960px] flex-shrink-0 flex-col overflow-visible rounded-[1.4rem] border border-slate-900/[0.14] bg-background/80 shadow-[0_1px_3px_rgba(15,23,42,0.09),0_6px_20px_-5px_rgba(15,23,42,0.14)] backdrop-blur-2xl transition-colors duration-200 ease-in-out dark:border-white/10 dark:shadow-xl dark:shadow-black/30 sm:mb-4 sm:w-[calc(100%-24px)]",
               "focus-within:border-[var(--brand)]/35 focus-within:ring-2 focus-within:ring-[var(--brand)]/20"
             )}
           >
@@ -2572,7 +2588,10 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
             {autoApprove && (
               <div
                 aria-live="polite"
-                className="flex items-center justify-between gap-3 border-b border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100"
+                className={cn(
+                  "flex items-center justify-between gap-3 border-b border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100",
+                  !hasTasks && !hasFiles && !metaOpen && !codexGoal && "rounded-t-[1.35rem]"
+                )}
               >
                 <span className="flex items-center gap-1.5">
                   <TriangleAlert
@@ -2704,7 +2723,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                 style={{ height: composerHeight }}
                 rows={2}
               />
-              <div className="flex items-center justify-between gap-2 px-2.5 pb-2.5 pt-1.5 sm:px-3">
+              <div className="relative flex items-center justify-between gap-2 px-2.5 pb-2.5 pt-1.5 [container-type:inline-size] sm:px-3">
                 <div className="flex min-w-0 flex-wrap items-center gap-1">
                   <input
                     ref={uploadInputRef}
@@ -2848,10 +2867,10 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                     </div>
                   )}
                   {currentModel && (
-                    <div className="relative">
+                    <div className="[@container(min-width:48rem)]:relative">
                       <button
+                        ref={modelTriggerRef}
                         type="button"
-                        onPointerDown={(event) => event.stopPropagation()}
                         onClick={() => setModelPickerOpen((open) => !open)}
                         title={`当前模型：${currentModel.name}${currentModel.provider ? `（${currentModel.provider}）` : ""}。点击更改`}
                         aria-label="更改当前会话的模型"
@@ -2861,12 +2880,13 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                       >
                         <ModelTriggerIcon model={currentModel} />
                         <span className="min-w-0 truncate font-medium text-foreground">
-                          {currentModel.name}
+                          {selectedAccount ? `${selectedAccount.name} · ` : ""}{currentModel.name}
                         </span>
                         <ChevronDown className="size-3 shrink-0 opacity-60" aria-hidden="true" />
                       </button>
                       <ModelPickerDialog
                         open={modelPickerOpen}
+                        triggerRef={modelTriggerRef}
                         onOpenChange={setModelPickerOpen}
                         models={pickerModels}
                         activeModel={
@@ -2891,6 +2911,9 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                             : null
                         }
                         canReset={Boolean(modelOverride)}
+                        defaultEffort={modelRegistry.reasoningEffort}
+                        effort={reasoningEffort}
+                        onEffortChange={setReasoningEffort}
                         loading={modelRegistryLoading}
                         error={modelRegistryError}
                         onSelect={selectManagedModel}

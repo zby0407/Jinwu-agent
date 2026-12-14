@@ -43,4 +43,12 @@ async def desktop_maintenance(request):
         return JSONResponse({"ok": False}, status_code=403)
     payload = await request.json()
     runtime.maintenance = payload.get("enabled") is True
+    if runtime.maintenance and payload.get("modelChange") is True:
+        from jw.codex_runtime.service import codex_runtime_service
+
+        service = codex_runtime_service()
+        if runtime.run_requests or service.has_active_turns() or service.configuring:
+            return JSONResponse({"ok": True, "inFlight": runtime.run_requests + 1})
+        await service.restart_for_configuration()
+        return JSONResponse({"ok": True, "inFlight": 0, "modelChangeReady": True})
     return JSONResponse({"ok": True, "inFlight": runtime.run_requests})

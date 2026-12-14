@@ -58,9 +58,20 @@ def _string(body: dict[str, Any], name: str, required: bool = True) -> str | Non
 async def _model_defaults(body: dict[str, Any]) -> tuple[str | None, str | None]:
     model = _string(body, "model", required=False)
     provider = _string(body, "provider", required=False)
+    if body.get("provider") is not None and not provider:
+        raise UnsupportedCodexModelError("模型账号标识无效。")
     if model and provider:
         return model, provider
+    thread_id = _string(body, "threadId", required=False)
+    if thread_id:
+        record = codex_runtime_service()._threads.get(thread_id) or {}
+        override = record.get("modelOverride") or {}
+        if not provider or provider == override.get("model_provider"):
+            model = model or override.get("model")
+            provider = provider or override.get("model_provider")
     cfg = await asyncio.to_thread(get_effective_config)
+    if provider and provider != cfg.provider and not model:
+        raise UnsupportedCodexModelError("请选择此账号的模型。")
     return model or cfg.model, provider or cfg.provider
 
 
@@ -80,13 +91,20 @@ async def post_codex_thread(request: Request) -> JSONResponse:
         return body
     try:
         model, provider = await _model_defaults(body)
-        record = await codex_runtime_service().ensure_thread(
-            thread_id=_string(body, "threadId") or "",
+        service = codex_runtime_service()
+        thread_id = _string(body, "threadId") or ""
+        record = await service.ensure_thread(
+            thread_id=thread_id,
             cwd=_string(body, "cwd") or "",
             model=model,
             provider=provider,
             approval_mode=_string(body, "approvalMode", required=False) or "manual",
         )
+        if body.get("model") and body.get("provider"):
+            record = service.update_thread_metadata(
+                thread_id,
+                {"modelOverride": {"model": model, "model_provider": provider}},
+            )
         return JSONResponse({"thread": record}, headers={"Cache-Control": "no-store"})
     except Exception as exc:
         return _error(exc)

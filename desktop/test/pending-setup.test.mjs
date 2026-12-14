@@ -13,6 +13,16 @@ test('pending configuration survives reopening and clears only after application
     assert.equal(readPendingSetup(dir).proxy_mode, 'direct');
     assert.equal(readPendingSetup(dir).api_key, '');
     clearPendingSetup(dir);
+    const account = {
+      provider: 'custom-openai', model: 'lab/shared', api_key: '', base_url: 'https://lab.example/v1',
+      account_id: `custom-openai-${'a'.repeat(32)}`, account_name: '研究组', account_action: 'apply',
+    };
+    stageSetup(dir, account);
+    assert.deepEqual(readPendingSetup(dir), account);
+    const edited = { ...account, reasoning_effort: 'low', agent_model_overrides: '' };
+    stageSetup(dir, edited);
+    assert.deepEqual(readPendingSetup(dir), edited);
+    clearPendingSetup(dir);
     assert.equal(readPendingSetup(dir), null);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

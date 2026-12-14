@@ -204,8 +204,10 @@ _DEFAULT_SCHEMA = """# Wiki 结构
 - `experiment_paradigm`：实验设计、指标和失效模式
 - `hypothesis_template`：可复用的假设结构及适用条件
 - `finding`：来自可追溯运行的可复用结果
-- `counterexample`：削弱或限定已有主张的证据
+- `counterexample`：削弱或限定已有主张的证据；可附最小复现脚本与数据切片
 - `lesson`：技术失败、执行陷阱或可复用修复经验；不构成科学发现
+- `verifier_probe`：可运行 Python 探针及最小自测样例
+- `benchmark_suite`：冻结评测口径及其 SHA-256 指纹，变更须双记账
 
 ## 生命周期
 

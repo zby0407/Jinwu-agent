@@ -230,9 +230,11 @@ async function installBackend(
 ) {
   const backendPrefix = "/be";
   const origin = new URL(baseURL).origin;
+  const efforts = new Map();
   const observed = {
     joins: [],
     mutations: [],
+    turnEfforts: [],
     unexpected: [],
     errors: [],
     projectReads: [],
@@ -406,6 +408,10 @@ async function installBackend(
     }
     if (path.startsWith(backendPrefix)) {
       const apiPath = path.slice(backendPrefix.length);
+      if (method === "GET" && apiPath === "/api/cron/runs")
+        return json({ records: [], hasMore: false });
+      if (method === "GET" && apiPath === "/api/bot")
+        return json({ bot: { thread_id: "bot-fixture", title: "金乌 bot", kind: "bot", status: "idle", has_conversation: false, paused: false } });
       if (method === "GET" && apiPath === "/api/tasks/changes")
         return json({ revision: 0, changed: false });
       if (method === "GET" && ["/api/tasks", "/api/tasks/conversations"].includes(apiPath))
@@ -442,6 +448,7 @@ async function installBackend(
       }
       if (method === "POST" && apiPath === "/api/codex/turns") {
         observed.mutations.push(`${method} ${apiPath}`);
+        observed.turnEfforts.push(efforts.get(request.postDataJSON().threadId));
         return json({
           threadId: request.postDataJSON().threadId,
           turnId: "new-thread-turn",
@@ -452,6 +459,8 @@ async function installBackend(
         /^\/api\/codex\/threads\/[^/]+\/metadata$/.test(apiPath)
       ) {
         observed.mutations.push(`${method} ${apiPath}`);
+        const patch = request.postDataJSON();
+        if ("reasoningEffort" in patch) efforts.set(apiPath.split("/")[4], patch.reasoningEffort);
         return json({ ok: true });
       }
       if (
@@ -467,6 +476,7 @@ async function installBackend(
         apiPath === `/api/codex/threads/${canonicalThreadId}`
       ) {
         return json({
+          thread: { reasoningEffort: efforts.get(canonicalThreadId) },
           messages: [],
           items: [],
           activeTurnId: null,
@@ -548,6 +558,7 @@ async function installBackend(
       }
       if (method === "GET" && apiPath === `/api/codex/threads/${THREAD_ID}`) {
         return json({
+          thread: { reasoningEffort: efforts.get(THREAD_ID) },
           messages: [],
           items: regenerationFlow ? CODEX_REGENERATION_ITEMS : currentCodexItems,
           turnStatuses: {
@@ -685,6 +696,7 @@ async function installBackend(
           configured: Boolean(managedModels),
           provider: managedModels?.provider ?? null,
           model: managedModels?.model ?? null,
+          reasoningEffort: managedModels?.reasoningEffort,
           schema: managedModels
             ? [{
                 id: managedModels.provider,
@@ -1798,29 +1810,109 @@ test("new Codex messages select the canonical thread returned by creation", asyn
   expect(backend.observed.errors).toEqual([]);
 });
 
+const managedModels = {
+  provider: "custom-openai",
+  model: "openai/gpt-5.2",
+  defaultModel: "openai/gpt-5.2",
+  reasoningEffort: "medium",
+  models: ["openai/gpt-5.2", "openai/gpt-5.1", "google/gemini-3-pro", "google/gemini-3-flash", "deepseek/deepseek-v3.2"],
+};
+
+test("conversation model picker toggles without changing the model until selection", async ({ page, baseURL }) => {
+  const { observed } = await installBackend(page, baseURL, { codex: true, managedModels });
+  await page.goto(`/?threadId=${THREAD_ID}&assistantId=JW`);
+  const trigger = page.getByRole("button", { name: "更改当前会话的模型" });
+  const dialog = page.getByRole("dialog", { name: "选择当前会话使用的模型" });
+
+  await trigger.click();
+  await expect(dialog).toBeVisible();
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  await trigger.click();
+  await expect(dialog).toBeHidden();
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  await trigger.click();
+  await expect(dialog).toBeVisible();
+
+  const input = page.getByRole("textbox", { name: "消息", exact: true });
+  await input.click({ position: { x: 8, y: 8 } });
+  await expect(dialog).toBeHidden();
+  await expect(input).toBeFocused();
+  expect(observed.mutations).toEqual([]);
+
+  await trigger.click();
+  await dialog.getByRole("button", { name: "选择模型 openai/gpt-5.1" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(trigger).toContainText("gpt-5.1");
+  expect(observed.mutations).toEqual([`PATCH /api/codex/threads/${THREAD_ID}/metadata`]);
+});
+
+test("conversation model picker saves effort independently of model and restores the configured default", async ({ page, baseURL }) => {
+  const { observed } = await installBackend(page, baseURL, { codex: true, managedModels });
+  await page.goto(`/?threadId=${THREAD_ID}&assistantId=JW`);
+  const trigger = page.getByRole("button", { name: "更改当前会话的模型" });
+  const dialog = page.getByRole("dialog", { name: "选择当前会话使用的模型" });
+  const slider = dialog.getByRole("slider", { name: "思考强度" });
+  await trigger.click();
+  await expect(slider).toHaveAttribute("aria-valuetext", "中");
+  await slider.hover();
+  await page.mouse.wheel(0, -80);
+  await expect(slider).toHaveAttribute("aria-valuetext", "高");
+  await slider.press("End");
+  await expect(slider).toHaveAttribute("aria-valuetext", "极高");
+  await dialog.getByRole("button", { name: "选择模型 openai/gpt-5.1" }).click();
+  await trigger.click();
+  await expect(slider).toHaveValue("5");
+  await dialog.getByRole("button", { name: "恢复默认模型" }).click();
+  await expect(trigger).toContainText("gpt-5.2");
+  await page.reload();
+  await trigger.click();
+  await expect(slider).toHaveValue("5");
+  await dialog.getByRole("button", { name: "恢复默认强度" }).click();
+  await expect(slider).toHaveValue("3");
+  await slider.click({ position: { x: 3, y: 12 } });
+  await expect(slider).toHaveAttribute("aria-valuetext", "关闭");
+  await trigger.click();
+  await page.getByRole("textbox", { name: "消息", exact: true }).fill("只对当前会话关闭思考");
+  await page.getByRole("button", { name: "发送消息", exact: true }).click();
+  await expect.poll(() => observed.turnEfforts).toEqual(["none"]);
+  expect(observed.mutations).not.toContain("POST /api/model-config");
+});
+
+test("conversation model picker stages effort for the first turn on the canonical thread", async ({ page, baseURL }) => {
+  const { observed } = await installBackend(page, baseURL, {
+    codex: true, empty: true, canonicalThreadId: "canonical-picker", managedModels,
+  });
+  await page.goto("/?assistantId=JW");
+  const trigger = page.getByRole("button", { name: "更改当前会话的模型" });
+  await trigger.click();
+  await page.getByRole("dialog").getByRole("button", { name: "极低", exact: true }).click();
+  const project = page.getByRole("button", { name: "选择项目工作区" });
+  await project.click();
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  await expect(project).toHaveAttribute("aria-expanded", "true");
+  await project.click();
+  expect(observed.mutations).toEqual([]);
+  await page.getByRole("textbox", { name: "消息", exact: true }).fill("创建会话");
+  await page.getByRole("button", { name: "发送消息", exact: true }).click();
+  await expect.poll(() => observed.turnEfforts).toEqual(["minimal"]);
+  await trigger.click();
+  await expect(page.getByRole("slider", { name: "思考强度" })).toHaveValue("1");
+});
+
 test("conversation model picker uses only model-management models", async ({
   page,
   baseURL,
 }) => {
-  const backend = await installBackend(page, baseURL, {
-    managedModels: {
-      provider: "ollama",
-      model: "qwen3:8b",
-      defaultModel: "qwen3:8b",
-      models: ["qwen3:8b", "llama3.2:3b"],
-    },
-  });
+  const backend = await installBackend(page, baseURL, { codex: true, managedModels });
   await page.goto(`/?threadId=${THREAD_ID}&assistantId=JW`);
 
   const modelButton = page.getByRole("button", { name: "更改当前会话的模型" });
   await modelButton.click();
   const dialog = page.getByRole("dialog");
-  await expect(
-    dialog.getByRole("button", { name: /选择模型 qwen3:8b/ })
-  ).toBeVisible();
-  await expect(
-    dialog.getByRole("button", { name: /选择模型 llama3\.2:3b/ })
-  ).toBeVisible();
+  const currentModel = dialog.getByRole("button", { name: "选择模型 openai/gpt-5.2" });
+  const otherModel = dialog.getByRole("button", { name: "选择模型 openai/gpt-5.1" });
+  await expect(currentModel).toBeVisible();
+  await expect(otherModel).toBeVisible();
   if (process.env.MODEL_PICKER_SCREENSHOT_PATH) {
     await page.screenshot({ path: process.env.MODEL_PICKER_SCREENSHOT_PATH });
   }
@@ -1828,25 +1920,26 @@ test("conversation model picker uses only model-management models", async ({
     await page.evaluate(() => document.documentElement.classList.add("dark"));
     await page.screenshot({
       path: process.env.MODEL_PICKER_DARK_SCREENSHOT_PATH,
+      animations: "disabled",
     });
     await page.evaluate(() => document.documentElement.classList.remove("dark"));
   }
   await expect(dialog.getByPlaceholder("搜索模型")).toBeVisible();
-  const providerFilter = dialog.getByRole("combobox", { name: "按提供方筛选" });
-  await expect(providerFilter).toHaveValue("");
-  await providerFilter.selectOption("ollama");
-  await expect(
-    dialog.getByRole("button", { name: /选择模型 qwen3:8b/ })
-  ).toBeVisible();
-  await providerFilter.selectOption("");
-  await dialog.getByPlaceholder("搜索模型").fill("llama3");
-  await expect(
-    dialog.getByRole("button", { name: /选择模型 llama3\.2:3b/ })
-  ).toBeVisible();
-  await expect(
-    dialog.getByRole("button", { name: /选择模型 qwen3:8b/ })
-  ).toHaveCount(0);
-  await dialog.getByPlaceholder("搜索模型").fill("");
+  const all = dialog.getByRole("button", { name: "全部模型" });
+  await expect(all).toHaveAttribute("aria-pressed", "true");
+  await dialog.getByRole("button", { name: "筛选 OpenAI" }).click();
+  await expect(currentModel).toBeVisible();
+  const gemini = dialog.getByRole("button", { name: "选择模型 google/gemini-3-pro" });
+  await expect(gemini).toHaveCount(0);
+  await all.click();
+  await expect(gemini).toBeVisible();
+  await dialog.getByPlaceholder("搜索模型").fill("5.1");
+  await expect(otherModel).toBeVisible();
+  await expect(currentModel).toHaveCount(0);
+  await dialog.getByPlaceholder("搜索模型").fill("no-such-model");
+  await expect(dialog.getByText(/没有匹配/)).toBeVisible();
+  await dialog.getByRole("button", { name: "清空搜索" }).click();
+  await expect(currentModel).toBeVisible();
   await expect(dialog.getByText("仅对当前研究会话生效")).toBeVisible();
   await expect(dialog.getByText("claude-sonnet-4-6")).toHaveCount(0);
   await expect(dialog.getByText("/api/models", { exact: false })).toHaveCount(0);
@@ -1864,6 +1957,7 @@ test("conversation model picker uses only model-management models", async ({
   if (process.env.MODEL_PICKER_MOBILE_SCREENSHOT_PATH) {
     await page.screenshot({
       path: process.env.MODEL_PICKER_MOBILE_SCREENSHOT_PATH,
+      animations: "disabled",
     });
   }
   const mobileDialogBox = await dialog.boundingBox();
@@ -1874,7 +1968,18 @@ test("conversation model picker uses only model-management models", async ({
 
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
+  await expect(modelButton).toBeFocused();
+  expect(backend.observed.unexpected).toEqual([]);
+  expect(backend.observed.errors).toEqual([]);
+  await modelButton.click();
+  await dialog.getByRole("button", { name: "配置模型" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("main", { name: "模型管理" })).toBeVisible();
+});
 
+test("tool approval menu opens above the trigger and switches mode", async ({ page, baseURL }) => {
+  const backend = await installBackend(page, baseURL);
+  await page.goto(`/?threadId=${THREAD_ID}&assistantId=JW`);
   const approvalButton = page.getByRole("button", { name: "手动批准", exact: true });
   await approvalButton.click();
   const approvalMenu = page.getByRole("menu", { name: "工具审批模式" });
