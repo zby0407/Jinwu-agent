@@ -15,6 +15,7 @@ OPERATIONS = (
     "tasks",
     "task",
     "conversations",
+    "dispatch_models",
     "create",
     "dispatch",
     "comment",
@@ -70,6 +71,10 @@ def run_bot_tool(
             raise TaskError("workspace_mismatch", "只有金乌 bot 会话可用此工具", 403)
         service = TaskService(root)
         actor = bot_actor(root)
+        if operation == "dispatch_models":
+            from jw.tasks.dispatch import dispatch_models
+
+            return dispatch_models()
         if operation == "tasks":
             filters = {
                 key: arguments[key]
@@ -120,8 +125,9 @@ def run_bot_tool(
                 "expected_revision": arguments.get("expected_revision"),
                 "target": arguments.get("target"),
             }
-            if arguments.get("instructions") is not None:
-                body["instructions"] = arguments["instructions"]
+            for field in ("instructions", "model", "model_provider"):
+                if arguments.get(field) is not None:
+                    body[field] = arguments[field]
             from jw.tasks.dispatch import Dispatcher, RuntimeAdapter
             from jw.codex_runtime.service import runtime_thread_rows
 

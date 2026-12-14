@@ -11,14 +11,18 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sqlite3
 from pathlib import Path
 from typing import Any
 
 from .contracts import (
+    CALIBER_CHANGE_KINDS,
     ContractError,
     check_status_transition,
     normalize_content,
     parse_entry_id,
+    parse_suite,
+    suite_fingerprint,
     validate_entry,
 )
 from .export import export_entry, import_entry_file
@@ -128,25 +132,28 @@ def propose(
         provenance["run_id"] = run_id
     if agent:
         provenance["agent"] = agent
-    entry = {
-        "id": _new_entry_id(store, entry_type, title),
-        "type": entry_type,
-        "title": title,
-        "content": normalize_content(entry_type, content),
-        "source_type": source_type,
-        "source_ref": source_ref,
-        "confidence": confidence,
-        "status": "candidate",
-        "valid_range": valid_range,
-        "related_ids": related_ids,
-        "provenance": provenance,
-        "version": 1,
-        "created_at": now,
-        "updated_at": now,
-        "created_by": created_by or agent or "unknown",
-    }
-    entry = validate_entry(entry)
-    store.create_entry(entry, changed_by=entry["created_by"], reason="propose")
+    # Id allocation and insert are one atomic step: two worker threads
+    # proposing the same title must never read the same ``next_seq``.
+    with store.locked():
+        entry = {
+            "id": _new_entry_id(store, entry_type, title),
+            "type": entry_type,
+            "title": title,
+            "content": normalize_content(entry_type, content),
+            "source_type": source_type,
+            "source_ref": source_ref,
+            "confidence": confidence,
+            "status": "candidate",
+            "valid_range": valid_range,
+            "related_ids": related_ids,
+            "provenance": provenance,
+            "version": 1,
+            "created_at": now,
+            "updated_at": now,
+            "created_by": created_by or agent or "unknown",
+        }
+        entry = validate_entry(entry)
+        store.create_entry(entry, changed_by=entry["created_by"], reason="propose")
     entry["export_path"] = _export(store, entry)
 
     conflicts = _detect_conflicts(store, entry)
@@ -452,6 +459,170 @@ def deprecate(
         "superseded_by": superseded_by,
         "version": entry["version"],
         "entry": entry,
+    }
+
+
+# ----------------------------------------------------------------------
+# benchmark caliber changes (新旧口径双记账)
+# ----------------------------------------------------------------------
+def record_caliber_change(
+    store: KnowledgeStore,
+    entry_id: str,
+    *,
+    change_kind: str,
+    reason: str,
+    new_suite: Any,
+    new_script: str = "",
+    changed_by: str = "",
+    run_id: str = "",
+) -> dict[str, Any]:
+    """Rebook a benchmark suite's 口径, keeping the old book intact.
+
+    ``measure`` swaps the ruler: the suite definition must change, so a new
+    SHA-256 fingerprint is issued and results recorded under the old
+    fingerprint stay attributable to the old book. ``method`` re-implements
+    the computation without touching the ruler: the suite must be identical
+    and only the scoring script may change. Either way the full change —
+    old and new suite, old and new fingerprint, kind, reason — is appended
+    to the caliber log; nothing is overwritten.
+    """
+
+    kind = str(change_kind or "").strip().lower()
+    if kind not in CALIBER_CHANGE_KINDS:
+        raise ContractError(
+            f"unknown caliber change kind: {change_kind!r}",
+            error_code="unknown_caliber_change_kind",
+            field_path="change_kind",
+            suggestion="口径变更必须区分改方法（method）与改尺子（measure）。",
+        )
+    if not str(reason or "").strip():
+        raise ContractError(
+            "caliber change reason is required",
+            error_code="caliber_reason_missing",
+            field_path="reason",
+            suggestion="说明为什么改方法或改尺子；这是口径变更记录的核心字段。",
+        )
+    with store.locked():
+        entry = store.get_entry(entry_id)
+        if entry is None:
+            raise ContractError(
+                f"entry not found: {entry_id!r}",
+                error_code="entry_not_found",
+                field_path="entry_id",
+                suggestion="先用 kb_search 检索有效条目 id。",
+            )
+        if entry.get("type") != "benchmark_suite":
+            raise ContractError(
+                f"entry {entry_id!r} is {entry.get('type')!r}, not 'benchmark_suite'",
+                error_code="entry_type_not_benchmark_suite",
+                field_path="entry_id",
+                suggestion="口径变更只适用于 benchmark_suite 条目。",
+            )
+        if entry.get("status") in {"deprecated", "superseded"}:
+            raise ContractError(
+                f"retired entries cannot be rebooked: {entry_id!r} is "
+                f"{entry.get('status')!r}",
+                error_code="entry_retired_not_writable",
+                field_path="entry_id",
+                suggestion="废弃 suite 不再记账；请为新口径 propose 新条目。",
+            )
+        old_suite = parse_suite(entry.get("content", {}).get("suite"))
+        new_suite_canonical = parse_suite(new_suite)
+        old_fingerprint = suite_fingerprint(old_suite)
+        new_fingerprint = suite_fingerprint(new_suite_canonical)
+        if kind == "measure" and new_fingerprint == old_fingerprint:
+            raise ContractError(
+                "measure (改尺子) must change the suite definition; the "
+                "fingerprint is unchanged",
+                error_code="caliber_measure_requires_new_fingerprint",
+                field_path="new_suite",
+                suggestion="若只是换了计算实现，请用 method；改尺子必须给出新的口径定义。",
+            )
+        if kind == "method" and new_suite_canonical != old_suite:
+            raise ContractError(
+                "method (改方法) must not change the suite definition (the "
+                "ruler); use measure for that",
+                error_code="caliber_method_requires_unchanged_suite",
+                field_path="new_suite",
+                suggestion="改方法时 new_suite 必须与当前口径一致；需要换尺子时用 measure。",
+            )
+        now = utc_now()
+        content = dict(entry.get("content", {}))
+        content["suite"] = new_suite_canonical
+        content["fingerprint"] = new_fingerprint
+        if str(new_script or "").strip():
+            content["script"] = str(new_script)
+        entry = dict(entry)
+        entry["content"] = content
+        entry["version"] = int(entry.get("version", 1)) + 1
+        entry["updated_at"] = now
+        entry["provenance"] = {
+            **entry.get("provenance", {}),
+            "last_caliber_change": {
+                "kind": kind,
+                "reason": str(reason).strip(),
+                "at": now,
+                "by": changed_by,
+            },
+        }
+        entry = validate_entry(entry)
+        try:
+            change = store.apply_caliber_change(
+                entry,
+                change_kind=kind,
+                reason=str(reason).strip(),
+                old_fingerprint=old_fingerprint,
+                new_fingerprint=new_fingerprint,
+                old_suite=old_suite,
+                new_suite=new_suite_canonical,
+                changed_by=changed_by,
+                run_id=run_id,
+            )
+        except sqlite3.IntegrityError as exc:
+            raise ContractError(
+                f"concurrent caliber change won the race for {entry_id!r}",
+                error_code="caliber_change_conflict",
+                field_path="entry_id",
+                suggestion="另一条口径变更已先入账；请重读条目后重试。",
+            ) from exc
+    entry["export_path"] = _export(store, entry)
+    return {
+        "status": "ok",
+        "entry_id": entry_id,
+        "change_kind": kind,
+        "old_fingerprint": old_fingerprint,
+        "new_fingerprint": new_fingerprint,
+        "version": entry["version"],
+        "entry": entry,
+        "change": change,
+        "caliber_log": store.list_caliber_changes(entry_id),
+    }
+
+
+def caliber_log(store: KnowledgeStore, entry_id: str) -> dict[str, Any]:
+    """Return the 口径变更记录 (both books) for one benchmark suite."""
+
+    entry = store.get_entry(entry_id)
+    if entry is None:
+        raise ContractError(
+            f"entry not found: {entry_id!r}",
+            error_code="entry_not_found",
+            field_path="entry_id",
+            suggestion="先用 kb_search 检索有效条目 id。",
+        )
+    if entry.get("type") != "benchmark_suite":
+        raise ContractError(
+            f"entry {entry_id!r} is {entry.get('type')!r}, not 'benchmark_suite'",
+            error_code="entry_type_not_benchmark_suite",
+            field_path="entry_id",
+            suggestion="口径变更记录只存在于 benchmark_suite 条目上。",
+        )
+    return {
+        "status": "ok",
+        "entry_id": entry_id,
+        "version": entry.get("version", 1),
+        "fingerprint": entry.get("content", {}).get("fingerprint", ""),
+        "changes": store.list_caliber_changes(entry_id),
     }
 
 
@@ -849,6 +1020,26 @@ def import_markdown(
                 new_status = parsed.get("status", existing["status"])
                 if new_status != existing["status"]:
                     check_status_transition(existing["status"], new_status)
+                if existing.get("type") == "benchmark_suite":
+                    old_suite = parse_suite(existing.get("content", {}).get("suite"))
+                    incoming_suite = (parsed.get("content") or {}).get(
+                        "suite", old_suite
+                    )
+                    script_changed = (parsed.get("content") or {}).get(
+                        "script", ""
+                    ) != existing["content"].get("script", "")
+                    if parse_suite(incoming_suite) != old_suite or script_changed:
+                        raise ContractError(
+                            f"benchmark_suite 口径不允许直接改写: {parsed['id']!r}",
+                            error_code="benchmark_suite_requires_caliber_change",
+                            field_path="content.script"
+                            if script_changed
+                            else "content.suite",
+                            suggestion=(
+                                "新旧口径必须双记账：用 kb_caliber_change 记录 "
+                                "method/measure 变更，旧口径与旧指纹会一并保留。"
+                            ),
+                        )
                 merged = dict(existing)
                 for key in (
                     "title",

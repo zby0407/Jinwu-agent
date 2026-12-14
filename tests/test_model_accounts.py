@@ -26,7 +26,7 @@ from jw.desktop_setup import (
     list_provider_models,
 )
 from jw.model_accounts import CUSTOM, accounts
-from jw.tasks.dispatch import RuntimeAdapter
+from jw.tasks.dispatch import RuntimeAdapter, dispatch_models
 
 MODEL = "lab/shared"
 
@@ -217,8 +217,8 @@ def test_default_and_endpoint_change_only_affect_the_edited_account(endpoints):
         {"id": b, "name": "second", "model": "lab/second", "baseUrl": url + "/a"},
     ]
     assert get_effective_config().provider == b
-    for account_id in (CUSTOM, b):
-        list_provider_models({"provider": CUSTOM, "account_id": account_id})
+    list_provider_models({"provider": CUSTOM, "account_id": CUSTOM})
+    assert dispatch_models() == {"model_provider": b, "models": [MODEL, "lab/c"]}
     assert seen == [("a", "/a/models"), ("c", "/a/models")]
     configure_from_payload(
         {
@@ -312,11 +312,15 @@ async def test_thread_switch_resume_and_dispatch(endpoints, tmp_path, monkeypatc
         "jw.codex_runtime.service.ensure_workspace_git", lambda *_: None
     )
     cwd = str(tmp_path)
+    (tmp_path / "inputs").mkdir()
     await asyncio.gather(
         runtime.ensure_thread("a", cwd, MODEL, CUSTOM),
         runtime.ensure_thread("b", cwd, MODEL, b),
     )
     assert {params["modelProvider"] for _, params in requests} == {"custom", b}
+    permissions = requests[0][1]["config"]
+    assert permissions["default_permissions"] == "jw-local"
+    assert requests[1][1]["config"] == permissions
     runtime._loaded_codex_threads.clear()
     runtime.update_thread_metadata(
         "b", {"modelOverride": {"model": MODEL, "model_provider": b}}
@@ -328,6 +332,7 @@ async def test_thread_switch_resume_and_dispatch(endpoints, tmp_path, monkeypatc
     )
     assert requests[-2][0] == "thread/resume"
     assert requests[-2][1]["modelProvider"] == b
+    assert requests[-2][1]["config"] == permissions
     assert requests[-1][0] == "turn/start"
     assert requests[-1][1]["threadId"] == b
     assert all(key not in json.dumps(runtime._threads) for key in keys.values())
@@ -341,11 +346,19 @@ async def test_thread_switch_resume_and_dispatch(endpoints, tmp_path, monkeypatc
     await runtime.start_turn("a", "test", cwd, MODEL, b)
     assert requests[-2] == (
         "thread/fork",
-        {"threadId": "custom", "cwd": cwd, "model": MODEL, "modelProvider": b},
+        {
+            "threadId": "custom",
+            "cwd": cwd,
+            "model": MODEL,
+            "modelProvider": b,
+            "config": permissions,
+        },
     )
     assert requests[-1][0] == "turn/start"
     assert requests[-1][1]["threadId"] == b
     assert requests[-1][1]["effort"] == "minimal"
+    assert requests[-1][1]["permissions"] == "jw-local"
+    assert "sandboxPolicy" not in requests[-1][1]
     config.custom_openai_accounts.clear()
     save_config(config)
     count = len(requests)

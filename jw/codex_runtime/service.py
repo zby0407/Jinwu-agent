@@ -112,6 +112,29 @@ _NETWORK_REQUEST_MARKERS = (
 )
 
 
+def _workspace_permissions(cwd: str) -> dict[str, Any]:
+    root = Path(cwd)
+    if root.parent.name != "runs" and not (root / "inputs").is_dir():
+        return {}
+    filesystem: dict[str, Any] = {
+        ":root": "read",
+        ":workspace_roots": {".": "write", "inputs": "read"},
+        ":tmpdir": "write",
+        ":slash_tmp": "write",
+    }
+    if root.parent.name == "runs":
+        filesystem[str((root.parent.parent / "shared/data").resolve())] = "read"
+    return {
+        "config": {
+            "default_permissions": "jw-local",
+            "permissions": {
+                name: {"filesystem": filesystem, "network": {"enabled": online}}
+                for name, online in (("jw-local", False), ("jw-online", True))
+            },
+        }
+    }
+
+
 def _user_requested_network_access(text: str) -> bool:
     """Whether the user explicitly asked this turn to use the network."""
     lowered = text.lower()
@@ -520,6 +543,7 @@ class CodexRuntimeService:
                             "threadId": codex_thread_id,
                             "cwd": cwd,
                             **_model_params(mapped),
+                            **_workspace_permissions(cwd),
                         },
                         timeout=20,
                     )
@@ -541,15 +565,17 @@ class CodexRuntimeService:
             return record
 
         method = "thread/start"
-        params: dict[str, Any] = {"cwd": cwd, **_model_params(mapped)}
+        permissions = _workspace_permissions(cwd)
+        params: dict[str, Any] = {"cwd": cwd, **_model_params(mapped), **permissions}
         if record:
             if thread_id in self._active_turns or record.get("pendingTurnInput"):
                 raise CodexRuntimeError("请等当前回复结束后再切换账号。")
             method = "thread/fork"
             params["threadId"] = record["codexThreadId"]
         else:
+            if not permissions:
+                params["sandbox"] = "workspace-write"
             params.update(
-                sandbox="workspace-write",
                 approvalPolicy="never" if approval_mode == "auto" else "on-request",
                 ephemeral=False,
                 serviceName="jw",
@@ -653,12 +679,7 @@ class CodexRuntimeService:
         except Exception:
             pass
         approval_policy = "never"
-        sandbox_policy: dict[str, Any] = {
-            "type": "workspaceWrite",
-            "writableRoots": [cwd],
-        }
-        if _user_requested_network_access(text):
-            sandbox_policy["networkAccess"] = True
+        online = _user_requested_network_access(text)
         # Codex retains effort across turns. Explicitly restore the configured
         # default when a conversation stops overriding it.
         effort = record.get("reasoningEffort")
@@ -672,8 +693,15 @@ class CodexRuntimeService:
             "input": [{"type": "text", "text": prompt_text}],
             "effort": effort,
             "approvalPolicy": approval_policy,
-            "sandboxPolicy": sandbox_policy,
         }
+        if "config" in _workspace_permissions(cwd):
+            params["permissions"] = "jw-online" if online else "jw-local"
+        else:
+            params["sandboxPolicy"] = {
+                "type": "workspaceWrite",
+                "writableRoots": [cwd],
+                "networkAccess": online,
+            }
         if mapped:
             params["modelProvider"], params["model"] = mapped
         record["pendingTurnInput"] = display_text
@@ -1265,6 +1293,7 @@ class CodexRuntimeService:
                         "threadId": str(source["codexThreadId"]),
                         "lastTurnId": last_turn_id,
                         **_model_params(mapped),
+                        **_workspace_permissions(cwd),
                     },
                     timeout=30,
                 )

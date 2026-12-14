@@ -1763,6 +1763,185 @@ def test_sync_user_mcp_servers_writes_stdio_config_and_removes_disabled(
     assert parsed["mcp_servers"]["manual"]["command"] == "keep-me"
 
 
+BRIDGE_PROBE_CONTENT = {
+    "purpose": "pretty-print a JSON file given as argv[1]",
+    "script": (
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "data = json.loads(Path(sys.argv[1]).read_text())\n"
+        "print(json.dumps(data, sort_keys=True))\n"
+    ),
+    "self_test": {
+        "argv": ["sample.json"],
+        "files": {"sample.json": '{"b": 2, "a": 1}'},
+        "expect_exit_code": 0,
+        "expect_stdout_contains": '"a": 1',
+    },
+}
+BRIDGE_SUITE_DEF = {
+    "metric": "heidke_skill_score",
+    "dataset": {"name": "fixed", "days": 4},
+    "cases": [
+        {"date": "d1", "flare_m1_next_day": True, "baseline_predicts_m1": True},
+        {"date": "d2", "flare_m1_next_day": True, "baseline_predicts_m1": False},
+        {"date": "d3", "flare_m1_next_day": False, "baseline_predicts_m1": True},
+        {"date": "d4", "flare_m1_next_day": False, "baseline_predicts_m1": False},
+    ],
+}
+BRIDGE_BENCH_SCRIPT = (
+    "import json\n"
+    "from pathlib import Path\n"
+    "suite = json.loads(Path('suite.json').read_text())\n"
+    "tp = fn = fp = tn = 0\n"
+    "for case in suite['cases']:\n"
+    "    observed, predicted = case['flare_m1_next_day'], case['baseline_predicts_m1']\n"
+    "    if observed and predicted: tp += 1\n"
+    "    elif observed and not predicted: fn += 1\n"
+    "    elif predicted and not observed: fp += 1\n"
+    "    else: tn += 1\n"
+    "print(json.dumps({'tp': tp, 'fn': fn, 'fp': fp, 'tn': tn}))\n"
+)
+
+
+def test_mcp_bridge_executes_knowledge_objects_end_to_end(tmp_path, monkeypatch):
+    """Execution agents reach probe/suite/counterexample tools through the bridge."""
+    monkeypatch.setenv("JW_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("JW_KB_EXPORT_DIR", str(tmp_path / "knowledge_base"))
+    monkeypatch.setenv("JW_KB_AUTO_SEED", "0")
+    import jw.tools.knowledge_base as kb_tools
+
+    monkeypatch.setattr(kb_tools, "_STORE", None)
+
+    from jw.codex_runtime.mcp_bridge import (
+        jw_kb_benchmark_run,
+        jw_kb_caliber_change,
+        jw_kb_caliber_log,
+        jw_kb_probe_self_test,
+        jw_kb_propose,
+        jw_kb_repro_check,
+    )
+
+    probe = json.loads(
+        jw_kb_propose(
+            type="verifier_probe",
+            title="bridge probe",
+            content=BRIDGE_PROBE_CONTENT,
+            source_type="derived",
+            source_ref="test",
+            confidence="high",
+            workspace=str(tmp_path),
+        )
+    )
+    assert probe["entry"]["status"] == "candidate"
+    probe_id = probe["entry"]["id"]
+
+    self_test = json.loads(jw_kb_probe_self_test(probe_id, workspace=str(tmp_path)))
+    assert self_test["status"] == "ok"
+    assert self_test["self_test"] == "pass"
+
+    suite = json.loads(
+        jw_kb_propose(
+            type="benchmark_suite",
+            title="bridge suite",
+            content={
+                "purpose": "hss",
+                "suite": BRIDGE_SUITE_DEF,
+                "script": BRIDGE_BENCH_SCRIPT,
+            },
+            source_type="derived",
+            source_ref="test",
+            confidence="high",
+            workspace=str(tmp_path),
+        )
+    )
+    suite_id = suite["entry"]["id"]
+
+    run = json.loads(jw_kb_benchmark_run(suite_id, workspace=str(tmp_path)))
+    assert run["status"] == "ok"
+    assert '"tp": 1' in run["stdout"]
+
+    counter = json.loads(
+        jw_kb_propose(
+            type="counterexample",
+            title="bridge counterexample",
+            content={
+                "statement": "claim fails on the stored slice",
+                "run_id": "run-0",
+                "repro_script": (
+                    "import json\n"
+                    "from pathlib import Path\n"
+                    "data = json.loads(Path('slice.json').read_text())\n"
+                    "assert data['mode'] == 'failing'\n"
+                ),
+                "repro_data": {"slice.json": '{"mode": "failing"}'},
+            },
+            source_type="historical_run",
+            source_ref="run-0",
+            confidence="high",
+            workspace=str(tmp_path),
+        )
+    )
+    counter_id = counter["entry"]["id"]
+
+    repro = json.loads(jw_kb_repro_check(counter_id, workspace=str(tmp_path)))
+    assert repro["status"] == "ok"
+    assert repro["quick_check"] == "reproduced"
+    assert repro["reproduced"] is True
+
+    changed = json.loads(
+        jw_kb_caliber_change(
+            suite_id,
+            change_kind="method",
+            reason="bridge rebook keeps the frozen suite",
+            new_suite=BRIDGE_SUITE_DEF,
+            new_script=BRIDGE_BENCH_SCRIPT,
+            workspace=str(tmp_path),
+        )
+    )
+    assert changed["status"] == "ok"
+    assert changed["change_kind"] == "method"
+
+    log = json.loads(jw_kb_caliber_log(suite_id))
+    assert log["status"] == "ok"
+    assert len(log["changes"]) == 1
+
+    rejected = json.loads(
+        jw_kb_caliber_change(
+            suite_id,
+            change_kind="measure",
+            reason="no-op rebook",
+            new_suite=BRIDGE_SUITE_DEF,
+            workspace=str(tmp_path),
+        )
+    )
+    assert rejected["status"] == "error"
+    assert rejected["error_code"] == "caliber_measure_requires_new_fingerprint"
+
+
+def test_pretool_hook_injects_workspace_for_knowledge_execution_tools():
+    """The pretool hook binds every knowledge-execution call to the task cwd."""
+    from jw.codex_runtime.hook import _pretool_result
+
+    for tool_name in (
+        "mcp__jw__jw_kb_probe_run",
+        "mcp__jw__jw_kb_probe_self_test",
+        "mcp__jw__jw_kb_benchmark_run",
+        "mcp__jw__jw_kb_repro_check",
+        "mcp__jw__jw_kb_caliber_change",
+    ):
+        result = _pretool_result(
+            {
+                "cwd": "/tmp/task-workspace",
+                "tool_name": tool_name,
+                "tool_input": {},
+            }
+        )
+
+        output = result["hookSpecificOutput"]
+        assert output["permissionDecision"] == "allow"
+        assert output["updatedInput"]["workspace"] == "/tmp/task-workspace"
+
+
 def test_sync_user_mcp_servers_writes_streamable_http_config(tmp_path, monkeypatch):
     from jw.codex_runtime.jw_integrations import sync_user_mcp_servers
 

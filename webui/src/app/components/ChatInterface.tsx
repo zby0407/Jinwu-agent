@@ -1986,7 +1986,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
             onTextChange={setInput}
             registerSetText={registerComposerSetText}
           />
-        <div className="flex flex-1 flex-col overflow-hidden" data-jw-queued-count={queuedMessages.length}>
+        <div className="relative flex flex-1 flex-col overflow-hidden" data-jw-queued-count={queuedMessages.length}>
         {codexCommandResult && (
           <div
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-sm"
@@ -2027,7 +2027,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         <SelectionActionMenu containerRef={scrollRef} />
         <ImageLightbox />
         {onToggleWorkspace && (
-          <div className="relative z-10 flex shrink-0 justify-end px-4 pt-2 sm:px-5">
+          <div className="chat-workspace-controls relative z-10 flex shrink-0 justify-end px-4 pt-2 sm:px-5">
             <button
               id="workspace-sidebar-toggle"
               type="button"
@@ -2343,7 +2343,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
           </AnimatePresence>
           <div
             className={cn(
-              "relative z-10 mx-auto mb-2 flex w-[calc(100%-16px)] max-w-[960px] flex-shrink-0 flex-col overflow-visible rounded-[1.4rem] border border-white/50 bg-background/80 shadow-xl shadow-black/5 backdrop-blur-2xl transition-colors duration-200 ease-in-out dark:border-white/10 dark:shadow-black/30 sm:mb-4 sm:w-[calc(100%-24px)]",
+              "relative z-10 mx-auto mb-2 flex w-[calc(100%-16px)] max-w-[960px] flex-shrink-0 flex-col overflow-visible rounded-[1.4rem] border border-slate-900/[0.14] bg-background/80 shadow-[0_1px_3px_rgba(15,23,42,0.09),0_6px_20px_-5px_rgba(15,23,42,0.14)] backdrop-blur-2xl transition-colors duration-200 ease-in-out dark:border-white/10 dark:shadow-xl dark:shadow-black/30 sm:mb-4 sm:w-[calc(100%-24px)]",
               "focus-within:border-[var(--brand)]/35 focus-within:ring-2 focus-within:ring-[var(--brand)]/20"
             )}
           >
@@ -2587,7 +2587,10 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
             {autoApprove && (
               <div
                 aria-live="polite"
-                className="flex items-center justify-between gap-3 border-b border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100"
+                className={cn(
+                  "flex items-center justify-between gap-3 border-b border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100",
+                  !hasTasks && !hasFiles && !metaOpen && !codexGoal && "rounded-t-[1.35rem]"
+                )}
               >
                 <span className="flex items-center gap-1.5">
                   <TriangleAlert

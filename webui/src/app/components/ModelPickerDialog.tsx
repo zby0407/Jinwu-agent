@@ -24,9 +24,8 @@ export interface ManagedModelOption {
   accountName?: string;
 }
 
-interface ModelPickerDialogProps {
+type ModelPickerDialogProps = {
   open: boolean;
-  triggerRef: React.RefObject<HTMLButtonElement | null>;
   onOpenChange: (open: boolean) => void;
   models: ReadonlyArray<ManagedModelOption>;
   activeModel: ManagedModelOption | null;
@@ -36,10 +35,16 @@ interface ModelPickerDialogProps {
   error: string | null;
   onSelect: (model: ManagedModelOption) => Promise<boolean>;
   onReset: () => Promise<boolean>;
-  defaultEffort: ReasoningEffort;
-  effort: ReasoningEffort | null;
-  onEffortChange: (effort: ReasoningEffort | null) => void;
-}
+} & (
+  | { dispatch: true }
+  | {
+      dispatch?: false;
+      triggerRef: React.RefObject<HTMLButtonElement | null>;
+      defaultEffort: ReasoningEffort;
+      effort: ReasoningEffort | null;
+      onEffortChange: (effort: ReasoningEffort | null) => void;
+    }
+);
 
 function sameModel(a: ManagedModelOption | null, b: ManagedModelOption) {
   return a?.model === b.model && a.model_provider === b.model_provider;
@@ -87,7 +92,7 @@ function EffortSlider({
   override,
 }: {
   index: number;
-  onChange: ModelPickerDialogProps["onEffortChange"];
+  onChange: (effort: ReasoningEffort | null) => void;
   override: boolean;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
@@ -189,22 +194,21 @@ function EffortSlider({
   );
 }
 
-export function ModelPickerDialog({
-  open,
-  triggerRef,
-  onOpenChange,
-  models,
-  activeModel,
-  defaultModel,
-  canReset,
-  loading,
-  error,
-  onSelect,
-  onReset,
-  defaultEffort,
-  effort,
-  onEffortChange,
-}: ModelPickerDialogProps) {
+export function ModelPickerDialog(props: ModelPickerDialogProps) {
+  const {
+    open,
+    dispatch,
+    onOpenChange,
+    models,
+    activeModel,
+    defaultModel,
+    canReset,
+    loading,
+    error,
+    onSelect,
+    onReset,
+  } = props;
+  const triggerRef = dispatch ? null : props.triggerRef;
   const [, setView] = useQueryState("view");
   const [search, setSearch] = useState("");
   const [selectedFamily, setSelectedFamily] = useState("");
@@ -222,7 +226,7 @@ export function ModelPickerDialog({
   }, [models]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || !triggerRef) return;
     setSearch("");
     setSelectedFamily("");
     setSelectedProvider("");
@@ -270,7 +274,7 @@ export function ModelPickerDialog({
     }))
     .filter((group) => group.models.length);
   const index = REASONING_LEVELS.findIndex(
-    ([level]) => level === (effort ?? defaultEffort)
+    ([level]) => !dispatch && level === (props.effort ?? props.defaultEffort)
   );
   const choose = async (model: ManagedModelOption | null) => {
     setPending(true);
@@ -284,10 +288,14 @@ export function ModelPickerDialog({
   return (
     <div
       ref={panelRef}
-      role="dialog"
-      aria-modal="false"
-      aria-label="选择当前会话使用的模型"
-      className="absolute bottom-full left-0 z-50 mb-2 flex max-h-[min(32rem,calc(100dvh-10rem))] w-[29rem] max-w-[100cqw] flex-col overflow-hidden rounded-xl border border-border bg-background text-foreground shadow-xl shadow-black/10 dark:border-[#404754] dark:bg-[#21252b] dark:text-[#c7cdd8] dark:shadow-black/35"
+      role={dispatch ? "group" : "dialog"}
+      aria-modal={dispatch ? undefined : false}
+      aria-label={dispatch ? "选择执行模型" : "选择当前会话使用的模型"}
+      className={
+        dispatch
+          ? "flex max-h-[min(26rem,calc(100dvh-12rem))] min-w-0 flex-col"
+          : "absolute bottom-full left-0 z-50 mb-2 flex max-h-[min(32rem,calc(100dvh-10rem))] w-[29rem] max-w-[100cqw] flex-col overflow-hidden rounded-xl border border-border bg-background text-foreground shadow-xl shadow-black/10 dark:border-[#404754] dark:bg-[#21252b] dark:text-[#c7cdd8] dark:shadow-black/35"
+      }
     >
       {/* Reserve the unfiltered list height so typing never moves the search field. */}
       <div
@@ -432,13 +440,20 @@ export function ModelPickerDialog({
                       disabled={pending}
                       onClick={() => void choose(model)}
                       className={cn(
-                        "flex h-[42px] w-full items-center gap-2.5 rounded-lg px-3 text-left text-sm transition-colors hover:bg-accent/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-60 dark:hover:bg-white/[0.07]",
+                        "flex min-h-[42px] w-full items-center gap-2.5 rounded-lg px-3 text-left text-sm transition-colors hover:bg-accent/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-60 dark:hover:bg-white/[0.07]",
                         isActive && "bg-slate-100 dark:bg-[#2e333c]"
                       )}
                     >
                       <ModelIcon icon={icon} />
-                      <span className="min-w-0 flex-1 truncate font-medium">
-                        {model.accountName
+                      <span
+                        className={cn(
+                          "min-w-0 flex-1 font-medium",
+                          dispatch
+                            ? "py-1 [overflow-wrap:anywhere]"
+                            : "truncate"
+                        )}
+                      >
+                        {dispatch || model.accountName
                           ? model.model
                           : model.model.split("/").at(-1) || model.model}
                       </span>
@@ -458,9 +473,11 @@ export function ModelPickerDialog({
                           aria-hidden="true"
                         />
                       )}
-                      <span className="text-xxs text-muted-foreground">
-                        {REASONING_LEVELS[index][1]}
-                      </span>
+                      {!dispatch && (
+                        <span className="text-xxs text-muted-foreground">
+                          {REASONING_LEVELS[index][1]}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
@@ -469,43 +486,65 @@ export function ModelPickerDialog({
           </div>
         </div>
       </div>
-      <EffortSlider
-        index={index}
-        override={effort !== null}
-        onChange={onEffortChange}
-      />
-      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-t border-border px-4 text-xs text-muted-foreground dark:border-[#393f49]">
-        <button
-          type="button"
-          className="flex items-center gap-2 hover:text-foreground"
-          onClick={() => {
-            onOpenChange(false);
-            void setView("settings");
-          }}
-        >
-          <Plus
-            className="size-3.5"
-            aria-hidden="true"
-          />
-          配置模型
-        </button>
-        {canReset ? (
+      {dispatch ? (
+        <div className="task-dialog-actions shrink-0 border-t border-border pt-3">
           <button
             type="button"
-            className="flex items-center gap-1.5 hover:text-foreground"
+            className="task-button"
+            disabled={!canReset || pending}
             onClick={() => void choose(null)}
-            disabled={pending}
           >
-            <RotateCcw
-              className="size-3"
-              aria-hidden="true"
-            />
-            恢复默认模型
+            取消指定
           </button>
-        ) : (
-          <span className="text-[11px]">仅对当前研究会话生效</span>
-        )}
-      </div>
+          <button
+            type="button"
+            className="task-button task-button-primary"
+            onClick={() => onOpenChange(false)}
+          >
+            返回
+          </button>
+        </div>
+      ) : (
+        <>
+          <EffortSlider
+            index={index}
+            override={props.effort !== null}
+            onChange={props.onEffortChange}
+          />
+          <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-t border-border px-4 text-xs text-muted-foreground dark:border-[#393f49]">
+            <button
+              type="button"
+              className="flex items-center gap-2 hover:text-foreground"
+              onClick={() => {
+                onOpenChange(false);
+                void setView("settings");
+              }}
+            >
+              <Plus
+                className="size-3.5"
+                aria-hidden="true"
+              />
+              配置模型
+            </button>
+            {canReset ? (
+              <button
+                type="button"
+                className="flex items-center gap-1.5 hover:text-foreground"
+                onClick={() => void choose(null)}
+                disabled={pending}
+              >
+                <RotateCcw
+                  className="size-3"
+                  aria-hidden="true"
+                />
+                恢复默认模型
+              </button>
+            ) : (
+              <span className="text-[11px]">仅对当前研究会话生效</span>
+            )}
+          </div>
+        </>
+      )}
     </div>
   );
 }

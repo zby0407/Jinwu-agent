@@ -206,6 +206,7 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
       {!editor && <div className="task-description">{task.description ? <TaskMarkdown content={task.description} /> : <button type="button" className="task-text-button" onClick={() => setEditor(editorFor(task))}>添加描述…</button>}</div>}
 
       {dispatch && <section className="task-dispatch-state" data-state={dispatch.state} aria-label="派发状态"><div><span className="task-dispatch-dot" /><strong>{dispatchNames[dispatch.state]}</strong><button type="button" className="task-text-button" onClick={() => onOpenThread(dispatch.thread_id)}>查看会话<ExternalLink size={12} /></button></div>
+        {dispatch.model && <p className="[overflow-wrap:anywhere]">指定模型：{dispatch.model}</p>}
         {dispatch.error && <p role="alert">{dispatch.error.message}</p>}
         {dispatch.state === "unknown" && <p>请先检查会话。确认后可取消并重开任务，再决定是否派发。</p>}
         {dispatch.state === "finished" && !closed && <p>会话运行已结束，任务等待提交交付结果。</p>}

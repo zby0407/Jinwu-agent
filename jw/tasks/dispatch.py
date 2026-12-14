@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from jw.tasks.service import (
+    DISPATCH_FIELDS,
     OPEN_STATUSES,
     UNSETTLED,
     TaskError,
@@ -21,6 +22,63 @@ from jw.workspaces import create_legacy_binding, ensure_thread_workspace, read_b
 
 
 logger = logging.getLogger(__name__)
+
+
+def dispatch_models():
+    """Return only provider-native IDs the configured Codex worker can route."""
+    from jw.codex_runtime.service import UnsupportedCodexModelError, map_jw_model
+    from jw.config import get_effective_config
+    from jw.desktop_setup import (
+        MAX_MODEL_CHARS,
+        SetupError,
+        is_configured,
+        list_provider_models,
+    )
+    from jw.model_accounts import CUSTOM, is_named
+
+    cfg = get_effective_config()
+    named = is_named(cfg.provider)
+    if not is_configured(cfg) or (not named and cfg.provider not in ("openai", CUSTOM)):
+        raise TaskError("model_unavailable", "请先配置 Codex 支持的模型提供方")
+    payload = (
+        {"provider": CUSTOM, "account_id": cfg.provider}
+        if named
+        else {"provider": cfg.provider}
+    )
+    try:
+        names = list_provider_models(payload)["models"]
+    except SetupError:
+        raise TaskError(
+            "model_unavailable", "无法获取可用执行模型，请检查模型配置后重试", 503
+        ) from None
+    models = []
+    for name in names:
+        if not name or len(name) > MAX_MODEL_CHARS:
+            continue
+        try:
+            map_jw_model(cfg.provider, name)
+        except UnsupportedCodexModelError:
+            continue
+        models.append(name)
+    return {"model_provider": cfg.provider, "models": models}
+
+
+def _dispatch_model(body):
+    from jw.desktop_setup import MAX_MODEL_CHARS
+
+    model = text(body.get("model"), "model", required=True, maximum=MAX_MODEL_CHARS)
+    provider = None
+    if "model_provider" in body:
+        provider = text(
+            body["model_provider"], "model_provider", required=True, maximum=80
+        )
+    catalog = dispatch_models()
+    if (
+        provider not in (None, catalog["model_provider"])
+        or model not in catalog["models"]
+    ):
+        raise TaskError("model_unavailable", "指定的执行模型不可用，请重新选择")
+    return {"model": model, "model_provider": catalog["model_provider"]}
 
 
 class RuntimeAdapter:
@@ -156,18 +214,21 @@ class RuntimeAdapter:
         from jw.config import get_effective_config
 
         service = self._codex()
-        cfg = await asyncio.to_thread(get_effective_config)
-        record = next(
-            (
-                row
-                for row in service.list_threads(limit=1000000)
-                if row["id"] == dispatch["thread_id"]
-            ),
-            {},
-        )
-        override = record.get("modelOverride") or {}
-        model = override.get("model") or cfg.model
-        provider = override.get("model_provider") or cfg.provider
+        if "model" in dispatch:
+            model, provider = dispatch["model"], dispatch["model_provider"]
+        else:
+            cfg = await asyncio.to_thread(get_effective_config)
+            record = next(
+                (
+                    row
+                    for row in service.list_threads(limit=1000000)
+                    if row["id"] == dispatch["thread_id"]
+                ),
+                {},
+            )
+            override = record.get("modelOverride") or {}
+            model = override.get("model") or cfg.model
+            provider = override.get("model_provider") or cfg.provider
         try:
             response = await service.start_turn(
                 dispatch["thread_id"],
@@ -233,7 +294,7 @@ class Dispatcher:
     async def dispatch(self, task_id, body, key, *, actor=None, wake=None):
         fields(
             body,
-            ("expected_revision", "target", "instructions"),
+            DISPATCH_FIELDS,
             ("expected_revision", "target"),
         )
         text(body.get("instructions", ""), "instructions", maximum=10000)
@@ -250,6 +311,9 @@ class Dispatcher:
         if latest and latest["state"] in UNSETTLED:
             raise TaskError("dispatch_active", "任务已有未决派发", 409)
         try:
+            selection = {}
+            if "model" in body or "model_provider" in body:
+                selection = await asyncio.to_thread(_dispatch_model, body)
             prepared = await self.adapter.prepare(body["target"], task)
         except Exception as exc:
             raise _unavailable(exc) from None
@@ -259,7 +323,7 @@ class Dispatcher:
             "dispatch",
             body,
             key,
-            prepared=prepared,
+            prepared={**prepared, **selection},
             actor=actor,
             wake=wake,
         )
@@ -288,6 +352,19 @@ class Dispatcher:
             return
         self.in_flight.add(dispatch_id)
         try:
+            if "model" in dispatch or "model_provider" in dispatch:
+                try:
+                    await asyncio.to_thread(_dispatch_model, dispatch)
+                except Exception as exc:
+                    error = _unavailable(exc)
+                    await asyncio.to_thread(
+                        self.service.dispatch_update,
+                        dispatch_id,
+                        "failed",
+                        expected=("pending",),
+                        error={"code": error.code, "message": str(error)},
+                    )
+                    return
             claimed = await asyncio.to_thread(
                 self.service.dispatch_update,
                 dispatch_id,
