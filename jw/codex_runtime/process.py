@@ -281,26 +281,37 @@ def codex_binary_signature(binary: str) -> dict[str, int]:
     return {"mtimeNs": stat.st_mtime_ns, "size": stat.st_size}
 
 
-def codex_config_overrides() -> list[str]:
+def codex_config_overrides(config=None) -> list[str]:
     from jw.config import get_effective_config
+    from jw.model_accounts import CUSTOM, accounts
 
-    config = get_effective_config()
-    if not (config.custom_openai_base_url and config.custom_openai_api_key):
-        return []
-    return [
-        "-c",
-        f"model_providers.custom.base_url={json.dumps(config.custom_openai_base_url)}",
-        "-c",
-        'model_providers.custom.env_key="JW_CUSTOM_OPENAI_API_KEY"',
-    ]
+    config = config or get_effective_config()
+    overrides = []
+    for account in accounts(config).values():
+        provider = "custom" if account.id == CUSTOM else account.id
+        for key, value in (
+            ("name", provider),
+            ("base_url", account.base_url),
+            ("env_key", account.env_key),
+            ("wire_api", "responses"),
+        ):
+            overrides.extend(
+                ["-c", f"model_providers.{provider}.{key}={json.dumps(value)}"]
+            )
+    return overrides
 
 
-def codex_process_environment(codex_home: Path) -> dict[str, str]:
+def codex_process_environment(codex_home: Path, config=None) -> dict[str, str]:
     env = os.environ.copy()
     env["CODEX_HOME"] = str(codex_home)
     from jw.config import get_effective_config
+    from jw.model_accounts import CUSTOM, accounts
 
-    config = get_effective_config()
+    config = config or get_effective_config()
+    if getattr(config, "custom_openai_accounts", None):
+        for account in accounts(config).values():
+            if account.id != CUSTOM:
+                env[account.env_key] = account.api_key
     if config.custom_openai_api_key:
         env["JW_CUSTOM_OPENAI_API_KEY"] = config.custom_openai_api_key
     if config.openai_api_key:
@@ -320,6 +331,7 @@ class CodexAppServerProcess:
         self.log_path = self.state_dir / "app-server.log"
         self.process_metadata_path = self.state_dir / "app-server-process.json"
         self.version_output = ""
+        self.account_revision = ""
         self._process: subprocess.Popen[bytes] | None = None
         self._start_lock = asyncio.Lock()
 
@@ -448,6 +460,8 @@ class CodexAppServerProcess:
         self._write_process_metadata()
 
     async def ensure_started(self) -> tuple[str, str, bool]:
+        from jw.config import get_effective_config
+
         token = self.token()
         async with self._start_lock:
             if await self.healthy():
@@ -458,6 +472,7 @@ class CodexAppServerProcess:
                     and metadata.get("binarySignature")
                     == codex_binary_signature(self.binary)
                 ):
+                    self.account_revision = str(metadata.get("accountRevision") or "")
                     return self.ws_url, token, False
                 stopped = await asyncio.to_thread(self._stop_legacy_processes)
                 if not stopped or await self.healthy():
@@ -476,12 +491,14 @@ class CodexAppServerProcess:
             await asyncio.to_thread(sync_jw_agents, self.codex_home)
             await asyncio.to_thread(sync_jw_hooks, self.codex_home)
             await asyncio.to_thread(sync_user_mcp_servers, self.codex_home)
+            config = await asyncio.to_thread(get_effective_config)
+            self.account_revision = config.custom_openai_revision
             log = self.log_path.open("ab")
             command = [
                 self.binary,
                 "--dangerously-bypass-hook-trust",
                 "app-server",
-                *codex_config_overrides(),
+                *codex_config_overrides(config),
                 *jw_mcp_config_overrides(state_dir=self.state_dir),
                 *jw_custom_agent_config_overrides(self.codex_home),
                 *jw_developer_instruction_overrides(),
@@ -493,7 +510,7 @@ class CodexAppServerProcess:
                 str(self.token_path),
             ]
             try:
-                env = codex_process_environment(self.codex_home)
+                env = codex_process_environment(self.codex_home, config)
                 self._spawn_server(command, log, env)
             except FileNotFoundError as exc:
                 raise CodexAppServerError(
@@ -536,6 +553,7 @@ class CodexAppServerProcess:
             "codexHome": str(self.codex_home),
             "wsUrl": self.ws_url,
             "version": self.version_output,
+            "accountRevision": self.account_revision,
         }
         self.process_metadata_path.write_text(
             json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"

@@ -61,6 +61,50 @@ test("bot entry opens a simple conversation with tasks and deliveries", async ({
   expect(backend.requests.filter(request => request.path.endsWith("/dispatch")).at(-1)?.body.target).toEqual({ kind: "existing", thread_id: "c7e341bc-9172-4917-bf00-9569d4a88c46" });
 });
 
+for (const narrow of [false, true]) {
+  test(`bot dispatch selects a one-turn model for ${narrow ? "existing mobile" : "new desktop"} worker`, async ({ page }) => {
+    if (narrow) await page.setViewportSize({ width: 360, height: 700 });
+    const backend = await mockBotBackend(page);
+    await page.goto("/?view=bot");
+    if (narrow) await page.getByRole("button", { name: "交付与任务" }).click();
+    await rail(page).getByTestId("bot-task-TASK-2").click();
+    await detail(page).getByRole("button", { name: "派发给会话" }).click();
+    const dispatch = page.getByRole("dialog", { name: "派发任务", exact: true });
+    const trigger = dispatch.getByRole("button", { name: "选择执行模型" });
+    await expect(trigger).toHaveText("使用默认模型");
+    if (narrow) {
+      await dispatch.getByLabel("目标会话").selectOption(normalThreadId);
+      await expect(trigger).toHaveText("沿用会话模型");
+    }
+    await dispatch.getByLabel("补充指令").fill("先核对资料来源，再整理结论。");
+    await trigger.click();
+    const picker = page.getByRole("dialog", { name: "选择执行模型" });
+    await expect(picker.getByText("atlas/research-pro")).toBeVisible();
+    await expect(picker.getByText("orion/research-pro")).toBeVisible();
+    expect(await picker.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+    await screenshot(page, `dispatch-picker-${narrow ? "mobile" : "desktop"}`);
+    await picker.getByPlaceholder("搜索模型").fill("orion");
+    await picker.getByRole("button", { name: /选择模型 orion\/research-pro/ }).click();
+    await expect(trigger).toHaveText("orion/research-pro");
+    await trigger.click();
+    await picker.getByRole("button", { name: "取消指定" }).click();
+    await expect(trigger).toHaveText(narrow ? "沿用会话模型" : "使用默认模型");
+    await trigger.click();
+    await picker.getByRole("button", { name: /选择模型 atlas\/research-flash/ }).click();
+    await expect(trigger).toHaveText("atlas/research-flash");
+    expect(await dispatch.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+    await screenshot(page, `dispatch-selected-${narrow ? "mobile" : "desktop"}`);
+    await dispatch.getByRole("button", { name: "派发任务", exact: true }).click();
+    await expect(detail(page).getByText("指定模型：atlas/research-flash")).toBeVisible();
+    const requests = backend.requests.filter(request => request.path.endsWith("/dispatch"));
+    expect(requests).toHaveLength(1);
+    expect(requests[0].body).toMatchObject({
+      target: narrow ? { kind: "existing", thread_id: normalThreadId } : { kind: "new" },
+      model: "atlas/research-flash", model_provider: "custom-openai", instructions: "先核对资料来源，再整理结论。",
+    });
+  });
+}
+
 test("bot task activity messages are not shown as user input", async ({ page }) => {
   await mockBotBackend(page, {
     messages: [
@@ -173,11 +217,20 @@ test("interrupted task offers a confirmed retry in the original conversation", a
   await detail(page).getByRole("button", { name: "重新派发" }).click();
   const dialog = page.getByRole("dialog", { name: "派发任务", exact: true });
   await expect(dialog.getByLabel("目标会话")).toHaveValue(original.thread_id);
+  const model = dialog.getByRole("button", { name: "选择执行模型" });
+  await expect(model).toHaveText("沿用会话模型");
+  await model.click();
+  await page.getByRole("button", { name: /选择模型 orion\/research-pro/ }).click();
+  await expect(model).toHaveText("orion/research-pro");
+  await screenshot(page, "retry-model");
   const requests = () => backend.requests.filter(request => request.path.endsWith("/dispatch"));
   expect(requests()).toHaveLength(0);
   await dialog.getByRole("button", { name: "派发任务", exact: true }).click();
   await expect(state).toContainText("等待派发");
   await expect(detail(page).getByRole("button", { name: "派发给会话" })).toBeDisabled();
   expect(requests()).toHaveLength(1);
-  expect(requests()[0].body.target).toEqual({ kind: "existing", thread_id: original.thread_id });
+  expect(requests()[0].body).toMatchObject({
+    target: { kind: "existing", thread_id: original.thread_id },
+    model: "orion/research-pro", model_provider: "custom-openai",
+  });
 });

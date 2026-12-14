@@ -10,7 +10,9 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import tempfile
 from dataclasses import asdict, dataclass, fields
+from dataclasses import field as dataclass_field
 from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
@@ -172,6 +174,12 @@ class JWConfig:
     kimi_api_key: str = ""
     custom_openai_api_key: str = ""
     custom_openai_base_url: str = ""
+    custom_openai_name: str = ""
+    custom_openai_model: str = ""
+    custom_openai_accounts: dict[str, dict[str, str]] = dataclass_field(
+        default_factory=dict, repr=False
+    )
+    custom_openai_revision: str = ""
     custom_anthropic_api_key: str = ""
     custom_anthropic_base_url: str = ""
     ollama_base_url: str = ""
@@ -625,18 +633,17 @@ def save_config(config: JWConfig) -> None:
     data = _config_to_dict(config)
 
     # Save all fields including empty API keys (users can set them via env vars instead)
-    with open(config_path, "w", encoding="utf-8") as f:
-        yaml.safe_dump(
-            data,
-            f,
-            default_flow_style=False,
-            sort_keys=False,
-            allow_unicode=True,
-        )
+    f = tempfile.NamedTemporaryFile(
+        "w", dir=config_path.parent, encoding="utf-8", delete=False
+    )
     try:
-        config_path.chmod(0o600)
-    except OSError:
-        pass
+        with f:
+            yaml.safe_dump(
+                data, f, default_flow_style=False, sort_keys=False, allow_unicode=True
+            )
+        os.replace(f.name, config_path)
+    finally:
+        Path(f.name).unlink(missing_ok=True)
 
 
 def reset_config() -> None:
@@ -734,6 +741,8 @@ def get_config_value(key: str) -> Any:
     Returns:
         The value, or None if key doesn't exist.
     """
+    if key == "custom_openai_accounts":
+        return None
     config = load_config()
     value = getattr(config, key, None)
     return _plain_config_value(value)
@@ -750,7 +759,7 @@ def set_config_value(key: str, value: Any) -> bool:
         True if successful, False if key is invalid.
     """
     valid_fields = {f.name for f in fields(JWConfig)}
-    if key not in valid_fields:
+    if key not in valid_fields or key == "custom_openai_accounts":
         return False
 
     config = load_config()
@@ -787,7 +796,9 @@ def list_config() -> dict[str, Any]:
     Returns:
         Dictionary of all configuration key-value pairs.
     """
-    return _config_to_dict(load_config())
+    data = _config_to_dict(load_config())
+    data.pop("custom_openai_accounts", None)
+    return data
 
 
 # =============================================================================
@@ -969,6 +980,22 @@ def _config_applied_env_entries() -> dict[str, str]:
         if key and separator:
             entries[key] = fingerprint
     return entries
+
+
+def external_env_value(key: str) -> str:
+    value = os.environ.get(key, "")
+    if _config_applied_env_entries().get(key) == _env_value_fingerprint(value):
+        return ""
+    return value
+
+
+def refresh_custom_openai_env(config: JWConfig) -> None:
+    for key, value in (
+        ("CUSTOM_OPENAI_API_KEY", config.custom_openai_api_key),
+        ("CUSTOM_OPENAI_BASE_URL", config.custom_openai_base_url),
+    ):
+        if os.environ.get(key) and not external_env_value(key):
+            _apply_config_env_value(key, value)
 
 
 def _write_config_applied_env_entries(entries: dict[str, str]) -> None:

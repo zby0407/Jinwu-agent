@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .contracts import ENTRY_TYPES, validate_entry
-from .export import export_entry, parse_frontmatter
+from .export import export_entry, parse_frontmatter, parse_markdown
 from .store import KnowledgeStore, utc_now
 
 _WIKI_RELATIVE = (
@@ -46,7 +46,15 @@ _PREFIX_TYPES = (
     ("data_source_", "data_source"),
     ("experiment_paradigm_", "experiment_paradigm"),
     ("hypothesis_template_", "hypothesis_template"),
+    ("verifier_probe_", "verifier_probe"),
+    ("benchmark_suite_", "benchmark_suite"),
 )
+
+# Executable page types whose content is structured ``## field`` sections
+# (script + self_test / suite) rather than one prose field; seeded through
+# the same section parser import uses, so contract validation — including
+# the code-recomputed suite fingerprint — applies identically.
+_SECTIONED_TYPES = {"verifier_probe", "benchmark_suite"}
 
 
 def _candidate_roots() -> list[Path]:
@@ -95,18 +103,23 @@ def _seed_entries(wiki_dir: Path) -> list[dict[str, Any]]:
         if matched is None:
             continue
         _, entry_type = matched
-        required_field = _REQUIRED_CONTENT[entry_type]
-        meta, body = parse_frontmatter(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+        meta, body = parse_frontmatter(text)
         entry_id = str(meta.get("id") or "").strip()
         if not entry_id:
             # An ungoverned seed without a stable id is a repository error;
             # skip it rather than inventing an id.
             continue
+        if entry_type in _SECTIONED_TYPES:
+            content = parse_markdown(text).get("content", {})
+        else:
+            required_field = _REQUIRED_CONTENT[entry_type]
+            content = {required_field: body.strip()}
         entry = {
             "id": entry_id,
             "type": entry_type,
             "title": str(meta.get("title") or path.stem),
-            "content": {required_field: body.strip()},
+            "content": content,
             "source_type": str(meta.get("source_type") or "textbook"),
             "source_ref": str(meta.get("source_ref") or f"llm_wiki/{path.name}"),
             "confidence": str(meta.get("confidence") or "medium"),

@@ -19,6 +19,13 @@ STATUSES = ("backlog", "todo", "in_progress", "in_review", "done", "canceled")
 OPEN_STATUSES = STATUSES[:4]
 PRIORITIES = ("urgent", "high", "normal", "low")
 UNSETTLED = ("pending", "starting", "running", "unknown")
+DISPATCH_FIELDS = (
+    "expected_revision",
+    "target",
+    "instructions",
+    "model",
+    "model_provider",
+)
 USER = {"kind": "user", "thread_id": None}
 SYSTEM = {"kind": "system", "thread_id": None}
 
@@ -609,7 +616,7 @@ class TaskService:
             "complete": ("expected_revision", "conclusion", "artifacts"),
             "cancel": ("expected_revision", "reason"),
             "reopen": ("expected_revision",),
-            "dispatch": ("expected_revision", "target", "instructions"),
+            "dispatch": DISPATCH_FIELDS,
         }
         if context is not None:
             allowed = {
@@ -889,7 +896,10 @@ class TaskService:
                 "error",
                 "created_at",
                 "updated_at",
+                "model",
+                "model_provider",
             )
+            if key in dispatch
         }
 
     def dispatches(self):

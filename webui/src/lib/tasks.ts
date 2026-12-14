@@ -13,10 +13,12 @@ export type TaskResult = {
   id: string; conclusion: string; artifacts: TaskArtifact[]; author: TaskActor;
   dispatch_id: string | null; created_at: string;
 };
+export type DispatchModel = { model: string; model_provider: string };
 export type TaskDispatch = {
   id: string; thread_id: string; runtime: "codex" | "langgraph"; workspace_path: string;
   state: "pending" | "starting" | "running" | "finished" | "interrupted" | "failed" | "unknown" | "superseded";
   run_id: string | null; error: { code: string; message: string } | null;
+  model?: string; model_provider?: string;
   created_at: string; updated_at: string;
 };
 export const dispatchNames: Record<TaskDispatch["state"], string> = {
@@ -118,13 +120,14 @@ export function createTaskClient(config: { deploymentUrl: string; langsmithApiKe
     get: (id: string, signal?: AbortSignal) => request<TaskResponse>(`/api/tasks/${encodeURIComponent(id)}`, { signal }),
     changes: (since: number, signal?: AbortSignal) => request<{ revision: number; changed: boolean }>(`/api/tasks/changes?since=${since}`, { signal }),
     conversations: (signal?: AbortSignal) => pages<TaskConversation>("/api/tasks/conversations", {}, signal),
+    dispatchModels: (signal?: AbortSignal) => request<{ model_provider: string; models: string[] }>("/api/tasks/dispatch-models", { signal }),
     comments: (id: string, signal?: AbortSignal) => pages<TaskComment>(`/api/tasks/${encodeURIComponent(id)}/comments`, {}, signal),
     activity: (id: string, signal?: AbortSignal) => pages<TaskActivity>(`/api/tasks/${encodeURIComponent(id)}/activity`, {}, signal),
     results: (id: string, signal?: AbortSignal) => pages<TaskResult>(`/api/tasks/${encodeURIComponent(id)}/results`, {}, signal),
     create: (body: TaskDraft) => request<TaskResponse>("/api/tasks", { method: "POST", body }),
     update: (id: string, body: TaskUpdate) => request<TaskResponse>(`/api/tasks/${encodeURIComponent(id)}`, { method: "PATCH", body }),
     comment: (id: string, body: { body: string; artifacts: TaskArtifactInput[] }) => request<TaskResponse & { comment: TaskComment }>(`/api/tasks/${encodeURIComponent(id)}/comments`, { method: "POST", body }),
-    dispatch: (id: string, body: { expected_revision: number; target: { kind: "new" } | { kind: "existing"; thread_id: string }; instructions: string }) => request<TaskResponse & { dispatch: TaskDispatch }>(`/api/tasks/${encodeURIComponent(id)}/dispatch`, { method: "POST", body }),
+    dispatch: (id: string, body: { expected_revision: number; target: { kind: "new" } | { kind: "existing"; thread_id: string }; instructions: string; model?: string; model_provider?: string }) => request<TaskResponse & { dispatch: TaskDispatch }>(`/api/tasks/${encodeURIComponent(id)}/dispatch`, { method: "POST", body }),
     complete: (id: string, body: { expected_revision: number; conclusion: string; artifacts: TaskArtifactInput[] }) => request<TaskResponse>(`/api/tasks/${encodeURIComponent(id)}/complete`, { method: "POST", body }),
     cancel: (id: string, body: { expected_revision: number; reason: string }) => request<TaskResponse>(`/api/tasks/${encodeURIComponent(id)}/cancel`, { method: "POST", body }),
     reopen: (id: string, body: { expected_revision: number }) => request<TaskResponse>(`/api/tasks/${encodeURIComponent(id)}/reopen`, { method: "POST", body }),

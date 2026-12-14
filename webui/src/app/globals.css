@@ -3056,6 +3056,34 @@ button {
   background-color: var(--canvas-bg);
 }
 
+.chat-content:has(> .task-conversation-chips) {
+  .chat-workspace-controls {
+    position: absolute;
+    inset: 0 0 auto;
+    z-index: 9;
+    pointer-events: none;
+  }
+
+  .chat-workspace-controls::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    z-index: -1;
+    height: 3.25rem;
+    background: color-mix(in srgb, var(--canvas-bg) 45%, transparent);
+    backdrop-filter: blur(3px);
+    mask-image: linear-gradient(to bottom, black, rgb(0 0 0 / 65%) 45%, transparent);
+  }
+
+  .chat-workspace-controls button {
+    pointer-events: auto;
+  }
+
+  [data-jw-chat-scroll-root] {
+    padding-top: 2.5rem;
+  }
+}
+
 .chat-composer,
 [data-testid="chat-composer"],
 form:has(textarea[aria-label]) {

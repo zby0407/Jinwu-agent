@@ -65,7 +65,7 @@ def _selected_model(
             raise ValueError("The active Codex model is unavailable.")
         codex_provider, codex_model = mapped
         return codex_model, (
-            "custom-openai" if codex_provider == "custom" else "openai"
+            "custom-openai" if codex_provider == "custom" else codex_provider
         )
     return validate_model_override(selected_model, selected_provider)
 

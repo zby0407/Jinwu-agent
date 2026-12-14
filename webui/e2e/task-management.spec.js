@@ -89,6 +89,33 @@ test("create, dispatch, polling, results, complete, cancel and reopen", async ({
   expect(backend.unexpected).toEqual([]);
 });
 
+test("task dispatch keeps the explicit model on rejection and only inherits after reset", async ({ page }) => {
+  const backend = await mockTaskBackend(page, { seeded: true });
+  await page.route("**/be/api/tasks/dispatch-models", route => route.fulfill({
+    json: { model_provider: "openai", models: ["example-model"] },
+  }));
+  await page.route("**/be/api/tasks/*/dispatch", route => {
+    expect(route.request().postDataJSON()).toMatchObject({ model: "example-model", model_provider: "openai" });
+    return route.fulfill({ status: 400, json: { error: { code: "model_unavailable", message: "指定的执行模型不可用" } } });
+  }, { times: 1 });
+  await page.goto("/?view=tasks");
+  await page.getByRole("button", { name: "TASK-1 比较两批耀斑预报的误差", exact: true }).click();
+  await detail(page).getByRole("button", { name: "派发给会话" }).click();
+  const dispatch = page.getByRole("dialog", { name: "派发任务", exact: true });
+  const trigger = dispatch.getByRole("button", { name: "选择执行模型" });
+  await trigger.click();
+  await page.getByRole("button", { name: /选择模型 example-model/ }).click();
+  await dispatch.getByRole("button", { name: "派发任务", exact: true }).click();
+  await expect(dispatch.getByRole("alert")).toContainText("指定的执行模型不可用");
+  await expect(trigger).toHaveText("example-model");
+  await trigger.click();
+  await page.getByRole("button", { name: "取消指定" }).click();
+  await expect(trigger).toHaveText("使用默认模型");
+  await dispatch.getByRole("button", { name: "派发任务", exact: true }).click();
+  await expect(detail(page).getByText("等待派发", { exact: true })).toBeVisible();
+  expect(backend.requests.filter(request => request.path.endsWith("/dispatch"))).toHaveLength(1);
+});
+
 test("filters, edits, polling failures and dispatch error states", async ({ page }) => {
   const backend = await mockTaskBackend(page, { seeded: true });
   await page.goto("/?view=tasks");
