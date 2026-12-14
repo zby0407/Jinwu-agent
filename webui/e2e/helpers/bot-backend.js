@@ -101,6 +101,10 @@ export async function mockBotBackend(page, { messages = [], infoDelayMs = 0 } = 
       if (path === "/api/bot/overview") return json({ bot: botInfo(), workspace_revision: revision, tasks, deliverables: deliverables() });
       if (path === "/api/tasks/changes") return json({ revision, changed: Number(url.searchParams.get("since")) !== revision });
       if (path === "/api/tasks/conversations") return json(pageOf(conversations));
+      if (path === "/api/tasks/dispatch-models") return json({
+        model_provider: "custom-openai",
+        models: ["atlas/research-pro", "atlas/research-flash", "orion/research-pro"],
+      });
       if (path === "/api/tasks" && method === "POST") {
         requests.push({ method, path, body, key: request.headers()["idempotency-key"] });
         const task = fixtureTask({ code: `TASK-${tasks.length + 1}`, title: body.title, status: body.status ?? "todo", priority: body.priority ?? "normal" });
@@ -166,6 +170,7 @@ export async function mockBotBackend(page, { messages = [], infoDelayMs = 0 } = 
           task.assigned_thread_id = threadId;
           task.active_dispatch_id = crypto.randomUUID();
           task.latest_dispatch = { id: task.active_dispatch_id, thread_id: threadId, runtime: "codex", workspace_path: "/workspace/runs/research", state: "pending", run_id: null, error: null, created_at: new Date().toISOString(), updated_at: new Date().toISOString() };
+          if (body.model) Object.assign(task.latest_dispatch, { model: body.model, model_provider: body.model_provider });
           bump(task);
           event(task, "dispatched", userActor, { dispatch_id: task.active_dispatch_id });
           return json({ task, dispatch: task.latest_dispatch, workspace_revision: revision }, 202);

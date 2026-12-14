@@ -1751,7 +1751,15 @@ async def jw_bot_task_create(
 
 
 @mcp.tool(
-    description='金乌 bot：把任务派发到新会话或已有会话并启动运行。target 为 {"kind":"new"} 或 {"kind":"existing","thread_id":"…"}。expected_revision 为当前任务 revision；mutation_id 为新 UUID，重试复用原 id。',
+    annotations=_READ_ONLY,
+    description="金乌 bot：查询当前提供方 model_provider 和派发任务可用的执行模型完整 ID 列表 models。",
+)
+async def jw_bot_dispatch_models(ctx: Context = None) -> str:
+    return await _bot_tool("dispatch_models", {}, ctx)
+
+
+@mcp.tool(
+    description='金乌 bot：派发任务，target 为 {"kind":"new"} 或 {"kind":"existing","thread_id":"…"}。仅当用户指定执行模型时，传 jw_bot_dispatch_models 返回的完整 model ID 和 model_provider，仅本次派发生效；否则省略两者。expected_revision 为当前任务 revision；mutation_id 为新 UUID，重试复用原 id 和参数。',
 )
 async def jw_bot_task_dispatch(
     task_id: str,
@@ -1760,6 +1768,9 @@ async def jw_bot_task_dispatch(
     mutation_id: str,
     instructions: str = "",
     ctx: Context = None,
+    *,
+    model: str | None = None,
+    model_provider: str | None = None,
 ) -> str:
     return await _bot_tool(
         "dispatch",
@@ -1769,6 +1780,8 @@ async def jw_bot_task_dispatch(
             "expected_revision": expected_revision,
             "mutation_id": mutation_id,
             "instructions": instructions,
+            "model": model,
+            "model_provider": model_provider,
         },
         ctx,
     )

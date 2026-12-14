@@ -12,7 +12,7 @@ from starlette.background import BackgroundTask
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
-from jw.tasks.dispatch import Dispatcher
+from jw.tasks.dispatch import Dispatcher, dispatch_models
 from jw.tasks.service import TaskError, TaskService, fields
 
 logger = logging.getLogger(__name__)
@@ -123,6 +123,11 @@ async def changes(request):
             dispatcher.service.revision, integer(params.get("since", "0"), "since")
         )
     )
+
+
+@endpoint
+async def models(request):
+    return response(await asyncio.to_thread(dispatch_models))
 
 
 @endpoint
@@ -239,6 +244,7 @@ async def artifact(request):
 TASK_ROUTES = [
     Route("/api/tasks", tasks, methods=["GET", "POST"]),
     Route("/api/tasks/changes", changes, methods=["GET"]),
+    Route("/api/tasks/dispatch-models", models, methods=["GET"]),
     Route("/api/tasks/conversations", conversations, methods=["GET"]),
     Route("/api/tasks/{task_id}", task, methods=["GET", "PATCH"]),
     Route("/api/tasks/{task_id}/comments", records, methods=["GET", "POST"]),

@@ -80,6 +80,8 @@ def _bot_role_context() -> str:
         "- 用户表达任务意图时：用 jw_bot_task_create 建任务，"
         'jw_bot_task_dispatch 派发（target 为 {"kind":"new"} 新会话或 '
         '{"kind":"existing","thread_id":"…"} 已有会话），并向用户简短确认。\n'
+        "- 仅在用户指定执行模型时，先查 jw_bot_dispatch_models，派发时传匹配的完整 model ID 和 model_provider；"
+        "不明确或不可用时先询问用户，不要换模型或改会话设置。未指定时省略两项，新会话用默认模型，已有会话沿用其偏好。\n"
         "- 派发运行结束且交付有效：用 jw_bot_task_close 关闭，把结论和产物路径总结给用户；"
         "运行未交付：用 jw_bot_task_comment 跟进，或与用户商量后重派/取消（jw_bot_task_cancel）。\n"
         "- 用户拥有最高权限：任务被用户完成/取消/重开后不要试图改回；"
