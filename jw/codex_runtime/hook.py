@@ -120,7 +120,9 @@ def _project_shared(workspace: Path, task: dict[str, Any]) -> Path:
     return workspace.parent / "shared"
 
 
-def _record_ledger_event(payload: dict[str, Any], event: str) -> None:
+def _record_ledger_event(
+    payload: dict[str, Any], event: str, *, reason: str = ""
+) -> None:
     workspace = _workspace(payload)
     if workspace is None:
         return
@@ -140,9 +142,186 @@ def _record_ledger_event(payload: dict[str, Any], event: str) -> None:
                 payload.get("last_assistant_message") or payload.get("summary") or ""
             ).strip()
             or None,
-            reason=str(payload.get("reason") or "").strip() or None,
+            reason=(reason or str(payload.get("reason") or "")).strip() or None,
         )
     except OSError:
+        pass
+
+
+def _raw_input_shared(workspace: Path) -> Path | None:
+    """Project shared area for the guard, or None for legacy layouts.
+
+    Legacy bindings point ``project_shared`` at the deployment base itself,
+    which is the agent's own writable workspace; protecting it wholesale would
+    block legitimate work. Legacy runs therefore keep inputs/-only protection.
+    """
+
+    if workspace.parent.name == "runs":
+        return workspace.parent.parent / "shared"
+    return None
+
+
+def _raw_input_guard_reason(
+    workspace: Path, tool_name: str, tool_input: dict[str, Any]
+) -> str:
+    from jw.codex_runtime.raw_input_guard import guard_reason
+
+    return guard_reason(tool_name, tool_input, workspace, _raw_input_shared(workspace))
+
+
+def _lineage_run_key(workspace: Path, task: dict[str, Any]) -> str:
+    _, run_id = _thread_run(task)
+    return run_id or workspace.name
+
+
+def _record_derived_lineage_for_tool(payload: dict[str, Any]) -> None:
+    """Link derived outputs this Bash call wrote to the sources it read.
+
+    Best-effort: any failure is swallowed so lineage recording can never
+    break the agent's tool loop. Only ``Bash`` carries readable command text
+    with both sides, so other write tools are skipped.
+    """
+
+    if str(payload.get("tool_name") or "") != "Bash":
+        return
+    workspace = _workspace(payload)
+    if workspace is None or workspace.parent.name != "runs":
+        return
+    tool_input = payload.get("tool_input")
+    if not isinstance(tool_input, dict):
+        return
+    command = tool_input.get("command")
+    if not isinstance(command, (str, list, tuple)):
+        return
+    task = _task(workspace)
+    thread_id, _ = _thread_run(task)
+    run_id = _lineage_run_key(workspace, task)
+    shared = workspace.parent.parent / "shared"
+    transformation = (
+        " ".join(str(item) for item in command)
+        if not isinstance(command, str)
+        else command
+    )
+    transformation = transformation.strip()[:500]
+    try:
+        from jw.codex_runtime.raw_input_guard import (
+            ZONE_DELIVERABLES,
+            ZONE_PROJECT_DATA,
+            ZONE_RAW_INPUT,
+            ZONE_WORK,
+            bash_io_references,
+        )
+        from jw.workspaces import read_derived_lineage, record_derived_lineage
+
+        refs = bash_io_references(command, workspace, shared)
+        outputs = [
+            ref
+            for ref in refs
+            if ref.is_write_target
+            and ref.zone in {ZONE_WORK, ZONE_DELIVERABLES}
+            and ref.resolved is not None
+            and ref.resolved.is_file()
+        ]
+        if not outputs:
+            return
+        raw_sources = [
+            ref
+            for ref in refs
+            if not ref.is_write_target
+            and ref.zone in {ZONE_RAW_INPUT, ZONE_PROJECT_DATA}
+            and ref.resolved is not None
+            and ref.resolved.is_file()
+        ]
+        derived_reads = [
+            ref
+            for ref in refs
+            if not ref.is_write_target
+            and ref.zone in {ZONE_WORK, ZONE_DELIVERABLES}
+            and ref.relative
+        ]
+        sources: list[dict[str, Any]] = []
+        known_outputs = {
+            str(record.get("output_path"))
+            for record in read_derived_lineage(shared, run_id=run_id)["records"]
+        }
+        for ref in raw_sources:
+            sources.append(
+                {
+                    "path": ref.relative,
+                    "kind": "project_data"
+                    if ref.zone == ZONE_PROJECT_DATA
+                    else "raw_input",
+                }
+            )
+        for ref in derived_reads:
+            if ref.relative in known_outputs:
+                sources.append({"path": ref.relative, "kind": "derived"})
+        if not sources:
+            return
+        recorded = []
+        for ref in outputs:
+            record_derived_lineage(
+                shared,
+                run_id=run_id,
+                run_root=workspace,
+                output_path=ref.relative,
+                sources=sources,
+                thread_id=thread_id,
+                agent=str(payload.get("agent_type") or "codex") or "codex",
+                transformation=transformation,
+            )
+            recorded.append(ref.relative)
+        _record_ledger_event(
+            payload,
+            "derived_lineage_recorded",
+            reason=(
+                "recorded SHA-256 lineage for derived output(s) "
+                + ", ".join(recorded)
+                + f" against {len(sources)} source(s)"
+            ),
+        )
+    except Exception:
+        pass
+
+
+def _verify_derived_lineage_at_stop(payload: dict[str, Any]) -> None:
+    """Re-check recorded lineage for this run when the session stops."""
+
+    workspace = _workspace(payload)
+    if workspace is None or workspace.parent.name != "runs":
+        return
+    task = _task(workspace)
+    run_id = _lineage_run_key(workspace, task)
+    shared = workspace.parent.parent / "shared"
+    try:
+        from jw.workspaces import verify_derived_lineage
+
+        report = verify_derived_lineage(shared, run_id=run_id)
+        if report["status"] == "empty":
+            return
+        if report["status"] == "valid":
+            _record_ledger_event(
+                payload,
+                "derived_lineage_verified",
+                reason=(
+                    f"verified {report['checked']} derived lineage record(s): "
+                    "outputs and sources match their recorded SHA-256"
+                ),
+            )
+            return
+        problems: list[str] = []
+        for record in report["records"]:
+            if record["status"] != "valid":
+                problems.append(
+                    f"{record['output_path']}: " + "; ".join(record["problems"][:3])
+                )
+        problems.extend(report["read_errors"])
+        _record_ledger_event(
+            payload,
+            "derived_lineage_invalid",
+            reason=("; ".join(problems))[:1000],
+        )
+    except Exception:
         pass
 
 
@@ -173,6 +352,7 @@ def _runtime_context(workspace: Path | None) -> str:
             [
                 "Workspace governance (capture → process → deliver):",
                 "- inputs/: user-uploaded or project-provided source material. Treat as read-only; do not put generated files there.",
+                "- Raw observations in inputs/ and project shared/data/ are guard-enforced read-only for recognized writes. Copy sources to work/ before making changes.",
                 "- work/: active laboratory space for analysis scripts, notes, scratch and intermediate files.",
                 "- deliverables/: only files intentionally delivered to the user. Before finishing file-producing work, write/copy final reports, figures, data packages and archives there and reference those paths in the final answer.",
                 "- This workspace is a native git repository with automatic turn checkpoints. Use git status/log/diff and normal commits for history instead of archive/, backup/, timestamped copies, or *_v1 duplicate trees; never run destructive git operations such as reset --hard, clean, rebase, or deleting .git.",
@@ -257,6 +437,7 @@ def _runtime_context(workspace: Path | None) -> str:
                     "Data lineage requirements:",
                     "- Treat prior memories and answers as hypotheses, not source evidence. Recompute from the declared input when their provenance is missing or secondary.",
                     "- Record the source virtual path and the transformation used.",
+                    "- Derived files written under work/ and deliverables/ are linked automatically to the inputs/project-data files the same command read (SHA-256 lineage records) and re-verified when the run stops; cite recorded output paths in answers.",
                 ]
             )
     lines.append("</runtime_context>")
@@ -410,6 +591,11 @@ _WORKSPACE_TOOL_INPUTS = {
     "jw_kb_read",
     "jw_kb_context",
     "jw_kb_propose",
+    "jw_kb_probe_run",
+    "jw_kb_probe_self_test",
+    "jw_kb_benchmark_run",
+    "jw_kb_repro_check",
+    "jw_kb_caliber_change",
     "jw_lit_fetch",
     "jw_lit_bind_task",
     "jw_lit_bundle_build",
@@ -442,6 +628,11 @@ def _rewritten_input(
             "jw_kb_read",
             "jw_kb_context",
             "jw_kb_propose",
+            "jw_kb_probe_run",
+            "jw_kb_probe_self_test",
+            "jw_kb_benchmark_run",
+            "jw_kb_repro_check",
+            "jw_kb_caliber_change",
             "jw_lit_fetch",
             "jw_lit_bind_task",
             "jw_lit_bundle_build",
@@ -1059,6 +1250,16 @@ def _pretool_result(payload: dict[str, Any]) -> dict[str, Any]:
     )
     canonical = tool_name.removeprefix("mcp__jw__")
 
+    if canonical in {"Bash", "apply_patch"}:
+        workspace = _workspace(payload)
+        if workspace is not None:
+            guard_reason = _raw_input_guard_reason(workspace, canonical, tool_input)
+            if guard_reason:
+                _record_ledger_event(
+                    payload, "raw_input_write_blocked", reason=guard_reason
+                )
+                return _deny_pretool(guard_reason)
+
     if canonical == _FLARE_FORECAST_TOOL:
         reason = _flare_forecast_reuse_reason(payload)
         if reason:
@@ -1354,6 +1555,7 @@ def _posttool_result(payload: dict[str, Any]) -> dict[str, Any]:
     routing = _research_routing_after_delegation(payload)
     if routing:
         return routing
+    _record_derived_lineage_for_tool(payload)
     if str(payload.get("agent_type") or "") != "solar-experiment":
         return {}
     if str(payload.get("tool_name") or "") != "mcp__jw__jw_specialist_tool_call":
@@ -1642,9 +1844,15 @@ def _research_mode_hook(payload: dict[str, Any]) -> dict[str, Any]:
     ):
         state["turn_id"] = payload.get("turn_id")
         write_review(workspace, state)
-    # Subagent lifecycle events carry the child's turn ID with the parent's session ID.
+    critic_id = state.get("critic_id")
+    critic_tool = (
+        event == "PostToolUse"
+        and critic_id
+        and critic_id == (payload.get("agent_id") or payload.get("session_id"))
+    )
     if (
         event not in ("SubagentStart", "SubagentStop")
+        and not critic_tool
         and payload.get("session_id") == state.get("session_id")
         and state.get("turn_id")
         and payload.get("turn_id") != state["turn_id"]
@@ -1663,10 +1871,11 @@ def _research_mode_hook(payload: dict[str, Any]) -> dict[str, Any]:
         state["critic_id"] = payload.get("agent_id")
         write_review(workspace, state)
     if (
-        event == "PostToolUse"
+        critic_tool
         and role == "critic-agent"
         and state.get("status") == "reviewing"
-        and state.get("critic_id") == payload.get("session_id")
+        and (payload.get("tool_input") or {}).get("tool_name")
+        == "critic_isolated_recalculate"
     ):
         results = [
             item
@@ -1785,6 +1994,7 @@ def _handle(payload: dict[str, Any]) -> dict[str, Any]:
         return {}
     if event == "Stop":
         _record_ledger_event(payload, "session_stopped")
+        _verify_derived_lineage_at_stop(payload)
         _launch_memory_worker(payload, source_type="turn")
         _launch_knowledge_growth()
         return {}

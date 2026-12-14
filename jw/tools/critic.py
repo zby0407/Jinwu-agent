@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import shlex
 import shutil
 import subprocess
@@ -13,6 +12,8 @@ from pathlib import Path
 
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
+
+from jw.recompute_sandbox import calculation_env, isolated_command
 
 from jw.workspaces import resolve_scoped_path, workspace_root_from_config
 
@@ -46,15 +47,7 @@ def _copy_input(source: Path, sandbox: Path, relative: str) -> None:
 def _isolated_command(
     command: list[str], sandbox: Path, workspace: Path
 ) -> tuple[list[str], str]:
-    """Deny child-process writes to the source workspace where supported."""
-    if os.name != "posix" or not Path("/usr/bin/sandbox-exec").exists():
-        return command, "post_run_integrity_check"
-    escaped_workspace = str(workspace).replace("\\", "\\\\").replace('"', '\\"')
-    profile = (
-        "(version 1) (allow default) "
-        f'(deny file-write* (subpath "{escaped_workspace}"))'
-    )
-    return ["/usr/bin/sandbox-exec", "-p", profile, "--", *command], "os_write_denial"
+    return isolated_command(command, sandbox), "os_write_denial"
 
 
 @tool
@@ -104,6 +97,7 @@ def critic_isolated_recalculate(
             completed = subprocess.run(
                 isolated_command,
                 cwd=sandbox,
+                env=calculation_env(sandbox),
                 capture_output=True,
                 text=True,
                 timeout=bounded_timeout,

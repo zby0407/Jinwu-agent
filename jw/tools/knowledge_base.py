@@ -28,9 +28,10 @@ from langchain_core.runnables import RunnableConfig  # noqa: E402
 from langchain_core.tools import tool  # noqa: E402
 
 from jw.tools.registry import register_tool_bundle  # noqa: E402
-from jw.workspaces import workspace_root_from_config  # noqa: E402
+from jw.workspaces import scope_thread_id, workspace_root_from_config  # noqa: E402
 from knowledge_base import context as knowledge_context  # noqa: E402
-from knowledge_base import growth, literature, service  # noqa: E402
+from knowledge_base import growth, literature, probes, service  # noqa: E402
+from knowledge_base.contracts import ContractError  # noqa: E402
 from knowledge_base.seed import ensure_builtin_wiki  # noqa: E402
 from knowledge_base.store import KnowledgeStore  # noqa: E402
 
@@ -83,6 +84,22 @@ def _ok(result: dict[str, Any]) -> str:
 def _err(message: str) -> str:
     return json.dumps(
         {"status": "error", "error": message}, ensure_ascii=False, default=str
+    )
+
+
+def _contract_err(exc: ContractError) -> str:
+    """Contract failures carry repair metadata; agents self-correct on codes."""
+
+    return json.dumps(
+        {
+            "status": "error",
+            "error": str(exc),
+            "error_code": exc.error_code,
+            "field_path": exc.field_path or "",
+            "suggestion": exc.suggestion or "",
+        },
+        ensure_ascii=False,
+        default=str,
     )
 
 
@@ -600,6 +617,371 @@ def kb_import(path: str = "") -> str:
         store = _get_store()
         target = path or str(store.export_dir)
         return _ok(service.import_markdown(store, target))
+    except Exception as exc:  # noqa: BLE001
+        return _err(str(exc))
+
+
+_EXECUTION_LEDGER_LOCK = threading.Lock()
+
+
+def _execution_workspace_root(config: RunnableConfig | None) -> Path | None:
+    """Task workspace for sandboxed execution; ``None`` when unbound.
+
+    Only a thread-bound task invocation gets a workspace (and therefore a
+    project-ledger receipt and OS write denial): unbound CLI/test calls run
+    self-contained probes and inline samples without one, and ``input_paths``
+    then fails loudly with ``workspace_not_bound`` instead of silently
+    touching a default directory.
+    """
+
+    if not scope_thread_id(config):
+        return None
+    try:
+        return workspace_root_from_config(config)
+    except Exception:
+        return None
+
+
+def _record_execution_event(
+    workspace_root: Path | None,
+    event: str,
+    **fields: Any,
+) -> None:
+    """Append one knowledge-execution receipt to the project ledger.
+
+    The ledger is an observability side channel: a missing or unwritable
+    shared directory must never block the tool result itself.
+    """
+
+    if workspace_root is None:
+        return
+    try:
+        shared = (
+            workspace_root.parent.parent / "shared"
+            if workspace_root.parent.name == "runs"
+            else workspace_root.parent / "shared"
+        )
+        from jw.experiment_ledger import append_entry
+
+        with _EXECUTION_LEDGER_LOCK:
+            append_entry(shared, event, **fields)
+    except Exception:
+        logger.debug("knowledge execution ledger append failed", exc_info=True)
+
+
+@tool(parse_docstring=True)
+def kb_probe_run(
+    entry_id: str,
+    argv: list[str] | None = None,
+    stdin: str = "",
+    input_paths: list[str] | None = None,
+    timeout_seconds: int = 120,
+    agent: str = "",
+    run_id: str = "",
+    config: RunnableConfig = None,
+) -> str:
+    """Run a verifier_probe knowledge entry in an isolated sandbox.
+
+    The probe script is copied to a disposable sandbox (writes to the task
+    workspace are denied where the OS supports it); listed inputs are copied
+    in and hashed before and after. This is *usage*, never reproduction
+    evidence: the promotion gate does not open from a probe run.
+
+    Args:
+        entry_id: The verifier_probe entry id (kb_verifier_probe_*).
+        argv: Arguments passed to the probe script.
+        stdin: Optional string piped to the probe's stdin.
+        input_paths: Workspace-relative input files/dirs copied into the
+            sandbox (at most 32, no absolute paths or ``..``).
+        timeout_seconds: Execution budget; capped at 600.
+        agent: Calling agent name; falls back to the run config.
+        run_id: Calling research run; falls back to the run config.
+
+    Returns:
+        JSON string with return_code, stdout/stderr, isolation mode, and
+        an input-integrity receipt.
+    """
+    try:
+        ctx_agent, ctx_run_id = _run_context(config)
+        resolved_agent = agent or ctx_agent
+        resolved_run = run_id or ctx_run_id
+        workspace_root = _execution_workspace_root(config)
+        result = probes.run_verifier_probe(
+            _get_store(),
+            entry_id,
+            argv=argv,
+            stdin=stdin,
+            input_paths=input_paths,
+            timeout_seconds=timeout_seconds,
+            workspace_root=workspace_root,
+            agent=resolved_agent,
+            run_id=resolved_run,
+        )
+        _record_execution_event(
+            workspace_root,
+            "kb_probe_run",
+            thread_id=resolved_run or None,
+            run_id=resolved_run or None,
+            agent=resolved_agent or None,
+            entry_id=entry_id,
+            status=str(result.get("status") or ""),
+            return_code=result.get("return_code"),
+        )
+        return _ok(result)
+    except ContractError as exc:
+        return _contract_err(exc)
+    except Exception as exc:  # noqa: BLE001
+        return _err(str(exc))
+
+
+@tool(parse_docstring=True)
+def kb_probe_self_test(
+    entry_id: str,
+    timeout_seconds: int = 60,
+    agent: str = "",
+    run_id: str = "",
+    config: RunnableConfig = None,
+) -> str:
+    """Run a verifier_probe's stored minimal self-test sample.
+
+    The pre-flight any agent should run before relying on a probe: the
+    stored argv/stdin/inline sample files execute and must match the stored
+    expectations. Execution is *usage*, never reproduction evidence.
+
+    Args:
+        entry_id: The verifier_probe entry id (kb_verifier_probe_*).
+        timeout_seconds: Execution budget; capped at 600.
+        agent: Calling agent name; falls back to the run config.
+        run_id: Calling research run; falls back to the run config.
+
+    Returns:
+        JSON string with self_test pass/fail, stdout/stderr, and the
+        expectations the sample was graded against.
+    """
+
+    try:
+        ctx_agent, ctx_run_id = _run_context(config)
+        result = probes.run_probe_self_test(
+            _get_store(),
+            entry_id,
+            timeout_seconds=timeout_seconds,
+            agent=agent or ctx_agent,
+            run_id=run_id or ctx_run_id,
+        )
+        _record_execution_event(
+            _execution_workspace_root(config),
+            "kb_probe_self_test",
+            thread_id=(run_id or ctx_run_id) or None,
+            agent=(agent or ctx_agent) or None,
+            entry_id=entry_id,
+            self_test=str(result.get("self_test") or ""),
+        )
+        return _ok(result)
+    except ContractError as exc:
+        return _contract_err(exc)
+    except Exception as exc:  # noqa: BLE001
+        return _err(str(exc))
+
+
+@tool(parse_docstring=True)
+def kb_benchmark_run(
+    entry_id: str,
+    argv: list[str] | None = None,
+    stdin: str = "",
+    input_paths: list[str] | None = None,
+    timeout_seconds: int = 180,
+    agent: str = "",
+    run_id: str = "",
+    config: RunnableConfig = None,
+) -> str:
+    """Execute a benchmark_suite entry under its frozen 口径.
+
+    The stored SHA-256 fingerprint is recomputed first; a mismatch means the
+    suite was edited outside the contract path and the run refuses to start.
+    The current suite definition is written into the sandbox as
+    ``suite.json``. Execution is *usage*, never reproduction evidence.
+
+    Args:
+        entry_id: The benchmark_suite entry id (kb_benchmark_suite_*).
+        argv: Arguments passed to the scoring script.
+        stdin: Optional string piped to the scoring script's stdin.
+        input_paths: Workspace-relative input files/dirs copied into the
+            sandbox (at most 32, no absolute paths or ``..``).
+        timeout_seconds: Execution budget; capped at 600.
+        agent: Calling agent name; falls back to the run config.
+        run_id: Calling research run; falls back to the run config.
+
+    Returns:
+        JSON string with return_code, stdout/stderr, the suite fingerprint,
+        and how many caliber changes the entry has recorded.
+    """
+    try:
+        ctx_agent, ctx_run_id = _run_context(config)
+        resolved_agent = agent or ctx_agent
+        resolved_run = run_id or ctx_run_id
+        workspace_root = _execution_workspace_root(config)
+        result = probes.run_benchmark_suite(
+            _get_store(),
+            entry_id,
+            argv=argv,
+            stdin=stdin,
+            input_paths=input_paths,
+            timeout_seconds=timeout_seconds,
+            workspace_root=workspace_root,
+            agent=resolved_agent,
+            run_id=resolved_run,
+        )
+        _record_execution_event(
+            workspace_root,
+            "kb_benchmark_run",
+            thread_id=resolved_run or None,
+            run_id=resolved_run or None,
+            agent=resolved_agent or None,
+            entry_id=entry_id,
+            status=str(result.get("status") or ""),
+            fingerprint=str(result.get("suite_fingerprint") or ""),
+            return_code=result.get("return_code"),
+        )
+        return _ok(result)
+    except ContractError as exc:
+        return _contract_err(exc)
+    except Exception as exc:  # noqa: BLE001
+        return _err(str(exc))
+
+
+@tool(parse_docstring=True)
+def kb_repro_check(
+    entry_id: str,
+    timeout_seconds: int = 60,
+    agent: str = "",
+    run_id: str = "",
+    config: RunnableConfig = None,
+) -> str:
+    """Quick-check a counterexample's minimal reproduction attachment.
+
+    Runs the stored repro script with the stored data slice in a disposable
+    sandbox and reports whether the failure still reproduces. A
+    non-reproducing counterexample weakens its own claim. This is *usage*,
+    never reproduction evidence: the promotion gate does not open from it.
+
+    Args:
+        entry_id: The counterexample entry id (kb_counterexample_*).
+        timeout_seconds: Execution budget; capped at 600.
+        agent: Calling agent name; falls back to the run config.
+        run_id: Calling research run; falls back to the run config.
+
+    Returns:
+        JSON string with quick_check reproduced/not_reproduced/timeout,
+        return_code, and stdout/stderr.
+    """
+    try:
+        ctx_agent, ctx_run_id = _run_context(config)
+        result = probes.check_counterexample(
+            _get_store(),
+            entry_id,
+            timeout_seconds=timeout_seconds,
+            workspace_root=_execution_workspace_root(config),
+            agent=agent or ctx_agent,
+            run_id=run_id or ctx_run_id,
+        )
+        _record_execution_event(
+            _execution_workspace_root(config),
+            "kb_repro_check",
+            thread_id=(run_id or ctx_run_id) or None,
+            agent=(agent or ctx_agent) or None,
+            entry_id=entry_id,
+            quick_check=str(result.get("quick_check") or ""),
+            return_code=result.get("return_code"),
+        )
+        return _ok(result)
+    except ContractError as exc:
+        return _contract_err(exc)
+    except Exception as exc:  # noqa: BLE001
+        return _err(str(exc))
+
+
+@tool(parse_docstring=True)
+def kb_caliber_log(entry_id: str) -> str:
+    """Read one benchmark_suite entry's 口径变更记录.
+
+    Each recorded change keeps both books: the old and new suite
+    definitions, the old and new SHA-256 fingerprints, whether the ruler
+    changed (measure) or only the implementation (method), and the reason.
+
+    Args:
+        entry_id: The benchmark_suite entry id (kb_benchmark_suite_*).
+
+    Returns:
+        JSON string with the entry's current fingerprint and its full
+        caliber-change history, oldest first.
+    """
+    try:
+        return _ok(service.caliber_log(_get_store(), entry_id))
+    except ContractError as exc:
+        return _contract_err(exc)
+    except Exception as exc:  # noqa: BLE001
+        return _err(str(exc))
+
+
+@tool(parse_docstring=True)
+def kb_caliber_change(
+    entry_id: str,
+    change_kind: str,
+    reason: str,
+    new_suite: dict[str, Any],
+    new_script: str = "",
+    changed_by: str = "",
+    run_id: str = "",
+    config: RunnableConfig = None,
+) -> str:
+    """Rebook a benchmark_suite's 口径, keeping the old book intact.
+
+    ``measure`` changes the ruler: the suite definition must change, so a new
+    SHA-256 fingerprint is issued. ``method`` re-implements the computation:
+    the suite must stay identical and only the scoring script may change.
+    Either way the full change — old and new suite, old and new fingerprint,
+    kind, reason — is appended to the caliber log; nothing is overwritten.
+
+    Args:
+        entry_id: The benchmark_suite entry id (kb_benchmark_suite_*).
+        change_kind: measure (改尺子) or method (改方法).
+        reason: Why the caliber changed; the core of the record.
+        new_suite: The (possibly identical) canonical suite definition.
+        new_script: Replacement scoring script (method changes only).
+        changed_by: Who rebooked the caliber.
+        run_id: Calling research run; falls back to the run config.
+
+    Returns:
+        JSON string with change_kind, old/new fingerprints, the rebooked
+        entry, and the appended caliber log row.
+    """
+    try:
+        ctx_agent, ctx_run_id = _run_context(config)
+        resolved_run = run_id or ctx_run_id
+        result = service.record_caliber_change(
+            _get_store(),
+            entry_id,
+            change_kind=change_kind,
+            reason=reason,
+            new_suite=new_suite,
+            new_script=new_script,
+            changed_by=changed_by or ctx_agent or "unknown",
+            run_id=resolved_run,
+        )
+        _record_execution_event(
+            _execution_workspace_root(config),
+            "kb_caliber_change",
+            thread_id=resolved_run or None,
+            run_id=resolved_run or None,
+            agent=changed_by or ctx_agent or None,
+            entry_id=entry_id,
+            change_kind=str(result.get("change_kind") or ""),
+            old_fingerprint=str(result.get("old_fingerprint") or ""),
+            new_fingerprint=str(result.get("new_fingerprint") or ""),
+        )
+        return _ok(result)
+    except ContractError as exc:
+        return _contract_err(exc)
     except Exception as exc:  # noqa: BLE001
         return _err(str(exc))
 
@@ -1291,6 +1673,7 @@ KB_TOOLS = [
     kb_log,
     kb_growth,
     kb_import,
+    kb_caliber_change,
     lit_feed_catalog,
     lit_feed_sync,
     lit_delta_list,
@@ -1332,8 +1715,22 @@ KB_CONTEXT_TOOLS = [
     kb_context,
     kb_log,
 ]
+# Sandbox execution of executable knowledge objects. Read-only for the
+# caller: runs touch no knowledge rows and open no promotion path, so the
+# critic-agent gets this bundle without the propose/caliber write tools.
+KB_EXEC_TOOLS = [
+    kb_probe_run,
+    kb_probe_self_test,
+    kb_benchmark_run,
+    kb_repro_check,
+    kb_caliber_log,
+]
 
 register_tool_bundle("knowledge-base", KB_TOOLS)
+register_tool_bundle(
+    "knowledge-exec",
+    KB_EXEC_TOOLS,
+)
 register_tool_bundle(
     "knowledge-base-readonly",
     KB_READONLY_TOOLS,
@@ -1357,6 +1754,7 @@ register_tool_bundle(
 
 __all__ = [
     "KB_CONTEXT_TOOLS",
+    "KB_EXEC_TOOLS",
     "KB_INSPECTION_TOOLS",
     "KB_LITERATURE_TOOLS",
     "KB_READONLY_TOOLS",
@@ -1368,5 +1766,6 @@ __all__ = [
         *KB_READONLY_TOOLS,
         *KB_INSPECTION_TOOLS,
         *KB_CONTEXT_TOOLS,
+        *KB_EXEC_TOOLS,
     )
 ]
