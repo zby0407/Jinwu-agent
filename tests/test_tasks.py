@@ -704,6 +704,243 @@ async def test_codex_adapter_dispatches_visible_manual_turn(base, monkeypatch):
     assert caught.value.code == "workspace_mismatch"
 
 
+@pytest.fixture
+def task_runtime(service, thread, tmp_path, monkeypatch):
+    from jw.codex_runtime.service import CodexRuntimeService
+
+    runtime = CodexRuntimeService(state_dir=tmp_path / "state")
+    runtime._threads[thread.thread_id] = {
+        "codexThreadId": "remote",
+        "cwd": str(thread.workspace),
+    }
+    calls = []
+
+    class Client:
+        async def request(self, method, params, timeout):
+            assert method == "turn/start"
+            calls.append(params)
+            return {"turn": {"id": f"run-{len(calls)}"}}
+
+    async def client():
+        return Client()
+
+    async def ensure(thread_id, *args):
+        return runtime._threads[thread_id]
+
+    monkeypatch.setattr(runtime, "_ensure_client", client)
+    monkeypatch.setattr(runtime, "ensure_thread", ensure)
+    monkeypatch.setattr(
+        runtime, "_schedule_workspace_git_checkpoint", lambda *a, **kw: None
+    )
+    monkeypatch.setattr("jw.codex_runtime.service.map_jw_model", lambda *a: None)
+    adapter = RuntimeAdapter(service.base)
+    monkeypatch.setattr(adapter, "_codex", lambda: runtime)
+    dispatcher = Dispatcher(service, adapter)
+    task = create(service)
+    dispatch(service, task, thread)
+    private = service.dispatches()[0]
+
+    async def complete(run, status):
+        await runtime._handle_notification(
+            "turn/completed",
+            {"threadId": "remote", "turn": {"id": run, "status": status}},
+        )
+
+    async def send(text):
+        await runtime.start_turn(
+            thread.thread_id, text, str(thread.workspace), None, None
+        )
+
+    return dispatcher, private, complete, send, calls
+
+
+@pytest.mark.parametrize("early", [True, False])
+async def test_dispatch_interrupt_and_exact_replay(
+    service, thread, task_runtime, early
+):
+    dispatcher, private, complete, send, calls = task_runtime
+    task_id = private["task_id"]
+    await dispatcher.launch(private)
+    await complete("run-1", "interrupted")
+    if not early:
+        await dispatcher.reconcile()
+        paused = service.get(task_id)["task"]
+        assert paused["latest_dispatch"]["state"] == "interrupted"
+        assert paused["latest_dispatch"]["error"] is None
+        assert paused["active_dispatch_id"] == private["id"]
+        await send("unrelated")
+        await dispatcher.reconcile()
+        assert service.get(task_id)["task"] == paused
+        assert (
+            agent(
+                service, "complete", task_id, private["id"], thread, conclusion="late"
+            )["error"]["code"]
+            == "dispatch_interrupted"
+        )
+        await complete("run-2", "completed")
+        assert not service.active_tasks(thread.thread_id)
+        with pytest.raises(TaskError, match="用户"):
+            await dispatcher.dispatch(
+                task_id,
+                {"expected_revision": paused["revision"], "target": {"kind": "new"}},
+                key(),
+                wake={"cursor_to": 100},
+            )
+    await send(private["prompt"])
+    run = f"run-{len(calls)}"
+    if not early:
+        with pytest.raises(TaskError) as conflict:
+            await dispatcher.dispatch(
+                task_id,
+                {"expected_revision": paused["revision"], "target": {"kind": "new"}},
+                key(),
+            )
+        assert conflict.value.code == "thread_busy"
+    await dispatcher.reconcile()
+    current = service.get(task_id)["task"]
+    assert current["latest_dispatch"]["state"] == "running"
+    assert current["latest_dispatch"]["run_id"] == run
+    assert service.active_tasks(thread.thread_id)[0]["dispatch_id"] == private["id"]
+    runtime = dispatcher.adapter._codex()
+    await runtime._handle_notification(
+        "turn/started", {"threadId": "remote", "turn": {"id": "run-1"}}
+    )
+    await complete("run-1", "interrupted")
+    assert runtime._active_turns[thread.thread_id] == run
+    assert not service.dispatch_update(
+        private["id"],
+        "interrupted",
+        expected=("running",),
+        expected_run_id="run-1",
+        run_id="run-1",
+    )
+    await dispatcher.reconcile()
+    assert service.get(task_id)["task"] == current
+    assert code(dispatch, service, current, thread) == "dispatch_active"
+    await complete(run, "completed")
+    await dispatcher.reconcile()
+    assert service.get(task_id)["task"]["latest_dispatch"]["state"] == "finished"
+    assert len(calls) == (2 if early else 3)
+
+
+@pytest.mark.parametrize(
+    "status,decision",
+    [("canceled", "cancel"), ("cancelled", "complete"), ("interrupted", "redispatch")],
+)
+async def test_interruption_preserves_manual_decisions(
+    service, thread, task_runtime, status, decision
+):
+    dispatcher, private, complete, send, calls = task_runtime
+    await dispatcher.launch(private)
+    await complete("run-1", status)
+    await dispatcher.reconcile()
+    task_id = private["task_id"]
+    task = service.get(task_id)["task"]
+    assert task["latest_dispatch"]["state"] == "interrupted"
+    body = {"expected_revision": task["revision"], "reason": "stop"}
+    assert (
+        code(service.mutate, task_id, "cancel", body, key(), wake={"cursor_to": 100})
+        == "user_confirmation_required"
+    )
+    if decision == "cancel":
+        saved = service.mutate(task_id, "cancel", body, key())
+    elif decision == "complete":
+        saved = service.mutate(
+            task_id,
+            "complete",
+            {"expected_revision": task["revision"], "conclusion": "manual"},
+            key(),
+        )
+    else:
+        dispatch(service, task, thread)
+        await dispatcher.reconcile()
+        assert len(calls) == 2
+        assert service.get(task_id)["task"]["latest_dispatch"]["run_id"] == "run-2"
+        assert (
+            agent(service, "comment", task_id, private["id"], thread, body="late")[
+                "error"
+            ]["code"]
+            == "stale_dispatch"
+        )
+        await complete("run-2", "completed")
+        await dispatcher.reconcile()
+        saved = service.get(task_id)
+    await send(private["prompt"])
+    await dispatcher.reconcile()
+    assert service.get(task_id) == saved
+
+
+@pytest.mark.parametrize("disconnect", [True, False])
+async def test_dispatch_execution_error_is_not_a_pause(
+    service, task_runtime, disconnect
+):
+    dispatcher, private, complete, _, _ = task_runtime
+    await dispatcher.launch(private)
+    if disconnect:
+        dispatcher.adapter._codex()._handle_connection_closed()
+    else:
+        await complete("run-1", "failed")
+    await dispatcher.reconcile()
+    latest = service.get(private["task_id"])["task"]["latest_dispatch"]
+    assert latest["state"] == "failed"
+    assert latest["error"]["code"] == "turn_failed"
+
+
+async def test_legacy_failure_only_recovers_from_confirmed_interrupt(
+    service, task_runtime
+):
+    dispatcher, private, complete, send, calls = task_runtime
+    task_id = private["task_id"]
+    await dispatcher.launch(private)
+    service.dispatch_update(private["id"], "failed")
+    await dispatcher.reconcile()
+    assert service.get(task_id)["task"]["latest_dispatch"]["state"] == "failed"
+    await complete("run-1", "interrupted")
+    await dispatcher.reconcile()
+    assert service.get(task_id)["task"]["latest_dispatch"]["state"] == "interrupted"
+    await send(private["prompt"])
+    await complete("run-2", "completed")
+    await dispatcher.reconcile()
+    latest = service.get(task_id)["task"]["latest_dispatch"]
+    assert latest["state"] == "finished" and latest["run_id"] == "run-2"
+    assert len(calls) == 2
+
+
+async def test_legacy_interruption_does_not_revive_detached_worker(
+    service, thread, task_runtime
+):
+    dispatcher, private, complete, _, calls = task_runtime
+    task_id = private["task_id"]
+    await dispatcher.launch(private)
+    await complete("run-1", "interrupted")
+    service.dispatch_update(
+        private["id"],
+        "failed",
+        error={"code": "turn_interrupted", "message": "interrupted"},
+    )
+    with service.store.transaction() as conn:
+        conn.execute(
+            "UPDATE tasks SET document=json_set(document,'$.latest_dispatch.state','failed',"
+            "'$.latest_dispatch.error',json_object('code','turn_interrupted'),"
+            "'$.active_dispatch_id',NULL,'$.status','todo') WHERE id=?",
+            (task_id,),
+        )
+    await dispatcher.reconcile()
+    task = service.get(task_id)["task"]
+    assert task["status"] == "todo" and not task["active_dispatch_id"]
+    assert task["latest_dispatch"]["state"] == "interrupted"
+    assert service.list({})["items"] == [task]
+    assert (
+        service.records(task_id, "activity")["items"][-1]["data"]["state"]
+        == "interrupted"
+    )
+    assert len(calls) == 1
+    assert not service.active_tasks(thread.thread_id)
+    dispatch(service, task, thread)
+    await dispatcher.reconcile()
+    assert len(calls) == 2
+
+
 async def test_legacy_langgraph_dispatch_status_is_unknown(base):
     adapter = RuntimeAdapter(base)
 

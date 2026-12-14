@@ -152,6 +152,17 @@ class RuntimeAdapter:
         if not isinstance(target, dict):
             raise TaskError("validation_error", "target 必须为对象")
         kind = target.get("kind")
+        latest = task.get("latest_dispatch")
+        if (
+            latest
+            and latest["state"] == "interrupted"
+            and any(
+                (row.get("id") or row.get("thread_id")) == latest["thread_id"]
+                and row.get("status") == "busy"
+                for row in self._rows()
+            )
+        ):
+            raise TaskError("thread_busy", "原会话正在运行，请先检查会话", 409)
         if kind == "new":
             fields(target, ("kind",), ("kind",))
             thread_id = new_id()
@@ -250,32 +261,56 @@ class RuntimeAdapter:
             )
         return response["turnId"]
 
+    @staticmethod
+    def _turn_state(service, thread_id, run_id):
+        status = service._turn_status(thread_id, run_id)
+        if status in {"interrupted", "cancelled", "canceled"}:
+            for event in reversed(service._events.get(thread_id, [])):
+                if (
+                    event.get("type") == "turn.completed"
+                    and event.get("turnId") == run_id
+                ):
+                    if event.get("error"):
+                        return "failed"
+                    break
+            return "interrupted"
+        if status is not None:
+            return "finished" if status == "completed" else "failed"
+        return (
+            "running" if service._active_turns.get(thread_id) == run_id else "unknown"
+        )
+
     async def status(self, dispatch):
         if dispatch["runtime"] != "codex":
             return "unknown", dispatch["run_id"]
-        if dispatch["runtime"] == "codex":
-            service = self._codex()
-            thread_id = dispatch["thread_id"]
-            run_id = dispatch["run_id"]
-            if not run_id:
-                inputs = (service._threads.get(thread_id) or {}).get("turnInputs") or {}
-                run_id = next(
-                    (
-                        key
-                        for key, value in inputs.items()
-                        if value == dispatch["prompt"]
-                    ),
-                    None,
-                )
-            if not run_id:
-                return "unknown", None
-            status = service._turn_status(thread_id, run_id)
-            if status is not None:
-                return ("finished" if status == "completed" else "failed"), run_id
-            if service._active_turns.get(thread_id) == run_id:
-                return "running", run_id
-            return "unknown", run_id
-        return "unknown", dispatch["run_id"]
+        service = self._codex()
+        thread_id = dispatch["thread_id"]
+        run_id = dispatch["run_id"]
+        if dispatch.get("state") == "interrupted":
+            state = "interrupted"
+        elif run_id:
+            state = self._turn_state(service, thread_id, run_id)
+            if state != "interrupted":
+                return state, run_id
+        else:
+            state = "unknown"
+        inputs = (service._threads.get(thread_id) or {}).get("turnInputs") or {}
+        for candidate in reversed(inputs):
+            if candidate == run_id:
+                break
+            if inputs[candidate] != dispatch["prompt"]:
+                continue
+            if (
+                run_id
+                and run_id not in inputs
+                and service._active_turns.get(thread_id) != candidate
+            ):
+                break
+            candidate_state = self._turn_state(service, thread_id, candidate)
+            if candidate_state == "unknown" and run_id:
+                break
+            return candidate_state, candidate
+        return state, run_id
 
 
 def _unavailable(exc):
@@ -310,6 +345,8 @@ class Dispatcher:
         latest = task["latest_dispatch"]
         if latest and latest["state"] in UNSETTLED:
             raise TaskError("dispatch_active", "任务已有未决派发", 409)
+        if wake is not None and latest and latest["state"] == "interrupted":
+            raise TaskError("user_confirmation_required", "请等待用户确认重跑", 409)
         try:
             selection = {}
             if "model" in body or "model_provider" in body:
@@ -423,20 +460,38 @@ class Dispatcher:
         for dispatch in dispatches:
             if dispatch["id"] in self.in_flight:
                 continue
-            if dispatch["state"] == "pending":
+            previous = dispatch["state"]
+            if previous == "pending":
                 await self.launch(dispatch)
-            elif dispatch["state"] in ("starting", "running", "unknown"):
-                try:
-                    state, run_id = await self.adapter.status(dispatch)
-                except Exception:
-                    logger.debug("Task dispatch status check failed", exc_info=True)
-                    continue
-                if state == "unknown" and dispatch["state"] == "running":
-                    continue
-                await asyncio.to_thread(
-                    self.service.dispatch_update,
-                    dispatch["id"],
-                    state,
-                    expected=("starting", "running", "unknown"),
-                    run_id=run_id,
-                )
+                continue
+            legacy_failure = (
+                previous == "failed" and dispatch["run_id"] and not dispatch["error"]
+            )
+            if previous not in (*UNSETTLED, "interrupted") and not legacy_failure:
+                continue
+            try:
+                state, run_id = await self.adapter.status(dispatch)
+            except Exception:
+                logger.debug("Task dispatch status check failed", exc_info=True)
+                continue
+            if state == "unknown" and previous != "starting":
+                continue
+            if run_id == dispatch["run_id"] and (
+                previous == state or legacy_failure and state != "interrupted"
+            ):
+                continue
+            error = None
+            if state == "failed":
+                error = {
+                    "code": "turn_failed",
+                    "message": "本轮执行失败，请查看会话中的错误详情。",
+                }
+            await asyncio.to_thread(
+                self.service.dispatch_update,
+                dispatch["id"],
+                state,
+                expected=(previous,),
+                expected_run_id=dispatch["run_id"],
+                run_id=run_id,
+                error=error,
+            )

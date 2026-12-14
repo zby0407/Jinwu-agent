@@ -201,3 +201,36 @@ test("keyboard opens the bot conversation and closes the rail", async ({ page })
   await expect(page.getByRole("complementary", { name: "任务详情" })).toBeHidden();
   await expect(page.getByRole("button", { name: "交付与任务" })).toBeVisible();
 });
+
+test("interrupted task offers a confirmed retry in the original conversation", async ({ page }) => {
+  const backend = await mockBotBackend(page);
+  const task = backend.tasks[0];
+  const original = task.latest_dispatch;
+  original.state = "interrupted";
+  task.active_dispatch_id = original.id;
+  await page.goto("/?view=bot");
+  await rail(page).getByTestId("bot-task-TASK-1").click();
+  const state = detail(page).getByRole("region", { name: "派发状态" });
+  await expect(state).toContainText("本轮已中断");
+  await expect(state.getByRole("alert")).toHaveCount(0);
+  await screenshot(page, "interrupted");
+  await detail(page).getByRole("button", { name: "重新派发" }).click();
+  const dialog = page.getByRole("dialog", { name: "派发任务", exact: true });
+  await expect(dialog.getByLabel("目标会话")).toHaveValue(original.thread_id);
+  const model = dialog.getByRole("button", { name: "选择执行模型" });
+  await expect(model).toHaveText("沿用会话模型");
+  await model.click();
+  await page.getByRole("button", { name: /选择模型 orion\/research-pro/ }).click();
+  await expect(model).toHaveText("orion/research-pro");
+  await screenshot(page, "retry-model");
+  const requests = () => backend.requests.filter(request => request.path.endsWith("/dispatch"));
+  expect(requests()).toHaveLength(0);
+  await dialog.getByRole("button", { name: "派发任务", exact: true }).click();
+  await expect(state).toContainText("等待派发");
+  await expect(detail(page).getByRole("button", { name: "派发给会话" })).toBeDisabled();
+  expect(requests()).toHaveLength(1);
+  expect(requests()[0].body).toMatchObject({
+    target: { kind: "existing", thread_id: original.thread_id },
+    model: "orion/research-pro", model_provider: "custom-openai",
+  });
+});

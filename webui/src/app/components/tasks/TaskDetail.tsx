@@ -6,12 +6,11 @@ import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { useReducedMotion } from "framer-motion";
 import { ArrowUp, Check, ChevronRight, Ellipsis, ExternalLink, MessageSquare, Paperclip, Pencil, RotateCcw, Send, XCircle } from "@/components/kubai-icons";
 import { SidebarResizeHandle, type SidebarSize } from "@/app/components/SidebarResizeHandle";
-import { isTaskClosed, TaskApiError, taskPriorities, taskStatuses, type TaskArtifactInput, type TaskClient, type TaskConversation, type TaskResponse, type TaskStatus, type TaskUpdate, type WorkspaceTask } from "@/lib/tasks";
+import { dispatchNames, isTaskClosed, TaskApiError, taskPriorities, taskStatuses, type TaskArtifactInput, type TaskClient, type TaskConversation, type TaskResponse, type TaskStatus, type TaskUpdate, type WorkspaceTask } from "@/lib/tasks";
 import type { TaskDetailData } from "@/app/hooks/useWorkspaceTasks";
 import { actorName, ArtifactFields, ArtifactList, PriorityMark, priorityNames, relativeTime, ResultCard, StatusMark, statusNames, TaskMarkdown } from "./TaskElements";
 import type { TaskAction } from "./TaskDialogs";
 
-const dispatchNames = { pending: "等待派发", starting: "正在启动会话", running: "会话运行中", finished: "会话已结束", failed: "派发失败", unknown: "启动状态未知", superseded: "派发已失效" };
 const activityNames: Record<string, string> = { created: "创建了任务", updated: "更新了任务", dispatched: "派发了任务", dispatch_updated: "更新了派发状态", completed: "提交了交付结果", canceled: "取消了任务", reopened: "重开了任务" };
 const fieldNames: Record<string, string> = { title: "标题", description: "描述", priority: "优先级", status: "状态" };
 const panelId = "task-detail-drawer";
@@ -166,7 +165,7 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
     <div className="task-panel-scroll">
       <div className="task-panel-toolbar">
         {closed ? <button className="task-pill" disabled={busy} type="button" onClick={() => void mutate(() => client.reopen(task.id, { expected_revision: task.revision }))}><RotateCcw size={14} />重开任务</button> : <>
-          <button className="task-pill" disabled={busy || Boolean(dispatchBlocked)} type="button" onClick={() => onAction("dispatch", task)}><Send size={14} />派发给会话</button>
+          <button className="task-pill" disabled={busy || Boolean(dispatchBlocked)} type="button" onClick={() => onAction("dispatch", task)}><Send size={14} />{dispatch?.state === "interrupted" ? "重新派发" : "派发给会话"}</button>
           <button className="task-pill task-pill-primary" disabled={busy} type="button" onClick={() => onAction("complete", task)}><Check size={14} />完成任务</button>
         </>}
         <DropdownMenu.Root modal={false}>
@@ -210,6 +209,7 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
         {dispatch.error && <p role="alert">{dispatch.error.message}</p>}
         {dispatch.state === "unknown" && <p>请先检查会话。确认后可取消并重开任务，再决定是否派发。</p>}
         {dispatch.state === "finished" && !closed && <p>会话运行已结束，任务等待提交交付结果。</p>}
+        {dispatch.state === "interrupted" && !closed && <p>任务未取消。确认原会话已停止后，可重新派发到原会话或新会话。</p>}
         {closed && !task.active_dispatch_id && ["pending", "starting", "running"].includes(dispatch.state) && <p>任务已结束，本次派发不再写入任务；会话仍可继续运行。</p>}
       </section>}
       {task.result && <ResultCard result={task.result} client={client} />}

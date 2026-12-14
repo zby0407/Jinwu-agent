@@ -84,7 +84,11 @@ export function TaskActionDialog({ action, task, client, conversations, onSaved,
   onSaved: (response: TaskResponse) => void; onRefresh: () => void; onClose: () => void;
 }) {
   const [text, setText] = useState("");
-  const [target, setTarget] = useState("new");
+  const [target, setTarget] = useState(() => {
+    const previous = task.latest_dispatch;
+    return previous?.state === "interrupted" && conversations.some(thread => thread.thread_id === previous.thread_id && thread.dispatchable)
+      ? previous.thread_id : "new";
+  });
   const [model, setModel] = useState<DispatchModel | null>(null);
   const [pickingModel, setPickingModel] = useState(false);
   const [artifacts, setArtifacts] = useState<TaskArtifactInput[]>([]);
