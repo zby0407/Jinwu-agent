@@ -35,8 +35,27 @@ for (const viewport of [
     const backend = await mockBotBackend(page, {
       messages: [{ role: "assistant", content: description }],
     });
-    backend.tasks[0].title = "率预测端到端研究";
-    backend.tasks[0].description = description;
+    const task = backend.tasks[0];
+    task.title = "不同活动区连续多日观测数据的质量与样本一致性复核";
+    task.description = description;
+    task.status = "todo";
+    task.latest_dispatch.state = "failed";
+    task.latest_dispatch.error = {
+      code: "runtime_unavailable",
+      message:
+        "会话暂时不可用，本次派发未能完成。请检查会话状态后重新派发任务。",
+    };
+    backend.conversations[0].title = `${task.code} ${task.title}`;
+    backend.event(task, "created", task.created_by);
+    backend.event(task, "dispatched", task.created_by);
+    for (const state of ["pending", "starting", "running", "failed"]) {
+      backend.event(
+        task,
+        "dispatch_updated",
+        { kind: "system", thread_id: null },
+        { state }
+      );
+    }
     await page.goto("/?view=bot");
     if (viewport.width < 768) {
       await page
@@ -86,6 +105,34 @@ for (const viewport of [
       path: testInfo.outputPath("task-math.png"),
       fullPage: true,
     });
+
+    const dispatch = detail.getByRole("region", { name: "派发状态" });
+    const timeline = detail.getByRole("region", { name: "评论与活动" });
+    await expect(dispatch.getByRole("alert")).toHaveText(
+      task.latest_dispatch.error.message
+    );
+    await expect(timeline.locator(".task-activity")).toHaveCount(6);
+    const alert = await dispatch.getByRole("alert").boundingBox();
+    expect((await timeline.boundingBox()).y).toBeGreaterThanOrEqual(
+      alert.y + alert.height
+    );
+    const scroll = detail.locator(".task-panel-scroll");
+    const last = timeline.locator(".task-activity").last();
+    await scroll.evaluate((el) => el.scrollTo(0, 0));
+    await expect(last).not.toBeInViewport();
+    await scroll.hover();
+    await page.mouse.wheel(0, await scroll.evaluate((el) => el.scrollHeight));
+    await expect(last).toBeInViewport({ ratio: 0.99 });
+    expect(await scroll.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    const lastBox = await last.boundingBox();
+    const composer = await detail.locator(".task-composer").boundingBox();
+    expect(lastBox.y + lastBox.height).toBeLessThanOrEqual(composer.y);
+    await detail
+      .getByRole("textbox", { name: "添加评论" })
+      .fill("记录复核意见");
+    await expect(
+      detail.getByRole("button", { name: "发表评论" })
+    ).toBeEnabled();
     await testInfo.attach("task-markdown-layout", {
       body: JSON.stringify(layout, null, 2),
       contentType: "application/json",

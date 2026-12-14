@@ -70,6 +70,12 @@ class TestEntrySchema(unittest.TestCase):
                 "remediation": "r",
                 "uncertainty": "u",
             },
+            "verifier_probe": {
+                "purpose": "p",
+                "script": "pass\n",
+                "self_test": {"expect_exit_code": 0},
+            },
+            "benchmark_suite": {"purpose": "p", "suite": {"metric": "m"}},
         }
         for entry_type in sorted(ENTRY_TYPES):
             with self.subTest(entry_type=entry_type):

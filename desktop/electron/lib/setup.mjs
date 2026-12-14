@@ -30,8 +30,13 @@ export function normalizeSetupPayload(payload) {
     throw new SetupCommandError('配置内容不合法', { code: 'SETUP_PAYLOAD_INVALID' });
   }
   const result = {};
-  for (const field of ['provider', 'model', 'api_key', 'base_url', 'proxy_mode']) {
-    if (field === 'proxy_mode' && payload[field] === undefined) continue;
+  const required = ['provider', 'model', 'api_key', 'base_url'];
+  const optional = [
+    'proxy_mode', 'account_id', 'account_name', 'account_action',
+    'reasoning_effort', 'agent_model_overrides',
+  ];
+  for (const field of [...required, ...optional]) {
+    if (!required.includes(field) && payload[field] === undefined) continue;
     const value = payload[field];
     if (value === undefined || value === null) {
       result[field] = '';

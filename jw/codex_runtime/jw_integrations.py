@@ -655,6 +655,14 @@ def jw_mcp_config_overrides(
                 + json.dumps(str(state_dir.resolve())),
             ]
         )
+    if config_home := os.environ.get("XDG_CONFIG_HOME", "").strip():
+        overrides.extend(
+            [
+                "-c",
+                "mcp_servers.jw.env.XDG_CONFIG_HOME="
+                + json.dumps(str(Path(config_home).expanduser().resolve())),
+            ]
+        )
     # The app-server spawns MCP servers with a sanitized environment, so the
     # server's workspace root must be passed explicitly: without it the
     # bridge re-derives a different base (its cwd) and every workspace-bound
