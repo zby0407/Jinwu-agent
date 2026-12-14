@@ -337,6 +337,7 @@ async def test_thread_switch_resume_and_dispatch(endpoints, tmp_path, monkeypatc
     assert requests[-1][0] == "thread/fork"
     assert runtime._threads["a"]["provider"] == CUSTOM
     mismatch = False
+    runtime.update_thread_metadata("a", {"reasoningEffort": "minimal"})
     await runtime.start_turn("a", "test", cwd, MODEL, b)
     assert requests[-2] == (
         "thread/fork",
@@ -344,6 +345,7 @@ async def test_thread_switch_resume_and_dispatch(endpoints, tmp_path, monkeypatc
     )
     assert requests[-1][0] == "turn/start"
     assert requests[-1][1]["threadId"] == b
+    assert requests[-1][1]["effort"] == "minimal"
     config.custom_openai_accounts.clear()
     save_config(config)
     count = len(requests)

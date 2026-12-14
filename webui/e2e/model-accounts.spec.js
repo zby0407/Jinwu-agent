@@ -92,6 +92,7 @@ test("a conversation can switch accounts for the same model after reload", async
   await setup(page, accounts);
   const sent = [];
   let override;
+  let reasoningEffort;
   await page.route("**/be/api/codex/threads", (route) => {
     const body = route.request().postDataJSON();
     sent.push(body);
@@ -102,18 +103,30 @@ test("a conversation can switch accounts for the same model after reload", async
     sent.push(route.request().postDataJSON());
     return route.fulfill({ json: { turnId: "simulated" } });
   });
+  await page.route(`**/be/api/codex/threads/${normalThreadId}`, (route) =>
+    route.fulfill({ json: { thread: { threadId: normalThreadId, reasoningEffort }, messages: [], items: [] } })
+  );
   await page.route("**/be/api/codex/threads/*/metadata", (route) => {
     if (route.request().method() === "PATCH") {
       const body = route.request().postDataJSON();
       if ("modelOverride" in body) override = body.modelOverride;
+      if ("reasoningEffort" in body) reasoningEffort = body.reasoningEffort;
     }
-    return route.fulfill({ json: { modelOverride: override } });
+    return route.fulfill({ json: { modelOverride: override, reasoningEffort } });
   });
   await page.goto("/?assistantId=JW");
   const trigger = page.getByRole("button", { name: "更改当前会话的模型" });
   await trigger.click();
   const dialog = page.getByRole("dialog", { name: "选择当前会话使用的模型" });
   await expect(dialog.getByRole("button", { name: /选择模型 lab\/shared/ })).toHaveCount(2);
+  const slider = dialog.getByRole("slider", { name: "思考强度" });
+  await expect(slider).toHaveAttribute("aria-valuetext", "低");
+  const filter = dialog.getByRole("combobox", { name: "按提供方筛选" });
+  await filter.selectOption({ label: "研究组" });
+  await expect(dialog.getByRole("button", { name: /账号 个人/ })).toHaveCount(0);
+  await expect(dialog.getByText(model, { exact: true })).toBeVisible();
+  await filter.selectOption("");
+  await slider.press("ArrowRight");
   await dialog.getByPlaceholder("搜索模型或账号").fill("个人");
   await expect(dialog.getByRole("button", { name: /选择模型 lab\/shared/ })).toHaveCount(1);
   await dialog.getByRole("button", { name: /lab\/shared，账号 个人/ }).click();
@@ -125,6 +138,7 @@ test("a conversation can switch accounts for the same model after reload", async
   await page.reload();
   await expect(trigger).toContainText("个人");
   await trigger.click();
+  await expect(slider).toHaveAttribute("aria-valuetext", "中");
   await expect(dialog.getByRole("button", { name: /lab\/shared，账号 个人/ })).toHaveAttribute("aria-pressed", "true");
   await dialog.getByRole("button", { name: /lab\/shared，账号 研究组/ }).click();
   await expect(trigger).toContainText("研究组");
@@ -132,5 +146,6 @@ test("a conversation can switch accounts for the same model after reload", async
   await page.getByRole("textbox", { name: "消息", exact: true }).fill("继续分析");
   await page.getByRole("button", { name: "发送消息", exact: true }).click();
   await expect.poll(() => sent.length).toBe(3);
+  expect(reasoningEffort).toBe("medium");
   expect(sent[2]).toMatchObject({ model, provider: primary, threadId: sent[1].threadId });
 });

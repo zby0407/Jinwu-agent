@@ -9,6 +9,7 @@ import { MODEL_MANAGEMENT_CHANGED_EVENT } from "@/app/hooks/useAvailableModels";
 import { cn } from "@/lib/utils";
 import { BrandLogoSvg, PROVIDER_ICONS } from "@/lib/providerIcons";
 import { CUSTOM_OPENAI, customAccounts, isScopedModel, type ModelAccount } from "@/lib/modelAccounts";
+import { REASONING_LEVELS } from "@/lib/reasoningEffort";
 import { ModelAccountTabs } from "./ModelAccountTabs";
 
 interface ProviderSpec {
@@ -835,7 +836,7 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
                       onChange={(event) => setReasoningEffort(event.target.value)}
                       className="h-10 rounded-lg border border-border bg-background px-3 text-sm outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-100"
                     >
-                      {[["none", "关闭"], ["minimal", "极低"], ["low", "低"], ["medium", "中"], ["high", "高"], ["xhigh", "极高"]].map(([value, label]) => (
+                      {REASONING_LEVELS.map(([value, label]) => (
                         <option key={value} value={value}>{label}（{value}）</option>
                       ))}
                     </select>

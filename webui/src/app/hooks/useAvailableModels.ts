@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { CUSTOM_OPENAI, customAccounts, type ModelAccount } from "@/lib/modelAccounts";
+import { parseReasoningEffort, type ReasoningEffort } from "@/lib/reasoningEffort";
 
 export const MODEL_MANAGEMENT_CHANGED_EVENT = "jw:model-management-changed";
 
@@ -20,6 +21,7 @@ export interface ModelRegistry {
   entries: ReadonlyArray<ModelRegistryEntry>;
   /** The deployment default saved in model management. */
   defaultEntry: { name: string; provider: string | null } | null;
+  reasoningEffort: ReasoningEffort;
   /** Non-fatal model-list retrieval warning shown instead of a hard failure. */
   warning?: string | null;
   accounts?: ModelAccount[];
@@ -31,6 +33,7 @@ interface RegistryStatusResponse {
   configured?: unknown;
   provider?: unknown;
   model?: unknown;
+  reasoningEffort?: unknown;
   schema?: unknown;
   error?: unknown;
   customOpenAIAccounts?: unknown;
@@ -43,7 +46,7 @@ interface ProviderModelsResponse {
   error?: unknown;
 }
 
-const EMPTY: ModelRegistry = { entries: [], defaultEntry: null };
+const EMPTY: ModelRegistry = { entries: [], defaultEntry: null, reasoningEffort: "high" };
 
 function errorMessage(value: unknown, fallback: string): string {
   return typeof value === "string" && value.trim() ? value : fallback;
@@ -117,6 +120,7 @@ async function fetchManagedRegistry(): Promise<ModelRegistry> {
     entries: results.flatMap((r) => r.entries),
     accounts,
     defaultEntry: configuredModel && status.configured === true ? { name: configuredModel, provider } : null,
+    reasoningEffort: parseReasoningEffort(status.reasoningEffort) ?? EMPTY.reasoningEffort,
     warning: results.map((r) => r.warning).filter(Boolean).join(" ") || null,
   };
 }

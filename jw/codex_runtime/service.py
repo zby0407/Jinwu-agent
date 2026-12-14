@@ -659,9 +659,18 @@ class CodexRuntimeService:
         }
         if _user_requested_network_access(text):
             sandbox_policy["networkAccess"] = True
+        # Codex retains effort across turns. Explicitly restore the configured
+        # default when a conversation stops overriding it.
+        effort = record.get("reasoningEffort")
+        if not effort:
+            from jw.config import get_effective_config
+
+            config = await asyncio.to_thread(get_effective_config)
+            effort = config.reasoning_effort or "high"
         params: dict[str, Any] = {
             "threadId": record["codexThreadId"],
             "input": [{"type": "text", "text": prompt_text}],
+            "effort": effort,
             "approvalPolicy": approval_policy,
             "sandboxPolicy": sandbox_policy,
         }
@@ -852,11 +861,22 @@ class CodexRuntimeService:
             "rigorous",
         ):
             raise CodexRuntimeError("researchMode must be explore or rigorous.")
+        if patch.get("reasoningEffort") not in (
+            None,
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+        ):
+            raise CodexRuntimeError("Invalid reasoningEffort.")
         for key in (
             "title",
             "pinned",
             "modelOverride",
             "researchMode",
+            "reasoningEffort",
             "kind",
             "titleSource",
             "titleGenerationStatus",
@@ -883,6 +903,7 @@ class CodexRuntimeService:
                 "pinned",
                 "modelOverride",
                 "researchMode",
+                "reasoningEffort",
                 "model",
                 "provider",
             )
@@ -1270,6 +1291,7 @@ class CodexRuntimeService:
             "model": model,
             "provider": provider,
             "researchMode": source.get("researchMode", "explore"),
+            "reasoningEffort": source.get("reasoningEffort"),
             "createdAt": time.time(),
         }
         included_turn_ids = {
