@@ -20,6 +20,7 @@ export interface ManagedModelOption {
 }
 
 interface ModelPickerDialogProps {
+  dispatch?: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   models: ReadonlyArray<ManagedModelOption>;
@@ -148,6 +149,7 @@ function groupModels(models: ReadonlyArray<ManagedModelOption>): ModelGroup[] {
 }
 
 export function ModelPickerDialog({
+  dispatch = false,
   open,
   onOpenChange,
   models,
@@ -172,7 +174,7 @@ export function ModelPickerDialog({
   }, [open]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || dispatch) return;
     const handlePointerDown = (event: PointerEvent) => {
       if (!panelRef.current?.contains(event.target as Node))
         onOpenChange(false);
@@ -186,7 +188,7 @@ export function ModelPickerDialog({
       document.removeEventListener("pointerdown", handlePointerDown);
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [open, onOpenChange]);
+  }, [open, onOpenChange, dispatch]);
 
   const availableProviders = useMemo(
     () =>
@@ -239,10 +241,10 @@ export function ModelPickerDialog({
   return (
     <div
       ref={panelRef}
-      role="dialog"
-      aria-modal="false"
-      aria-label="选择当前会话使用的模型"
-      className="absolute bottom-full left-0 z-50 mb-2 flex w-[min(34rem,calc(100vw-5rem))] flex-col overflow-hidden rounded-xl border border-border/80 bg-background/95 shadow-xl shadow-black/10 backdrop-blur-xl dark:shadow-black/35"
+      role={dispatch ? "group" : "dialog"}
+      aria-modal={dispatch ? undefined : false}
+      aria-label={dispatch ? "选择执行模型" : "选择当前会话使用的模型"}
+      className={dispatch ? "flex min-w-0 flex-col" : "absolute bottom-full left-0 z-50 mb-2 flex w-[min(34rem,calc(100vw-5rem))] flex-col overflow-hidden rounded-xl border border-border/80 bg-background/95 shadow-xl shadow-black/10 backdrop-blur-xl dark:shadow-black/35"}
     >
       <div className="flex h-12 items-center gap-2.5 border-b border-border/80 px-3">
         <Search
@@ -258,12 +260,12 @@ export function ModelPickerDialog({
           onKeyDown={(event) => {
             if (event.key === "Enter") event.preventDefault();
           }}
-          className="h-full min-w-0 flex-1 border-0 bg-transparent text-sm outline-none ring-0 placeholder:text-muted-foreground/70 focus:outline-none focus:ring-0"
+          className={cn("min-w-0 flex-1 border-0 bg-transparent text-sm outline-none ring-0 placeholder:text-muted-foreground/70 focus:outline-none focus:ring-0", dispatch ? "h-8 rounded-md px-1" : "h-full")}
         />
         {loading && (
           <span className="text-[11px] text-muted-foreground">加载中…</span>
         )}
-        <label className="relative flex h-8 shrink-0 items-center">
+        {!dispatch && <label className="relative flex h-8 shrink-0 items-center">
           <span className="sr-only">按提供方筛选</span>
           <select
             aria-label="按提供方筛选"
@@ -285,7 +287,7 @@ export function ModelPickerDialog({
             className="pointer-events-none absolute right-2 size-3 text-muted-foreground"
             aria-hidden="true"
           />
-        </label>
+        </label>}
       </div>
 
       <div className="max-h-[min(22rem,calc(100dvh-12rem))] overflow-y-auto px-1.5 py-1.5">
@@ -343,8 +345,8 @@ export function ModelPickerDialog({
                   >
                     <ModelBrandBadge model={model} />
                     <span className="min-w-0">
-                      <span className="block truncate text-[13px] font-medium text-foreground">
-                        {displayModelName(model)}
+                      <span className={cn("block text-[13px] font-medium text-foreground", dispatch ? "[overflow-wrap:anywhere]" : "truncate")}>
+                        {dispatch ? model.model : displayModelName(model)}
                       </span>
                     </span>
                     <span className="text-[10px] text-muted-foreground">
@@ -366,10 +368,10 @@ export function ModelPickerDialog({
         ))}
       </div>
 
-      <div className="flex h-11 items-center justify-between gap-2.5 border-t border-border/80 bg-muted/20 px-3">
-        <div className="hidden min-w-0 truncate text-[11px] text-muted-foreground sm:block">
+      <div className={cn("flex h-11 items-center gap-2.5 border-t border-border/80 px-3", dispatch ? "justify-end" : "justify-between bg-muted/20")}>
+        {!dispatch && <div className="hidden min-w-0 truncate text-[11px] text-muted-foreground sm:block">
           仅对当前研究会话生效
-        </div>
+        </div>}
         <div className="flex shrink-0 items-center gap-2">
           <Button
             type="button"
@@ -383,7 +385,7 @@ export function ModelPickerDialog({
               className="size-3"
               aria-hidden="true"
             />
-            恢复默认
+            {dispatch ? "取消指定" : "恢复默认"}
           </Button>
           <Button
             type="button"
@@ -391,7 +393,7 @@ export function ModelPickerDialog({
             onClick={() => onOpenChange(false)}
             className="h-7 px-2.5 text-xs"
           >
-            完成
+            {dispatch ? "返回" : "完成"}
           </Button>
         </div>
       </div>
