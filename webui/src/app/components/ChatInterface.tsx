@@ -860,6 +860,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
             throw new Error(data.error || "文件上传失败。");
           }
           setPendingFiles((currentFiles) => [...currentFiles, ...data.files!]);
+          window.dispatchEvent(new CustomEvent("jw:workspace-upload", { detail: { threadId: taskThreadId } }));
           if (!options?.silent) {
             toast.success(`已将 ${data.files.length} 个文件上传到工作区。`);
           }
@@ -2032,7 +2033,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
               id="workspace-sidebar-toggle"
               type="button"
               onClick={onToggleWorkspace}
-              title={workspaceDir ? `${workspaceOpen ? "关闭" : "打开"}工作区：${workspaceDir}` : undefined}
+              title={`${workspaceOpen ? "关闭" : "打开"}项目文件：${displayedProjectLabel}`}
               aria-label={workspaceOpen ? "关闭工作区侧栏" : "打开工作区侧栏"}
               aria-controls="chat-workspace-drawer"
               aria-expanded={Boolean(workspaceOpen)}
@@ -2810,8 +2811,8 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                                 (row.name !== row.id
                                   ? row.id
                                   : row.runs === 0
-                                    ? "尚无会话文件"
-                                    : `共享 ${row.runs} 个运行目录`);
+                                    ? "暂无项目文件"
+                                    : "同项目会话共享文件");
                               return (
                                 <button
                                   key={row.id}

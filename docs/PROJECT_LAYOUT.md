@@ -27,13 +27,15 @@ workspace/
 │   └── <project_id>/
 │       ├── shared/data/        注册后的项目权威数据（按需创建）
 │       ├── shared/data_manifest.json
-│       └── runs/               每个任务隔离的原生 git 工作区
+│       └── runs/               项目共享运行目录及保留的独立运行目录
 ├── knowledge_base/             知识库 Markdown 镜像
 ├── runtime/contracts/          独立合同工具的临时运行状态
 └── archive/                    迁移前的历史合同产物
 ```
 
-任务工作区采用有意压缩的三段治理模型（capture → process → deliver）：
+普通 WebUI 新会话绑定项目共享运行目录。已有独立绑定和新建派发任务的目录不搬移；右栏「工作区」在项目内汇总可核验的研究会话文件，不视机器人、定时任务或项目根目录为文件来源。文件浏览范围不改变执行和写入范围。
+
+运行目录采用三段治理模型（capture → process → deliver）：
 
 ```text
 runs/<run_id>/
@@ -41,7 +43,7 @@ runs/<run_id>/
 ├── work/           分析代码、笔记、中间文件和实验过程
 ├── deliverables/   唯一面向用户的交付区；侧边栏“产物”优先展示这里
 ├── task.json       系统绑定的任务范围记录（界面中默认隐藏）
-└── .git/           每个任务的原生 git 历史，turn 完成后自动 checkpoint
+└── .git/           该运行目录的原生 git 历史，turn 完成后自动 checkpoint
 ```
 
 治理约定：不把 `archive/`、`backup/`、时间戳副本或 `*_v1` 目录当作版本机制；

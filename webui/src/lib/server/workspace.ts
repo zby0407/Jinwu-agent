@@ -298,6 +298,12 @@ export async function ensureThreadWorkspace(
 export async function getWorkspaceDir(
   threadId?: string | null
 ): Promise<string> {
+  return (await requireWorkspaceBinding(threadId)).workspace;
+}
+
+export async function requireWorkspaceBinding(
+  threadId?: string | null
+): Promise<WorkspaceBinding> {
   if (!threadId?.trim()) {
     throw new Error("尚未选择任务。请先开始或打开一个研究会话。" );
   }
@@ -324,7 +330,7 @@ export async function getWorkspaceDir(
   if (!stat.isDirectory()) {
     throw new Error("任务工作区不是目录。" );
   }
-  return workspace;
+  return { ...binding, workspace };
 }
 
 /** Project inputs have a separate read-only namespace, never a write fallback. */
