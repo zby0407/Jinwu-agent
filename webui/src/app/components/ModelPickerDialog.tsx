@@ -22,6 +22,7 @@ export interface ManagedModelOption {
 interface ModelPickerDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  triggerRef?: React.RefObject<HTMLButtonElement | null>;
   models: ReadonlyArray<ManagedModelOption>;
   activeModel: ManagedModelOption | null;
   defaultModel: ManagedModelOption | null;
@@ -150,6 +151,7 @@ function groupModels(models: ReadonlyArray<ManagedModelOption>): ModelGroup[] {
 export function ModelPickerDialog({
   open,
   onOpenChange,
+  triggerRef,
   models,
   activeModel,
   defaultModel,
@@ -174,11 +176,14 @@ export function ModelPickerDialog({
   useEffect(() => {
     if (!open) return;
     const handlePointerDown = (event: PointerEvent) => {
-      if (!panelRef.current?.contains(event.target as Node))
-        onOpenChange(false);
+      const target = event.target as Node;
+      if (panelRef.current?.contains(target) || triggerRef?.current?.contains(target)) return;
+      onOpenChange(false);
     };
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onOpenChange(false);
+      if (event.key !== "Escape") return;
+      onOpenChange(false);
+      triggerRef?.current?.focus({ preventScroll: true });
     };
     document.addEventListener("pointerdown", handlePointerDown);
     document.addEventListener("keydown", handleKeyDown);
@@ -186,7 +191,7 @@ export function ModelPickerDialog({
       document.removeEventListener("pointerdown", handlePointerDown);
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [open, onOpenChange]);
+  }, [open, onOpenChange, triggerRef]);
 
   const availableProviders = useMemo(
     () =>
@@ -242,7 +247,7 @@ export function ModelPickerDialog({
       role="dialog"
       aria-modal="false"
       aria-label="选择当前会话使用的模型"
-      className="absolute bottom-full left-0 z-50 mb-2 flex w-[min(34rem,calc(100vw-5rem))] flex-col overflow-hidden rounded-xl border border-border/80 bg-background/95 shadow-xl shadow-black/10 backdrop-blur-xl dark:shadow-black/35"
+      className="absolute bottom-full left-0 z-50 mb-2 flex w-[min(34rem,calc(100vw-5rem))] max-w-[100cqw] flex-col overflow-hidden rounded-xl border border-border/80 bg-background/95 shadow-xl shadow-black/10 backdrop-blur-xl dark:shadow-black/35"
     >
       <div className="flex h-12 items-center gap-2.5 border-b border-border/80 px-3">
         <Search

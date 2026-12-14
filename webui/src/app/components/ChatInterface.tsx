@@ -522,6 +522,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     const [autoApproveMenuOpen, setAutoApproveMenuOpen] = useState(false);
     const [retryingAgentInitialization, setRetryingAgentInitialization] = useState(false);
     const [modelPickerOpen, setModelPickerOpen] = useState(false);
+    const modelTriggerRef = useRef<HTMLButtonElement>(null);
     const {
       registry: modelRegistry,
       loading: modelRegistryLoading,
@@ -2703,7 +2704,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                 style={{ height: composerHeight }}
                 rows={2}
               />
-              <div className="flex items-center justify-between gap-2 px-2.5 pb-2.5 pt-1.5 sm:px-3">
+              <div className="relative flex items-center justify-between gap-2 px-2.5 pb-2.5 pt-1.5 [container-type:inline-size] sm:px-3">
                 <div className="flex min-w-0 flex-wrap items-center gap-1">
                   <input
                     ref={uploadInputRef}
@@ -2847,10 +2848,10 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                     </div>
                   )}
                   {currentModel && (
-                    <div className="relative">
+                    <div className="[@container(min-width:48rem)]:relative">
                       <button
+                        ref={modelTriggerRef}
                         type="button"
-                        onPointerDown={(event) => event.stopPropagation()}
                         onClick={() => setModelPickerOpen((open) => !open)}
                         title={`当前模型：${currentModel.name}${currentModel.provider ? `（${currentModel.provider}）` : ""}。点击更改`}
                         aria-label="更改当前会话的模型"
@@ -2866,6 +2867,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                       </button>
                       <ModelPickerDialog
                         open={modelPickerOpen}
+                        triggerRef={modelTriggerRef}
                         onOpenChange={setModelPickerOpen}
                         models={pickerModels}
                         activeModel={
