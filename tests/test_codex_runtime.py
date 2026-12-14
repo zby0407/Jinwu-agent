@@ -418,7 +418,7 @@ async def test_fork_message_uses_selected_turn_and_preserves_source(
         "threadId": "jw-1",
         "codexThreadId": "codex-1",
         "cwd": "/tmp/work",
-        "model": "m",
+        "model": "lab/shared",
         "provider": "custom-openai",
         "modelOverride": {
             "model": "override-model",
@@ -475,7 +475,7 @@ async def test_fork_message_uses_selected_turn_and_preserves_source(
     class FakeClient:
         async def request(self, method, params, timeout=0):
             calls.append((method, params))
-            return {"thread": {"id": "codex-fork"}}
+            return {"modelProvider": "custom", "thread": {"id": "codex-fork"}}
 
     async def ensure_client():
         return FakeClient()
@@ -492,7 +492,12 @@ async def test_fork_message_uses_selected_turn_and_preserves_source(
     assert calls == [
         (
             "thread/fork",
-            {"threadId": "codex-1", "lastTurnId": "turn-2"},
+            {
+                "threadId": "codex-1",
+                "lastTurnId": "turn-2",
+                "modelProvider": "custom",
+                "model": "lab/shared",
+            },
         )
     ]
     assert child_id != "jw-1"
@@ -616,7 +621,7 @@ async def test_regenerate_message_replays_only_target_prompt_on_child(
         async def request(self, method, params, timeout=0):
             calls.append((method, params))
             if method == "thread/fork":
-                return {"thread": {"id": "codex-child"}}
+                return {"modelProvider": "openai", "thread": {"id": "codex-child"}}
             if method == "turn/start":
                 return {"turn": {"id": "turn-new"}}
             raise AssertionError(method)
@@ -652,7 +657,12 @@ async def test_regenerate_message_replays_only_target_prompt_on_child(
     assert result["turnId"] == "turn-new"
     assert calls[0] == (
         "thread/fork",
-        {"threadId": "codex-1", "lastTurnId": "turn-1"},
+        {
+            "threadId": "codex-1",
+            "lastTurnId": "turn-1",
+            "modelProvider": "openai",
+            "model": "model-a",
+        },
     )
     turn_start = next(params for method, params in calls if method == "turn/start")
     assert turn_start["input"] == [{"type": "text", "text": "redo this answer"}]

@@ -572,6 +572,17 @@ def get_chat_model(
         >>> model = get_chat_model("gpt-4o")  # OpenAI model
         >>> model = get_chat_model("claude-3-opus-20240229", provider="anthropic")  # Full ID
     """
+    from jw.model_accounts import is_named, require_account
+
+    account = None
+    if provider and (
+        is_named(provider)
+        or (provider == "custom-openai" and not os.environ.get("CUSTOM_OPENAI_API_KEY"))
+    ):
+        from jw.config import get_effective_config
+
+        account = require_account(get_effective_config(), provider)
+        provider = "custom-openai"
     model = model or DEFAULT_MODEL
 
     # Look up short name in registry (provider-aware)
@@ -656,7 +667,11 @@ def get_chat_model(
                     "http_async_client", httpx.AsyncClient(trust_env=False)
                 )
         if provider == "custom-openai":
-            base_url = os.environ.get("CUSTOM_OPENAI_BASE_URL", "")
+            base_url = (
+                account.base_url
+                if account
+                else os.environ.get("CUSTOM_OPENAI_BASE_URL", "")
+            )
             if not base_url:
                 raise ValueError(
                     "CUSTOM_OPENAI_BASE_URL environment variable is required when using "
@@ -673,7 +688,7 @@ def get_chat_model(
             base_url = base_url_default
         if base_url:
             kwargs["base_url"] = base_url
-        api_key = os.environ.get(api_key_env, "")
+        api_key = account.api_key if account else os.environ.get(api_key_env, "")
         if api_key:
             kwargs["api_key"] = api_key
         elif provider in {"dashscope", "dashscope-code"}:

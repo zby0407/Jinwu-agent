@@ -149,20 +149,8 @@ async def get_model_config(_request: Request) -> JSONResponse:
 
 async def post_model_config(request: Request) -> JSONResponse:
     """Save model configuration in non-desktop deployments, then recycle Codex."""
-    from jw.desktop_setup import SetupError, configure_from_payload
-
     from jw.codex_runtime.service import codex_runtime_service
-
-    service = codex_runtime_service()
-    if service.has_active_turns():
-        return JSONResponse(
-            {
-                "ok": False,
-                "error": "有正在运行的会话轮次，请完成或停止后再保存模型配置。",
-            },
-            status_code=409,
-            headers={"Cache-Control": "no-store"},
-        )
+    from jw.desktop_setup import SetupError, configure_from_payload
 
     try:
         payload = await request.json()
@@ -172,15 +160,29 @@ async def post_model_config(request: Request) -> JSONResponse:
             status_code=400,
             headers={"Cache-Control": "no-store"},
         )
+    service = codex_runtime_service()
+    if service.has_active_turns() or getattr(service, "configuring", False):
+        return JSONResponse(
+            {
+                "ok": False,
+                "error": "有正在运行的会话轮次，请完成或停止后再保存模型配置。",
+            },
+            status_code=409,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    service.configuring = True
     try:
         result = await asyncio.to_thread(configure_from_payload, payload)
+        await service.restart_for_configuration()
     except SetupError as exc:
         return JSONResponse(
             {"ok": False, "error": str(exc)},
             status_code=400,
             headers={"Cache-Control": "no-store"},
         )
-    await service.restart_for_configuration()
+    finally:
+        service.configuring = False
     return JSONResponse(
         {"ok": True, "available": True, **result},
         headers={"Cache-Control": "no-store"},

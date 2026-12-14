@@ -17,6 +17,7 @@ import { BrandLogoSvg, modelBrandIcon } from "@/lib/providerIcons";
 export interface ManagedModelOption {
   model: string;
   model_provider?: string;
+  accountName?: string;
 }
 
 interface ModelPickerDialogProps {
@@ -134,7 +135,7 @@ function sameModel(
 function groupModels(models: ReadonlyArray<ManagedModelOption>): ModelGroup[] {
   const groups = new Map<string, ManagedModelOption[]>();
   for (const model of models) {
-    const group = model.model_provider
+    const group = model.accountName ? `自定义接口 · ${model.accountName}` : model.model_provider
       ? providerLabel(model.model_provider)
       : familyOf(model);
     const existing = groups.get(group);
@@ -206,7 +207,7 @@ export function ModelPickerDialog({
       (model) =>
         (!selectedProvider || model.model_provider === selectedProvider) &&
         (!query ||
-          `${model.model} ${model.model_provider ?? ""}`
+          `${model.model} ${model.accountName ?? model.model_provider ?? ""}`
             .toLowerCase()
             .includes(query))
     );
@@ -253,7 +254,7 @@ export function ModelPickerDialog({
           type="text"
           value={search}
           onChange={(event) => setSearch(event.target.value)}
-          placeholder="搜索模型"
+          placeholder={models.some((m) => m.accountName) ? "搜索模型或账号" : "搜索模型"}
           autoFocus
           onKeyDown={(event) => {
             if (event.key === "Enter") event.preventDefault();
@@ -277,7 +278,7 @@ export function ModelPickerDialog({
                 key={item}
                 value={item}
               >
-                {providerShortLabel(item)}
+                {models.find((m) => m.model_provider === item)?.accountName || providerShortLabel(item)}
               </option>
             ))}
           </select>
@@ -315,7 +316,7 @@ export function ModelPickerDialog({
             key={group.family}
             className="py-0.5"
           >
-            <div className="px-2.5 pb-1 pt-2 text-[10px] font-semibold tracking-[0.08em] text-muted-foreground/80">
+            <div className="break-words px-2.5 pb-1 pt-2 text-[11px] font-semibold tracking-[0.08em] text-muted-foreground">
               {group.family}
             </div>
             <div>
@@ -329,7 +330,7 @@ export function ModelPickerDialog({
                     type="button"
                     key={key}
                     aria-label={`选择模型 ${model.model}${
-                      model.model_provider
+                      model.accountName ? `，账号 ${model.accountName}` : model.model_provider
                         ? `，提供方 ${model.model_provider}`
                         : ""
                     }${isDefault ? "（默认）" : ""}`}
@@ -344,7 +345,7 @@ export function ModelPickerDialog({
                     <ModelBrandBadge model={model} />
                     <span className="min-w-0">
                       <span className="block truncate text-[13px] font-medium text-foreground">
-                        {displayModelName(model)}
+                        {model.accountName ? model.model : displayModelName(model)}
                       </span>
                     </span>
                     <span className="text-[10px] text-muted-foreground">

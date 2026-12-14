@@ -80,6 +80,7 @@ import { CodingPlanUsageIndicator } from "@/app/components/CodingPlanUsageIndica
 import { ContextUsageIndicator } from "@/app/components/ContextUsageIndicator";
 import { computeContextUsage } from "@/lib/contextUsage";
 import { ModelPickerDialog, type ManagedModelOption } from "@/app/components/ModelPickerDialog";
+import { canonicalProvider, isScopedModel } from "@/lib/modelAccounts";
 import { BrandLogoSvg, modelBrandIcon } from "@/lib/providerIcons";
 import { getConfig } from "@/lib/config";
 import {
@@ -574,19 +575,22 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     } = useChatContext();
     // Picker source: only the provider-native models exposed by model
     // management. There is deliberately no static registry or curated fallback.
+    const selectedProvider = canonicalProvider(modelOverride?.model_provider ?? modelRegistry.defaultEntry?.provider ?? undefined);
+    const selectedAccount = modelRegistry.accounts?.find((account) => account.id === selectedProvider);
     const pickerModels = useMemo(() => {
       return modelRegistry.entries
         .filter((e) => {
-          const provider = e.provider.toLowerCase();
-          if (provider === "openai" || provider === "codex") return true;
-          if (provider === "custom-openai" || provider === "openai-compatible" || provider === "custom") {
-            return e.name.includes("/");
+          const provider = canonicalProvider(e.provider.toLowerCase());
+          if (provider === "openai") return true;
+          if (e.accountName || provider === "custom-openai") {
+            return isScopedModel(e.name);
           }
           return false;
         })
         .map((e) => ({
           model: e.name,
           model_provider: e.provider,
+          accountName: e.accountName,
         }));
     }, [modelRegistry.entries]);
     // What model will the next turn use? The pill is forward-looking — it
@@ -603,14 +607,15 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     // persist usage_metadata, so it isn't reliably available here.
     const currentModel = useMemo(() => {
       if (modelOverride) {
-        return formatModel(modelOverride.model, modelOverride.model_provider);
+        return formatModel(modelOverride.model, selectedAccount?.name ?? modelOverride.model_provider);
       }
       if (modelRegistry.defaultEntry) {
         return formatModel(
           modelRegistry.defaultEntry.name,
-          modelRegistry.defaultEntry.provider ?? undefined
+          selectedAccount?.name ?? modelRegistry.defaultEntry.provider ?? undefined
         );
       }
+      if (pickerModels.length) return { name: "选择模型", provider: null };
       for (let i = messages.length - 1; i >= 0; i--) {
         const m = messages[i];
         if (m.type !== "ai") continue;
@@ -626,6 +631,8 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       messages,
       modelOverride,
       modelRegistry.defaultEntry,
+      selectedAccount,
+      pickerModels,
     ]);
 
     const contextUsage = useMemo(
@@ -940,7 +947,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
           await setModelOverride(next);
           toast.success(
             `模型已切换为 ${managed.model}${
-              managed.model_provider ? ` (${managed.model_provider})` : ""
+              managed.model_provider ? ` (${managed.accountName ?? managed.model_provider})` : ""
             }。`
           );
           return true;
@@ -994,11 +1001,17 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
               toast.error("模型管理列表仍在加载，请稍后重试。");
               return;
             }
-            const managed = pickerModels.find(
+            const matches = pickerModels.filter(
               (item) =>
                 item.model === cmd.model &&
-                (!cmd.provider || item.model_provider === cmd.provider)
+                (!cmd.provider || item.model_provider === cmd.provider || item.accountName === cmd.provider)
             );
+            if (matches.length > 1) {
+              toast.error("多个账号提供该模型，请在模型列表中选择账号。");
+              setModelPickerOpen(true);
+              return;
+            }
+            const managed = matches[0];
             if (!managed) {
               toast.error(
                 "该模型不在模型管理的可用模型列表中，请先在模型与 API 中配置。"
@@ -2860,7 +2873,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                       >
                         <ModelTriggerIcon model={currentModel} />
                         <span className="min-w-0 truncate font-medium text-foreground">
-                          {currentModel.name}
+                          {selectedAccount ? `${selectedAccount.name} · ` : ""}{currentModel.name}
                         </span>
                         <ChevronDown className="size-3 shrink-0 opacity-60" aria-hidden="true" />
                       </button>

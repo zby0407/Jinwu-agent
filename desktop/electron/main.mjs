@@ -312,6 +312,10 @@ function serializeSetupStatus(status) {
     schema: Array.isArray(status.schema) ? status.schema : [],
     hasCredential: status.hasCredential,
     credentialProviders: status.credentialProviders ?? [],
+    customOpenAIAccounts: status.customOpenAIAccounts ?? [],
+    defaultAccountId: status.defaultAccountId ?? null,
+    reasoningEffort: status.reasoningEffort,
+    agentModelOverrides: status.agentModelOverrides,
     proxyMode: status.proxyMode ?? 'env',
     proxyModeSource: status.proxyModeSource ?? 'config',
     proxyModeOverridden: status.proxyModeOverridden ?? false,
@@ -394,6 +398,9 @@ async function saveConfigurationFromPayload(payload) {
   }
   state.setupSaving = true;
   try {
+    if (readPendingSetup(paths.userDataDir)) {
+      return { httpStatus: 409, ok: false, error: '上一项配置正在等待应用，请稍后重新读取。' };
+    }
     await validateSetupConfiguration({ ...setupOptions(), payload });
     stageSetup(paths.userDataDir, payload);
     const applied = await applyPendingSetup();
@@ -790,10 +797,10 @@ function setupOptions() {
   };
 }
 
-async function setMaintenance(enabled) {
+async function setMaintenance(enabled, modelChange = false) {
   const response = await fetch(`http://127.0.0.1:${state.ports.backendPort}/api/desktop-maintenance`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'x-jw-desktop-token': desktopControlToken },
-    body: JSON.stringify({ enabled }), signal: AbortSignal.timeout(3000),
+    body: JSON.stringify({ enabled, modelChange }), signal: AbortSignal.timeout(modelChange ? 20000 : 3000),
   });
   if (!response.ok) throw new Error('后台暂时无法确认任务状态，配置等待应用。');
   return response.json();
@@ -807,13 +814,17 @@ async function applyPendingSetup() {
   try {
     if (state.supervisor?.isRunning('backend')) {
       if (!state.servicesReady) return false;
-      const gate = await setMaintenance(true);
+      const modelChange = payload.provider === 'custom-openai';
+      if (modelChange && !await frontendQueueIdle(state.window?.webContents)) return false;
       maintenanceHeld = true;
-      if (gate.inFlight !== 0 || !await frontendQueueIdle(state.window?.webContents) || !await backendIdle(`http://127.0.0.1:${state.ports.backendPort}`)) return false;
+      const gate = await setMaintenance(true, modelChange);
+      if (gate.inFlight !== 0) return false;
+      if (modelChange && !gate.modelChangeReady) return false;
+      if (!modelChange && (!await frontendQueueIdle(state.window?.webContents) || !await backendIdle(`http://127.0.0.1:${state.ports.backendPort}`))) return false;
     }
     await saveSetupConfiguration({ ...setupOptions(), payload });
-    state.setupStatus = await getSetupStatus(state.runtime);
     clearPendingSetup(paths.userDataDir);
+    state.setupStatus = await getSetupStatus(state.runtime);
     applied = true;
     return true;
   } catch (error) {
