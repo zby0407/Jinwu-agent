@@ -1,4 +1,5 @@
 import json
+import subprocess
 import sys
 
 import pytest
@@ -130,8 +131,14 @@ def test_runner_rejects_script_collision(name):
 def test_wiki_self_test_cannot_write_outside_temporary_directory(tmp_path):
     target = tmp_path / "original"
     target.write_text("unchanged")
+    child_target = str(target)
+    if sys.platform == "win32":
+        child_target = subprocess.check_output(
+            ["wsl.exe", "--exec", "wslpath", "-a", child_target], text=True, timeout=10
+        ).strip()
+        assert child_target.startswith("/mnt/")
     result = _execute_script(
-        f"from pathlib import Path; Path({str(target)!r}).write_text('changed')",
+        f"from pathlib import Path; Path({child_target!r}).write_text('changed')",
         "probe.py",
         argv=[],
         stdin="",

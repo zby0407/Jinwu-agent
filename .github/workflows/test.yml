@@ -27,6 +27,20 @@ jobs:
           cache-dependency-glob: "**/pyproject.toml"
       - name: Install dependencies
         run: uv sync --dev --extra solar
+      - name: Provision isolated Python execution on Windows
+        if: runner.os == 'Windows'
+        uses: Vampire/setup-wsl@3b46b44374d5d0ae94654c45d114a3ed7a0e07a8
+        with:
+          distribution: Debian
+          wsl-version: 2
+          set-as-default: true
+          additional-packages: python3 bubblewrap
+      - name: Verify Windows sandbox prerequisites
+        if: runner.os == 'Windows'
+        run: |
+          wsl.exe --exec wslpath -a "$env:RUNNER_TEMP"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          wsl.exe --exec /usr/bin/bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc -- /usr/bin/python3 --version
       - name: Run pytest
         run: uv run pytest -v --timeout=30
       - name: Run knowledge-base wiring tests
