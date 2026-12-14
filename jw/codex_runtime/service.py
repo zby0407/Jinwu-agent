@@ -2538,7 +2538,7 @@ class CodexRuntimeService:
         if method == "turn/started":
             turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
             started_turn = str(turn.get("id") or "")
-            if started_turn:
+            if started_turn and self._turn_status(jw_thread_id, started_turn) is None:
                 already_tracked = self._active_turns.get(jw_thread_id) == started_turn
                 self._active_turns[jw_thread_id] = started_turn
                 if not already_tracked:

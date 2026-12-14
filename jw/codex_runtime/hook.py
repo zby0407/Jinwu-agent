@@ -82,6 +82,7 @@ def _bot_role_context() -> str:
         '{"kind":"existing","thread_id":"…"} 已有会话），并向用户简短确认。\n'
         "- 派发运行结束且交付有效：用 jw_bot_task_close 关闭，把结论和产物路径总结给用户；"
         "运行未交付：用 jw_bot_task_comment 跟进，或与用户商量后重派/取消（jw_bot_task_cancel）。\n"
+        "- 派发状态 interrupted 只表示本轮中断，不代表任务失败或取消。等待用户明确要求再重派，不能因通知自动重试、关闭或取消。\n"
         "- 用户拥有最高权限：任务被用户完成/取消/重开后不要试图改回；"
         "工具返回 revision_conflict / stale_dispatch / invalid_transition / user_override 时，"
         "先 jw_bot_task 刷新最新状态，向用户说明，不要重试覆盖用户的决定。\n"

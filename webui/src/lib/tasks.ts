@@ -15,9 +15,13 @@ export type TaskResult = {
 };
 export type TaskDispatch = {
   id: string; thread_id: string; runtime: "codex" | "langgraph"; workspace_path: string;
-  state: "pending" | "starting" | "running" | "finished" | "failed" | "unknown" | "superseded";
+  state: "pending" | "starting" | "running" | "finished" | "interrupted" | "failed" | "unknown" | "superseded";
   run_id: string | null; error: { code: string; message: string } | null;
   created_at: string; updated_at: string;
+};
+export const dispatchNames: Record<TaskDispatch["state"], string> = {
+  pending: "等待派发", starting: "正在启动会话", running: "会话运行中", finished: "会话已结束",
+  interrupted: "本轮已中断", failed: "派发失败", unknown: "启动状态未知", superseded: "派发已失效",
 };
 export type WorkspaceTask = {
   id: string; code: string; title: string; description: string; status: TaskStatus;

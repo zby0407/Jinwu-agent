@@ -195,6 +195,24 @@ def open_beneath(root, parts):
     return descriptor
 
 
+def _interrupted(dispatch):
+    return dispatch and (
+        dispatch["state"] == "interrupted"
+        or dispatch["state"] == "failed"
+        and (dispatch.get("error") or {}).get("code") == "turn_interrupted"
+    )
+
+
+def _public_task(task):
+    latest = task["latest_dispatch"]
+    if _interrupted(latest) and latest["state"] == "failed":
+        return {
+            **task,
+            "latest_dispatch": {**latest, "state": "interrupted", "error": None},
+        }
+    return task
+
+
 class TaskService:
     def __init__(self, base):
         self.store = TaskStore(base)
@@ -218,7 +236,10 @@ class TaskService:
             return self._response(conn, self._task(conn, task_id))
 
     def _response(self, conn, task):
-        return {"task": task, "workspace_revision": self.store.revision(conn)}
+        return {
+            "task": _public_task(task),
+            "workspace_revision": self.store.revision(conn),
+        }
 
     def revision(self, since=0):
         if isinstance(since, bool) or not isinstance(since, int) or since < 0:
@@ -236,7 +257,8 @@ class TaskService:
         query = text(filters.get("q", ""), "q", maximum=240).casefold()
         with self.store.transaction(write=False) as conn:
             items = [
-                json.loads(row[0]) for row in conn.execute("SELECT document FROM tasks")
+                _public_task(json.loads(row[0]))
+                for row in conn.execute("SELECT document FROM tasks")
             ]
             for name in ("status", "priority"):
                 if name in filters:
@@ -277,6 +299,22 @@ class TaskService:
                 )
             ]
             if kind == "activity":
+                interrupted = {
+                    row[0]
+                    for row in conn.execute(
+                        "SELECT id FROM dispatches WHERE task_id=? AND "
+                        "(json_extract(document,'$.error.code')='turn_interrupted' OR "
+                        "json_extract(document,'$.state')='interrupted')",
+                        (task_id,),
+                    )
+                }
+                for item in items:
+                    data = item["data"]
+                    if (
+                        data.get("state") == "failed"
+                        and data.get("dispatch_id") in interrupted
+                    ):
+                        data["state"] = "interrupted"
                 items.sort(key=lambda item: item["seq"])
                 record_key = lambda item: item["seq"]
             else:
@@ -421,7 +459,7 @@ class TaskService:
                 "SELECT document FROM dispatches WHERE id=?", (dispatch_id,)
             ).fetchone()
             dispatch = json.loads(row[0])
-            if dispatch["state"] in UNSETTLED:
+            if dispatch["state"] in UNSETTLED or dispatch["state"] == "interrupted":
                 dispatch.update(state="superseded", updated_at=now())
                 conn.execute(
                     "UPDATE dispatches SET document=? WHERE id=?",
@@ -487,6 +525,7 @@ class TaskService:
     def _agent_active(task, dispatch):
         if (
             task["active_dispatch_id"] != dispatch["id"]
+            or dispatch["state"] in {"failed", "superseded"}
             or task["status"] not in OPEN_STATUSES
         ):
             raise TaskError("stale_dispatch", "本次派发已失效", 409)
@@ -509,6 +548,7 @@ class TaskService:
                     and task["active_dispatch_id"]
                     and dispatch
                     and dispatch["id"] == task["active_dispatch_id"]
+                    and dispatch["state"] not in {"interrupted", "failed", "superseded"}
                     and dispatch["thread_id"] == thread_id
                 ):
                     private = json.loads(
@@ -542,7 +582,10 @@ class TaskService:
         ).fetchall()
         for item in row:
             document = json.loads(item[0])
-            if (document.get("actor") or {}).get("kind") == "user":
+            if (document.get("actor") or {}).get("kind") == "user" or (
+                document.get("type") == "dispatch_updated"
+                and document["data"].get("state") == "interrupted"
+            ):
                 raise TaskError(
                     "user_override",
                     "任务在此唤醒之后有用户修改，请与用户确认后再操作",
@@ -590,6 +633,10 @@ class TaskService:
                     return replay
                 task = self._task(conn, task_id)
                 caller = dispatch and self._agent_active(task, dispatch)
+                if dispatch and dispatch["state"] == "interrupted":
+                    raise TaskError(
+                        "dispatch_interrupted", "本轮已中断，请在重跑确认后写入", 409
+                    )
                 actor = caller or actor or USER
                 if operation != "comments" and context is None:
                     self._revision(task, body)
@@ -601,6 +648,12 @@ class TaskService:
                     raise TaskError("invalid_transition", "请先重开任务", 409)
                 if wake is not None and operation in ("dispatch", "complete", "cancel"):
                     self._wake_causality(conn, task_id, wake)
+                    if _interrupted(task["latest_dispatch"]):
+                        raise TaskError(
+                            "user_confirmation_required",
+                            "本轮已中断，请等待用户确认",
+                            409,
+                        )
                 data = {}
                 extra = {}
                 event = {
@@ -822,6 +875,8 @@ class TaskService:
 
     @staticmethod
     def _public_dispatch(dispatch):
+        if _interrupted(dispatch):
+            dispatch = {**dispatch, "state": "interrupted", "error": None}
         return {
             key: dispatch[key]
             for key in (
@@ -845,7 +900,14 @@ class TaskService:
             ]
 
     def dispatch_update(
-        self, dispatch_id, state, *, expected=None, run_id=None, error=None
+        self,
+        dispatch_id,
+        state,
+        *,
+        expected=None,
+        expected_run_id=...,
+        run_id=None,
+        error=None,
     ):
         with self.store.transaction() as conn:
             row = conn.execute(
@@ -856,6 +918,14 @@ class TaskService:
             dispatch = json.loads(row["document"])
             if dispatch["state"] == "superseded" or (
                 expected and dispatch["state"] not in expected
+            ):
+                return False
+            if expected_run_id is not ... and dispatch["run_id"] != expected_run_id:
+                return False
+            task = self._task(conn, row["task_id"])
+            if dispatch["state"] in {"interrupted", "failed"} and (
+                task["active_dispatch_id"] != dispatch_id
+                or task["status"] not in OPEN_STATUSES
             ):
                 return False
             if (
@@ -871,7 +941,6 @@ class TaskService:
                 "UPDATE dispatches SET document=? WHERE id=?",
                 (encode(dispatch), dispatch_id),
             )
-            task = self._task(conn, row["task_id"])
             if (task["latest_dispatch"] or {}).get("id") == dispatch_id:
                 task["latest_dispatch"] = self._public_dispatch(dispatch)
             self._save(
