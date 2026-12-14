@@ -123,7 +123,7 @@
 .task-cancellation { background: var(--surface-subtle); border-radius: 9px; padding: 14px; }
 .task-cancellation h3 { font-size: 12px; font-weight: 500; margin-bottom: 6px; }
 .task-conversation-chips { position: absolute; top: 10px; left: 20px; right: 110px; z-index: 10; display: flex; gap: 6px; pointer-events: none; }
-.task-conversation-chips button { display: inline-flex; gap: 7px; align-items: center; pointer-events: auto; min-width: 0; max-width: 280px; padding: 5px 9px; border: 1px solid var(--canvas-border); border-radius: 20px; background: var(--canvas-bg); box-shadow: var(--canvas-shadow); font-size: 10px; color: var(--text-secondary); }
+.task-conversation-chips button { display: inline-flex; gap: 7px; align-items: center; pointer-events: auto; min-width: 0; max-width: 280px; padding: 5px 9px; border: 1px solid var(--canvas-border); border-radius: 20px; background: color-mix(in srgb, var(--canvas-bg) 88%, transparent); backdrop-filter: blur(8px); box-shadow: var(--canvas-shadow); font-size: 10px; color: var(--text-secondary); }
 .task-conversation-chips button > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 1000px) { .task-row-assignee { width: 90px; } .task-filterbar { gap: 7px; } .task-search input { width: 110px; } }
 @media (max-width: 600px) {
