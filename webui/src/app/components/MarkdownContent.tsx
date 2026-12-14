@@ -28,6 +28,7 @@ interface MarkdownContentProps {
   content: string;
   /** Workspace path of a previewed document; chat messages omit this. */
   workspaceDocumentPath?: string;
+  projectFileUrl?: (path: string) => string;
   className?: string;
   /** When true, defer expensive renders (e.g. mermaid) until streaming ends. */
   isStreaming?: boolean;
@@ -145,6 +146,7 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
   ({
     content,
     workspaceDocumentPath,
+    projectFileUrl,
     className = "",
     isStreaming = false,
     allowHorizontalOverflow = false,
@@ -216,7 +218,7 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
               // Inline code that names a workspace or memory file becomes a
               // click-to-open link. ChatInterface (or any ancestor) listens
               // for `jw:open-file` and routes to the right dialog.
-              const link = !isBlock && !isLinkLabel ? detectFileLink(code) : null;
+              const link = !projectFileUrl && !isBlock && !isLinkLabel ? detectFileLink(code) : null;
               if (link) {
                 return (
                   <button
@@ -246,6 +248,12 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
               );
             },
             img({ src, alt }: { src?: string | Blob; alt?: string }) {
+              if (projectFileUrl && workspaceDocumentPath && typeof src === "string") {
+                const image = resolveWorkspaceLink(src, workspaceDocumentPath);
+                return image?.kind === "workspace"
+                  ? <img src={projectFileUrl(image.path)} alt={alt ?? ""} className="max-w-full" />
+                  : <span>{alt}</span>;
+              }
               // Workspace image artifacts: the model embeds produced figures
               // with markdown image syntax and a workspace-relative path
               // (e.g. deliverables/roc.png) or an absolute run path. Serve the
@@ -277,7 +285,7 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
                   raw = encoded;
                 }
                 const link = detectFileLink(raw);
-                if (!link) {
+                if (!link || projectFileUrl) {
                   return <span><FileLinkLabelContext.Provider value={true}>{children}</FileLinkLabelContext.Provider></span>;
                 }
                 return (
@@ -295,6 +303,9 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
                 ? resolveWorkspaceLink(href, workspaceDocumentPath)
                 : null;
               if (relativeFile) {
+                if (projectFileUrl) {
+                  return <a href={projectFileUrl(relativeFile.path)} download>{children}</a>;
+                }
                 return (
                   <button
                     type="button"

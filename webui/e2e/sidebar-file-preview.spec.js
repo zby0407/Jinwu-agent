@@ -256,6 +256,52 @@ test.beforeEach(async ({ page }) => {
   backend = await mockBackend(page);
 });
 
+test("project files survive a session switch and preview the chosen source only", async ({ page }) => {
+  const second = "00000000-0000-4000-8000-000000000062";
+  const other = "00000000-0000-4000-8000-000000000063";
+  const navigate = (id) => page.evaluate((next) => {
+    const url = new URL(location.href);
+    url.searchParams.set("threadId", next);
+    history.pushState(null, "", url);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  }, id);
+  await page.route("**/api/workspace?**", (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    if (query.get("scope") !== "project") return route.fallback();
+    if (query.get("threadId") === other) {
+      return route.fulfill({ json: { projectId: "beta", entries: [] } });
+    }
+    const file = DELIVERABLE_ENTRIES[0];
+    const entries = query.get("path") === "deliverables" || query.has("recursive")
+      ? [
+        { ...file, sourceRun: "shared", sourceLabel: "项目共享" },
+        { ...file, sourceRun: "old", sourceLabel: "历史记录", readOnly: true },
+      ]
+      : [ROOT_ENTRIES[0]];
+    return route.fulfill({ json: { projectId: "alpha", entries } });
+  });
+  await page.route("**/api/workspace/file?**", (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    return route.fulfill({ body: `${query.get("threadId")} / ${query.get("sourceRun")}` });
+  });
+  await page.goto(`/?threadId=${THREAD_ID}&inspector=1`);
+  const panel = page.getByRole("tabpanel", { name: "工作区" });
+  await panel.getByText("deliverables", { exact: true }).click();
+  await expect(panel.getByText("report.md")).toHaveCount(2);
+  await navigate(second);
+  await panel.getByText("历史记录", { exact: true }).click();
+  await expect(panel.getByText(`${second} / old`)).toBeVisible();
+  await expect(panel.getByRole("button", { name: "删除" })).toHaveCount(0);
+  await panel.getByRole("button", { name: "返回文件列表" }).click();
+  await panel.getByRole("button", { name: "按类型" }).click();
+  await panel.getByText(/项目共享 \/ deliverables/).click();
+  await expect(panel.getByText(`${second} / shared`)).toBeVisible();
+  await navigate(other);
+  await expect(panel.getByText("项目文件 · beta")).toBeVisible();
+  await expect(panel.getByText("工作区中暂无文件")).toBeVisible();
+  await expect(panel.getByText(/report\.md|历史记录/)).toHaveCount(0);
+});
+
 test("workspace files preview inside the sidebar and return to the list", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(`/?threadId=${THREAD_ID}`);

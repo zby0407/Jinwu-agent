@@ -77,11 +77,13 @@ const MAX_INLINE_TEXT_BYTES = 2 * 1024 * 1024;
 export function workspaceFileUrl(
   path: string,
   download = false,
-  threadId?: string | null
+  threadId?: string | null,
+  sourceRun?: string
 ): string {
   const qs = new URLSearchParams({ path });
   if (download) qs.set("download", "1");
   if (threadId) qs.set("threadId", threadId);
+  if (sourceRun) qs.set("sourceRun", sourceRun);
   return `/api/workspace/file?${qs.toString()}`;
 }
 
@@ -104,6 +106,9 @@ export const WorkspaceFileDialog = React.memo<{
   onChanged?: () => void;
   /** Artifact previews are immutable: hide edit/delete controls. */
   readOnly?: boolean;
+  previewThreadId?: string;
+  sourceRun?: string;
+  sourceLabel?: string;
   /** Render inside the current file browser instead of opening a modal. */
   inline?: boolean;
   expanded?: boolean;
@@ -114,11 +119,15 @@ export const WorkspaceFileDialog = React.memo<{
   onClose,
   onChanged,
   readOnly = false,
+  previewThreadId,
+  sourceRun,
+  sourceLabel,
   inline = false,
   expanded = false,
   onExpandedChange,
 }) => {
-  const [threadId] = useQueryState("threadId");
+  const [activeThreadId] = useQueryState("threadId");
+  const threadId = previewThreadId ?? activeThreadId;
   const previewRef = useRef<HTMLDivElement | null>(null);
   const [content, setContent] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -180,7 +189,7 @@ export const WorkspaceFileDialog = React.memo<{
     setError(null);
     setEditing(false);
     setActionError(null);
-    fetch(workspaceFileUrl(path, false, threadId))
+    fetch(workspaceFileUrl(path, false, threadId, sourceRun))
       .then(async (res) => {
         if (!res.ok) {
           const body = await res.json().catch(() => null);
@@ -200,7 +209,7 @@ export const WorkspaceFileDialog = React.memo<{
     return () => {
       cancelled = true;
     };
-  }, [path, kind, tooBigForText, threadId, reloadKey]);
+  }, [path, kind, tooBigForText, threadId, sourceRun, reloadKey]);
 
   if (!path) return null;
 
@@ -353,7 +362,7 @@ export const WorkspaceFileDialog = React.memo<{
                 aria-hidden="true"
               />
               <span className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-sm font-medium text-primary" title={path}>
-                {path}
+                {sourceLabel ? `${sourceLabel} · ${path}` : path}
               </span>
             </div>
             <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
@@ -466,7 +475,7 @@ export const WorkspaceFileDialog = React.memo<{
                     asChild
                   >
                     <a
-                      href={workspaceFileUrl(path, true, threadId)}
+                      href={workspaceFileUrl(path, true, threadId, sourceRun)}
                       download={name}
                     >
                       <Download
@@ -501,7 +510,7 @@ export const WorkspaceFileDialog = React.memo<{
                           asChild
                         >
                           <a
-                            href={workspaceFileUrl(path, false, threadId)}
+                            href={workspaceFileUrl(path, false, threadId, sourceRun)}
                             target="_blank"
                             rel="noreferrer"
                           >
@@ -555,7 +564,7 @@ export const WorkspaceFileDialog = React.memo<{
           )}
 
           <div ref={previewRef} tabIndex={-1} className="relative min-h-0 flex-1 overflow-hidden outline-none">
-            {threadId && isMarkdown && !showEditing && !loading && !error && content && (
+            {threadId && !(sourceRun && immutable) && isMarkdown && !showEditing && !loading && !error && content && (
               <SelectionActionMenu
                 key={`${threadId}:${path}:${reloadKey}`}
                 containerRef={previewRef}
@@ -585,7 +594,7 @@ export const WorkspaceFileDialog = React.memo<{
                   }`}
                 >
                   <img
-                    src={workspaceFileUrl(path, false, threadId)}
+                    src={workspaceFileUrl(path, false, threadId, sourceRun)}
                     alt={name}
                     draggable={false}
                     onClick={() => setImageZoomed((value) => !value)}
@@ -601,7 +610,7 @@ export const WorkspaceFileDialog = React.memo<{
               </ScrollArea>
             ) : kind === "pdf" ? (
               <iframe
-                src={workspaceFileUrl(path, false, threadId)}
+                src={workspaceFileUrl(path, false, threadId, sourceRun)}
                 title={name}
                 className="h-full w-full rounded-md border border-border"
               />
@@ -618,7 +627,7 @@ export const WorkspaceFileDialog = React.memo<{
                   asChild
                 >
                   <a
-                    href={workspaceFileUrl(path, true, threadId)}
+                    href={workspaceFileUrl(path, true, threadId, sourceRun)}
                     download={name}
                   >
                     <Download
@@ -674,6 +683,9 @@ export const WorkspaceFileDialog = React.memo<{
                         <MarkdownContent
                           content={content}
                           workspaceDocumentPath={path}
+                          projectFileUrl={sourceRun && immutable
+                            ? (relative) => workspaceFileUrl(relative, false, threadId, sourceRun)
+                            : undefined}
                           allowHorizontalOverflow
                         />
                       </div>

@@ -77,17 +77,23 @@ export async function GET(request: NextRequest) {
     const download = request.nextUrl.searchParams.get("download") === "1";
 
     const threadId = request.nextUrl.searchParams.get("threadId");
+    const sourceRun = request.nextUrl.searchParams.get("sourceRun");
     let fileName: string;
     let contentLength: number;
     let body: BodyInit;
-    if (relPath.startsWith("/project/")) {
+    if (sourceRun === null && relPath.startsWith("/project/")) {
       const input = await readProjectInput(threadId, relPath);
       fileName = input.fileName;
       contentLength = input.bytes;
       body = new Uint8Array(input.content).buffer;
     } else {
-      const workspaceDir = await getWorkspaceDir(threadId);
-      const target = await safeResolve(workspaceDir, relPath);
+      let target: string;
+      if (sourceRun === null) {
+        target = await safeResolve(await getWorkspaceDir(threadId), relPath);
+      } else {
+        const { projectFileTarget } = await import("@/lib/server/projectFiles");
+        target = await projectFileTarget(threadId, sourceRun, relPath);
+      }
       const stat = await fs.stat(target);
       if (!stat.isFile()) {
         return NextResponse.json({ error: "目标不是文件。" }, { status: 400 });
@@ -192,6 +198,9 @@ async function readJsonCapped(
 
 /** PUT ?path=<rel>  body {content}  → overwrite an existing text/code file. */
 export async function PUT(request: NextRequest) {
+  if (request.nextUrl.searchParams.has("sourceRun")) {
+    return NextResponse.json({ error: "项目文件预览只读。" }, { status: 403 });
+  }
   try {
     if (isCrossOrigin(request)) {
       return NextResponse.json(
@@ -255,6 +264,9 @@ export async function PUT(request: NextRequest) {
 
 /** DELETE ?path=<rel>  → permanently delete a workspace file. */
 export async function DELETE(request: NextRequest) {
+  if (request.nextUrl.searchParams.has("sourceRun")) {
+    return NextResponse.json({ error: "项目文件预览只读。" }, { status: 403 });
+  }
   try {
     if (isCrossOrigin(request)) {
       return NextResponse.json(
