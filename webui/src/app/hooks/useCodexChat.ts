@@ -7,6 +7,7 @@ import type { TodoItem } from "@/app/types/types";
 import { bindThreadWorkspace } from "@/lib/workspaceBinding.js";
 import { getActiveProjectId } from "@/lib/projectSelection";
 import { getResearchMode, setResearchMode } from "@/lib/researchMode";
+import { parseReasoningEffort, type ReasoningEffort } from "@/lib/reasoningEffort";
 import { getConfig } from "@/lib/config";
 import { notifyThreadListUpdated } from "@/lib/threadListEvents";
 import type { ModelOverride } from "@/lib/modelCommand";
@@ -37,6 +38,15 @@ interface CodexBranchSnapshot {
 
 function apiBase() {
   return (getConfig()?.deploymentUrl || "/be").replace(/\/+$/, "");
+}
+
+async function saveEffort(id: string, reasoningEffort: ReasoningEffort | null) {
+  const response = await fetch(`${apiBase()}/api/codex/threads/${encodeURIComponent(id)}/metadata`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ reasoningEffort }),
+  });
+  if (!response.ok) throw new Error("思考强度保存失败，请重试。");
 }
 
 function textOf(content: unknown): string {
@@ -118,6 +128,29 @@ export function useCodexChat({
   const historyRevalidateRef = useRef(onHistoryRevalidate);
   const selectedSnapshotRef = useRef<{ threadId: string; snapshot: any } | null>(null);
   const branchSelectionRef = useRef(false);
+  const [savedEffort, setSavedEffort] = useState<ReasoningEffort | null>(null);
+  const [effortDraft, setEffortDraft] = useState<ReasoningEffort | null | undefined>();
+  const effortWrite = useRef<Promise<void> | null>(null);
+  const reasoningEffort = effortDraft === undefined ? savedEffort : effortDraft;
+
+  const setReasoningEffort = useCallback((next: ReasoningEffort | null) => {
+    setEffortDraft(next);
+    if (!threadId) return;
+    // Serialize changes and skip intermediate detents while a save is pending.
+    const write = (effortWrite.current ?? Promise.resolve()).catch(() => undefined).then(async () => {
+      if (effortWrite.current !== write) return;
+      await saveEffort(threadId, next);
+      if (currentThreadIdRef.current === threadId) setSavedEffort(next);
+    });
+    effortWrite.current = write;
+    void write.catch(() => {
+      if (effortWrite.current !== write || currentThreadIdRef.current !== threadId) return;
+      setEffortDraft(undefined);
+      toast.error("思考强度保存失败，请重试。");
+    }).finally(() => {
+      if (effortWrite.current === write) effortWrite.current = null;
+    });
+  }, [threadId]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -132,6 +165,7 @@ export function useCodexChat({
 
   const applySnapshot = useCallback((snapshot: any) => {
     setBackendMessages((snapshot.messages || []) as Message[]);
+    setSavedEffort(parseReasoningEffort(snapshot.thread?.reasoningEffort));
     setItems(snapshot.items || []);
     setActiveTurnId(snapshot.activeTurnId || null);
     setTokenUsage(snapshot.tokenUsage || null);
@@ -170,13 +204,14 @@ export function useCodexChat({
     }
   }, [applySnapshot]);
 
+  const initialEffort = threadId ? null : reasoningEffort;
   const selectResponseThread = useCallback(async (
     payload: any,
     fallbackThreadId: string,
     originThreadId?: string | null,
     originLoadSeq?: number,
   ) => {
-    const responseThreadId = typeof payload?.threadId === "string"
+    const responseThreadId: string = typeof payload?.threadId === "string"
       ? payload.threadId
       : typeof payload?.thread?.threadId === "string"
         ? payload.thread.threadId
@@ -194,6 +229,9 @@ export function useCodexChat({
     ) {
       return null;
     }
+    // A new conversation has no id until creation. Save its draft on the
+    // canonical thread before loading its first snapshot or starting a turn.
+    if (initialEffort) await saveEffort(responseThreadId, initialEffort);
     snapshotRequestSeqRef.current += 1;
     if (snapshot && responseThreadId === currentThreadIdRef.current) {
       applySnapshot(snapshot);
@@ -208,11 +246,13 @@ export function useCodexChat({
       await refreshSnapshot(responseThreadId, false);
     }
     return responseThreadId;
-  }, [applySnapshot, refreshSnapshot, setThreadId]);
+  }, [applySnapshot, initialEffort, refreshSnapshot, setThreadId]);
 
   useEffect(() => {
     threadLoadSeqRef.current += 1;
     const loadSeq = threadLoadSeqRef.current;
+    setSavedEffort(null);
+    setEffortDraft(undefined);
     if (!enabled || !threadId) {
       lastSeqRef.current = 0;
       setBackendMessages([]);
@@ -439,6 +479,7 @@ export function useCodexChat({
       if (!selectedId) return;
       id = selectedId;
     }
+    await effortWrite.current;
     setResearchMode(id, researchMode);
     const response = await fetch(`${apiBase()}/api/codex/turns`, {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -479,6 +520,7 @@ export function useCodexChat({
     const binding = await bindThreadWorkspace(threadId, undefined, getActiveProjectId());
     const cwd = binding?.workspace;
     if (!cwd) throw new Error("无法确定任务工作区。");
+    await effortWrite.current;
     const response = await fetch(`${apiBase()}/api/codex/messages/edit`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -660,6 +702,7 @@ export function useCodexChat({
       if (activeTurnId || threadLoading) {
         throw new Error("请等待当前回复完成后再分叉。");
       }
+      await effortWrite.current;
       const response = await fetch(
         `/be/api/codex/threads/${encodeURIComponent(sourceThreadId)}/fork`,
         {
@@ -716,6 +759,7 @@ export function useCodexChat({
       ) {
         throw new Error("此回复已不在当前 Codex 会话中。");
       }
+      await effortWrite.current;
       const response = await fetch("/be/api/codex/messages/regenerate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -820,6 +864,8 @@ export function useCodexChat({
     subAgentActivity: EMPTY_SUB_AGENT_ACTIVITY,
     runProgress: EMPTY_RUN_PROGRESS,
     modelOverride,
+    reasoningEffort,
+    setReasoningEffort,
     setModelOverride: () => undefined,
     canSend: true,
     runtime: { backendReady: true, canSend: true, elapsedMs: 0 },

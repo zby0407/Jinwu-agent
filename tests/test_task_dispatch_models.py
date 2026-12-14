@@ -57,6 +57,8 @@ def worker(tmp_path, monkeypatch):
     runtime._threads[existing] = {
         "codexThreadId": "worker",
         "cwd": str(binding.workspace),
+        "provider": cfg.provider,
+        "model": cfg.model,
         "modelOverride": {
             "model": "native/preferred",
             "model_provider": "custom-openai",
@@ -72,10 +74,11 @@ def worker(tmp_path, monkeypatch):
 
     async def request(method, params, timeout):
         calls.append((method, params))
-        if method == "thread/start":
-            return {"thread": {"id": "new-worker"}}
-        if method == "thread/resume":
-            return {}
+        if method in {"thread/start", "thread/resume"}:
+            return {
+                "thread": {"id": params.get("threadId", "new-worker")},
+                "modelProvider": params["modelProvider"],
+            }
         assert method == "turn/start"
         return {"turn": {"id": key()}}
 
@@ -165,10 +168,9 @@ async def test_dispatch_first_worker_turn(worker, api, source, existing, explici
         if explicit
         else ("native/preferred" if existing else "native/default")
     )
-    for method, params in worker.calls:
-        if method != "thread/resume":
-            assert params["model"] == expected
-            assert params["modelProvider"] == "custom"
+    for _, params in worker.calls:
+        assert params["model"] == expected
+        assert params["modelProvider"] == "custom"
     assert worker.calls[-1][1]["threadId"] == ("worker" if existing else "new-worker")
     assert (
         worker.runtime._threads[worker.existing]["modelOverride"]["model"]

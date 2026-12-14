@@ -34,12 +34,19 @@ def dispatch_models():
         is_configured,
         list_provider_models,
     )
+    from jw.model_accounts import CUSTOM, is_named
 
     cfg = get_effective_config()
-    if not is_configured(cfg) or cfg.provider not in ("openai", "custom-openai"):
+    named = is_named(cfg.provider)
+    if not is_configured(cfg) or (not named and cfg.provider not in ("openai", CUSTOM)):
         raise TaskError("model_unavailable", "请先配置 Codex 支持的模型提供方")
+    payload = (
+        {"provider": CUSTOM, "account_id": cfg.provider}
+        if named
+        else {"provider": cfg.provider}
+    )
     try:
-        names = list_provider_models({"provider": cfg.provider})["models"]
+        names = list_provider_models(payload)["models"]
     except SetupError:
         raise TaskError(
             "model_unavailable", "无法获取可用执行模型，请检查模型配置后重试", 503

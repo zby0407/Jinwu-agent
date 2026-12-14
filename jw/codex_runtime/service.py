@@ -14,6 +14,13 @@ from pathlib import Path
 from typing import Any
 
 from jw.file_mentions import resolve_file_mentions
+from jw.model_accounts import (
+    CUSTOM,
+    AccountError,
+    is_named,
+    is_scoped_model,
+    require_account,
+)
 from jw.workspace_git import checkpoint_workspace_git, ensure_workspace_git
 
 from .client import CodexAppServerClient, CodexRpcError
@@ -34,6 +41,19 @@ class UnsupportedCodexModelError(CodexRuntimeError):
     pass
 
 
+def _provider_id(provider: str | None) -> str:
+    normalized = (provider or "").strip().lower()
+    if normalized in {CUSTOM, "openai-compatible", "custom"}:
+        return "custom"
+    if normalized in {"openai", "codex"}:
+        return "openai"
+    if is_named(normalized):
+        return normalized
+    raise UnsupportedCodexModelError(
+        f"Codex runtime does not support JW model provider '{provider}'. Select an OpenAI-compatible custom model or an OpenAI model."
+    )
+
+
 def map_jw_model(provider: str | None, model: str | None) -> tuple[str, str] | None:
     """Map a JW model selection to a Codex provider/model pair.
 
@@ -44,22 +64,26 @@ def map_jw_model(provider: str | None, model: str | None) -> tuple[str, str] | N
     """
     if not model:
         return None
-    normalized = (provider or "").strip().lower()
-    if normalized in {"custom-openai", "openai-compatible", "custom"}:
+    normalized = _provider_id(provider)
+    if normalized != "openai":
         # This product's custom OpenAI-compatible gateway exposes provider-scoped
         # model ids (for example autoclaw-cn/zai_auto). Legacy short picker names
         # such as qwen3.7-plus are not valid upstream Responses API model ids;
         # rejecting them here prevents a long series of opaque stream retries.
-        if "/" not in model:
+        if not is_scoped_model(model):
             raise UnsupportedCodexModelError(
                 f"Codex runtime requires a provider-scoped custom model id (provider/model), got '{model}'. Select a provider-scoped model such as autoclaw-cn/zai_auto."
             )
-        return "custom", model
-    if normalized in {"openai", "codex"}:
-        return "openai", model
-    raise UnsupportedCodexModelError(
-        f"Codex runtime does not support JW model provider '{provider}'. Select an OpenAI-compatible custom model or an OpenAI model."
-    )
+    return normalized, model
+
+
+def _model_params(mapped: tuple[str, str] | None) -> dict[str, str]:
+    return {"modelProvider": mapped[0], "model": mapped[1]} if mapped else {}
+
+
+def _check_response(response: dict, mapped: tuple[str, str] | None) -> None:
+    if mapped and response.get("modelProvider") != mapped[0]:
+        raise UnsupportedCodexModelError("执行服务未确认所选模型账号，已取消请求。")
 
 
 _NETWORK_OPT_OUT_MARKERS = (
@@ -173,6 +197,8 @@ class CodexRuntimeService:
         self._subscribers: dict[str, set[asyncio.Queue[dict[str, Any]]]] = {}
         self._active_turns: dict[str, str] = {}
         self._starting_turns: set[str] = set()
+        self.configuring = False
+        self._opening_threads: set[str] = set()
         self._turn_completion_waiters: dict[tuple[str, str], asyncio.Event] = {}
         self._token_usage: dict[str, dict[str, Any]] = {}
         self._pending_approvals: dict[str, dict[str, Any]] = {}
@@ -294,7 +320,7 @@ class CodexRuntimeService:
             return False
 
     def has_active_turns(self) -> bool:
-        return bool(self._active_turns or self._starting_turns)
+        return bool(self._active_turns or self._starting_turns or self._opening_threads)
 
     async def restart_for_configuration(self) -> None:
         """Restart the owned app-server so newly saved provider credentials apply."""
@@ -330,7 +356,11 @@ class CodexRuntimeService:
         }
 
     async def _ensure_client(self) -> CodexAppServerClient:
+        from jw.http_api import runtime
+
         async with self._lock:
+            if runtime.maintenance or self.configuring:
+                raise CodexRuntimeError("模型配置正在更新，请稍后重试。")
             await asyncio.to_thread(
                 migrate_legacy_sessions,
                 self.process.codex_home,
@@ -446,8 +476,44 @@ class CodexRuntimeService:
         provider: str | None,
         approval_mode: str = "manual",
     ) -> dict[str, Any]:
-        client = await self._ensure_client()
+        if self.configuring or thread_id in self._opening_threads:
+            raise CodexRuntimeError("配置或会话正在更新，请稍后重试。")
+        self._opening_threads.add(thread_id)
+        try:
+            return await self._open_thread(
+                thread_id, cwd, model, provider, approval_mode
+            )
+        finally:
+            self._opening_threads.discard(thread_id)
+
+    async def _open_thread(
+        self,
+        thread_id: str,
+        cwd: str,
+        model: str | None,
+        provider: str | None,
+        approval_mode: str = "manual",
+    ) -> dict[str, Any]:
+        from jw.config import get_effective_config
+
+        record = self._threads.get(thread_id)
+        if record:
+            provider = provider or record.get("provider")
+            model = model or record.get("model")
         mapped = map_jw_model(provider, model)
+        if provider and not mapped:
+            raise UnsupportedCodexModelError("请选择此账号的模型。")
+        client = await self._ensure_client()
+        if mapped and (mapped[0] == "custom" or is_named(mapped[0])):
+            config = await asyncio.to_thread(get_effective_config)
+            try:
+                require_account(config, CUSTOM if mapped[0] == "custom" else mapped[0])
+            except AccountError as exc:
+                raise UnsupportedCodexModelError(str(exc)) from None
+            if self.process.account_revision != config.custom_openai_revision:
+                raise UnsupportedCodexModelError(
+                    "执行服务尚未加载最新模型账号，请重启模型服务后重试。"
+                )
         try:
             # Native git is part of the task workspace contract.  It must never
             # block chat on machines without git or with a damaged repository.
@@ -456,25 +522,37 @@ class CodexRuntimeService:
             )
         except Exception:
             pass
-        record = self._threads.get(thread_id)
-        if record:
+        # Codex binds the provider at thread creation. A loaded thread ignores
+        # a different provider on resume, and turn/start only accepts the model.
+        # Fork the history on an account switch, keeping the JW conversation ID.
+        switching = bool(
+            record
+            and mapped
+            and (
+                not record.get("provider")
+                or _provider_id(record["provider"]) != mapped[0]
+            )
+        )
+        if record and not switching:
             codex_thread_id = str(record["codexThreadId"])
             if codex_thread_id not in self._loaded_codex_threads:
                 try:
-                    await client.request(
+                    response = await client.request(
                         "thread/resume",
                         {
                             "threadId": codex_thread_id,
                             "cwd": cwd,
+                            **_model_params(mapped),
                             **_workspace_permissions(cwd),
                         },
                         timeout=20,
                     )
+                    _check_response(response, mapped)
                     self._loaded_codex_threads.add(codex_thread_id)
                 except CodexRpcError as exc:
                     # Already-loaded threads are healthy for this adapter; other
                     # failures remain explicit rather than creating a hidden fork.
-                    if (
+                    if mapped or (
                         "already" not in str(exc).lower()
                         and "loaded" not in str(exc).lower()
                     ):
@@ -486,32 +564,38 @@ class CodexRuntimeService:
             self._save_state()
             return record
 
-        approval_policy = "never" if approval_mode == "auto" else "on-request"
-        params: dict[str, Any] = {
-            "cwd": cwd,
-            **(_workspace_permissions(cwd) or {"sandbox": "workspace-write"}),
-            "approvalPolicy": approval_policy,
-            "ephemeral": False,
-            "serviceName": "jw",
-        }
-        if mapped:
-            params["modelProvider"], params["model"] = mapped
+        method = "thread/start"
+        permissions = _workspace_permissions(cwd)
+        params: dict[str, Any] = {"cwd": cwd, **_model_params(mapped), **permissions}
+        if record:
+            if thread_id in self._active_turns or record.get("pendingTurnInput"):
+                raise CodexRuntimeError("请等当前回复结束后再切换账号。")
+            method = "thread/fork"
+            params["threadId"] = record["codexThreadId"]
+        else:
+            if not permissions:
+                params["sandbox"] = "workspace-write"
+            params.update(
+                approvalPolicy="never" if approval_mode == "auto" else "on-request",
+                ephemeral=False,
+                serviceName="jw",
+            )
         try:
-            response = await client.request("thread/start", params, timeout=30)
+            response = await client.request(method, params, timeout=30)
         except CodexRpcError as exc:
-            raise CodexRuntimeError(f"Unable to start Codex thread: {exc}") from exc
+            raise CodexRuntimeError(f"Codex {method} failed: {exc}") from exc
+        _check_response(response, mapped)
         thread = response.get("thread") if isinstance(response, dict) else None
         codex_id = thread.get("id") if isinstance(thread, dict) else None
         if not isinstance(codex_id, str) or not codex_id:
-            raise CodexRuntimeError("Codex thread/start did not return a thread id.")
-        record = {
-            "threadId": thread_id,
-            "codexThreadId": codex_id,
-            "cwd": cwd,
-            "model": model,
-            "provider": provider,
-            "createdAt": time.time(),
-        }
+            raise CodexRuntimeError(f"Codex {method} did not return a thread id.")
+        if record:
+            previous = record["codexThreadId"]
+            record.setdefault("previousCodexThreadIds", []).append(previous)
+            self._loaded_codex_threads.discard(previous)
+        else:
+            record = {"threadId": thread_id, "createdAt": time.time()}
+        record.update(codexThreadId=codex_id, cwd=cwd, model=model, provider=provider)
         self._threads[thread_id] = record
         self._loaded_codex_threads.add(codex_id)
         self._save_state()
@@ -596,9 +680,18 @@ class CodexRuntimeService:
             pass
         approval_policy = "never"
         online = _user_requested_network_access(text)
+        # Codex retains effort across turns. Explicitly restore the configured
+        # default when a conversation stops overriding it.
+        effort = record.get("reasoningEffort")
+        if not effort:
+            from jw.config import get_effective_config
+
+            config = await asyncio.to_thread(get_effective_config)
+            effort = config.reasoning_effort or "high"
         params: dict[str, Any] = {
             "threadId": record["codexThreadId"],
             "input": [{"type": "text", "text": prompt_text}],
+            "effort": effort,
             "approvalPolicy": approval_policy,
         }
         if "config" in _workspace_permissions(cwd):
@@ -752,6 +845,23 @@ class CodexRuntimeService:
         record = self._threads.get(thread_id)
         if record is None:
             raise CodexRuntimeError("Unknown Codex thread.")
+        override = patch.get("modelOverride")
+        if override is not None:
+            if not isinstance(override, dict) or not isinstance(
+                override.get("model"), str
+            ):
+                raise CodexRuntimeError("模型选择无效。")
+            provider = override.get("model_provider", record.get("provider"))
+            if not isinstance(provider, str) or not override["model"].strip():
+                raise CodexRuntimeError("模型选择无效。")
+            map_jw_model(provider, override["model"])
+            patch = {
+                **patch,
+                "modelOverride": {
+                    "model": override["model"],
+                    "model_provider": provider,
+                },
+            }
         expected_operation_id = patch.get("expectedTitleOperationId")
         protect_user_title = patch.get("protectUserTitle") is True
         if expected_operation_id is not None and (
@@ -779,11 +889,22 @@ class CodexRuntimeService:
             "rigorous",
         ):
             raise CodexRuntimeError("researchMode must be explore or rigorous.")
+        if patch.get("reasoningEffort") not in (
+            None,
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+        ):
+            raise CodexRuntimeError("Invalid reasoningEffort.")
         for key in (
             "title",
             "pinned",
             "modelOverride",
             "researchMode",
+            "reasoningEffort",
             "kind",
             "titleSource",
             "titleGenerationStatus",
@@ -810,6 +931,7 @@ class CodexRuntimeService:
                 "pinned",
                 "modelOverride",
                 "researchMode",
+                "reasoningEffort",
                 "model",
                 "provider",
             )
@@ -1162,18 +1284,22 @@ class CodexRuntimeService:
         if last_turn_id:
             client = await self._ensure_client()
             await self.ensure_thread(source_thread_id, cwd, model, provider)
+            # A fork without an explicit provider uses the app-server default.
+            mapped = map_jw_model(provider, model)
             try:
                 response = await client.request(
                     "thread/fork",
                     {
                         "threadId": str(source["codexThreadId"]),
                         "lastTurnId": last_turn_id,
+                        **_model_params(mapped),
                         **_workspace_permissions(cwd),
                     },
                     timeout=30,
                 )
             except CodexRpcError as exc:
                 raise CodexRuntimeError(f"Unable to fork Codex thread: {exc}") from exc
+            _check_response(response, mapped)
             thread = response.get("thread") if isinstance(response, dict) else None
             codex_thread_id = thread.get("id") if isinstance(thread, dict) else None
             if not isinstance(codex_thread_id, str) or not codex_thread_id:
@@ -1194,6 +1320,7 @@ class CodexRuntimeService:
             "model": model,
             "provider": provider,
             "researchMode": source.get("researchMode", "explore"),
+            "reasoningEffort": source.get("reasoningEffort"),
             "createdAt": time.time(),
         }
         included_turn_ids = {
@@ -1794,15 +1921,20 @@ class CodexRuntimeService:
         self._token_usage.pop(thread_id, None)
         self._save_state()
         if record and record.get("codexThreadId"):
-            try:
-                client = await self._ensure_client()
-                await client.request(
-                    "thread/delete", {"threadId": record["codexThreadId"]}, timeout=10
-                )
-            except Exception:
-                # The JW registry row is already gone; Codex rollout deletion is
-                # best-effort because the app-server may already have removed it.
-                pass
+            for codex_id in [
+                record["codexThreadId"],
+                *record.get("previousCodexThreadIds", []),
+            ]:
+                self._loaded_codex_threads.discard(codex_id)
+                try:
+                    client = await self._ensure_client()
+                    await client.request(
+                        "thread/delete", {"threadId": codex_id}, timeout=10
+                    )
+                except Exception:
+                    # The JW registry row is already gone; Codex rollout deletion is
+                    # best-effort because the app-server may already have removed it.
+                    pass
         return {"deleted": True, "threadId": thread_id}
 
     @staticmethod

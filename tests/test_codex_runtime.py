@@ -219,6 +219,57 @@ def test_codex_title_metadata_api_validates_patch_and_scopes_to_one_thread(
     assert service.thread_title_metadata("known-thread")["title"] == "新标题"
 
 
+def test_thread_effort_reaches_codex_and_resets_to_the_configured_default(
+    monkeypatch, tmp_path
+):
+    from starlette.testclient import TestClient
+
+    import jw.http_api.codex_api as codex_api
+    from jw.config import JWConfig
+    from jw.http_api.http import app
+
+    service = CodexRuntimeService(state_dir=tmp_path / "state")
+    efforts = []
+
+    class FakeClient:
+        async def request(self, method, params, timeout=0):
+            if method == "thread/start":
+                return {"thread": {"id": "codex-1"}, "modelProvider": "openai"}
+            assert method == "turn/start"
+            efforts.append(params["effort"])
+            return {"turn": {"id": f"turn-{len(efforts)}"}}
+
+    async def ensure_client():
+        return FakeClient()
+
+    monkeypatch.setattr(service, "_ensure_client", ensure_client)
+    monkeypatch.setattr(codex_api, "codex_runtime_service", lambda: service)
+    monkeypatch.setattr(
+        "jw.config.get_effective_config",
+        lambda: JWConfig(reasoning_effort="medium"),
+    )
+    client = TestClient(app)
+    body = {
+        "threadId": "jw-1",
+        "cwd": str(tmp_path),
+        "model": "gpt-5.2",
+        "provider": "openai",
+    }
+    assert client.post("/api/codex/threads", json=body).status_code == 200
+    metadata = "/api/codex/threads/jw-1/metadata"
+    assert client.patch(metadata, json={"reasoningEffort": "none"}).status_code == 200
+    assert client.patch(metadata, json={"reasoningEffort": "bad"}).status_code == 400
+    assert client.get(metadata).json()["reasoningEffort"] == "none"
+    reloaded = CodexRuntimeService(state_dir=tmp_path / "state")
+    assert reloaded.snapshot("jw-1")["thread"]["reasoningEffort"] == "none"
+    turn = {**body, "text": "hello"}
+    assert client.post("/api/codex/turns", json=turn).status_code == 200
+    service._active_turns.clear()
+    assert client.patch(metadata, json={"reasoningEffort": None}).status_code == 200
+    assert client.post("/api/codex/turns", json=turn).status_code == 200
+    assert efforts == ["none", "medium"]
+
+
 @pytest.mark.asyncio
 async def test_approval_decision_requires_known_request(tmp_path):
     service = CodexRuntimeService(state_dir=tmp_path)
@@ -418,7 +469,7 @@ async def test_fork_message_uses_selected_turn_and_preserves_source(
         "threadId": "jw-1",
         "codexThreadId": "codex-1",
         "cwd": "/tmp/work",
-        "model": "m",
+        "model": "lab/shared",
         "provider": "custom-openai",
         "modelOverride": {
             "model": "override-model",
@@ -475,7 +526,7 @@ async def test_fork_message_uses_selected_turn_and_preserves_source(
     class FakeClient:
         async def request(self, method, params, timeout=0):
             calls.append((method, params))
-            return {"thread": {"id": "codex-fork"}}
+            return {"modelProvider": "custom", "thread": {"id": "codex-fork"}}
 
     async def ensure_client():
         return FakeClient()
@@ -492,7 +543,12 @@ async def test_fork_message_uses_selected_turn_and_preserves_source(
     assert calls == [
         (
             "thread/fork",
-            {"threadId": "codex-1", "lastTurnId": "turn-2"},
+            {
+                "threadId": "codex-1",
+                "lastTurnId": "turn-2",
+                "modelProvider": "custom",
+                "model": "lab/shared",
+            },
         )
     ]
     assert child_id != "jw-1"
@@ -558,6 +614,7 @@ async def test_regenerate_message_replays_only_target_prompt_on_child(
         "cwd": "/tmp/work",
         "model": "model-a",
         "provider": "openai",
+        "reasoningEffort": "xhigh",
     }
     service._items["jw-1"] = [
         {
@@ -616,7 +673,7 @@ async def test_regenerate_message_replays_only_target_prompt_on_child(
         async def request(self, method, params, timeout=0):
             calls.append((method, params))
             if method == "thread/fork":
-                return {"thread": {"id": "codex-child"}}
+                return {"modelProvider": "openai", "thread": {"id": "codex-child"}}
             if method == "turn/start":
                 return {"turn": {"id": "turn-new"}}
             raise AssertionError(method)
@@ -652,10 +709,16 @@ async def test_regenerate_message_replays_only_target_prompt_on_child(
     assert result["turnId"] == "turn-new"
     assert calls[0] == (
         "thread/fork",
-        {"threadId": "codex-1", "lastTurnId": "turn-1"},
+        {
+            "threadId": "codex-1",
+            "lastTurnId": "turn-1",
+            "modelProvider": "openai",
+            "model": "model-a",
+        },
     )
     turn_start = next(params for method, params in calls if method == "turn/start")
     assert turn_start["input"] == [{"type": "text", "text": "redo this answer"}]
+    assert turn_start["effort"] == "xhigh"
     assert [item["id"] for item in service._items[child_id]] == ["u1", "a1"]
     assert service._items["jw-1"] == original_items
     assert service._threads[child_id]["model"] == "model-a"
