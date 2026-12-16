@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import useSWRInfinite from "swr/infinite";
 import { getConfig } from "@/lib/config";
 import { useRuntimeStatus } from "@/providers/ClientProvider";
@@ -32,18 +33,20 @@ export interface ThreadItem {
 type ThreadStatus = "idle" | "busy" | "interrupted" | "error";
 
 const DEFAULT_PAGE_SIZE = 20;
+const MAX_PAGE_SIZE = 100;
 
 export function useThreads(props: {
   enabled?: boolean;
   status?: ThreadStatus;
   limit?: number;
+  loadAll?: boolean;
   runtime?: string;
 }) {
-  const pageSize = props.limit || DEFAULT_PAGE_SIZE;
+  const pageSize = props.loadAll ? MAX_PAGE_SIZE : props.limit || DEFAULT_PAGE_SIZE;
   const contextRuntime = useRuntimeStatus().agentRuntime;
   const effectiveRuntime = props.runtime ?? contextRuntime;
 
-  return useSWRInfinite(
+  const threads = useSWRInfinite(
     (pageIndex: number, previousPageData: ThreadItem[] | null) => {
       if (props.enabled === false || effectiveRuntime !== "codex") return null;
 
@@ -52,13 +55,13 @@ export function useThreads(props: {
         return null;
       }
 
-      // If the previous page returned no items, we've reached the end
-      if (previousPageData && previousPageData.length === 0) {
+      if (previousPageData && previousPageData.length < pageSize) {
         return null;
       }
 
       return {
         kind: "threads" as const,
+        loadAll: props.loadAll,
         pageIndex,
         pageSize,
         deploymentUrl: config.deploymentUrl,
@@ -116,6 +119,20 @@ export function useThreads(props: {
       revalidateOnFocus: true,
     }
   );
+
+  // The list API paginates globally. A project's eighth thread can be on
+  // any later page, so fill grouped views progressively in full-size batches.
+  const { data, size, setSize, isValidating, error } = threads;
+  useEffect(() => {
+    if (!props.loadAll || isValidating || error || data?.length !== size) return;
+    const last = data.at(-1);
+    if (last?.length !== pageSize) return;
+    // Stop if a server ignores the offset and repeats a full page.
+    if (last[0].id === data.at(-2)?.[0]?.id) return;
+    void setSize(size + 1);
+  }, [props.loadAll, pageSize, data, size, setSize, isValidating, error]);
+
+  return threads;
 }
 
 // --- Thread mutations (used by the thread list's rename / delete actions) ---

@@ -6,6 +6,7 @@ import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
   ArrowUpDown,
   Check,
+  ChevronDown,
   ChevronRight,
   ClipboardList,
   Ellipsis,
@@ -87,6 +88,7 @@ type StatusFilter = "all" | "idle" | "busy" | "interrupted" | "error";
 
 type SortOrder = "time" | "workspace" | "status";
 
+const PROJECT_PREVIEW_SIZE = 7;
 const SORT_STORAGE_KEY = "jw-thread-sort";
 const COLLAPSED_PROJECTS_STORAGE_KEY = "jw-collapsed-projects";
 
@@ -408,6 +410,46 @@ function ThreadRow({
   );
 }
 
+function ProjectThreadRows({
+  projectName,
+  threads,
+  renderThread,
+}: {
+  projectName: string;
+  threads: ThreadItem[];
+  renderThread: (thread: ThreadItem) => React.ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const remaining = threads.length - PROJECT_PREVIEW_SIZE;
+  const visibleThreads = expanded
+    ? threads
+    : threads.slice(0, PROJECT_PREVIEW_SIZE);
+
+  return (
+    <>
+      {visibleThreads.map(renderThread)}
+      {remaining > 0 && (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-label={`${expanded ? "收起" : "展开"}“${projectName}”的更多会话`}
+          onClick={() => setExpanded((value) => !value)}
+          className="flex h-7 w-full items-center gap-1.5 rounded-md px-2.5 text-left text-xs text-muted-foreground transition-colors hover:bg-[var(--surface-hover)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <ChevronDown
+            aria-hidden="true"
+            className={cn(
+              "size-3.5 shrink-0 transition-transform",
+              expanded && "rotate-180"
+            )}
+          />
+          {expanded ? "收起" : `展开其余 ${remaining} 个会话`}
+        </button>
+      )}
+    </>
+  );
+}
+
 function ProjectFolderRow({
   project,
   threadCount,
@@ -654,7 +696,7 @@ export function ThreadList({
   const threads = useThreads({
     enabled: backendReady,
     status: statusFilter === "all" ? undefined : statusFilter,
-    limit: 20,
+    loadAll: sortOrder === "workspace",
     runtime: agentRuntime,
   });
 
@@ -1324,6 +1366,13 @@ export function ThreadList({
                 projectGroups.map((group) => {
                   const collapsed =
                     !search.trim() && collapsedProjects.has(group.key);
+                  const threadRows = (
+                    <ProjectThreadRows
+                      projectName={group.project?.name ?? "未关联项目"}
+                      threads={group.threads}
+                      renderThread={(thread) => renderThreadCard(thread, false)}
+                    />
+                  );
 
                   if (!group.project) {
                     return (
@@ -1350,9 +1399,7 @@ export function ThreadList({
                         </button>
                         {!collapsed && (
                           <div className="ml-3 mt-0.5 flex flex-col gap-0.5 border-l border-border/50 pl-1.5">
-                            {group.threads.map((thread) =>
-                              renderThreadCard(thread, false)
-                            )}
+                            {threadRows}
                           </div>
                         )}
                       </div>
@@ -1389,9 +1436,7 @@ export function ThreadList({
                     >
                       <div className="ml-3 mt-0.5 flex flex-col gap-0.5 border-l border-border/50 pl-1.5">
                         {group.threads.length > 0 ? (
-                          group.threads.map((thread) =>
-                            renderThreadCard(thread, false)
-                          )
+                          threadRows
                         ) : (
                           <button
                             type="button"
@@ -1407,7 +1452,7 @@ export function ThreadList({
                   );
                 })}
 
-              {!isReachingEnd && (
+              {sortOrder !== "workspace" && !isReachingEnd && (
                 <div className="flex justify-center py-4">
                   <Button
                     variant="outline"
