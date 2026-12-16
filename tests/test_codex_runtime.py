@@ -1000,18 +1000,29 @@ async def test_turn_start_includes_model_provider_for_custom_models(
 @pytest.mark.asyncio
 async def test_turn_start_replaces_missing_loaded_codex_thread(tmp_path, monkeypatch):
     from jw.codex_runtime.client import CodexRpcError
-
-    from pathlib import Path
     from jw.codex_runtime.research_control import session_state
+    from jw.config import JWConfig
 
-    monkeypatch.setenv("JW_CODEX_RUNTIME_STATE_DIR", str(tmp_path))
-    service = CodexRuntimeService(state_dir=tmp_path)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    state_dir = tmp_path / "runtime"
+    monkeypatch.setenv("JW_CODEX_RUNTIME_STATE_DIR", str(state_dir))
+    config = JWConfig(
+        provider="custom-openai",
+        model="devin/swe-2-1",
+        custom_openai_base_url="https://models.example/v1",
+        custom_openai_api_key="test-key",
+        custom_openai_revision="test-revision",
+    )
+    monkeypatch.setattr("jw.config.get_effective_config", lambda: config)
+    service = CodexRuntimeService(state_dir=state_dir)
+    service.process.account_revision = config.custom_openai_revision
     record = {
         "threadId": "jw-1",
         "codexThreadId": "codex-old",
-        "cwd": "/tmp/work",
-        "model": "devin/swe-2-1",
-        "provider": "custom-openai",
+        "cwd": str(workspace),
+        "model": config.model,
+        "provider": config.provider,
     }
     service._threads["jw-1"] = record
     service._loaded_codex_threads.add("codex-old")
@@ -1048,11 +1059,11 @@ async def test_turn_start_replaces_missing_loaded_codex_thread(tmp_path, monkeyp
     )
 
     result = await service.start_turn(
-        "jw-1", "hello", "/tmp/work", "devin/swe-2-1", "custom-openai"
+        "jw-1", "hello", str(workspace), config.model, config.provider
     )
 
-    assert not session_state(Path("/tmp/work"), "codex-old")
-    assert session_state(Path("/tmp/work"), "codex-new")["thread_id"] == "jw-1"
+    assert not session_state(workspace, "codex-old")
+    assert session_state(workspace, "codex-new")["thread_id"] == "jw-1"
     assert result["codexThreadId"] == "codex-new"
     assert record["codexThreadId"] == "codex-new"
     turn_starts = [params for method, params in requests if method == "turn/start"]
