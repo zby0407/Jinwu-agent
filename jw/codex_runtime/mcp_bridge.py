@@ -1257,10 +1257,9 @@ def _task_execution_context(
 ) -> tuple[Path, Path, dict[str, Any]]:
     """Resolve a specialist invocation back to its JW thread workspace binding.
 
-    Codex child threads inherit the task cwd but MCP calls do not carry the
-    caller's thread id.  The bound workspace is therefore the stable join key:
-    task.json identifies the original JW thread/run, while the surrounding
-    projects/<project>/runs/<run> layout identifies the deployment base.
+    A shared run's task.json points to the first member. Only trust the
+    active hook session for thread identity there. MCP tools requiring
+    authority independently verify the caller from the request metadata.
     """
     task_workspace = (
         Path(workspace).expanduser().resolve() if workspace else WORKSPACE_ROOT
@@ -1276,6 +1275,12 @@ def _task_execution_context(
             task = raw
     except (OSError, json.JSONDecodeError):
         pass
+    from .research_control import shared_task
+
+    if shared_task(task):
+        from .hook import _task
+
+        task = _task(task_workspace)
     thread_id = str(task.get("thread_id") or "")
     run_id = str(task.get("run_id") or "")
     project_id = str(task.get("project_id") or "")
@@ -1743,6 +1748,50 @@ def _task_caller_thread(ctx: Context) -> str:
     return matches[0]
 
 
+def _flare_reply_size(value):
+    # Codex clips the middle of a tool result at 12,000 bytes, after JSON escaping.
+    return len(_dump_compact_json(_dump_compact_json(value)).encode())
+
+
+@mcp.tool(
+    description="复核用户上传的 6 小时全日面 M+ 预报 CSV，含两版 SHAP、强信号、AR、valid、再发标签。forecasts 和可选 events 用 inputs/ 相对路径。按历史 48 小时累计预算规则，事件表按起始时间和 72 小时间隔去重。仅在用户要求排序对照时 compare=true。需要交付原表复核报告时 save_report=true，只读复核禁写。"
+)
+async def jw_flare_table_audit(
+    ctx: Context,
+    forecasts: str,
+    events: str | None = None,
+    compare: bool = False,
+    save_report: bool = False,
+) -> str:
+    from .flare_table import audit_uploads
+    from .process import default_runtime_state_dir
+
+    try:
+        thread_id = await asyncio.to_thread(_task_caller_thread, ctx)
+        root = Path(
+            os.environ.get("JW_CODEX_RUNTIME_STATE_DIR") or default_runtime_state_dir()
+        )
+        state = json.loads((root / "runtime-state.json").read_text(encoding="utf-8"))
+        workspace = Path(state["threads"][thread_id]["cwd"]).resolve()
+        native = ctx.request_context.meta.model_dump()["threadId"]
+        result = await asyncio.to_thread(
+            audit_uploads,
+            workspace,
+            thread_id,
+            native,
+            forecasts,
+            events,
+            compare,
+            save_report,
+        )
+        if _flare_reply_size(result) > 11500:
+            result["report"] = result["report"].encode()[:8400].decode(errors="ignore")
+            result["truncated"] = True
+        return _dump_compact_json(result)
+    except Exception as exc:
+        return _dump({"status": "blocked", "error": str(exc)[:500]})
+
+
 async def _task_tool(operation: str, arguments: dict[str, Any], ctx: Context) -> str:
     from jw.tasks.agent_tools import run_task_tool
     from jw.tasks.service import TaskError
@@ -1809,6 +1858,23 @@ async def _bot_tool(operation: str, arguments: dict[str, Any], ctx: Context) -> 
     try:
         thread_id = await asyncio.to_thread(_task_caller_thread, ctx)
         base, wake = await asyncio.to_thread(_bot_execution, thread_id)
+        turn = None
+        if operation == "dispatch":
+            from jw.workspaces import read_binding
+            from jw.codex_runtime.research_control import session_state
+
+            # Legacy text-only callers can have a verified native bot ID
+            # without a run. They cannot supply a file selection.
+            binding = await asyncio.to_thread(read_binding, thread_id, base)
+            if binding:
+                native = ctx.request_context.meta.model_dump()["threadId"]
+                turn = session_state(Path(binding.workspace), native)
+                if not turn or turn.get("thread_id") != thread_id:
+                    raise TaskError(
+                        "workspace_mismatch",
+                        "未能核对 bot 本轮会话和附件，请重新发送请求。",
+                        403,
+                    )
     except TaskError as exc:
         return _dump(exc.response())
     except (OSError, ValueError, TypeError, AttributeError):
@@ -1823,6 +1889,7 @@ async def _bot_tool(operation: str, arguments: dict[str, Any], ctx: Context) -> 
             thread_id=thread_id,
             base=base,
             wake=wake,
+            turn=turn,
         )
     )
 

@@ -170,7 +170,7 @@ class RuntimeAdapter:
                 ensure_thread_workspace,
                 thread_id,
                 self.base,
-                project_id="default",
+                project_id=task.get("source_project", "default"),
                 first_request=task["title"],
             )
         elif kind == "existing":
@@ -218,6 +218,9 @@ class RuntimeAdapter:
     async def start(self, dispatch):
         if dispatch["runtime"] != self.runtime:
             raise TaskError("runtime_mismatch", "部署运行时已改变", 409)
+        from jw.tasks.inputs import stage_inputs
+
+        await asyncio.to_thread(stage_inputs, self.base, dispatch)
         return await self._start_codex(dispatch)
 
     async def _start_codex(self, dispatch):
@@ -250,6 +253,8 @@ class RuntimeAdapter:
                 "manual",
             )
         except CodexRuntimeError as exc:
+            if "stale_dispatch" in str(exc):
+                raise TaskError("stale_dispatch", "本次派发已失效", 409) from None
             if "active turn" in str(exc):
                 raise TaskError(
                     "thread_busy", "会话正在运行，请稍后重试", 409
@@ -326,7 +331,15 @@ class Dispatcher:
         self.adapter = adapter or RuntimeAdapter(service.base)
         self.in_flight = set()
 
-    async def dispatch(self, task_id, body, key, *, actor=None, wake=None):
+    async def dispatch(
+        self, task_id, body, key, *, actor=None, wake=None, bot_turn=None
+    ):
+        if wake is not None:
+            raise TaskError(
+                "user_confirmation_required",
+                "任务通知不能启动派发，请等待用户明确确认。",
+                409,
+            )
         fields(
             body,
             DISPATCH_FIELDS,
@@ -345,13 +358,33 @@ class Dispatcher:
         latest = task["latest_dispatch"]
         if latest and latest["state"] in UNSETTLED:
             raise TaskError("dispatch_active", "任务已有未决派发", 409)
-        if wake is not None and latest and latest["state"] == "interrupted":
-            raise TaskError("user_confirmation_required", "请等待用户确认重跑", 409)
         try:
             selection = {}
             if "model" in body or "model_provider" in body:
                 selection = await asyncio.to_thread(_dispatch_model, body)
+            if bot_turn:
+                from jw.bot.service import bot_actor
+                from jw.tasks.inputs import dispatch_inputs
+
+                if (
+                    actor != bot_actor(self.service.base)
+                    or bot_turn.get("thread_id") != actor["thread_id"]
+                ):
+                    raise TaskError("workspace_mismatch", "bot 会话身份不符", 403)
+                selection["network"] = bool(bot_turn.get("network"))
+                if bot_turn.get("uploads"):
+                    selection.update(
+                        await asyncio.to_thread(
+                            dispatch_inputs, self.service.base, bot_turn
+                        )
+                    )
+                    task = {**task, "source_project": selection["source_project"]}
             prepared = await self.adapter.prepare(body["target"], task)
+            if (
+                selection.get("uploads")
+                and prepared["project_id"] != selection["source_project"]
+            ):
+                raise TaskError("workspace_mismatch", "请在附件所属项目派发", 403)
         except Exception as exc:
             raise _unavailable(exc) from None
         return await asyncio.to_thread(

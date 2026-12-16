@@ -1,0 +1,329 @@
+"""Turn-scoped authority for JW research, independent of the model's transcript."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import uuid
+from contextlib import closing
+from contextvars import ContextVar
+from pathlib import Path
+
+
+active_session = ContextVar("jw_session", default="")
+
+
+def dispatch_for(workspace: Path, thread_id: str, dispatch_id: str = "") -> dict:
+    workspace = workspace.resolve()
+    if (
+        len(workspace.parents) < 4
+        or workspace.parent.name != "runs"
+        or workspace.parents[2].name != "projects"
+    ):
+        return {}
+    db = workspace.parents[3] / ".jw-tasks" / "tasks.sqlite3"
+    if not db.is_file():
+        return {}
+    with closing(
+        sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=2)
+    ) as conn:
+        rows = conn.execute(
+            "SELECT d.document, t.document FROM dispatches d JOIN tasks t ON t.id=d.task_id "
+            "WHERE json_extract(d.document,'$.thread_id')=? AND (?='' OR d.id=?) "
+            "ORDER BY d.rowid DESC LIMIT 1",
+            (thread_id, dispatch_id, dispatch_id),
+        ).fetchone()
+    if not rows:
+        return {}
+    dispatch, task = map(json.loads, rows)
+    active = (
+        task.get("active_dispatch_id") == dispatch["id"]
+        and task.get("assigned_thread_id") == thread_id
+        and task["status"] not in {"done", "canceled"}
+        and dispatch["state"] not in {"failed", "superseded"}
+        and dispatch["runtime"] == "codex"
+        and Path(dispatch["workspace"]).resolve() == workspace
+    )
+    return {
+        "id": dispatch["id"],
+        "prompt": dispatch["prompt"],
+        "active": active,
+        "goal": task["title"] + "\n" + task.get("description", ""),
+        "dedicated": dispatch.get("new_thread", False),
+        "inputs": [item["path"] for item in dispatch.get("uploads", [])],
+    }
+
+
+def _control_path(root: Path, workspace: Path, kind: str, identity: str) -> Path:
+    key = hashlib.sha256(
+        f"{workspace.resolve()}\0{kind}\0{identity}".encode()
+    ).hexdigest()
+    return root / "turn-control" / (key + ".json")
+
+
+def _read_control(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+
+
+def save_scope(
+    root: Path,
+    workspace: Path,
+    scope: dict,
+    *,
+    session_id: str = "",
+    thread_id: str = "",
+    network: bool = False,
+    question: str = "",
+    uploads: list[str] | None = None,
+) -> None:
+    """Store turn authority outside the writable run. Never key it on cwd alone."""
+    from jw.workspaces import _atomic_write_json
+
+    thread_id = thread_id or scope["thread_id"]
+    if scope and scope["thread_id"] != thread_id:
+        raise ValueError("研究范围与会话不符")
+    state = dict(
+        thread_id=thread_id,
+        session_id=session_id,
+        scope=scope,
+        network=network,
+        question=question[:4200],
+        uploads=uploads or [],
+    )
+    _atomic_write_json(_control_path(root, workspace, "thread", thread_id), state)
+    if session_id:
+        _atomic_write_json(
+            _control_path(root, workspace, "session", session_id),
+            {"thread_id": thread_id},
+        )
+
+
+def session_state(workspace: Path | None, session_id: str) -> dict:
+    root = os.environ.get("JW_CODEX_RUNTIME_STATE_DIR")
+    if not root or not session_id or workspace is None:
+        return {}
+    lookup = _read_control(_control_path(Path(root), workspace, "session", session_id))
+    thread = lookup.get("thread_id")
+    if not thread:
+        return {}
+    state = _read_control(_control_path(Path(root), workspace, "thread", thread))
+    if state.get("session_id") != session_id or state.get("thread_id") != thread:
+        return {}
+    return state
+
+
+def shared_task(task: dict) -> bool:
+    return task.get("workspace_mode") == "project" or bool(task.get("thread_ids"))
+
+
+def current_scope(workspace: Path | None, thread_id: str = "") -> dict:
+    root = os.environ.get("JW_CODEX_RUNTIME_STATE_DIR")
+    if not root or workspace is None:
+        return {}
+    if not thread_id:
+        task = _read_control(workspace / "task.json")
+        if shared_task(task) or not task.get("thread_id"):
+            return {}
+        thread_id = task["thread_id"]
+    state = _read_control(_control_path(Path(root), workspace, "thread", thread_id))
+    return state.get("scope", {})
+
+
+def hook_scope(workspace: Path | None, payload: dict) -> dict:
+    session = session_state(workspace, str(payload.get("session_id") or ""))
+    return session.get("scope", {}) if session else current_scope(workspace)
+
+
+def stale(scope: dict, workspace: Path) -> bool:
+    if not scope.get("dispatch_id"):
+        return False
+    return not dispatch_for(workspace, scope["thread_id"], scope["dispatch_id"]).get(
+        "active"
+    )
+
+
+def turn_scope(workspace: Path, thread_id: str, text: str, previous: dict) -> dict:
+    from jw.bot.service import WAKE_MARKER, bot_thread_id
+    from jw.tasks.inputs import uploaded_paths
+
+    if len(workspace.parents) >= 4 and thread_id == bot_thread_id(workspace.parents[3]):
+        if text.startswith(WAKE_MARKER):
+            return {"mode": "notification", "thread_id": thread_id, "research": False}
+        return {}
+    try:
+        task = json.loads((workspace / "task.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        task = {}
+    if previous.get("thread_id") != thread_id:
+        previous = {}
+    if shared_task(task):
+        task = {"thread_id": thread_id}
+    binding = dispatch_for(workspace, thread_id)
+    dispatch_prompt = text.startswith(
+        "请处理以下任务，并把进度和最终结果写回任务卡片。"
+    )
+    if dispatch_prompt:
+        if not binding.get("active") or binding["prompt"] != text:
+            if binding and not binding["dedicated"] and previous.get("dispatch_id"):
+                return {
+                    "mode": "clarify",
+                    "scope_id": uuid.uuid4().hex,
+                    "thread_id": thread_id,
+                    "research": True,
+                    "retired": True,
+                    "goal": "原任务派发已失效，不再执行。",
+                    "request": "请用户从任务卡重新确认派发。",
+                }
+            raise ValueError("stale_dispatch：派发已失效，请从任务卡重新派发。")
+    if not task.get("thread_id") and not binding and not previous:
+        return {}
+    goal = (
+        binding.get("goal")
+        or previous.get("goal")
+        or task.get("research_question")
+        or text
+    )
+    research = bool(
+        previous.get("research")
+        or re.search(
+            r"科研|研究|预测|实验|回测|预报|耀斑|训练|消融|盲测|research|experiment|benchmark|backtest",
+            goal + "\n" + text,
+            re.I,
+        )
+    )
+    vague = bool(
+        re.fullmatch(
+            r"(?:好(?:的)?|可以|行|嗯|请|那就|继续(?:吧|执行|做|跑|下一步)?|接着做|往下做|ok|yes|continue|go ahead|[\s，。！,.!])+",
+            text.strip(),
+            re.I,
+        )
+    )
+    review = not text.startswith(
+        "请处理以下任务，并把进度和最终结果写回任务卡片。"
+    ) and bool(
+        re.search(
+            r"(?:仅|只|离线|只读)(?:做|进行)?(?:复核|复算|审查|审计)|只读模式|暂停新的实验|仅允许读取|read.only review",
+            text,
+            re.I,
+        )
+    )
+    retired = bool(
+        (not binding and (previous.get("dispatch_id") or previous.get("retired")))
+        or binding
+        and not binding["active"]
+        and (
+            binding["dedicated"]
+            or previous.get("dispatch_id") == binding["id"]
+            or previous.get("retired")
+            or research
+            and bool(
+                re.search(r"继续|执行|重跑|训练|实验|下载|start|run|train", text, re.I)
+            )
+            or vague
+            or review
+        )
+    )
+    if not (research or binding or review or retired):
+        return {}
+    mode = "execute"
+    if review:
+        mode = "review"
+    request = text
+    if vague and previous:
+        request = previous.get("request") or text
+        if previous.get("mode") == "review":
+            mode = "review"
+    if retired and vague:
+        mode = "clarify"
+    inputs = binding["inputs"] if dispatch_prompt else uploaded_paths(text)
+    # A second dispatch to the same worker may add an event catalogue to
+    # an earlier forecast. Do not carry inputs to a new task by default.
+    same_task = not dispatch_prompt and previous.get("dispatch_id") == binding.get("id")
+    followup = dispatch_prompt and re.search(
+        r"继续复核|原报告|上次的|上轮的|原任务", binding["goal"]
+    )
+    only_new = inputs and re.search(
+        r"(?:仅|只)(?:限|用|使用)(?:本轮|新上传|这次|当前附件)", text
+    )
+    if (same_task or followup) and not retired and not only_new:
+        inputs = list(dict.fromkeys(inputs + previous.get("inputs", [])))
+    return {
+        "scope_id": uuid.uuid4().hex,
+        "inputs": inputs,
+        "thread_id": thread_id,
+        "research": research,
+        "goal": goal[:4200],
+        "mode": mode,
+        "dispatch_id": binding.get("id") if binding.get("active") else None,
+        "retired": retired,
+        "request": request[:2600]
+        if len(request) <= 2600
+        else request[:1300] + "…" + request[-1300:],
+    }
+
+
+def forecast_table_request(scope: dict) -> bool:
+    text = f"{scope.get('goal', '')}\n{scope.get('request', '')}"
+    return bool(
+        any(path.lower().endswith(".csv") for path in scope.get("inputs", []))
+        and re.search(r"耀斑|solar flare|Mplus|M\+", text, re.I)
+        and re.search(r"SHAP|补报|Mplus|AR_24h_strong", text, re.I)
+    )
+
+
+def scope_context(scope: dict) -> str:
+    if not scope:
+        return ""
+    mode = scope["mode"]
+    if mode == "notification":
+        return "任务状态通知仅用于跟进，不授权创建、派发或重派任务。"
+    instructions = {
+        "clarify": "仅询问用户要执行的具体实验或复核事项。不要执行工具、续跑或扩展授权。",
+        "review": "只读离线复核已有材料，不训练、不下载、不修改文件、不写任务卡、记忆或知识库。报告后停止。",
+        "execute": "围绕当前请求执行，沿用对话中已有的授权；‘继续’承接已授权工作。结合上下文识别用户选中的下一步，范围确有歧义时再澄清。候选、附加实验和下一轮不自动获批；更改研究方向或扩大预算前询问用户。",
+    }
+    notice = (
+        "原任务派发已失效。本轮按用户的新请求处理；任务卡写入仍需有效派发。"
+        if scope.get("retired")
+        else ""
+    )
+    review = ""
+    if mode != "clarify" and forecast_table_request(scope):
+        review = "按附件说明核对。口径匹配时调用 jw_flare_table_audit 复核原表，按实际返回结果报告。"
+    return f"<jw_turn_scope>\n{notice}{instructions[mode]}{review}\n原始目标（背景，不是本轮授权）：{scope['goal']}\n本轮用户请求：{scope['request']}\n</jw_turn_scope>"
+
+
+def tool_denial(scope: dict, workspace: Path, tool: str) -> str:
+    if not scope:
+        return ""
+    if scope["mode"] == "notification" and tool not in {
+        "jw_bot_task",
+        "jw_bot_tasks",
+        "jw_bot_task_comment",
+        "jw_bot_task_close",
+        "jw_bot_conversations",
+    }:
+        return "任务动态不是新授权，不能自动创建、重派任务或扩大操作。"
+    if scope["mode"] == "clarify":
+        return "当前没有明确的执行授权，请先向用户确认要开展的工作。"
+    if stale(scope, workspace):
+        return "stale_dispatch：本次派发已失效，停止执行并告知用户。"
+    if scope["mode"] == "review":
+        if tool not in {
+            "Bash",
+            "Read",
+            "Grep",
+            "Glob",
+            "exec_command",
+            "write_stdin",
+            "view_image",
+            "jw_flare_table_audit",
+        }:
+            return "只读复核中，禁止外部操作、写入及额外派发。"
+    return ""
