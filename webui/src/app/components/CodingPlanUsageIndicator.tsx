@@ -227,24 +227,10 @@ export function CodingPlanUsageIndicator({ activeProvider, activeModel }: { acti
         title={title}
         aria-haspopup="dialog"
         aria-expanded={open}
-        className={cn(
-          "inline-flex h-8 min-w-0 items-center gap-1.5 rounded-full border px-2 text-xs font-medium shadow-sm backdrop-blur-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-          tone === "critical"
-            ? "border-red-500/50 bg-red-500/12 text-red-700 hover:bg-red-500/20 dark:text-red-300"
-            : tone === "warning"
-              ? "border-amber-500/50 bg-amber-500/12 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
-              : tone === "error"
-                ? "border-amber-500/40 bg-background/60 text-amber-700 hover:bg-accent/80 dark:text-amber-300"
-                : "border-border/70 bg-background/60 text-muted-foreground hover:bg-accent/80 hover:text-foreground"
-        )}
+        data-tone={tone}
+        className="chat-composer-control h-8 min-w-0 gap-1.5 px-2 text-xs font-medium"
       >
-        <Gauge
-          className={cn(
-            "size-3.5 shrink-0",
-            tone === "critical" ? "text-red-600 dark:text-red-400" : tone === "warning" || tone === "error" ? "text-amber-600 dark:text-amber-400" : "text-[var(--brand)]"
-          )}
-          aria-hidden="true"
-        />
+        <Gauge className="size-3.5 shrink-0" aria-hidden="true" />
         {percent !== null && <span className="tabular-nums">{formatPercent(percent)}</span>}
         {percent === null && <CircleAlert className="size-3" aria-hidden="true" />}
       </button>

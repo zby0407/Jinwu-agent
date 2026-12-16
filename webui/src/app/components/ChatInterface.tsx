@@ -231,6 +231,8 @@ function ComposerSendButton({
   // silently left behind for a later turn.
   const hasFeedback = hasPendingFeedback(feedback);
   const disabled = !canSend || submitDisabled || isUploadingFiles;
+  const sendClassName =
+    "inline-flex size-9 items-center justify-center rounded-full bg-sky-700 p-0 text-white shadow-sm transition-all enabled:hover:bg-sky-800 enabled:active:scale-95 disabled:cursor-not-allowed disabled:bg-[#638ca9] dark:enabled:bg-sky-300 dark:enabled:text-slate-950 dark:enabled:hover:bg-sky-200 dark:disabled:bg-slate-600";
 
   if (hasFeedback) {
     return (
@@ -240,7 +242,7 @@ function ComposerSendButton({
         onClick={onSubmit}
         data-jw-composer-send="true"
         aria-label="发送消息"
-        className="inline-flex size-9 items-center justify-center rounded-full bg-sky-500 p-0 text-white shadow-sm transition-all hover:bg-sky-400 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-sky-500"
+        className={sendClassName}
       >
         <ArrowUp size={18} />
       </button>
@@ -251,7 +253,7 @@ function ComposerSendButton({
     <ComposerPrimitive.Send
       disabled={disabled}
       aria-label="发送消息"
-      className="inline-flex size-9 items-center justify-center rounded-full bg-sky-500 p-0 text-white shadow-sm transition-all hover:bg-sky-400 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-sky-500"
+      className={sendClassName}
     >
       <ArrowUp size={18} />
     </ComposerPrimitive.Send>
@@ -2344,8 +2346,8 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
           </AnimatePresence>
           <div
             className={cn(
-              "relative z-10 mx-auto mb-2 flex w-[calc(100%-16px)] max-w-[960px] flex-shrink-0 flex-col overflow-visible rounded-[1.4rem] border border-slate-900/[0.14] bg-background/80 shadow-[0_1px_3px_rgba(15,23,42,0.09),0_6px_20px_-5px_rgba(15,23,42,0.14)] backdrop-blur-2xl transition-colors duration-200 ease-in-out dark:border-white/10 dark:shadow-xl dark:shadow-black/30 sm:mb-4 sm:w-[calc(100%-24px)]",
-              "focus-within:border-[var(--brand)]/35 focus-within:ring-2 focus-within:ring-[var(--brand)]/20"
+              "chat-composer-surface relative z-10 mx-auto mb-2 flex w-[calc(100%-16px)] max-w-[960px] flex-shrink-0 flex-col overflow-visible rounded-[1.4rem] border border-slate-500/40 transition-colors duration-200 ease-in-out dark:border-slate-300/25 sm:mb-4 sm:w-[calc(100%-24px)]",
+              "focus-within:border-sky-600/70 dark:focus-within:border-sky-300/70"
             )}
           >
             {
@@ -2693,7 +2695,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
               >
                 <span
                   aria-hidden="true"
-                  className="h-0.5 w-12 rounded-full bg-border transition-colors group-focus-within:bg-[var(--brand)] group-hover:bg-[var(--brand)]"
+                  className="h-0.5 w-12 rounded-full bg-slate-400/70 transition-colors group-focus-within:bg-[var(--brand)] group-hover:bg-[var(--brand)]"
                 />
               </div>
               <ComposerPrimitive.Input
@@ -2719,7 +2721,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                     ? "输入后续消息，将在当前轮次完成后发送…"
                     : "向金乌提问……"
                 }
-                className="font-inherit max-h-[45vh] min-h-11 w-full flex-none resize-none overflow-y-auto border-0 bg-transparent px-3.5 pb-2 pt-2.5 text-sm leading-6 text-foreground outline-none placeholder:text-tertiary focus:border-transparent focus:shadow-none focus:outline-none focus:ring-0 focus:ring-offset-0 disabled:cursor-not-allowed sm:px-4"
+                className="font-inherit max-h-[45vh] min-h-11 w-full flex-none resize-none overflow-y-auto border-0 bg-transparent px-3.5 pb-2 pt-2.5 text-sm leading-6 text-foreground outline-none placeholder:text-secondary focus:border-transparent focus:shadow-none focus:outline-none focus:ring-0 focus:ring-offset-0 disabled:cursor-not-allowed sm:px-4"
                 style={{ height: composerHeight }}
                 rows={2}
               />
@@ -2743,7 +2745,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                     }
                     aria-label="上传文件到工作区"
                     title="上传文件到工作区（单个文件最大 50 MB）"
-                    className="inline-flex size-7 items-center justify-center rounded-full border border-border/70 bg-background/60 text-muted-foreground shadow-sm backdrop-blur-md transition-colors hover:bg-accent/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                    className="chat-composer-control size-7 justify-center disabled:opacity-50"
                   >
                     <Plus
                       className="size-3.5"
@@ -2754,7 +2756,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                     <span
                       title={`本会话所属项目：${displayedProjectLabel}`}
                       aria-label={`本会话所属项目：${displayedProjectLabel}`}
-                      className="inline-flex h-7 min-w-0 max-w-[min(10rem,42vw)] items-center gap-1 rounded-full border border-border/50 bg-background/40 px-2 text-xs text-muted-foreground"
+                      className="chat-composer-control h-7 min-w-0 max-w-[min(10rem,42vw)] gap-1 px-2 text-xs"
                     >
                       <FolderOpen
                         className="size-3.5 shrink-0"
@@ -2775,7 +2777,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                         aria-label="选择项目工作区"
                         aria-haspopup="menu"
                         aria-expanded={projectMenuOpen}
-                        className="inline-flex h-7 min-w-0 max-w-[min(10rem,42vw)] items-center gap-1 rounded-full border border-border/70 bg-background/60 px-2 text-xs text-muted-foreground shadow-sm backdrop-blur-md transition-colors hover:bg-accent/80 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                        className="chat-composer-control h-7 min-w-0 max-w-[min(10rem,42vw)] gap-1 px-2 text-xs disabled:opacity-50"
                       >
                         <FolderOpen
                           className="size-3.5 shrink-0"
@@ -2785,7 +2787,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                           {displayedProjectLabel}
                         </span>
                         <ChevronDown
-                          className="size-3 shrink-0 opacity-60"
+                          className="size-3 shrink-0"
                           aria-hidden="true"
                         />
                       </button>
@@ -2876,13 +2878,13 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                         aria-label="更改当前会话的模型"
                         aria-haspopup="dialog"
                         aria-expanded={modelPickerOpen}
-                        className="inline-flex h-7 min-w-0 max-w-[min(12rem,42vw)] items-center gap-1 rounded-full border border-border/70 bg-background/60 px-2 text-xs text-muted-foreground shadow-sm backdrop-blur-md transition-colors hover:bg-accent/80 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        className="chat-composer-control h-7 min-w-0 max-w-[min(12rem,42vw)] gap-1 px-2 text-xs"
                       >
                         <ModelTriggerIcon model={currentModel} />
                         <span className="min-w-0 truncate font-medium text-foreground">
                           {selectedAccount ? `${selectedAccount.name} · ` : ""}{currentModel.name}
                         </span>
-                        <ChevronDown className="size-3 shrink-0 opacity-60" aria-hidden="true" />
+                        <ChevronDown className="size-3 shrink-0" aria-hidden="true" />
                       </button>
                       <ModelPickerDialog
                         open={modelPickerOpen}
@@ -2935,10 +2937,10 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                       aria-expanded={autoApproveMenuOpen}
                       title="选择当前会话的工具审批模式"
                       className={cn(
-                        "inline-flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium shadow-sm backdrop-blur-md transition-colors",
+                        "h-8 gap-1.5 px-2.5 text-xs font-medium",
                         autoApprove
-                          ? "border-amber-500/60 bg-amber-500/90 text-white hover:bg-amber-600"
-                          : "border-border/70 bg-background/60 text-muted-foreground hover:bg-accent/80 hover:text-foreground"
+                          ? "inline-flex items-center rounded-full border border-solid border-amber-500/60 bg-amber-700 text-white shadow-sm transition-colors hover:bg-amber-800"
+                          : "chat-composer-control"
                       )}
                     >
                       <ShieldCheck
