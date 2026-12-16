@@ -256,6 +256,7 @@ test("project folders independently expand and collapse without limiting search 
   await expect(generalRows).toHaveCount(7);
   const less = sidebar.getByRole("button", { name: /收起.*耀斑预报.*会话/ });
   await expect(less).toHaveAttribute("aria-expanded", "true");
+  await expect(flareRows.or(less).last()).toHaveText("收起");
   await less.click();
   await expect(flareRows).toHaveCount(7);
 

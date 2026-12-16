@@ -421,10 +421,13 @@ function ProjectThreadRows({
 }) {
   const [expanded, setExpanded] = useState(false);
   const remaining = threads.length - PROJECT_PREVIEW_SIZE;
+  const visibleThreads = expanded
+    ? threads
+    : threads.slice(0, PROJECT_PREVIEW_SIZE);
 
   return (
     <>
-      {threads.slice(0, PROJECT_PREVIEW_SIZE).map(renderThread)}
+      {visibleThreads.map(renderThread)}
       {remaining > 0 && (
         <button
           type="button"
@@ -443,7 +446,6 @@ function ProjectThreadRows({
           {expanded ? "收起" : `展开其余 ${remaining} 个会话`}
         </button>
       )}
-      {expanded && threads.slice(PROJECT_PREVIEW_SIZE).map(renderThread)}
     </>
   );
 }
