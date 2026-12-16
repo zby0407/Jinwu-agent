@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
+import sqlite3
 import threading
 import time
 import tomllib
@@ -24,7 +26,8 @@ from jw.model_accounts import (
 from jw.workspace_git import checkpoint_workspace_git, ensure_workspace_git
 
 from .client import CodexAppServerClient, CodexRpcError
-from .hook import _update_research_question
+from .hook import _bot_instructions, _update_research_question
+from .research_control import save_scope, turn_scope
 from .process import (
     MIN_CODEX_VERSION,
     CodexAppServerProcess,
@@ -35,6 +38,11 @@ from .process import (
 
 class CodexRuntimeError(RuntimeError):
     pass
+
+
+def _is_missing_codex_thread_error(error: Exception) -> bool:
+    text = str(error).lower()
+    return "no rollout found" in text or "thread not found" in text
 
 
 class UnsupportedCodexModelError(CodexRuntimeError):
@@ -87,6 +95,17 @@ def _check_response(response: dict, mapped: tuple[str, str] | None) -> None:
 
 
 _NETWORK_OPT_OUT_MARKERS = (
+    "只用本地",
+    "仅用本地",
+    "仅使用本地",
+    "只使用本地",
+    "只用附件",
+    "不要下载",
+    "禁止联网",
+    "不联网",
+    "不要访问网络",
+    "离线",
+    "local only",
     "不要联网",
     "不用联网",
     "无需联网",
@@ -102,6 +121,7 @@ _NETWORK_REQUEST_MARKERS = (
     "在线检索",
     "在线搜索",
     "公开数据",
+    "公开来源",
     "http://",
     "https://",
     "download",
@@ -137,6 +157,24 @@ def _workspace_permissions(cwd: str) -> dict[str, Any]:
 
 def _user_requested_network_access(text: str) -> bool:
     """Whether the user explicitly asked this turn to use the network."""
+    text = text.partition("\n\nWorkspace files uploaded for this request:")[0]
+    if text.startswith("请处理以下任务，并把进度和最终结果写回任务卡片。"):
+        try:
+            task, _ = json.JSONDecoder().raw_decode(
+                text.split("任务上下文 JSON\n", 1)[1]
+            )
+            if isinstance(task.get("network"), bool):
+                return task["network"]
+            text = " ".join(
+                str(task.get(k) or "") for k in ("title", "description", "instructions")
+            )
+        except (IndexError, ValueError, AttributeError):
+            return False
+    if re.search(
+        r"(?:不(?:要|必|允许|能|用|需(?:要)?)?|禁止|无需|勿)(?:使用|从|访问|查找)?(?:联网|下载|公开来源|公开数据|上网)",
+        text,
+    ):
+        return False
     lowered = text.lower()
     if any(marker in lowered or marker in text for marker in _NETWORK_OPT_OUT_MARKERS):
         return False
@@ -533,6 +571,11 @@ class CodexRuntimeService:
                 or _provider_id(record["provider"]) != mapped[0]
             )
         )
+        role = await asyncio.to_thread(
+            _bot_instructions, Path(cwd).resolve(), thread_id
+        )
+        role_params = {"developerInstructions": role} if role else {}
+        missing = False
         if record and not switching:
             codex_thread_id = str(record["codexThreadId"])
             if codex_thread_id not in self._loaded_codex_threads:
@@ -544,30 +587,38 @@ class CodexRuntimeService:
                             "cwd": cwd,
                             **_model_params(mapped),
                             **_workspace_permissions(cwd),
+                            **role_params,
                         },
                         timeout=20,
                     )
                     _check_response(response, mapped)
                     self._loaded_codex_threads.add(codex_thread_id)
                 except CodexRpcError as exc:
-                    # Already-loaded threads are healthy for this adapter; other
-                    # failures remain explicit rather than creating a hidden fork.
-                    if mapped or (
+                    if _is_missing_codex_thread_error(exc):
+                        missing = True
+                    elif mapped or (
                         "already" not in str(exc).lower()
                         and "loaded" not in str(exc).lower()
                     ):
                         raise CodexRuntimeError(
                             f"Unable to resume Codex thread: {exc}"
                         ) from exc
-                    self._loaded_codex_threads.add(codex_thread_id)
-            record.update({"cwd": cwd, "model": model, "provider": provider})
-            self._save_state()
-            return record
+                    else:
+                        self._loaded_codex_threads.add(codex_thread_id)
+            if not missing:
+                record.update({"cwd": cwd, "model": model, "provider": provider})
+                self._save_state()
+                return record
 
         method = "thread/start"
         permissions = _workspace_permissions(cwd)
-        params: dict[str, Any] = {"cwd": cwd, **_model_params(mapped), **permissions}
-        if record:
+        params: dict[str, Any] = {
+            "cwd": cwd,
+            **_model_params(mapped),
+            **permissions,
+            **role_params,
+        }
+        if switching:
             if thread_id in self._active_turns or record.get("pendingTurnInput"):
                 raise CodexRuntimeError("请等当前回复结束后再切换账号。")
             method = "thread/fork"
@@ -596,8 +647,8 @@ class CodexRuntimeService:
         else:
             record = {"threadId": thread_id, "createdAt": time.time()}
         record.update(codexThreadId=codex_id, cwd=cwd, model=model, provider=provider)
-        self._threads[thread_id] = record
         self._loaded_codex_threads.add(codex_id)
+        self._threads[thread_id] = record
         self._save_state()
         if self._save_task is not None:
             await asyncio.shield(self._save_task)
@@ -635,6 +686,14 @@ class CodexRuntimeService:
     ) -> dict[str, Any]:
         if not text.strip():
             raise CodexRuntimeError("Message text is required.")
+        workspace = Path(cwd).expanduser().resolve()
+        previous = self._threads.get(thread_id, {}).get("researchScope", {})
+        try:
+            scope = await asyncio.to_thread(
+                turn_scope, workspace, thread_id, text, previous
+            )
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            raise CodexRuntimeError(f"无法确认当前任务授权：{exc}") from exc
         if thread_id in self._active_turns:
             raise CodexRuntimeError("This thread already has an active turn.")
         client = await self._ensure_client()
@@ -654,22 +713,20 @@ class CodexRuntimeService:
         )
         parent_model = mapped[1] if mapped else record.get("model")
         critic_model = critic_route.get("model") or parent_model
-        write_review(
-            cwd,
-            {
-                "mode": mode,
-                "review_id": uuid.uuid4().hex,
-                "thread_id": thread_id,
-                "session_id": record["codexThreadId"],
-                "question": text,
-                "status": "pending",
-                "producer_model": parent_model,
-                "critic_model": critic_model,
-                "heterogeneous": bool(
-                    parent_model and critic_model and parent_model != critic_model
-                ),
-            },
-        )
+        review = {
+            "mode": mode,
+            "review_id": uuid.uuid4().hex,
+            "thread_id": thread_id,
+            "session_id": record["codexThreadId"],
+            "question": text,
+            "status": "pending",
+            "producer_model": parent_model,
+            "critic_model": critic_model,
+            "heterogeneous": bool(
+                parent_model and critic_model and parent_model != critic_model
+            ),
+        }
+        write_review(cwd, review)
         display_text, prompt_text, mention_warnings = resolve_file_mentions(text, cwd)
         try:
             # UserPromptSubmit performs the full runtime/memory/Wiki context
@@ -694,7 +751,9 @@ class CodexRuntimeService:
             "effort": effort,
             "approvalPolicy": approval_policy,
         }
-        if "config" in _workspace_permissions(cwd):
+        if scope.get("mode") in {"review", "clarify"}:
+            params["sandboxPolicy"] = {"type": "readOnly", "networkAccess": False}
+        elif "config" in _workspace_permissions(cwd):
             params["permissions"] = "jw-online" if online else "jw-local"
         else:
             params["sandboxPolicy"] = {
@@ -704,10 +763,44 @@ class CodexRuntimeService:
             }
         if mapped:
             params["modelProvider"], params["model"] = mapped
+
+        def bind_turn():
+            from jw.tasks.inputs import uploaded_paths
+
+            save_scope(
+                self.state_dir,
+                workspace,
+                scope,
+                session_id=params["threadId"],
+                thread_id=thread_id,
+                network=params.get("permissions") == "jw-online"
+                or bool(params.get("sandboxPolicy", {}).get("networkAccess")),
+                question=scope.get("goal") or text,
+                uploads=scope.get("inputs") or uploaded_paths(text),
+            )
+
+        await asyncio.to_thread(bind_turn)
+        if scope or previous:
+            record["researchScope"] = scope
         record["pendingTurnInput"] = display_text
         try:
-            response = await client.request("turn/start", params, timeout=30)
-        except CodexRpcError as exc:
+            try:
+                response = await client.request("turn/start", params, timeout=30)
+            except CodexRpcError as exc:
+                if not _is_missing_codex_thread_error(exc):
+                    raise
+                self._loaded_codex_threads.discard(str(record["codexThreadId"]))
+                record = await self.ensure_thread(
+                    thread_id, cwd, model, provider, approval_mode
+                )
+                params["threadId"] = record["codexThreadId"]
+                if review["session_id"] != params["threadId"]:
+                    write_review(cwd, {**review, "status": "failed", "error": str(exc)})
+                    review["session_id"] = params["threadId"]
+                    write_review(cwd, review)
+                    await asyncio.to_thread(bind_turn)
+                response = await client.request("turn/start", params, timeout=30)
+        except (CodexRpcError, CodexRuntimeError) as exc:
             record.pop("pendingTurnInput", None)
             write_review(
                 cwd,
@@ -2771,6 +2864,9 @@ class CodexRuntimeService:
             )
             if completion_waiter is not None:
                 completion_waiter.set()
+            scope = (record or {}).get("researchScope") or {}
+            if scope.get("mode") in {"clarify", "review"}:
+                return
             self._schedule_workspace_git_checkpoint(
                 jw_thread_id,
                 completed_turn,

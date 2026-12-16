@@ -52,6 +52,7 @@ def run_bot_tool(
     thread_id: str | None,
     base: str | Path,
     wake: dict[str, Any] | None = None,
+    turn: dict | None = None,
 ) -> dict[str, Any]:
     """Run one 金乌 bot tool call and return its payload or error envelope.
 
@@ -107,6 +108,12 @@ def run_bot_tool(
                 )
             )
         mutation_id = _uuid(arguments.get("mutation_id"), "mutation_id")
+        if wake is not None and operation in {"create", "dispatch"}:
+            raise TaskError(
+                "user_confirmation_required",
+                "任务动态不是执行授权，请等待用户明确要求创建或派发。",
+                409,
+            )
         if operation == "create":
             body = {"title": arguments.get("title")}
             if arguments.get("description") is not None:
@@ -137,7 +144,9 @@ def run_bot_tool(
             import asyncio
 
             return asyncio.run(
-                dispatcher.dispatch(task_id, body, mutation_id, actor=actor, wake=wake)
+                dispatcher.dispatch(
+                    task_id, body, mutation_id, actor=actor, wake=wake, bot_turn=turn
+                )
             )
         if operation == "comment":
             body: dict[str, Any] = {"body": arguments.get("body") or ""}

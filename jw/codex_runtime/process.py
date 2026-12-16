@@ -511,6 +511,7 @@ class CodexAppServerProcess:
             ]
             try:
                 env = codex_process_environment(self.codex_home, config)
+                env["JW_CODEX_RUNTIME_STATE_DIR"] = str(self.state_dir.resolve())
                 self._spawn_server(command, log, env)
             except FileNotFoundError as exc:
                 raise CodexAppServerError(

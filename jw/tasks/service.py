@@ -168,6 +168,31 @@ def _is_link(info):
     )
 
 
+def create_run_file(root: Path, directory: str, name: str):
+    """Exclusively create one file inside an existing run directory."""
+    if (
+        directory not in {"inputs", "deliverables"}
+        or not name
+        or name in {".", ".."}
+        or any(c in name for c in ("/", "\\", "\0"))
+    ):
+        raise ValueError("无效的工作区文件名")
+    parent = root / directory
+    if _DIRFD_OPEN:
+        fd = os.open(parent, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            file = os.open(name, os.O_EXCL | os.O_WRONLY | os.O_CREAT, 0o644, dir_fd=fd)
+        finally:
+            os.close(fd)
+        return os.fdopen(file, "wb")
+    # Windows has no dir_fd. Reject reparse points and alternate data streams.
+    if _is_link(parent.lstat()) or parent.resolve() != root.resolve() / directory:
+        raise OSError("目标目录不可为链接")
+    if os.name == "nt" and ":" in name:
+        raise ValueError("无效的工作区文件名")
+    return (parent / name).open("xb")
+
+
 def open_beneath(root, parts):
     """Open root/parts... read-only without following any link component."""
 
@@ -661,6 +686,10 @@ class TaskService:
                             "本轮已中断，请等待用户确认",
                             409,
                         )
+                    if operation == "dispatch":
+                        raise TaskError(
+                            "user_confirmation_required", "任务通知不能启动派发。", 409
+                        )
                 data = {}
                 extra = {}
                 event = {
@@ -953,6 +982,14 @@ class TaskService:
             )
             if (task["latest_dispatch"] or {}).get("id") == dispatch_id:
                 task["latest_dispatch"] = self._public_dispatch(dispatch)
+                if (
+                    state == "failed"
+                    and (error or not dispatch["run_id"])
+                    and task["active_dispatch_id"] == dispatch_id
+                ):
+                    task["active_dispatch_id"] = None
+                    if task["status"] == "in_progress":
+                        task["status"] = "todo"
             self._save(
                 conn,
                 task,
@@ -973,6 +1010,10 @@ def dispatch_prompt(task, dispatch, instructions):
         "description": task["description"],
         "instructions": instructions,
     }
+    if "network" in dispatch:
+        context["network"] = dispatch["network"]
+    if dispatch.get("uploads"):
+        context["inputs"] = [item["path"] for item in dispatch["uploads"]]
     return (
         "请处理以下任务，并把进度和最终结果写回任务卡片。\n\n任务上下文 JSON\n"
         + json.dumps(context, ensure_ascii=False, indent=2)
@@ -980,5 +1021,5 @@ def dispatch_prompt(task, dispatch, instructions):
         "完成后必须调用 jw_task_complete，提交非空 conclusion 或至少一个工作目录中的文件产物。\n"
         "文件使用相对工作目录的路径。工具成功后，再在会话中回复结论和产物。\n"
         "若暂时无法完成，请评论说明阻碍。每次写入使用新的 mutation_id，重试同一次写入复用该 ID。\n"
-        "若工具返回 stale_dispatch，请停止向该任务写入，并说明本次派发已失效。"
+        "若工具返回 stale_dispatch，请停止执行、下载与写入，并说明本次派发已失效。"
     )

@@ -949,6 +949,119 @@ async def test_start_turn_embeds_workspace_file_mentions_but_preserves_display_t
     assert record["turnInputs"] == {"turn-1": "联网 read @note.txt"}
 
 
+@pytest.mark.asyncio
+async def test_turn_start_includes_model_provider_for_custom_models(
+    tmp_path, monkeypatch
+):
+    service = CodexRuntimeService(state_dir=tmp_path)
+    record = {
+        "threadId": "jw-1",
+        "codexThreadId": "codex-1",
+        "cwd": "/tmp/work",
+        "model": "auto/claude-opus-5-5",
+        "provider": "custom-openai",
+    }
+    service._threads["jw-1"] = record
+    requests = []
+
+    class FakeClient:
+        async def request(self, method, params, timeout=0):
+            requests.append((method, params))
+            if method == "turn/start":
+                return {"turn": {"id": "turn-1"}}
+            return {"thread": {"id": "codex-1"}}
+
+    async def ensure_client():
+        return FakeClient()
+
+    async def ensure_thread(*args, **kwargs):
+        return record
+
+    monkeypatch.setattr(service, "_ensure_client", ensure_client)
+    monkeypatch.setattr(service, "ensure_thread", ensure_thread)
+    monkeypatch.setattr(
+        "jw.codex_runtime.service.resolve_file_mentions",
+        lambda text, cwd: (text, text, []),
+    )
+    monkeypatch.setattr(
+        "jw.codex_runtime.service._update_research_question",
+        lambda *_args, **_kwargs: None,
+    )
+
+    await service.start_turn(
+        "jw-1", "hello", "/tmp/work", "auto/claude-opus-5-5", "custom-openai"
+    )
+
+    turn_start = next(params for method, params in requests if method == "turn/start")
+    assert turn_start["model"] == "auto/claude-opus-5-5"
+    assert turn_start["modelProvider"] == "custom"
+
+
+@pytest.mark.asyncio
+async def test_turn_start_replaces_missing_loaded_codex_thread(tmp_path, monkeypatch):
+    from jw.codex_runtime.client import CodexRpcError
+
+    from pathlib import Path
+    from jw.codex_runtime.research_control import session_state
+
+    monkeypatch.setenv("JW_CODEX_RUNTIME_STATE_DIR", str(tmp_path))
+    service = CodexRuntimeService(state_dir=tmp_path)
+    record = {
+        "threadId": "jw-1",
+        "codexThreadId": "codex-old",
+        "cwd": "/tmp/work",
+        "model": "devin/swe-2-1",
+        "provider": "custom-openai",
+    }
+    service._threads["jw-1"] = record
+    service._loaded_codex_threads.add("codex-old")
+    requests = []
+
+    class FakeClient:
+        async def request(self, method, params, timeout=0):
+            if method == "thread/resume":
+                requests.append((method, dict(params)))
+                raise CodexRpcError({"message": "thread not found: codex-old"})
+            if method == "thread/start":
+                return {
+                    "thread": {"id": "codex-new"},
+                    "modelProvider": params["modelProvider"],
+                }
+            if method == "turn/start":
+                requests.append((method, dict(params)))
+                if params["threadId"] == "codex-old":
+                    raise CodexRpcError({"message": "thread not found: codex-old"})
+                return {"turn": {"id": "turn-1"}}
+            raise AssertionError(method)
+
+    async def ensure_client():
+        return FakeClient()
+
+    monkeypatch.setattr(service, "_ensure_client", ensure_client)
+    monkeypatch.setattr(
+        "jw.codex_runtime.service.resolve_file_mentions",
+        lambda text, cwd: (text, text, []),
+    )
+    monkeypatch.setattr(
+        "jw.codex_runtime.service._update_research_question",
+        lambda *_args, **_kwargs: None,
+    )
+
+    result = await service.start_turn(
+        "jw-1", "hello", "/tmp/work", "devin/swe-2-1", "custom-openai"
+    )
+
+    assert not session_state(Path("/tmp/work"), "codex-old")
+    assert session_state(Path("/tmp/work"), "codex-new")["thread_id"] == "jw-1"
+    assert result["codexThreadId"] == "codex-new"
+    assert record["codexThreadId"] == "codex-new"
+    turn_starts = [params for method, params in requests if method == "turn/start"]
+    assert [params["threadId"] for params in turn_starts] == [
+        "codex-old",
+        "codex-new",
+    ]
+
+
 def test_network_access_detection_is_explicit_and_honors_opt_out():
     from jw.codex_runtime.service import _user_requested_network_access
 
