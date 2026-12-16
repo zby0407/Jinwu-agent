@@ -83,20 +83,6 @@ export function ContextUsageIndicator({
     closeTimerRef.current = setTimeout(() => setHovered(false), 120);
   };
 
-  const strokeClass =
-    tone === "critical"
-      ? "stroke-red-500 dark:stroke-red-400"
-      : tone === "warning"
-        ? "stroke-amber-500 dark:stroke-amber-400"
-        : "stroke-[var(--brand)]";
-
-  const textToneClass =
-    tone === "critical"
-      ? "text-red-600 dark:text-red-400"
-      : tone === "warning"
-        ? "text-amber-600 dark:text-amber-400"
-        : "text-muted-foreground";
-
   const percentText = formatContextPercent(clampedPercent);
   const summaryLabel = `上下文占用 ${percentText}${usage.estimated ? "（估算）" : ""}`;
 
@@ -120,12 +106,8 @@ export function ContextUsageIndicator({
         aria-expanded={open}
         aria-haspopup="dialog"
         title={`${summaryLabel} · ${formatTokenCount(usage.usedTokens)} / ${formatTokenCount(usage.contextWindow)}`}
-        className={cn(
-          "inline-flex h-8 items-center gap-1.5 rounded-full border border-border/70 bg-background/60 px-2 text-xs font-medium shadow-sm backdrop-blur-md transition-colors hover:bg-accent/80 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-          textToneClass,
-          tone === "warning" && "border-amber-500/40",
-          tone === "critical" && "border-red-500/45"
-        )}
+        data-tone={tone}
+        className="chat-composer-control h-8 gap-1.5 px-2 text-xs font-medium"
       >
         <svg
           width="18"
@@ -140,7 +122,7 @@ export function ContextUsageIndicator({
             r={RING_RADIUS}
             fill="none"
             strokeWidth="2"
-            className="stroke-border/80"
+            className="stroke-current opacity-25"
           />
           <circle
             cx="9"
@@ -151,7 +133,7 @@ export function ContextUsageIndicator({
             strokeLinecap="round"
             strokeDasharray={RING_CIRCUMFERENCE}
             strokeDashoffset={dashOffset}
-            className={cn("transition-[stroke-dashoffset] duration-300", strokeClass)}
+            className="stroke-current transition-[stroke-dashoffset] duration-300"
           />
         </svg>
         <span className="tabular-nums text-[11.5px]">{percentText}</span>

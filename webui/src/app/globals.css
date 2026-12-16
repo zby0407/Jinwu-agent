@@ -3090,6 +3090,47 @@ form:has(textarea[aria-label]) {
   border-radius: 1.25rem;
 }
 
+.chat-composer-surface {
+  background: linear-gradient(to bottom, light-dark(rgb(255 255 255 / 55%), rgb(255 255 255 / 4%)), transparent),
+    light-dark(rgb(235 241 248 / 80%), rgb(28 36 49 / 85%));
+  backdrop-filter: blur(18px) saturate(140%);
+  box-shadow: inset 0 1px 0 light-dark(white, rgb(255 255 255 / 10%)),
+    0 2px 4px rgb(15 23 42 / 7%), 0 8px 24px -8px rgb(15 23 42 / 20%);
+}
+
+.chat-composer-control {
+  --control-tint: light-dark(#476383, #c0d5f5);
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid color-mix(in srgb, var(--control-tint) 34%, transparent);
+  border-radius: 999px;
+  background-color: color-mix(in srgb, var(--control-tint) 13%, transparent);
+  color: light-dark(#273b54, #e5edf9);
+  box-shadow: inset 0 1px 0 light-dark(rgb(255 255 255 / 75%), rgb(255 255 255 / 10%)),
+    0 1px 2px rgb(15 23 42 / 8%);
+  transition: background-color 150ms, border-color 150ms;
+}
+
+.chat-composer-control:is([data-tone="warning"], [data-tone="error"]) {
+  --control-tint: light-dark(#d97706, #fbbf24);
+  color: light-dark(#92400e, #fcd34d);
+}
+
+.chat-composer-control[data-tone="critical"] {
+  --control-tint: light-dark(#dc2626, #f87171);
+  color: light-dark(#991b1b, #fca5a5);
+}
+
+.chat-composer-control:is(:enabled:hover, [aria-expanded="true"]) {
+  border-color: color-mix(in srgb, var(--control-tint) 55%, transparent);
+  background-color: color-mix(in srgb, var(--control-tint) 22%, transparent);
+}
+
+.chat-composer-control:focus-visible {
+  outline: 2px solid light-dark(#0369a1, #7dd3fc);
+  outline-offset: 2px;
+}
+
 /* 4. Secondary Pages Unified Canvas & Cards */
 .research-page {
   background: var(--canvas-bg) !important;
