@@ -198,6 +198,10 @@ function HomePageInner({
     void setInspectorTab("workspace");
     void setInspector("1");
   }, [setInspector, setInspectorTab]);
+  const openSubAgentActivity = useCallback(() => {
+    void setInspectorTab("activity");
+    void setInspector("1");
+  }, [setInspector, setInspectorTab]);
   const toggleInspector = useCallback(() => {
     void setInspector(inspectorOpen ? null : "1");
   }, [inspectorOpen, setInspector]);
@@ -363,7 +367,7 @@ function HomePageInner({
         </header>
 
         <div className="platform-shell relative flex-1 overflow-hidden bg-[var(--shell-bg)]">
-          <RealtimeActivityProvider>
+          <RealtimeActivityProvider onOpenInspectorActivity={openSubAgentActivity}>
             <div className="relative z-10 flex h-full min-w-0">
               {isDesktopLayout && (
                 <>

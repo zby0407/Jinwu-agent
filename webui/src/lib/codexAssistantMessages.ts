@@ -561,3 +561,120 @@ export function codexItemsToThreadMessages(
   flushTrace();
   return out;
 }
+
+export interface CodexSubAgentProgressEvent {
+  type: string;
+  name: string;
+  input?: string;
+  output?: string;
+  threadId?: string;
+}
+
+export interface CodexSubAgentRun {
+  id: string;
+  jobId: string;
+  agent: string;
+  task: string;
+  workspace?: string;
+  status: "running" | "completed" | "failed";
+  state: string;
+  native: boolean;
+  turnId?: string;
+  startedAtMs?: number;
+  completedAtMs?: number;
+  progress: CodexSubAgentProgressEvent[];
+  resultText: string;
+  error: string;
+  toolCount: number;
+}
+
+function normalizeProgressEvents(raw: unknown): CodexSubAgentProgressEvent[] {
+  if (!Array.isArray(raw)) return [];
+  const out: CodexSubAgentProgressEvent[] = [];
+  for (const entry of raw) {
+    if (!isObject(entry)) continue;
+    out.push({
+      type: typeof entry.type === "string" ? entry.type : "child_item",
+      name: typeof entry.name === "string" ? entry.name : "tool",
+      input: typeof entry.input === "string" ? entry.input : undefined,
+      output: typeof entry.output === "string" ? entry.output : undefined,
+      threadId: typeof entry.threadId === "string" ? entry.threadId : undefined,
+    });
+  }
+  return out;
+}
+
+function extractSubAgentResultText(rawResult: unknown): string {
+  if (!isObject(rawResult)) {
+    return typeof rawResult === "string" ? rawResult : "";
+  }
+  if (typeof rawResult.result === "string") return rawResult.result;
+  if (rawResult.status || Object.keys(rawResult).length > 0) {
+    try {
+      return JSON.stringify(rawResult, null, 2);
+    } catch {
+      return "";
+    }
+  }
+  return "";
+}
+
+/** Extract all collapsed sub-agent runs from Codex thread items (live & persisted). */
+export function extractCodexSubAgentRuns(items: readonly unknown[]): CodexSubAgentRun[] {
+  const collapsed = collapseSubagentToolItems(items);
+  const runs: CodexSubAgentRun[] = [];
+  for (const raw of collapsed) {
+    if (!isObject(raw) || raw.type !== "jwSubagent") continue;
+    const id = typeof raw.id === "string" ? raw.id : "";
+    if (!id) continue;
+    const progress = normalizeProgressEvents(raw.progress);
+    const ends = progress.filter((entry) => entry.type === "tool_end").length;
+    const starts = progress.filter((entry) => entry.type === "tool_start").length;
+    const status = itemStatus(raw);
+    runs.push({
+      id,
+      jobId: typeof raw.jobId === "string" ? raw.jobId : id,
+      agent: typeof raw.agent === "string" && raw.agent.trim() ? raw.agent : "subagent",
+      task: typeof raw.task === "string" ? raw.task : "",
+      workspace: typeof raw.workspace === "string" && raw.workspace ? raw.workspace : undefined,
+      status,
+      state: typeof raw.state === "string" ? raw.state : status,
+      native: raw.native === true,
+      turnId: typeof raw.turnId === "string" ? raw.turnId : undefined,
+      startedAtMs: typeof raw.startedAtMs === "number" ? raw.startedAtMs : undefined,
+      completedAtMs: typeof raw.completedAtMs === "number" ? raw.completedAtMs : undefined,
+      progress,
+      resultText: extractSubAgentResultText(raw.result),
+      error: typeof raw.error === "string" ? raw.error : "",
+      toolCount: ends || starts,
+    });
+  }
+  return runs;
+}
+
+export function formatSubAgentProgressLabel(
+  event: CodexSubAgentProgressEvent
+): string {
+  if (event.type === "agent_start") return "启动子 Agent";
+  if (event.type === "child_reasoning") return event.name || "思考";
+  if (event.type === "child_message") return event.name || "子 Agent 消息";
+  if (event.type === "child_item") return event.name || "执行步骤";
+  if (event.type === "tool_end") return `完成 ${event.name}`;
+  if (event.type === "tool_start") return `调用 ${event.name}`;
+  return event.name || event.type;
+}
+
+export function formatSubAgentProgressDetail(
+  event: CodexSubAgentProgressEvent
+): string {
+  if (event.type === "agent_start") return event.threadId || "";
+  if (
+    event.type === "tool_end" ||
+    event.type === "child_reasoning" ||
+    event.type === "child_message" ||
+    event.type === "child_item"
+  ) {
+    return event.output || "";
+  }
+  return event.input || event.output || "";
+}

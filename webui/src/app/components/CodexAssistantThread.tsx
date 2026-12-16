@@ -20,6 +20,11 @@ import { cn } from "@/lib/utils";
 import { copyText } from "@/lib/clipboard";
 import { AssistantForkButton } from "@/app/components/AssistantForkButton";
 import { AssistantWikiIngestButton } from "@/app/components/AssistantWikiIngestButton";
+import { SubAgentCallGroup } from "@/app/components/SubAgentCallCard";
+import type {
+  CodexSubAgentProgressEvent,
+  CodexSubAgentRun,
+} from "@/lib/codexAssistantMessages";
 import { toast } from "sonner";
 import {
   CardMonoBlock,
@@ -479,6 +484,10 @@ function toolTitle(props: ToolCallMessagePartProps): string {
   if (props.toolName === "plan") return "更新执行计划";
   if (props.toolName === "webSearch") return "搜索网络";
   if (props.toolName === "contextCompaction") return "压缩上下文";
+  if (props.toolName === "jwSubagent") {
+    const agent = typeof args.agent === "string" && args.agent.trim() ? args.agent : "subagent";
+    return `子 Agent · ${agent}`;
+  }
   if (props.toolName === "collabAgentToolCall") {
     const tool = typeof artifact.tool === "string" ? artifact.tool : "";
     if (tool === "spawn_agent" || tool === "spawnAgent") return "启动子 Agent";
@@ -674,17 +683,59 @@ function subagentDetails(props: ToolCallMessagePartProps): {
   };
 }
 
+function toolPartToSubAgentRun(part: ToolCallMessagePartProps): CodexSubAgentRun {
+  const details = subagentDetails(part);
+  const artifact = isObject(part.artifact) ? part.artifact : {};
+  const args = isObject(part.args) ? part.args : {};
+  const running = part.result === undefined || part.isPreliminary === true;
+  const failed = part.isError === true;
+  const status: CodexSubAgentRun["status"] = failed
+    ? "failed"
+    : running
+      ? "running"
+      : "completed";
+  const progress: CodexSubAgentProgressEvent[] = details.progress.map((entry) => ({
+    type: typeof entry.type === "string" ? entry.type : "child_item",
+    name: typeof entry.name === "string" ? entry.name : "tool",
+    input: typeof entry.input === "string" ? entry.input : undefined,
+    output: typeof entry.output === "string" ? entry.output : undefined,
+    threadId: typeof entry.threadId === "string" ? entry.threadId : undefined,
+  }));
+  return {
+    id: part.toolCallId,
+    jobId:
+      typeof args.jobId === "string"
+        ? args.jobId
+        : typeof artifact.jobId === "string"
+          ? artifact.jobId
+          : part.toolCallId,
+    agent: details.agent,
+    task: details.task,
+    workspace:
+      typeof args.workspace === "string" && args.workspace
+        ? args.workspace
+        : undefined,
+    status,
+    state: details.state || status,
+    native: artifact.native === true,
+    turnId: typeof artifact.turnId === "string" ? artifact.turnId : undefined,
+    startedAtMs:
+      typeof artifact.startedAtMs === "number" ? artifact.startedAtMs : undefined,
+    completedAtMs:
+      typeof artifact.completedAtMs === "number"
+        ? artifact.completedAtMs
+        : undefined,
+    progress,
+    resultText: details.resultText,
+    error: details.error,
+    toolCount: details.toolCount,
+  };
+}
+
 function SubagentToolPart(props: ToolCallMessagePartProps) {
   const running = props.result === undefined || props.isPreliminary === true;
   const failed = props.isError === true;
-  const [open, setOpen] = useState(running || failed);
-  useEffect(() => {
-    if (running || failed) {
-      setOpen(true);
-    } else {
-      setOpen(false);
-    }
-  }, [running, failed]);
+  const [open, setOpen] = useState(false);
   const details = subagentDetails(props);
   const status: CardStatus = failed ? "error" : running ? "running" : "complete";
   const summary = details.error
@@ -1249,6 +1300,9 @@ function TraceMessage({ message }: { message: ThreadMessage }) {
   }, [active]);
 
   const toolParts = message.content.filter((part) => part.type === "tool-call");
+  const subAgentRuns = toolParts
+    .filter((part) => part.toolName === "jwSubagent")
+    .map((part) => toolPartToSubAgentRun(part as ToolCallMessagePartProps));
   const runningTool = runningTraceTool(message);
   const latestTool = runningTool ?? toolParts[toolParts.length - 1];
   const latestLabel = latestTool
@@ -1302,6 +1356,11 @@ function TraceMessage({ message }: { message: ThreadMessage }) {
                       .filter(Boolean)
                       .join(" · ")}
               </span>
+              {subAgentRuns.length > 0 && (
+                <span className="shrink-0 text-[11.5px] leading-4 text-muted-foreground/80">
+                  · {subAgentRuns.length} 个子 Agent
+                </span>
+              )}
               {hasError && settled && (
                 <span
                   className={cn(
@@ -1329,6 +1388,7 @@ function TraceMessage({ message }: { message: ThreadMessage }) {
             />
           </div>
         </TraceGroupShell>
+        {subAgentRuns.length > 0 && <SubAgentCallGroup runs={subAgentRuns} />}
       </div>
     </MessagePrimitive.Root>
   );
