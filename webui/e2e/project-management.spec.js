@@ -185,7 +185,9 @@ async function installProjectBackend(page, { includeBusyProject = false } = {}) 
         return json({ branches: [], messageBranches: [] });
       }
       if (apiPath === "/api/codex/threads/list") {
-        return json({ threads });
+        const offset = Number(url.searchParams.get("offset") ?? 0);
+        const limit = Number(url.searchParams.get("limit") ?? 20);
+        return json({ threads: threads.slice(offset, offset + limit) });
       }
       const delMatch = apiPath.match(/^\/api\/codex\/threads\/([^/]+)\/delete$/);
       if (delMatch && method === "POST") {
@@ -226,6 +228,83 @@ async function installProjectBackend(page, { includeBusyProject = false } = {}) 
 
   return { projects, threads, deletedThreadCalls, deletedProjectCalls };
 }
+
+test("project folders independently expand and collapse without limiting search or time groups", async ({
+  page,
+}) => {
+  const { threads } = await installProjectBackend(page);
+  const [flare, general] = threads;
+  threads.length = 0;
+  for (let i = 1; i <= 12; i++) {
+    threads.push({ ...flare, id: `flare-${i}`, title: `耀斑记录 ${i}` });
+    if (i <= 8) {
+      threads.push({ ...general, id: `general-${i}`, title: `通用记录 ${i}` });
+    }
+  }
+  await page.goto("/");
+
+  const sidebar = page.getByRole("complementary", { name: "研究会话" });
+  const flareRows = sidebar.getByRole("button", { name: /^耀斑记录 / });
+  const generalRows = sidebar.getByRole("button", { name: /^通用记录 / });
+  const more = sidebar.getByRole("button", { name: /展开.*耀斑预报.*会话/ });
+  await expect(flareRows).toHaveCount(7);
+  await expect(flareRows.last()).toHaveText("耀斑记录 7");
+  await expect(generalRows).toHaveCount(7);
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+  await more.click();
+  await expect(flareRows).toHaveCount(12);
+  await expect(generalRows).toHaveCount(7);
+  const less = sidebar.getByRole("button", { name: /收起.*耀斑预报.*会话/ });
+  await expect(less).toHaveAttribute("aria-expanded", "true");
+  await less.click();
+  await expect(flareRows).toHaveCount(7);
+
+  const search = sidebar.getByRole("searchbox", { name: "搜索研究会话" });
+  await search.fill("耀斑记录 12");
+  await expect(flareRows).toHaveText("耀斑记录 12");
+  await expect(more).toHaveCount(0);
+  await search.clear();
+  await expect(flareRows).toHaveCount(7);
+
+  await sidebar.getByRole("combobox", { name: "会话排序方式" }).click();
+  await page.getByRole("option", { name: "时间" }).click();
+  await expect(flareRows).toHaveCount(12);
+  await expect(generalRows).toHaveCount(8);
+  await expect(more).toHaveCount(0);
+});
+
+test("only folders with an eighth thread show a toggle, even across pages", async ({
+  page,
+}) => {
+  const { threads } = await installProjectBackend(page);
+  const [flare, general] = threads;
+  for (let i = 2; i <= 7; i++) {
+    threads.push({ ...flare, id: `flare-${i}`, title: `耀斑记录 ${i}` });
+    threads.push({ ...general, id: `general-${i}`, title: `通用记录 ${i}` });
+  }
+  while (threads.length < 100) {
+    const id = `legacy-${threads.length}`;
+    threads.push({ ...general, id, title: id, cwd: "/workspace" });
+  }
+  threads.push({ ...flare, id: "flare-8", title: "最早的耀斑记录" });
+  await page.goto("/");
+
+  const sidebar = page.getByRole("complementary", { name: "研究会话" });
+  const more = sidebar.getByRole("button", { name: /展开.*耀斑预报.*会话/ });
+  const oldest = sidebar.getByRole("button", {
+    name: "最早的耀斑记录",
+    exact: true,
+  });
+  await expect(more).toHaveText("展开其余 1 个会话");
+  await expect(
+    sidebar.getByRole("button", { name: /展开.*default.*会话/ })
+  ).toHaveCount(0);
+  await expect(oldest).toHaveCount(0);
+  await more.press("Enter");
+  await expect(oldest).toBeVisible();
+  await oldest.click();
+  await expect(page).toHaveURL(/threadId=flare-8/);
+});
 
 test("left sidebar groups threads by project and creates new projects via dialog", async ({
   page,
