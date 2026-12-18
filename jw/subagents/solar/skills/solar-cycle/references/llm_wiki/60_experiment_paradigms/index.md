@@ -20,7 +20,10 @@ prediction, mechanism, falsification, drift, and self-correction questions.
 - Mechanism-diagnostic experiment that distinguishes statistical support from
   physical interpretation.
 - Chronological flare backtest with active-region/event-group isolation.
-- Climatology, persistence, and simple interpretable flare baselines.
+- Dual-tier flare baselines: Tier-1 operational sanity baselines (climatology,
+  persistence, interpretable linear) and Tier-2 strong published SOTA reference
+  baselines matched to the dataset and split protocol (e.g., JW-FD_V2
+  SVM/ResNet-152/ViT-B/16/Swin-B, SWAN-SF, SuryaBench).
 - Probabilistic calibration and rare-event verification.
 - Forecast drift and post-release skill monitoring.
 

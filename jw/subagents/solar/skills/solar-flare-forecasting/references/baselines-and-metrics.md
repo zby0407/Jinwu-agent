@@ -2,14 +2,40 @@
 
 Evaluate the probability product before optimizing a thresholded yes/no view.
 
-## Required baselines
+## Required baselines (two-tier mandate)
 
+### Tier 1 — Operational sanity floor
 - **Climatology**: training-period event rate under the same target definition.
 - **Persistence**: recent flare occurrence or the previous issued probability,
   computed only from information available at issue time.
 - **Simple interpretable baseline**: McIntosh/region class, a small regularized
   logistic model, or another predeclared low-complexity model when its inputs
   exist.
+
+### Tier 2 — Strong published / dataset SOTA reference (mandatory for ML/DL claims)
+When proposing or claiming improvement for a machine-learning, deep-learning,
+or multimodal model on a public benchmark dataset, **always retrieve and
+benchmark against the dataset's published strong baselines under a matched
+protocol**:
+- **JW-FD_V2 (`arXiv:2608.19195`, `seed 3970`, $B_{\text{th}}=800\text{ G}$, 24 h)**:
+  - $\ge$M1.0: Swin-B (TSS 0.6960, ROC-AUC 0.9178, PR-AUC 0.3758), ViT-B/16
+    (TSS 0.6801, ROC-AUC 0.9159), ResNet-152 (TSS 0.6611, ROC-AUC 0.9127),
+    29-feature SVM (TSS 0.6125, ROC-AUC 0.8757).
+  - $\ge$M5.0: Swin-B (TSS 0.7690, ROC-AUC 0.9501); $\ge$X1.0: Swin-B (TSS
+    0.8426, ROC-AUC 0.9575).
+- **SWAN-SF / SHARP MVTS**: tuned GBDT/HGB + flare history and modern sequence
+  Transformers (e.g., SolarFlareNet / GCTAF), verifying GOES 0.7 vs. GOES-R
+  true-flux label consistency across SC24/SC25.
+- **SuryaBench / full-disk multi-wavelength SDO**: ResNet/AlexNet and Surya 1.0
+  LoRA (`arXiv:2508.14112`, full-disk M/X TSS ~0.436).
+
+If you change the split protocol (e.g., chronological year-forward instead of
+AR-disjoint `seed 3970`) or input fidelity (e.g., MP4-decoded JPEG instead of
+600×600 PNG/FITS), you must either report an anchor run on the official split
+**or** re-train at least one strong end-to-end vision/multimodal baseline (e.g.,
+Swin-B / ViT-B/16 / tuned GBDT+history) on the custom split. **Beating only a
+frozen tiny backbone linear probe (e.g., DeiT-Tiny + logistic regression) does
+not justify claiming state-of-the-art or comprehensive superiority.**
 
 Never calculate a test-set climatology and use it as the reference forecast.
 

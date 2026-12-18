@@ -261,6 +261,13 @@ entries:
     state: seeded
     priority: P0
     path: concept_full_disk_active_region_forecast.md
+  - id: kb_concept_flare_forecasting_sota_landscape_001
+    type: concept
+    module: active_regions_and_flares
+    title_zh: 太阳耀斑预测前沿进展谱系（2023–2026）
+    state: seeded
+    priority: P0
+    path: concept_flare_forecasting_sota_landscape.md
 
   # Module 50: data sources
   - id: kb_data_source_silso_001
@@ -328,6 +335,20 @@ entries:
     state: seeded
     priority: P0
     path: data_source_swpc_flare_forecast_archive.md
+  - id: kb_data_source_jw_fd_v2_001
+    type: data_source
+    module: data_sources
+    title_zh: JW-FD_V2 十五年多模态太阳耀斑预测数据集与官方基线
+    state: seeded
+    priority: P0
+    path: data_source_jw_fd_v2.md
+  - id: kb_data_source_flare_benchmark_datasets_001
+    type: data_source
+    module: data_sources
+    title_zh: 现代太阳耀斑预测公开基准数据集谱系与可比边界
+    state: seeded
+    priority: P0
+    path: data_source_flare_benchmark_datasets.md
 
   # Module 60: experiment paradigms
   - id: kb_experiment_paradigm_backtest_001
@@ -403,10 +424,17 @@ entries:
   - id: kb_experiment_paradigm_flare_baselines_001
     type: experiment_paradigm
     module: experiment_paradigms
-    title_zh: 耀斑预测气候率、持续性与可解释基线
+    title_zh: 耀斑预测气候率、持续性与双层强基线规则
     state: seeded
     priority: P0
     path: experiment_paradigm_flare_baselines.md
+  - id: kb_experiment_paradigm_flare_sota_benchmark_protocol_001
+    type: experiment_paradigm
+    module: experiment_paradigms
+    title_zh: 太阳耀斑预测双层基线与SOTA对标实验协议
+    state: seeded
+    priority: P0
+    path: experiment_paradigm_flare_sota_benchmark_protocol.md
   - id: kb_experiment_paradigm_probabilistic_calibration_001
     type: experiment_paradigm
     module: experiment_paradigms

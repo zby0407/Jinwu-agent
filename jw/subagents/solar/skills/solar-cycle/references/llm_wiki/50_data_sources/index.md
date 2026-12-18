@@ -15,6 +15,10 @@ data source contains and what can invalidate a comparison.
 - NOAA/NCEI GOES Level-2 flare reports and XRS products.
 - SDO/HMI SHARP magnetic-field products.
 - NOAA Solar Region Summary and SWPC issued-forecast archives.
+- JW-FD_V2 15-year multimodal AR flare benchmark (2011–2025, FITS/PNG/CSV/MP4,
+  10 saturation clips, seed 3970 AR-disjoint split & official 4-model baselines).
+- Comparative modern flare benchmark datasets (SWAN-SF with GOES 0.7 scaling
+  caveat, SuryaBench full-disk 13-channel SDO, FlareBench/SDOBenchmark).
 
 ## Required fields for every source entry
 

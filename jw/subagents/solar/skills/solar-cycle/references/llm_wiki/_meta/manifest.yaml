@@ -1,6 +1,6 @@
 schema_version: llm-wiki-manifest-v1
 wiki_id: solar_cycle_co_scientist
-version: 0.3.0
+version: 0.4.0
 status: active
 language: zh-CN
 design_basis: docs/architecture/2026-06-20-solar-cycle-co-scientist-design.md
@@ -136,12 +136,16 @@ task_bundles:
       - concept_flare_forecast_target.md
       - concept_flare_event_association.md
       - concept_full_disk_active_region_forecast.md
+      - concept_flare_forecasting_sota_landscape.md
       - data_source_goes_flare_catalog.md
       - data_source_hmi_sharp.md
       - data_source_noaa_solar_region_summary.md
       - data_source_swpc_flare_forecast_archive.md
+      - data_source_jw_fd_v2.md
+      - data_source_flare_benchmark_datasets.md
       - experiment_paradigm_flare_chronological_backtest.md
       - experiment_paradigm_flare_baselines.md
+      - experiment_paradigm_flare_sota_benchmark_protocol.md
       - experiment_paradigm_probabilistic_calibration.md
       - experiment_paradigm_rare_event_metrics.md
       - experiment_paradigm_forecast_drift_monitoring.md

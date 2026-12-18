@@ -88,6 +88,48 @@
       "sort": "relevance",
       "limit": 25,
       "enabled": true
+    },
+    {
+      "id": "solar_flare_forecasting_benchmarks",
+      "title_zh": "太阳耀斑预测基准数据集与防泄漏评估",
+      "query": "solar flare forecasting benchmark dataset JW-FD SWAN-SF SuryaBench SHARP TSS HSS leakage",
+      "required_terms": ["flare"],
+      "required_any_terms": [
+        "forecast",
+        "predict",
+        "benchmark",
+        "jw-fd",
+        "swan-sf",
+        "suryabench",
+        "sharp",
+        "true skill statistic"
+      ],
+      "providers": ["ads", "arxiv", "openalex", "crossref"],
+      "lookback_years": 4,
+      "sort": "relevance",
+      "limit": 25,
+      "enabled": true
+    },
+    {
+      "id": "solar_flare_multimodal_foundation_models",
+      "title_zh": "太阳耀斑预测多模态、Transformer与基础模型进展",
+      "query": "solar flare forecasting multimodal transformer foundation model Surya magnetogram",
+      "required_terms": ["flare"],
+      "required_any_terms": [
+        "multimodal",
+        "transformer",
+        "foundation model",
+        "surya",
+        "swin",
+        "vision transformer",
+        "large language model",
+        "state space"
+      ],
+      "providers": ["ads", "arxiv", "openalex", "crossref"],
+      "lookback_years": 3,
+      "sort": "relevance",
+      "limit": 25,
+      "enabled": true
     }
   ]
 }
