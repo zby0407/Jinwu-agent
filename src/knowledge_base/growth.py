@@ -36,7 +36,14 @@ from . import service
 from .seed import ensure_builtin_wiki
 from .store import KnowledgeStore, utc_now
 
-JOB_TYPES = ("seed_sync", "health_check", "distill_queue", "feed_sync", "compile_runs")
+JOB_TYPES = (
+    "seed_sync",
+    "health_check",
+    "distill_queue",
+    "distill_batch",
+    "feed_sync",
+    "compile_runs",
+)
 # ``compile_runs`` 是历史回填的一次性动作，不进每日例行扫描：新 run 在
 # finalize 时已经由 post-run compiler 自动编译，例行队列无需重放全部历史目录。
 _SWEEP_TYPES = ("seed_sync", "health_check", "distill_queue")
@@ -144,18 +151,39 @@ def _run_health_check(store: KnowledgeStore, payload: dict[str, Any]) -> dict[st
 def _run_distill_queue(
     store: KnowledgeStore, payload: dict[str, Any]
 ) -> dict[str, Any]:
+    from .distill_pipeline import prioritize_distill_queue
+
     limit = max(1, min(int(payload.get("limit", 10)), 50))
-    queue = store.list_distill_queue(limit=limit)
+    domain = str(payload.get("domain") or "").strip()
+    queue = prioritize_distill_queue(store, limit=limit, domain=domain)
+    if not queue:
+        queue = store.list_distill_queue(limit=limit)
     return {
         "queue_size": len(queue),
         "undistilled_total": store.count_undistilled_lit_sources(),
         "queue": queue,
         "next_step": (
             "For each queued source: lit_bind_task → lit_fetch → read the text → "
-            "lit_distill with verbatim quote-grounded content. This job only "
-            "orders the backlog; it never writes Wiki entries itself."
+            "lit_distill with verbatim quote-grounded content, or run distill_batch "
+            "for quote-grounded candidate distillation + proposal_only patch generation."
         ),
     }
+
+
+def _run_distill_batch(
+    store: KnowledgeStore, payload: dict[str, Any]
+) -> dict[str, Any]:
+    from .distill_pipeline import run_distill_batch
+
+    limit = max(1, min(int(payload.get("limit", 8)), 25))
+    domain = str(payload.get("domain") or "").strip()
+    return run_distill_batch(
+        store,
+        limit=limit,
+        domain=domain,
+        create_impacts=bool(payload.get("create_impacts", True)),
+        create_patches=bool(payload.get("create_patches", True)),
+    )
 
 
 def _run_feed_sync(store: KnowledgeStore, payload: dict[str, Any]) -> dict[str, Any]:
@@ -202,6 +230,7 @@ _WORKERS = {
     "seed_sync": _run_seed_sync,
     "health_check": _run_health_check,
     "distill_queue": _run_distill_queue,
+    "distill_batch": _run_distill_batch,
     "feed_sync": _run_feed_sync,
     "compile_runs": _run_compile_runs,
 }
@@ -240,6 +269,8 @@ def run_growth_cycle(
     feed_ids: list[str] | None = None,
     run_feed_sync: bool = False,
     distill_limit: int = 10,
+    run_distill_batch: bool = False,
+    distill_batch_limit: int = 8,
     compile_limit: int = 50,
     run_compile_runs: bool = False,
 ) -> dict[str, Any]:
@@ -255,6 +286,7 @@ def run_growth_cycle(
     planned: list[dict[str, Any]] = []
     payloads: dict[str, dict[str, Any]] = {
         "distill_queue": {"limit": max(1, min(int(distill_limit), 50))},
+        "distill_batch": {"limit": max(1, min(int(distill_batch_limit), 25))},
         "compile_runs": {"limit": max(1, min(int(compile_limit), 200))},
     }
     for job_type in _SWEEP_TYPES:
@@ -264,6 +296,15 @@ def run_growth_cycle(
                 job_type,
                 idempotency_key=key,
                 payload=payloads.get(job_type),
+            )
+        )
+    if run_distill_batch:
+        planned.append(
+            enqueue_growth_job(
+                store,
+                "distill_batch",
+                idempotency_key=key,
+                payload=payloads["distill_batch"],
             )
         )
     if run_compile_runs:

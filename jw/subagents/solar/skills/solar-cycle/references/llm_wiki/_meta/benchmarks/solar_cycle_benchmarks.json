@@ -1,0 +1,42 @@
+{
+  "schema_version": "benchmark-registry-v1",
+  "domain": "cycle26_prediction",
+  "updated_at": "2026-12-18",
+  "benchmarks": [
+    {
+      "benchmark_id": "silso_v2_cycle_amplitude_loo",
+      "dataset": "SILSO v2.0 + Polar Field Precursors (WSO / MWO / Huairou SMFT)",
+      "dataset_aliases": ["SILSO", "SILSO v2", "Solar Cycle 25", "Solar Cycle 26", "SC25", "SC26"],
+      "domain": "cycle26_prediction",
+      "task": "Solar cycle peak amplitude (13-month smoothed sunspot number)",
+      "task_aliases": ["cycle amplitude", "peak sunspot number", "SC25", "SC26", "polar precursor"],
+      "spatial_unit": "full_sun_cycle",
+      "horizon_hours": 0,
+      "time_span": "SC1-SC25 (direct polar fields SC21-SC25)",
+      "split_protocol": "Leave-one-cycle-out (LOCO) or strict chronological forward cycle holdout",
+      "input_modality": "SILSO v2.0 smoothed sunspot number, WSO/MWO/Huairou polar field, axial dipole moment, F10.7",
+      "label_caliber": "SILSO v2.0 official 13-month smoothed monthly sunspot cycle maxima/minima",
+      "source_ref": "Petrovay 2020 (LRSP 17, 2); Bhowmik & Nandy 2018 (Nat. Commun. 9, 5209); Upton & Hathaway 2018 (GRL 45, 8091); Axial Dipole vs Hemispheric Polar Flux 2026 (doi:10.3847/1538-4357/ae4c5a)",
+      "wiki_ids": [
+        "kb_data_source_silso_001",
+        "kb_concept_polar_field_observable_001",
+        "kb_mechanism_babcock_leighton_001",
+        "kb_experiment_paradigm_backtest_001"
+      ],
+      "tier1_baselines": [
+        {"name": "Historical Mean Baseline", "notes": "Training-cycles mean peak SSN"},
+        {"name": "Cycle Persistence Baseline", "notes": "Previous cycle peak SSN"}
+      ],
+      "tier2_strong_baselines": [
+        {"name": "Polar-Field Linear Precursor (WSO/MWO)", "aliases": ["polar precursor", "polar field"], "metrics": {}, "notes": "Only 4-5 cycles with direct magnetograph polar fields (SC21-SC25); report small-sample uncertainty."},
+        {"name": "Flux Transport Dynamo / SFT (Bhowmik & Nandy 2018; Upton & Hathaway 2018)", "aliases": ["ftd", "sft", "aft"], "metrics": {}, "notes": "Physical dynamo & surface flux transport assimilation benchmarks."}
+      ],
+      "weak_baseline_patterns": ["in_sample_fit_only", "single_proxy_unvalidated"],
+      "known_pitfalls": [
+        "Direct polar-field observations cover only 4-5 complete solar cycles; small-sample confidence intervals are wide.",
+        "Mixing WSO, MWO, HMI, and Huairou SMFT instrument epochs without cross-calibration creates artificial trends.",
+        "Axial dipole moment and fixed-latitude polar cap flux can diverge during anomalous weak polar-field episodes (doi:10.3847/2041-8213/ae8765)."
+      ]
+    }
+  ]
+}

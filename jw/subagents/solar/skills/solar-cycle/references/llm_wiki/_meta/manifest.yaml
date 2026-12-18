@@ -1,6 +1,6 @@
 schema_version: llm-wiki-manifest-v1
 wiki_id: solar_cycle_co_scientist
-version: 0.4.0
+version: 0.5.0
 status: active
 language: zh-CN
 design_basis: docs/architecture/2026-06-20-solar-cycle-co-scientist-design.md
@@ -46,16 +46,22 @@ task_bundles:
       - 80_evidence_review/index.md
     seed_entries:
       - concept_sunspot_cycle.md
+      - concept_waldmeier_effect.md
       - mechanism_babcock_leighton.md
+      - mechanism_polar_precursor.md
+      - mechanism_surface_flux_transport.md
       - mechanism_hemispheric_coupling.md
       - concept_f107_flux.md
       - concept_proxy_relationship_drift.md
       - concept_polar_field_observable.md
       - concept_flare_cycle_relation.md
+      - concept_small_cycle_sample.md
       - data_source_silso.md
       - experiment_paradigm_backtest.md
+      - experiment_paradigm_statistical_baseline.md
       - experiment_paradigm_feature_ablation.md
       - experiment_paradigm_indicator_drift.md
+      - experiment_paradigm_evidence_scoring.md
       - hypothesis_template_polar_precursor.md
 
   polar_precursor_review:
@@ -70,9 +76,13 @@ task_bundles:
       - 80_evidence_review/index.md
     seed_entries:
       - mechanism_babcock_leighton.md
+      - mechanism_polar_precursor.md
+      - mechanism_surface_flux_transport.md
       - mechanism_hemispheric_coupling.md
       - concept_polar_field_observable.md
+      - concept_small_cycle_sample.md
       - experiment_paradigm_backtest.md
+      - experiment_paradigm_statistical_baseline.md
       - experiment_paradigm_feature_ablation.md
       - hypothesis_template_polar_precursor.md
 
@@ -107,8 +117,11 @@ task_bundles:
     seed_entries:
       - concept_sunspot_cycle.md
       - mechanism_babcock_leighton.md
+      - mechanism_surface_flux_transport.md
+      - mechanism_polar_precursor.md
       - mechanism_hemispheric_coupling.md
       - concept_polar_field_observable.md
+      - concept_correlation_mechanism_boundary.md
       - hypothesis_template_polar_precursor.md
 
   knowledge_provenance_conflict:
@@ -117,7 +130,14 @@ task_bundles:
     modules:
       - 80_evidence_review/index.md
       - 90_research_memory/index.md
-    seed_entries: []
+    seed_entries:
+      - concept_evidence_classes.md
+      - concept_correlation_mechanism_boundary.md
+      - concept_small_cycle_sample.md
+      - experiment_paradigm_evidence_scoring.md
+      - experiment_paradigm_conflict_review.md
+      - concept_forecast_wording_risk.md
+      - concept_knowledge_gap.md
 
   flare_forecast:
     title_zh: 太阳耀斑概率预测
@@ -137,6 +157,9 @@ task_bundles:
       - concept_flare_event_association.md
       - concept_full_disk_active_region_forecast.md
       - concept_flare_forecasting_sota_landscape.md
+      - concept_flare_cme_association_and_limb.md
+      - concept_evidence_classes.md
+      - concept_forecast_wording_risk.md
       - data_source_goes_flare_catalog.md
       - data_source_hmi_sharp.md
       - data_source_noaa_solar_region_summary.md
@@ -146,6 +169,7 @@ task_bundles:
       - experiment_paradigm_flare_chronological_backtest.md
       - experiment_paradigm_flare_baselines.md
       - experiment_paradigm_flare_sota_benchmark_protocol.md
+      - experiment_paradigm_evidence_scoring.md
       - experiment_paradigm_probabilistic_calibration.md
       - experiment_paradigm_rare_event_metrics.md
       - experiment_paradigm_forecast_drift_monitoring.md

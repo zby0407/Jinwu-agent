@@ -9,6 +9,11 @@ contract (``literature``). The LangChain tool wrappers live in
 ``jw/tools/knowledge_base.py``.
 """
 
+from .benchmarks import (
+    audit_claim_against_benchmarks,
+    load_benchmark_registry,
+    lookup_benchmarks,
+)
 from .contracts import (
     ALLOWED_TRANSITIONS,
     CONFIDENCE_LEVELS,
@@ -64,6 +69,7 @@ __all__ = [
     "STATUSES",
     "ContractError",
     "KnowledgeStore",
+    "audit_claim_against_benchmarks",
     "build_literature_task_bundle",
     "caliber_log",
     "check_counterexample",
@@ -77,6 +83,8 @@ __all__ = [
     "fetch_literature",
     "grounding_warnings",
     "import_markdown",
+    "load_benchmark_registry",
+    "lookup_benchmarks",
     "promote",
     "propose",
     "propose_literature_patch",

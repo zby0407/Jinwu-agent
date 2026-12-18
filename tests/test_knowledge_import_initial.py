@@ -154,16 +154,20 @@ def test_seed_catalog_and_task_bundles_reference_real_matching_entries() -> None
             assert seed_path in seeded_paths, f"{name}: {seed_path}"
 
     flare_bundle = manifest["task_bundles"]["flare_forecast"]
-    assert len(flare_bundle["seed_entries"]) == 20
+    assert len(flare_bundle["seed_entries"]) == 24
     assert {
         "concept_flare_forecast_target.md",
         "concept_flare_forecasting_sota_landscape.md",
+        "concept_flare_cme_association_and_limb.md",
+        "concept_evidence_classes.md",
+        "concept_forecast_wording_risk.md",
         "data_source_goes_flare_catalog.md",
         "data_source_hmi_sharp.md",
         "data_source_jw_fd_v2.md",
         "data_source_flare_benchmark_datasets.md",
         "experiment_paradigm_flare_chronological_backtest.md",
         "experiment_paradigm_flare_sota_benchmark_protocol.md",
+        "experiment_paradigm_evidence_scoring.md",
         "experiment_paradigm_probabilistic_calibration.md",
         "experiment_paradigm_rare_event_metrics.md",
     }.issubset(flare_bundle["seed_entries"])

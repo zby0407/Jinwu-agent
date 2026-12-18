@@ -25,7 +25,7 @@ import re
 from functools import lru_cache
 from typing import Any
 
-from . import service
+from . import benchmarks, service
 from .seed import builtin_wiki_dir
 from .store import KnowledgeStore
 
@@ -682,6 +682,36 @@ def build_knowledge_context(
                 }
             )
 
+    benchmark_anchors: list[dict[str, Any]] = []
+    if query and stage in {
+        "planning",
+        "experiment_design",
+        "experiment_result",
+        "evidence",
+    }:
+        try:
+            bm = benchmarks.lookup_benchmarks(query=query, limit=2)
+            for rec in bm.get("benchmarks") or []:
+                benchmark_anchors.append(
+                    {
+                        "benchmark_id": rec.get("benchmark_id", ""),
+                        "dataset": rec.get("dataset", ""),
+                        "task": rec.get("task", ""),
+                        "split_protocol": rec.get("split_protocol", ""),
+                        "source_ref": rec.get("source_ref", ""),
+                        "tier2_strong_baselines": [
+                            {
+                                "name": b.get("name", ""),
+                                "metrics": b.get("metrics") or {},
+                            }
+                            for b in (rec.get("tier2_strong_baselines") or [])
+                        ],
+                        "known_pitfalls": list(rec.get("known_pitfalls") or [])[:3],
+                    }
+                )
+        except Exception:
+            benchmark_anchors = []
+
     digest_payload = json.dumps(
         {
             "stage": stage,
@@ -706,6 +736,7 @@ def build_knowledge_context(
         "digest": digest,
         "counts": counts,
         "entries": entries,
+        "benchmark_anchors": benchmark_anchors,
         "constraints": constraints,
         "open_conflicts": open_conflicts,
         "gaps": gaps,
@@ -809,6 +840,35 @@ def render_knowledge_context(context: dict[str, Any]) -> str:
                 )
     else:
         lines.append("entries: []")
+
+    anchors = context.get("benchmark_anchors") or []
+    if anchors:
+        lines.append("benchmark_anchors:")
+        for anchor in anchors:
+            lines.append(
+                "- {bid} | {ds} ({task}) | split={split} | ref={ref}".format(
+                    bid=html.escape(str(anchor.get("benchmark_id") or ""), quote=False),
+                    ds=html.escape(str(anchor.get("dataset") or ""), quote=False),
+                    task=html.escape(str(anchor.get("task") or ""), quote=False),
+                    split=html.escape(
+                        str(anchor.get("split_protocol") or ""), quote=False
+                    ),
+                    ref=html.escape(str(anchor.get("source_ref") or ""), quote=False),
+                )
+            )
+            t2 = anchor.get("tier2_strong_baselines") or []
+            if t2:
+                parts = []
+                for b in t2:
+                    m = b.get("metrics") or {}
+                    m_str = ", ".join(f"{k}={v}" for k, v in m.items())
+                    parts.append(
+                        f"{b.get('name')} ({m_str})" if m_str else str(b.get("name"))
+                    )
+                lines.append(
+                    "  tier2_strong_baselines: "
+                    + html.escape("; ".join(parts), quote=False)
+                )
 
     constraints = context.get("constraints") or []
     if constraints:

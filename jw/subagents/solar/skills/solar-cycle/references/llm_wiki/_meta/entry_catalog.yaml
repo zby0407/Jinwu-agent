@@ -42,9 +42,10 @@ entries:
   - id: kb_concept_waldmeier_effect_001
     type: concept
     module: solar_cycle
-    title_zh: Waldmeier效应
-    state: planned
+    title_zh: Waldmeier效应与上升期—峰值反相关边界
+    state: seeded
     priority: P0
+    path: concept_waldmeier_effect.md
   - id: kb_concept_cycle_length_relation_001
     type: concept
     module: solar_cycle
@@ -93,9 +94,10 @@ entries:
   - id: kb_mechanism_surface_flux_transport_001
     type: mechanism
     module: dynamo_and_polar_field
-    title_zh: 太阳表面磁通输运
-    state: planned
+    title_zh: 太阳表面磁通输运与非线性反馈（含2026进展）
+    state: seeded
     priority: P0
+    path: mechanism_surface_flux_transport.md
   - id: kb_mechanism_polar_field_reversal_001
     type: mechanism
     module: dynamo_and_polar_field
@@ -105,9 +107,10 @@ entries:
   - id: kb_mechanism_polar_precursor_001
     type: mechanism
     module: dynamo_and_polar_field
-    title_zh: 极区场前兆与下一活动周强度
-    state: planned
+    title_zh: 极区场前兆与下一活动周强度（含2025–2026进展）
+    state: seeded
     priority: P0
+    path: mechanism_polar_precursor.md
   - id: kb_mechanism_meridional_circulation_001
     type: mechanism
     module: dynamo_and_polar_field
@@ -268,6 +271,13 @@ entries:
     state: seeded
     priority: P0
     path: concept_flare_forecasting_sota_landscape.md
+  - id: kb_concept_flare_cme_association_and_limb_001
+    type: concept
+    module: active_regions_and_flares
+    title_zh: 耀斑-CME关联预测与4π全日球层临边耀斑前沿
+    state: seeded
+    priority: P1
+    path: concept_flare_cme_association_and_limb.md
 
   # Module 50: data sources
   - id: kb_data_source_silso_001
@@ -361,9 +371,10 @@ entries:
   - id: kb_experiment_paradigm_statistical_baseline_001
     type: experiment_paradigm
     module: experiment_paradigms
-    title_zh: 可解释统计基线
-    state: planned
+    title_zh: 太阳活动周可解释统计基线协议
+    state: seeded
     priority: P0
+    path: experiment_paradigm_statistical_baseline.md
   - id: kb_experiment_paradigm_cycle_similarity_001
     type: experiment_paradigm
     module: experiment_paradigms
@@ -495,41 +506,48 @@ entries:
     type: concept
     module: evidence_review
     title_zh: 观测、统计、模型与机制证据分级
-    state: planned
+    state: seeded
     priority: P0
+    path: concept_evidence_classes.md
   - id: kb_concept_correlation_mechanism_boundary_001
     type: concept
     module: evidence_review
     title_zh: 相关关系、预测能力与物理机制边界
-    state: planned
+    state: seeded
     priority: P0
+    path: concept_correlation_mechanism_boundary.md
   - id: kb_concept_small_cycle_sample_001
     type: concept
     module: evidence_review
     title_zh: 少活动周样本的不确定性
-    state: planned
+    state: seeded
     priority: P0
+    path: concept_small_cycle_sample.md
   - id: kb_experiment_paradigm_evidence_scoring_001
     type: experiment_paradigm
     module: evidence_review
     title_zh: 假设证据评分与降权规则
-    state: planned
+    state: seeded
     priority: P0
+    path: experiment_paradigm_evidence_scoring.md
   - id: kb_experiment_paradigm_conflict_review_001
     type: experiment_paradigm
     module: evidence_review
     title_zh: Canonical知识冲突审查
-    state: planned
+    state: seeded
     priority: P0
+    path: experiment_paradigm_conflict_review.md
   - id: kb_concept_forecast_wording_risk_001
     type: concept
     module: evidence_review
     title_zh: 趋势判断、预测与官方预报的表述边界
-    state: planned
+    state: seeded
     priority: P0
+    path: concept_forecast_wording_risk.md
   - id: kb_concept_knowledge_gap_001
     type: concept
     module: evidence_review
     title_zh: 知识缺口与下一步验证
-    state: planned
+    state: seeded
     priority: P1
+    path: concept_knowledge_gap.md

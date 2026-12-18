@@ -1,0 +1,295 @@
+{
+  "schema_version": "benchmark-registry-v1",
+  "domain": "flare_forecast",
+  "updated_at": "2026-12-18",
+  "benchmarks": [
+    {
+      "benchmark_id": "jw_fd_v2_m1_24h",
+      "dataset": "JW-FD_V2",
+      "dataset_aliases": ["JW-FD", "JW-FD v2", "JW-FD_V2", "JinWu-Flare Dataset"],
+      "domain": "flare_forecast",
+      "task": ">=M1.0 24h",
+      "task_aliases": ["M1.0", "M1+", "flare_label_M1.0_24hr", ">=M1.0", "M-class 24h"],
+      "spatial_unit": "active_region_crop_600x600",
+      "horizon_hours": 24,
+      "time_span": "2011-01-01 to 2025-12-31 (SC24 + SC25)",
+      "split_protocol": "AR-disjoint stratified rejection sampling 8:1:1 (seed 3970); 2,469 train / 307 val / 307 test ARs",
+      "input_modality": "SDO/HMI LoS magnetograms (FITS/PNG B_th=800 G compromise; 10 clips 200-2000 G), 29 magnetic features (CSV), MP4 evolution videos",
+      "label_caliber": "NOAA GOES XRA pre-eruption window Begin - h <= t < Begin; test positive rate ~5.64% (11,113 / 197,043)",
+      "source_ref": "Shao et al. 2026, Universe 12(9), 281, doi:10.3390/universe12090281, arXiv:2608.19195",
+      "wiki_ids": [
+        "kb_data_source_jw_fd_v2_001",
+        "kb_experiment_paradigm_flare_sota_benchmark_protocol_001",
+        "kb_experiment_paradigm_flare_baselines_001"
+      ],
+      "tier1_baselines": [
+        {"name": "Climatology", "notes": "Training-fold event rate under identical target definition"},
+        {"name": "Persistence", "notes": "Settled pre-issue flare history only"},
+        {"name": "Regularized Logistic Regression (29 features)", "notes": "Simple interpretable linear baseline"}
+      ],
+      "tier2_strong_baselines": [
+        {
+          "name": "SVM (29 magnetic features)",
+          "aliases": ["svm", "rbf svm", "svm_29"],
+          "modality": "CSV 29 magnetic features",
+          "metrics": {"tss": 0.6125, "roc_auc": 0.8757, "pr_auc": 0.2981, "f1": 0.2834, "mcc": 0.3140},
+          "source_ref": "arXiv:2608.19195 Table 9"
+        },
+        {
+          "name": "ResNet-152",
+          "aliases": ["resnet-152", "resnet152"],
+          "modality": "PNG B_th=800 G",
+          "metrics": {"tss": 0.6611, "roc_auc": 0.9127, "pr_auc": 0.3923, "f1": 0.3357, "mcc": 0.3653},
+          "source_ref": "arXiv:2608.19195 Table 9"
+        },
+        {
+          "name": "ViT-B/16",
+          "aliases": ["vit-b/16", "vit_b_16", "vit-b"],
+          "modality": "PNG B_th=800 G",
+          "metrics": {"tss": 0.6801, "roc_auc": 0.9159, "pr_auc": 0.3428, "f1": 0.2924, "mcc": 0.3383},
+          "source_ref": "arXiv:2608.19195 Table 9"
+        },
+        {
+          "name": "Swin-B",
+          "aliases": ["swin-b", "swin_b", "swin"],
+          "modality": "PNG B_th=800 G",
+          "metrics": {"tss": 0.6960, "roc_auc": 0.9178, "pr_auc": 0.3758, "f1": 0.3113, "mcc": 0.3562},
+          "notes": "At B_th=1600-2000 G (Table 8), Swin-B achieves ROC-AUC 0.9248-0.9256 and PR-AUC 0.4250",
+          "source_ref": "arXiv:2608.19195 Table 8 & Table 9"
+        }
+      ],
+      "weak_baseline_patterns": ["deit_feature_logreg", "deit-tiny", "deit+feature", "frozen_deit", "feature_logreg"],
+      "known_pitfalls": [
+        "AR-disjoint seed 3970 tests unseen active-region generalization across 2011-2025 and is NOT equivalent to chronological year-forward (e.g. <=2022 -> 2024-2025) generalization.",
+        "MP4-decoded low-resolution JPEG caches degrade visual fidelity relative to 600x600 PNG/FITS and must be disclosed.",
+        "LoS magnetograms only (no SHARP vector field or AIA EUV); |longitude| <= 60 deg filter excludes limb ARs.",
+        "Beating only a frozen tiny backbone linear probe (e.g., DeiT-Tiny + logreg) does not establish SOTA."
+      ]
+    },
+    {
+      "benchmark_id": "jw_fd_v2_c1_24h",
+      "dataset": "JW-FD_V2",
+      "dataset_aliases": ["JW-FD", "JW-FD v2", "JW-FD_V2"],
+      "domain": "flare_forecast",
+      "task": ">=C1.0 24h",
+      "task_aliases": ["C1.0", "C1+", "flare_label_C1.0_24hr", ">=C1.0"],
+      "spatial_unit": "active_region_crop_600x600",
+      "horizon_hours": 24,
+      "time_span": "2011-01-01 to 2025-12-31",
+      "split_protocol": "AR-disjoint 8:1:1 (seed 3970)",
+      "input_modality": "PNG B_th=800 G / 29 magnetic features",
+      "label_caliber": "NOAA GOES XRA pre-eruption window",
+      "source_ref": "Shao et al. 2026, arXiv:2608.19195 Table 9",
+      "wiki_ids": ["kb_data_source_jw_fd_v2_001"],
+      "tier1_baselines": [
+        {"name": "Climatology"},
+        {"name": "Persistence"}
+      ],
+      "tier2_strong_baselines": [
+        {"name": "SVM (29 magnetic features)", "aliases": ["svm"], "metrics": {"tss": 0.4859, "roc_auc": 0.8166, "pr_auc": 0.5010, "f1": 0.5141}},
+        {"name": "ResNet-152", "aliases": ["resnet-152", "resnet152"], "metrics": {"tss": 0.5243, "roc_auc": 0.8436, "pr_auc": 0.6208, "f1": 0.5685}},
+        {"name": "Swin-B", "aliases": ["swin-b", "swin"], "metrics": {"tss": 0.5442, "roc_auc": 0.8573, "pr_auc": 0.6205, "f1": 0.5797}},
+        {"name": "ViT-B/16", "aliases": ["vit-b/16", "vit-b"], "metrics": {"tss": 0.5513, "roc_auc": 0.8601, "pr_auc": 0.6236, "f1": 0.5724}}
+      ],
+      "weak_baseline_patterns": ["deit_feature_logreg", "deit-tiny", "feature_logreg"],
+      "known_pitfalls": [
+        ">=C1.0 skill is nearly insensitive to B_th across 200-2000 G (Swin-B val TSS@0.5: 0.5130-0.5371)."
+      ]
+    },
+    {
+      "benchmark_id": "jw_fd_v2_m5_24h",
+      "dataset": "JW-FD_V2",
+      "dataset_aliases": ["JW-FD", "JW-FD v2", "JW-FD_V2"],
+      "domain": "flare_forecast",
+      "task": ">=M5.0 24h",
+      "task_aliases": ["M5.0", "M5+", "flare_label_M5.0_24hr", ">=M5.0"],
+      "spatial_unit": "active_region_crop_600x600",
+      "horizon_hours": 24,
+      "time_span": "2011-01-01 to 2025-12-31",
+      "split_protocol": "AR-disjoint 8:1:1 (seed 3970)",
+      "input_modality": "PNG B_th=800 G / 29 magnetic features",
+      "label_caliber": "NOAA GOES XRA pre-eruption window (1,946 test positives)",
+      "source_ref": "Shao et al. 2026, arXiv:2608.19195 Table 9",
+      "wiki_ids": ["kb_data_source_jw_fd_v2_001"],
+      "tier1_baselines": [{"name": "Climatology"}, {"name": "Persistence"}],
+      "tier2_strong_baselines": [
+        {"name": "SVM (29 magnetic features)", "aliases": ["svm"], "metrics": {"tss": 0.6545, "roc_auc": 0.8735, "pr_auc": 0.0390}},
+        {"name": "ResNet-152", "aliases": ["resnet-152"], "metrics": {"tss": 0.7231, "roc_auc": 0.9250, "pr_auc": 0.0771}},
+        {"name": "ViT-B/16", "aliases": ["vit-b/16"], "metrics": {"tss": 0.7494, "roc_auc": 0.9201, "pr_auc": 0.0590}},
+        {"name": "Swin-B", "aliases": ["swin-b", "swin"], "metrics": {"tss": 0.7690, "roc_auc": 0.9501, "pr_auc": 0.1153}}
+      ],
+      "weak_baseline_patterns": ["deit_feature_logreg", "deit-tiny", "feature_logreg"],
+      "known_pitfalls": [
+        "Rare positive prevalence causes precision, F1, and PR-AUC to collapse even when TSS > 0.75; never report TSS alone."
+      ]
+    },
+    {
+      "benchmark_id": "jw_fd_v2_x1_24h",
+      "dataset": "JW-FD_V2",
+      "dataset_aliases": ["JW-FD", "JW-FD v2", "JW-FD_V2"],
+      "domain": "flare_forecast",
+      "task": ">=X1.0 24h",
+      "task_aliases": ["X1.0", "X1+", "flare_label_X1.0_24hr", ">=X1.0"],
+      "spatial_unit": "active_region_crop_600x600",
+      "horizon_hours": 24,
+      "time_span": "2011-01-01 to 2025-12-31",
+      "split_protocol": "AR-disjoint 8:1:1 (seed 3970)",
+      "input_modality": "PNG B_th=800 G / 29 magnetic features",
+      "label_caliber": "NOAA GOES XRA pre-eruption window (850 test positives)",
+      "source_ref": "Shao et al. 2026, arXiv:2608.19195 Table 9",
+      "wiki_ids": ["kb_data_source_jw_fd_v2_001"],
+      "tier1_baselines": [{"name": "Climatology"}, {"name": "Persistence"}],
+      "tier2_strong_baselines": [
+        {"name": "SVM (29 magnetic features)", "aliases": ["svm"], "metrics": {"tss": 0.5504, "roc_auc": 0.8425, "pr_auc": 0.0117}},
+        {"name": "ViT-B/16", "aliases": ["vit-b/16"], "metrics": {"tss": 0.8129, "roc_auc": 0.9548, "pr_auc": 0.0499}},
+        {"name": "ResNet-152", "aliases": ["resnet-152"], "metrics": {"tss": 0.8137, "roc_auc": 0.9460, "pr_auc": 0.0322}},
+        {"name": "Swin-B", "aliases": ["swin-b", "swin"], "metrics": {"tss": 0.8426, "roc_auc": 0.9575, "pr_auc": 0.0434}}
+      ],
+      "weak_baseline_patterns": ["deit_feature_logreg", "deit-tiny", "feature_logreg"],
+      "known_pitfalls": [
+        "Only 850 positive test frames across few independent ARs; quantify uncertainty via AR-level cluster bootstrap."
+      ]
+    },
+    {
+      "benchmark_id": "swan_sf_sc24_sc25_m1_24h",
+      "dataset": "SWAN-SF / SHARP SC24-SC25",
+      "dataset_aliases": ["SWAN-SF", "SHARP", "SC24-SC25 SHARP"],
+      "domain": "flare_forecast",
+      "task": ">=M1.0 24h",
+      "task_aliases": ["M1.0", "M1+", ">=M1.0", "M-class 24h"],
+      "spatial_unit": "HARP active-region multivariate time series (12h window)",
+      "horizon_hours": 24,
+      "time_span": "2010-2018 (SC24 SWAN-SF) & 2019-2025 (SC25 audited extension)",
+      "split_protocol": "HARP-grouped CV, chronological forward split, and SC24 -> SC25 cross-cycle transfer",
+      "input_modality": "17-24 SDO/HMI SHARP physical parameters (12h MVTS) + optional flare history",
+      "label_caliber": "NOAA GOES Flare Report in true flux (MUST reconcile SWAN-SF legacy 0.7 scaling)",
+      "source_ref": "Angryk et al. 2020 (doi:10.1038/s41597-020-0548-x); Ahmadzadeh et al. 2021 (arXiv:2103.07542); Leakage-Audited SC24-SC25 Benchmark 2026 (doi:10.22541/essoar.15010619/v2, doi:10.22541/essoar.15013060/v1)",
+      "wiki_ids": [
+        "kb_data_source_flare_benchmark_datasets_001",
+        "kb_data_source_hmi_sharp_001",
+        "kb_experiment_paradigm_flare_chronological_backtest_001"
+      ],
+      "tier1_baselines": [
+        {"name": "Climatology"},
+        {"name": "Persistence / Flare History"},
+        {"name": "Tuned Logistic Regression (SHARP + Flare History)"}
+      ],
+      "tier2_strong_baselines": [
+        {"name": "Tuned HGB / LightGBM (SHARP + Flare History)", "aliases": ["hgb", "lightgbm", "gbdt"], "metrics": {}, "notes": "Flare history adds +0.03 to +0.08 TSS; present magnetic state adds +0.02 to +0.09 TSS; 11-24h temporal evolution adds only -0.009 to +0.018 TSS."},
+        {"name": "SolarFlareNet / GCTAF / LLMFlareNet", "aliases": ["solarflarenet", "gctaf", "llmflarenet"], "metrics": {"tss": 0.720}, "notes": "LLMFlareNet 10-fold CV mixed-AR TSS 0.720 +/- 0.040 (arXiv:2601.22811); protocol differs from SC24->SC25 forward split."}
+      ],
+      "weak_baseline_patterns": ["random_row_split", "uncalibrated_default_nn"],
+      "known_pitfalls": [
+        "SWAN-SF legacy labels carry the operational 0.7 GOES XRS-B scaling factor (median flux ratio 1.445), raising SC24 M1.0 to ~M1.4 and artificially shifting positive rate from 5.0% to 3.7% if mixed with GOES-R true flux.",
+        "Random-row splitting leaks overlapping 12h windows and inflates TSS by +0.20 (GBDT) to +0.30 (NN), reversing model rankings."
+      ]
+    },
+    {
+      "benchmark_id": "suryabench_full_disk_mx_24h",
+      "dataset": "SuryaBench",
+      "dataset_aliases": ["SuryaBench", "Surya-Bench", "Surya"],
+      "domain": "flare_forecast",
+      "task": "Full-disk >=M/X 24h",
+      "task_aliases": ["M1.0", "M/X", "full-disk 24h", ">=M1.0"],
+      "spatial_unit": "full_disk_4096x4096",
+      "horizon_hours": 24,
+      "time_span": "2010-05 to 2024-07",
+      "split_protocol": "Standardized SuryaBench chronological/application splits",
+      "input_modality": "13-channel native 4096x4096 SDO (8 AIA EUV + 5 HMI magnetogram/continuum)",
+      "label_caliber": "Hourly rolling-window NOAA GOES full-disk maximum & cumulative flare labels",
+      "source_ref": "Roy et al. 2025, arXiv:2508.14107 & arXiv:2508.14112",
+      "wiki_ids": [
+        "kb_data_source_flare_benchmark_datasets_001",
+        "kb_concept_flare_forecasting_sota_landscape_001"
+      ],
+      "tier1_baselines": [
+        {"name": "Climatology"},
+        {"name": "Persistence"},
+        {"name": "AlexNet / ResNet50", "aliases": ["alexnet", "resnet50"], "metrics": {"tss": 0.358}}
+      ],
+      "tier2_strong_baselines": [
+        {
+          "name": "Surya 1.0 (366M LoRA)",
+          "aliases": ["surya", "surya 1.0", "surya-1.0"],
+          "modality": "13-channel 4096x4096 SDO",
+          "metrics": {"tss": 0.436},
+          "source_ref": "arXiv:2508.14112"
+        }
+      ],
+      "weak_baseline_patterns": ["accuracy_only"],
+      "known_pitfalls": [
+        "Full-disk forecasting metrics (SuryaBench TSS ~0.436) are NOT directly comparable to active-region crop benchmarks (JW-FD_V2 / SDOBenchmark)."
+      ]
+    },
+    {
+      "benchmark_id": "sdobenchmark_ar_m_24h",
+      "dataset": "SDOBenchmark",
+      "dataset_aliases": ["SDOBenchmark", "SDO-Benchmark"],
+      "domain": "flare_forecast",
+      "task": ">=M1.0 24h",
+      "task_aliases": ["M1.0", "M-class 24h", ">=M1.0"],
+      "spatial_unit": "active_region_multiwavelength_sequence",
+      "horizon_hours": 24,
+      "time_span": "SDO era",
+      "split_protocol": "Active-region-level aggregation across multiple random seeds",
+      "input_modality": "Short multi-wavelength SDO (HMI + AIA) active-region sequences",
+      "label_caliber": "Binary 24h M-class flare occurrence",
+      "source_ref": "Space Weather 2026, doi:10.1029/2026sw005010",
+      "wiki_ids": [
+        "kb_data_source_flare_benchmark_datasets_001",
+        "kb_concept_flare_forecasting_sota_landscape_001"
+      ],
+      "tier1_baselines": [{"name": "Climatology"}, {"name": "Persistence"}],
+      "tier2_strong_baselines": [
+        {
+          "name": "Multi-Wavelength ViT + Temporal Transformer",
+          "aliases": ["multi-wavelength transformer", "vit temporal"],
+          "metrics": {"tss": 0.81, "hss": 0.73},
+          "notes": "Mean across random seeds: TSS 0.81 +/- 0.04, HSS 0.73 +/- 0.05",
+          "source_ref": "doi:10.1029/2026sw005010"
+        }
+      ],
+      "weak_baseline_patterns": [],
+      "known_pitfalls": [
+        "Uses multi-wavelength AIA+HMI sequences and AR-level aggregation; not directly comparable to LoS-only frame-level benchmarks."
+      ]
+    },
+    {
+      "benchmark_id": "noaa_swpc_operational_1998_2024",
+      "dataset": "NOAA SWPC Operational Forecast Archive",
+      "dataset_aliases": ["SWPC", "NOAA SWPC", "SWPC 1998-2024"],
+      "domain": "flare_forecast",
+      "task": "Full-disk 24h M+/X+ operational probability",
+      "task_aliases": ["M1.0", "X1.0", "M+", "X+", "full-disk 24h"],
+      "spatial_unit": "full_disk_daily",
+      "horizon_hours": 24,
+      "time_span": "1998-2024 (26 years)",
+      "split_protocol": "Operational real-time issued forecast archive",
+      "input_modality": "Operational forecaster inputs at issue time",
+      "label_caliber": "NOAA GOES daily M+/X+ occurrence",
+      "source_ref": "Camporeale & Berger 2025, Space Weather, doi:10.1029/2025SW004546, arXiv:2508.01114",
+      "wiki_ids": [
+        "kb_data_source_swpc_flare_forecast_archive_001",
+        "kb_experiment_paradigm_flare_baselines_001"
+      ],
+      "tier1_baselines": [
+        {"name": "Climatology"},
+        {"name": "Persistence"},
+        {"name": "Naive Bayes / Logistic Regression"}
+      ],
+      "tier2_strong_baselines": [
+        {
+          "name": "NOAA SWPC Official Forecast (1998-2024)",
+          "aliases": ["swpc", "noaa swpc"],
+          "metrics": {},
+          "notes": "Does not consistently beat zero-cost/statistical baselines; Storm-After-the-Calm (>30 quiet days) X-class: 56 hits / 10 misses / 1,257 false alarms at 5% threshold.",
+          "source_ref": "arXiv:2508.01114"
+        }
+      ],
+      "weak_baseline_patterns": [],
+      "known_pitfalls": [
+        "Aggregate skill hides severe first-onset failure after >30 quiet days; always stratify prior-quiet vs recurrent regimes."
+      ]
+    }
+  ]
+}
