@@ -322,6 +322,35 @@ async def post_codex_compact(request: Request) -> JSONResponse:
         return _error(exc)
 
 
+async def get_auto_compact(_request: Request) -> JSONResponse:
+    try:
+        settings = await codex_runtime_service().auto_compact_settings()
+    except Exception:
+        return _error(CodexRuntimeError("无法读取自动压缩设置。"), 503)
+    return JSONResponse(settings, headers={"Cache-Control": "no-store"})
+
+
+async def patch_auto_compact(request: Request) -> JSONResponse:
+    body = await _json_body(request)
+    if isinstance(body, JSONResponse):
+        return body
+    if "tokenLimit" not in body:
+        return _error(CodexRuntimeError("请指定压缩上限，或传入 null 恢复自动模式。"))
+    try:
+        await codex_runtime_service().set_auto_compact_limit(body["tokenLimit"])
+    except ValueError as exc:
+        return _error(exc)
+    except CodexRuntimeError as exc:
+        return _error(exc, 409)
+    except Exception:
+        return _error(
+            CodexRuntimeError("无法保存自动压缩设置，请重新读取后重试。"), 503
+        )
+    return JSONResponse(
+        {"tokenLimit": body["tokenLimit"]}, headers={"Cache-Control": "no-store"}
+    )
+
+
 async def get_codex_events(request: Request) -> StreamingResponse:
     thread_id = request.path_params["thread_id"]
     after = int(request.query_params.get("after", "0") or 0)
@@ -452,6 +481,8 @@ CODEX_ROUTES = [
         methods=["POST"],
     ),
     Route("/api/codex/compact", post_codex_compact, methods=["POST"]),
+    Route("/api/codex/auto-compact", get_auto_compact, methods=["GET"]),
+    Route("/api/codex/auto-compact", patch_auto_compact, methods=["PATCH"]),
     Route("/api/codex/goal", post_codex_goal, methods=["POST"]),
     Route("/api/codex/info", post_codex_info, methods=["POST"]),
     Route("/api/codex/approvals", post_codex_approval, methods=["POST"]),
