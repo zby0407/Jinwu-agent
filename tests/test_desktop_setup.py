@@ -270,6 +270,16 @@ def test_list_models_redacts_key_from_provider_errors(
     assert "***" in str(excinfo.value)
 
 
+def test_scope_opencode_go_models_only_for_opencode_go_endpoint() -> None:
+    assert desktop_setup._scope_opencode_go_models(
+        ["kimi-k3", "already/scoped"],
+        "https://opencode.ai/inference/go/openai/v1",
+    ) == ["opencode-go/kimi-k3", "already/scoped"]
+    assert desktop_setup._scope_opencode_go_models(
+        ["kimi-k3"], "https://example.com/inference/go/openai/v1"
+    ) == ["kimi-k3"]
+
+
 def test_model_endpoint_resolution(isolated_config) -> None:
     config = desktop_setup.get_effective_config()
     assert desktop_setup._resolve_model_endpoint("deepseek", config) == (
