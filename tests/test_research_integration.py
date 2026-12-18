@@ -8,7 +8,7 @@ from jw.codex_runtime.hook import _research_mode_hook
 from jw.codex_runtime.raw_input_guard import bash_guard_reason
 from jw.codex_runtime.service import _workspace_permissions
 from jw.experiment_ledger import read_entries
-from jw.recompute_sandbox import isolated_command
+from jw.recompute_sandbox import isolated_command, wsl_path
 from jw.research_mode import read_review, write_review
 from jw.workspace_git import ensure_workspace_git, exp_branch_archive, exp_branch_start
 from src.knowledge_base.contracts import ContractError
@@ -107,6 +107,30 @@ def test_bubblewrap_mounts_only_scratch_writable(tmp_path, monkeypatch, platform
     assert args[-1] == "recalculate.py"
 
 
+@pytest.mark.parametrize("startup_seconds, times_out", [(11, False), (30, True)])
+def test_wsl_path_allows_slow_start_but_fails_closed_on_timeout(
+    tmp_path, monkeypatch, startup_seconds, times_out
+):
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr("jw.recompute_sandbox.shutil.which", lambda name: name)
+    scratch = "/mnt/c/tmp/" + tmp_path.name
+
+    def wslpath(command, *, text, timeout):
+        assert command[:4] == ["wsl.exe", "--exec", "wslpath", "-a"]
+        assert command[4] == str(tmp_path.resolve())
+        if startup_seconds > timeout:
+            raise subprocess.TimeoutExpired(command, timeout)
+        return scratch + "\n"
+
+    monkeypatch.setattr(subprocess, "check_output", wslpath)
+    if times_out:
+        with pytest.raises(subprocess.TimeoutExpired):
+            isolated_command(["python", "recalculate.py"], tmp_path)
+    else:
+        args = isolated_command(["python", "recalculate.py"], tmp_path)
+        assert args[args.index("--chdir") + 1] == scratch
+
+
 def test_recompute_retries_transient_windows_directory_lock(monkeypatch):
     from jw import recompute_sandbox
 
@@ -154,9 +178,7 @@ def test_wiki_self_test_cannot_write_outside_temporary_directory(tmp_path):
     target.write_text("unchanged")
     child_target = str(target)
     if sys.platform == "win32":
-        child_target = subprocess.check_output(
-            ["wsl.exe", "--exec", "wslpath", "-a", child_target], text=True, timeout=10
-        ).strip()
+        child_target = wsl_path(child_target)
         assert child_target.startswith("/mnt/")
     result = _execute_script(
         f"from pathlib import Path; Path({child_target!r}).write_text('changed')",

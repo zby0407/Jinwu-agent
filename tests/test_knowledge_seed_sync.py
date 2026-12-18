@@ -32,11 +32,17 @@ def test_builtin_seed_import_is_idempotent_and_complete(tmp_path: Path) -> None:
     try:
         first = ensure_builtin_wiki(store)
         assert first["status"] == "ok", first
-        assert first["inserted"] >= 27
+        assert first["inserted"] >= 31
         assert first["errors"] == []
 
         seeded_ids = _catalog_seeded_ids()
-        assert len(seeded_ids) == 27
+        assert len(seeded_ids) == 31
+        assert {
+            "kb_data_source_jw_fd_v2_001",
+            "kb_data_source_flare_benchmark_datasets_001",
+            "kb_concept_flare_forecasting_sota_landscape_001",
+            "kb_experiment_paradigm_flare_sota_benchmark_protocol_001",
+        }.issubset(seeded_ids)
         for entry_id in seeded_ids:
             entry = store.get_entry(entry_id)
             assert entry is not None, entry_id

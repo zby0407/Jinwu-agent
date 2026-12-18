@@ -17,6 +17,11 @@ short-duration events with the long-term cycle state.
   total released energy.
 - Relationship and distinction among flares, CMEs, active regions, and cycle
   indicators.
+- 2023–2026 academic SOTA landscape across tabular/SHARP ML, end-to-end vision
+  backbones (ResNet/ViT/Swin on JW-FD_V2), multimodal/multi-wavelength
+  spatiotemporal Transformers & SSMs, heliophysics foundation models (Surya),
+  and domain MLLMs (JW-Flare, LLMFlareNet), together with protocol comparability
+  boundaries.
 
 ## Questions this module must answer
 

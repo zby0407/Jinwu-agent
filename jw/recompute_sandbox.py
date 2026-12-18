@@ -27,6 +27,13 @@ def calculation_directory(prefix: str):
                 time.sleep(0.05 * 2**attempt)
 
 
+def wsl_path(path: str) -> str:
+    """Allow for a cold WSL start before the script's own timeout begins."""
+    return subprocess.check_output(
+        ["wsl.exe", "--exec", "wslpath", "-a", path], text=True, timeout=20
+    ).strip()
+
+
 def isolated_command(command: list[str], sandbox: Path) -> list[str]:
     root = str(sandbox.resolve(strict=True))
     if sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").is_file():
@@ -48,9 +55,7 @@ def isolated_command(command: list[str], sandbox: Path) -> list[str]:
             "python3.exe",
         }:
             raise RuntimeError("WSL recomputation requires a Python command")
-        root = subprocess.check_output(
-            ["wsl.exe", "--exec", "wslpath", "-a", root], text=True, timeout=10
-        ).strip()
+        root = wsl_path(root)
         if not root.startswith("/mnt/") or not root.endswith(sandbox.name):
             raise RuntimeError("Cannot map temporary recomputation directory to WSL")
         prefix = ["wsl.exe", "--cd", "/", "--exec", "/usr/bin/bwrap"]
