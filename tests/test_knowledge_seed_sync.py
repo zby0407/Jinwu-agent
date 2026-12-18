@@ -73,6 +73,108 @@ def test_builtin_seed_does_not_resurrect_deprecated_entries(
         stats = ensure_builtin_wiki(store)
 
         assert stats["inserted"] == 0
+        assert stats["updated"] == 0
         assert store.get_entry(entry_id)["status"] == "deprecated"
+    finally:
+        store.close()
+
+
+def test_builtin_seed_updates_unmodified_canonical_and_protects_manual_edits(
+    tmp_path: Path,
+) -> None:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    seed_a = wiki / "experiment_paradigm_demo_a.md"
+    seed_b = wiki / "experiment_paradigm_demo_b.md"
+    seed_a.write_text(
+        """---
+id: kb_experiment_paradigm_demo_a_001
+type: experiment_paradigm
+title: Demo Baseline Rule v1
+source_type: literature
+source_ref: arXiv:2608.19195
+confidence: high
+status: canonical
+valid_range: demo
+related_ids: []
+---
+
+Original baseline guidance.
+""",
+        encoding="utf-8",
+    )
+    seed_b.write_text(
+        """---
+id: kb_experiment_paradigm_demo_b_001
+type: experiment_paradigm
+title: Demo Human Edited Rule
+source_type: literature
+source_ref: arXiv:2508.14112
+confidence: high
+status: canonical
+valid_range: demo
+related_ids: []
+---
+
+Initial body.
+""",
+        encoding="utf-8",
+    )
+
+    store = KnowledgeStore(
+        db_path=tmp_path / "knowledge.db",
+        export_dir=tmp_path / "knowledge_base",
+    )
+    try:
+        first = ensure_builtin_wiki(store, wiki_dir=wiki)
+        assert first["inserted"] == 2
+        assert first["updated"] == 0
+
+        # Simulate a human edit on demo_b — seed sync must never overwrite it.
+        entry_b = dict(store.get_entry("kb_experiment_paradigm_demo_b_001"))
+        entry_b["content"] = {"design": "Human-reviewed custom override."}
+        entry_b["version"] = int(entry_b["version"]) + 1
+        store.update_entry(
+            entry_b,
+            changed_by="human_reviewer",
+            reason="manual curation",
+        )
+
+        # Update both seed files in the repository.
+        seed_a.write_text(
+            seed_a.read_text(encoding="utf-8").replace(
+                "Original baseline guidance.",
+                "Upgraded dual-tier SOTA baseline guidance.",
+            ),
+            encoding="utf-8",
+        )
+        seed_b.write_text(
+            seed_b.read_text(encoding="utf-8").replace(
+                "Initial body.",
+                "Upstream change that must not overwrite manual edit.",
+            ),
+            encoding="utf-8",
+        )
+
+        second = ensure_builtin_wiki(store, wiki_dir=wiki)
+        assert second["inserted"] == 0
+        assert second["updated"] == 1
+        assert second["skipped"] == 1
+
+        updated_a = store.get_entry("kb_experiment_paradigm_demo_a_001")
+        assert updated_a["version"] == 2
+        assert "dual-tier SOTA" in updated_a["content"]["design"]
+        assert store.list_versions(updated_a["id"])[-1]["changed_by"] == (
+            "builtin_seed_sync"
+        )
+
+        preserved_b = store.get_entry("kb_experiment_paradigm_demo_b_001")
+        assert preserved_b["content"]["design"] == "Human-reviewed custom override."
+
+        # Third run is completely idempotent.
+        third = ensure_builtin_wiki(store, wiki_dir=wiki)
+        assert third["inserted"] == 0
+        assert third["updated"] == 0
+        assert third["skipped"] == 2
     finally:
         store.close()

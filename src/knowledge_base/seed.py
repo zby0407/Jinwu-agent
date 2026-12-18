@@ -1,23 +1,66 @@
-"""Idempotent import of the versioned built-in LLM Wiki seed.
+"""Idempotent sync of the versioned built-in LLM Wiki seed.
 
 The built-in Wiki under ``jw/subagents/.../references/llm_wiki`` is the
 reviewed canonical seed. Runtime agents search the SQLite knowledge service,
-not those Markdown files, so a missing seed import silently reduces retrieval
-coverage. This module only inserts missing seed entries and never mutates an
-existing row: lifecycle state and later evidence must remain owned by the
-knowledge service.
+not those Markdown files, so a missing or stale seed silently degrades
+retrieval coverage. This module inserts missing seed entries and safely
+updates unmodified ``builtin_seed`` canonical rows when the repository seed
+changes, while never resurrecting deprecated/superseded rows or overwriting
+user- or agent-edited entries.
 """
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import json
 import os
 from pathlib import Path
 from typing import Any
 
 from .contracts import ENTRY_TYPES, validate_entry
-from .export import export_entry, parse_frontmatter, parse_markdown
+from .export import (
+    export_entry,
+    parse_frontmatter,
+    parse_markdown,
+    refresh_wiki_catalog,
+)
 from .store import KnowledgeStore, utc_now
+
+_SEED_OWNERS = frozenset({"builtin_seed", "builtin_seed_sync", "import_initial"})
+_SYNC_FIELDS = (
+    "type",
+    "title",
+    "content",
+    "source_type",
+    "source_ref",
+    "confidence",
+    "valid_range",
+    "related_ids",
+)
+
+
+def _seed_fingerprint(entry: dict[str, Any]) -> str:
+    payload = {field: entry.get(field) for field in _SYNC_FIELDS}
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+def _is_seed_managed(store: KnowledgeStore, existing: dict[str, Any]) -> bool:
+    if existing.get("status") != "canonical":
+        return False
+    provenance = existing.get("provenance") or {}
+    if not isinstance(provenance, dict):
+        return False
+    imported_by = str(provenance.get("imported_by") or "")
+    created_by = str(existing.get("created_by") or "")
+    if imported_by not in _SEED_OWNERS and created_by not in _SEED_OWNERS:
+        return False
+    versions = store.list_versions(str(existing["id"]))
+    if any(str(v.get("changed_by") or "") not in _SEED_OWNERS for v in versions):
+        return False
+    return True
+
 
 _WIKI_RELATIVE = (
     Path("jw")
@@ -140,14 +183,20 @@ def _seed_entries(wiki_dir: Path) -> list[dict[str, Any]]:
         }
         if entry["type"] not in ENTRY_TYPES:
             continue
-        entries.append(validate_entry(entry))
+        validated = validate_entry(entry)
+        validated["provenance"]["seed_sha256"] = _seed_fingerprint(validated)
+        entries.append(validated)
     return entries
 
 
 def ensure_builtin_wiki(
     store: KnowledgeStore, wiki_dir: str | Path | None = None
 ) -> dict[str, Any]:
-    """Insert missing built-in seed entries; never overwrite existing rows."""
+    """Insert missing seeds and safely sync unmodified canonical seed rows.
+
+    Never resurrects deprecated/superseded rows and never overwrites rows
+    edited outside ``builtin_seed`` / ``builtin_seed_sync``.
+    """
 
     root = Path(wiki_dir) if wiki_dir is not None else builtin_wiki_dir()
     if root is None or not root.is_dir():
@@ -155,6 +204,7 @@ def ensure_builtin_wiki(
             "status": "unavailable",
             "wiki_dir": None,
             "inserted": 0,
+            "updated": 0,
             "skipped": 0,
             "errors": [],
         }
@@ -162,19 +212,57 @@ def ensure_builtin_wiki(
         "status": "ok",
         "wiki_dir": str(root),
         "inserted": 0,
+        "updated": 0,
         "skipped": 0,
         "errors": [],
     }
+    now = utc_now()
     for entry in _seed_entries(root):
-        if store.get_entry(entry["id"]) is not None:
-            stats["skipped"] += 1
-            continue
-        existing = store.find_entry_by_source(entry["source_ref"], entry["title"])
+        existing = store.get_entry(entry["id"])
         if existing is not None:
+            if not _is_seed_managed(store, existing):
+                stats["skipped"] += 1
+                continue
+            desired_fp = _seed_fingerprint(entry)
+            current_fp = _seed_fingerprint(existing)
+            if desired_fp == current_fp:
+                stats["skipped"] += 1
+                continue
+            merged = dict(existing)
+            for field in _SYNC_FIELDS:
+                merged[field] = entry[field]
+            provenance = dict(existing.get("provenance") or {})
+            provenance.update(
+                {
+                    "imported_by": provenance.get("imported_by") or "builtin_seed",
+                    "seed_path": entry["provenance"].get("seed_path", ""),
+                    "seed_sha256": desired_fp,
+                    "synced_at": now,
+                }
+            )
+            merged["provenance"] = provenance
+            merged["version"] = int(existing.get("version") or 1) + 1
+            merged["updated_at"] = now
+            try:
+                validated = validate_entry(merged)
+                store.update_entry(
+                    validated,
+                    changed_by="builtin_seed_sync",
+                    reason="builtin seed sync",
+                )
+                export_entry(validated, store.export_dir)
+            except Exception as exc:
+                stats["errors"].append({"id": entry["id"], "error": str(exc)})
+                continue
+            stats["updated"] += 1
+            continue
+
+        collision = store.find_entry_by_source(entry["source_ref"], entry["title"])
+        if collision is not None:
             stats["errors"].append(
                 {
                     "id": entry["id"],
-                    "error": f"seed identity collision with {existing['id']}",
+                    "error": f"seed identity collision with {collision['id']}",
                 }
             )
             continue
@@ -185,6 +273,12 @@ def ensure_builtin_wiki(
             stats["errors"].append({"id": entry["id"], "error": str(exc)})
             continue
         stats["inserted"] += 1
+
+    if stats["inserted"] or stats["updated"]:
+        try:
+            refresh_wiki_catalog(store.export_dir)
+        except Exception:
+            pass
     if stats["errors"]:
         stats["status"] = "partial"
     return stats
