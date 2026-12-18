@@ -70,6 +70,8 @@ def test_knowledge_base_readonly_bundle_exposes_no_mutation_tools() -> None:
             "kb_query",
             "kb_context",
             "kb_read",
+            "kb_benchmark_lookup",
+            "kb_benchmark_audit",
             "lit_bundle_build",
             "lit_bundle_read",
         }
@@ -92,7 +94,14 @@ def test_evidence_knowledge_inspection_bundle_cannot_build_bundles() -> None:
     allowed = _bundle_allowlist("knowledge-base-inspection")
 
     assert allowed == frozenset(
-        {"kb_query", "kb_context", "kb_read", "lit_bundle_read"}
+        {
+            "kb_query",
+            "kb_context",
+            "kb_read",
+            "kb_benchmark_lookup",
+            "kb_benchmark_audit",
+            "lit_bundle_read",
+        }
     )
     assert "lit_bundle_build" not in allowed
     assert "kb_growth" not in allowed

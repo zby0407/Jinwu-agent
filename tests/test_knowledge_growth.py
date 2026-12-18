@@ -175,6 +175,7 @@ def test_growth_status_dashboard(store: KnowledgeStore) -> None:
         "seed_sync",
         "health_check",
         "distill_queue",
+        "distill_batch",
         "feed_sync",
         "compile_runs",
     }
