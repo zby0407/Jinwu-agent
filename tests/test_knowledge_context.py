@@ -253,3 +253,87 @@ def test_middleware_injects_once_and_is_provider_agnostic(store, monkeypatch):
     assert calls == [1]
     usage = service.usage_log(store, "middleware-run")
     assert usage["used_count"] == 1
+
+
+def test_relevance_gate_blocks_weak_off_domain_candidates(store):
+    for title, slug_text in (
+        (
+            "JW-FD_V2 十五年多模态太阳耀斑预测数据集与官方基线",
+            "JW-FD_V2 太阳耀斑预测 M1.0 基线 Swin-B TSS 0.6960 ROC-AUC 0.9178",
+        ),
+        (
+            "太阳耀斑预测双层基线与SOTA对标实验协议",
+            "太阳耀斑预测 双层基线 JW-FD_V2 M1.0 Swin-B 强基线协议",
+        ),
+        (
+            "太阳耀斑预测前沿进展谱系（2023–2026）",
+            "太阳耀斑预测 SOTA 多模态 Transformer Surya JW-FD_V2 M1.0 基线",
+        ),
+    ):
+        _canonical(
+            store,
+            entry_type="data_source" if "数据集" in title else "experiment_paradigm",
+            title=title,
+            content=(
+                {"collection_method": slug_text}
+                if "数据集" in title
+                else {"design": slug_text}
+            ),
+            valid_range="2011-2025 太阳耀斑预测",
+        )
+    off_domain = _propose(
+        store,
+        entry_type="data_source",
+        title="怀柔太阳观测站 SMFT 极区纵向磁场（2020–2023）",
+        content={"collection_method": "怀柔太阳观测站 35cm SMFT 极区磁场数据"},
+        source_type="dataset_doc",
+        source_ref="huairou-smft-2020-2023",
+        confidence="medium",
+        valid_range="2020-2023 极区磁场",
+    )
+
+    packet = build_knowledge_context(
+        store,
+        "JW-FD_V2 太阳耀斑预测 M1.0 基线 Swin-B",
+        stage="experiment_design",
+        limit=3,
+        record_usage=False,
+    )
+
+    selected_ids = [entry["id"] for entry in packet["entries"]]
+    assert off_domain["id"] not in selected_ids
+    assert packet["counts"]["canonical"] == 3
+
+
+def test_excerpt_preserves_benchmark_table_past_old_420_char_limit(store):
+    table_body = (
+        "JW-FD_V2 是覆盖 2011-01-01 至 2025-12-31 的十五年多模态太阳耀斑预测基准数据集，"
+        + "提供 FITS、PNG、CSV 与 MP4 四种对齐模态及 29 维磁特征与 10 档饱和阈值。" * 6
+        + "\n\n## 官方四模型 24 h 强基线\n\n"
+        + "| 任务 | SVM | ResNet-152 | ViT-B/16 | Swin-B |\n"
+        + "|---|---|---|---|---|\n"
+        + "| >=M1.0 | 0.6125 | 0.6611 | 0.6801 | 0.6960 |\n"
+    )
+    _canonical(
+        store,
+        entry_type="data_source",
+        title="JW-FD_V2 基准数据",
+        content={"collection_method": table_body},
+        source_type="dataset_doc",
+        source_ref="arXiv:2608.19195",
+        valid_range="2011-2025 JW-FD_V2",
+    )
+
+    packet = build_knowledge_context(
+        store,
+        "JW-FD_V2 M1.0 Swin-B 基线",
+        stage="experiment_design",
+        limit=3,
+        record_usage=False,
+    )
+    rendered = render_knowledge_context(packet)
+
+    excerpt_text = packet["entries"][0]["excerpt"]["collection_method"]
+    assert "| >=M1.0 | 0.6125 | 0.6611 | 0.6801 | 0.6960 |" in excerpt_text
+    assert "0.6960" in rendered
+    assert "| &gt;=M1.0 |" in rendered

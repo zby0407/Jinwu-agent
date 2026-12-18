@@ -21,9 +21,12 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+import re
+from functools import lru_cache
 from typing import Any
 
 from . import service
+from .seed import builtin_wiki_dir
 from .store import KnowledgeStore
 
 SCHEMA_VERSION = "knowledge-context-v1"
@@ -154,8 +157,128 @@ _EXCERPT_ORDER = {
 
 _MAX_QUERY_CHARS = 800
 _MAX_EXCERPT_FIELDS = 5
-_MAX_EXCERPT_FIELD_CHARS = 420
-_MAX_RENDER_CHARS = 14_000
+_MAX_EXCERPT_FIELD_CHARS = 600
+_TYPE_EXCERPT_FIELD_CHARS: dict[str, int] = {
+    "data_source": 1_600,
+    "experiment_paradigm": 1_400,
+    "concept": 1_200,
+    "mechanism": 1_200,
+    "benchmark_suite": 1_400,
+}
+_MAX_RENDER_CHARS = 16_000
+_CANDIDATE_RELEVANCE_RATIO = 0.35
+_MISMATCHED_CANDIDATE_RATIO = 0.55
+
+_DOMAIN_PATTERNS: dict[str, re.Pattern[str]] = {
+    "flare_forecast": re.compile(
+        r"(?i)(耀斑|flare|jw-?fd|swan-?sf|surya(?:bench)?|sharp\b|goes|xrs|swpc|"
+        r"m1\.0|m5\.0|x1\.0|c1\.0|\btss\b|\bhss\b|pauc|pr-auc|活动区|磁图|"
+        r"magnetogram|swin|vit-?b|solarflarenet|flarebench|sdobenchmark)"
+    ),
+    "polar_precursor_review": re.compile(
+        r"(?i)(极区|极向|偶极矩|polar\s*field|polar\s*flux|axial\s*dipole|"
+        r"怀柔|huairou|smft|wso\b|babcock|leighton|前兆|precursor)"
+    ),
+    "cycle26_prediction": re.compile(
+        r"(?i)(活动周|太阳周期|黑子数|silso|waldmeier|sc2[456]|cycle\s*2[456]|"
+        r"sunspot\s*(?:cycle|number)|hale\s*cycle)"
+    ),
+    "indicator_drift_analysis": re.compile(
+        r"(?i)(f10\.?7|10\.7\s*cm|射电流量|代理.*漂移|proxy.*drift)"
+    ),
+    "dynamo_mechanism_review": re.compile(
+        r"(?i)(发电机|dynamo|磁通输运|flux\s*transport|子午环流|meridional|半球耦合)"
+    ),
+}
+
+_OFF_DOMAIN_HINTS: dict[str, re.Pattern[str]] = {
+    "flare_forecast": re.compile(
+        r"(?i)(huairou|怀柔|smft|polar_field|极区|silso|f10\.?7|waldmeier|babcock|leighton)"
+    ),
+    "polar_precursor_review": re.compile(
+        r"(?i)(jw_fd|jw-fd|swan-sf|suryabench|goes_flare|flare_forecast)"
+    ),
+    "indicator_drift_analysis": re.compile(
+        r"(?i)(jw_fd|jw-fd|swan-sf|suryabench|goes_flare|flare_forecast)"
+    ),
+}
+
+
+@lru_cache(maxsize=4)
+def _load_bundle_entry_ids(wiki_root_str: str) -> dict[str, frozenset[str]]:
+    """Parse ``_meta/manifest.yaml`` and ``_meta/entry_catalog.yaml`` using stdlib only."""
+
+    if not wiki_root_str:
+        return {}
+    from pathlib import Path
+
+    root = Path(wiki_root_str)
+    catalog_path = root / "_meta" / "entry_catalog.yaml"
+    manifest_path = root / "_meta" / "manifest.yaml"
+    if not catalog_path.is_file() or not manifest_path.is_file():
+        return {}
+
+    path_to_id: dict[str, str] = {}
+    current_id = ""
+    for line in catalog_path.read_text(encoding="utf-8").splitlines():
+        m_id = re.match(r"^\s*-\s+id:\s*(\S+)\s*$", line)
+        if m_id:
+            current_id = m_id.group(1).strip().strip("\"'")
+            continue
+        m_path = re.match(r"^\s*path:\s*(\S+)\s*$", line)
+        if m_path and current_id:
+            path_to_id[m_path.group(1).strip().strip("\"'")] = current_id
+
+    bundles: dict[str, set[str]] = {}
+    in_task_bundles = False
+    current_bundle = ""
+    in_seed_entries = False
+    for line in manifest_path.read_text(encoding="utf-8").splitlines():
+        if re.match(r"^task_bundles:\s*$", line):
+            in_task_bundles = True
+            current_bundle = ""
+            in_seed_entries = False
+            continue
+        if in_task_bundles and re.match(r"^[A-Za-z0-9_]+:\s*", line):
+            break
+        if not in_task_bundles:
+            continue
+        m_bundle = re.match(r"^  ([A-Za-z0-9_]+):\s*$", line)
+        if m_bundle:
+            current_bundle = m_bundle.group(1)
+            bundles.setdefault(current_bundle, set())
+            in_seed_entries = False
+            continue
+        if current_bundle and re.match(r"^    seed_entries:\s*(\[\s*\])?\s*$", line):
+            in_seed_entries = "[]" not in line
+            continue
+        if in_seed_entries and re.match(r"^    [A-Za-z0-9_]+:\s*", line):
+            in_seed_entries = False
+            continue
+        if in_seed_entries and current_bundle:
+            m_item = re.match(r"^\s*-\s+(\S+)\s*$", line)
+            if m_item:
+                seed_file = m_item.group(1).strip().strip("\"'")
+                if seed_file in path_to_id:
+                    bundles[current_bundle].add(path_to_id[seed_file])
+    return {name: frozenset(ids) for name, ids in bundles.items() if ids}
+
+
+def _detect_domain_bundles(query: str) -> set[str]:
+    text = str(query or "")
+    return {
+        bundle for bundle, pattern in _DOMAIN_PATTERNS.items() if pattern.search(text)
+    }
+
+
+def _fts_strength(entry: dict[str, Any]) -> float:
+    """Convert SQLite FTS5 bm25 (more negative = stronger) into positive strength."""
+
+    try:
+        rank = float(entry.get("rank", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    return max(0.0, -rank)
 
 
 def normalize_stage(stage: str) -> str:
@@ -171,11 +294,23 @@ def normalize_stage(stage: str) -> str:
     return value
 
 
-def _norm_text(value: Any) -> str:
+def _norm_text(value: Any, *, preserve_lines: bool = False) -> str:
     if value is None:
         return ""
     if isinstance(value, str):
-        return " ".join(value.split())
+        if not preserve_lines:
+            return " ".join(value.split())
+        lines = [
+            " ".join(line.split()) for line in value.replace("\r\n", "\n").split("\n")
+        ]
+        # Collapse consecutive blank lines while keeping tables and bullet lists readable.
+        compact: list[str] = []
+        for line in lines:
+            if line:
+                compact.append(line)
+            elif compact and compact[-1] != "":
+                compact.append("")
+        return "\n".join(compact).strip()
     if isinstance(value, (list, tuple)):
         return " · ".join(part for item in value if (part := _norm_text(item)))
     if isinstance(value, dict):
@@ -183,27 +318,38 @@ def _norm_text(value: Any) -> str:
     return " ".join(str(value).split())
 
 
-def _clip(text: str, limit: int) -> str:
-    text = _norm_text(text)
-    if len(text) <= limit:
-        return text
-    return text[: max(0, limit - 1)].rstrip() + "…"
+def _clip(text: Any, limit: int, *, preserve_lines: bool = False) -> str:
+    normalized = _norm_text(text, preserve_lines=preserve_lines)
+    if len(normalized) <= limit:
+        return normalized
+    clipped = normalized[: max(0, limit - 1)].rstrip()
+    if preserve_lines and "\n" in clipped:
+        # Prefer clipping on a line boundary if it retains >= 75% of the budget.
+        last_nl = clipped.rfind("\n")
+        if last_nl >= int(limit * 0.75):
+            clipped = clipped[:last_nl].rstrip()
+    return clipped + "…"
 
 
 def _entry_excerpt(entry: dict[str, Any]) -> dict[str, str]:
-    """Small per-type excerpt; the full entry stays behind ``kb_read``."""
+    """Per-type excerpt sized to preserve benchmark tables and protocol rules."""
 
     content = entry.get("content")
     if not isinstance(content, dict):
         return {}
-    order = _EXCERPT_ORDER.get(entry.get("type", ""), ())
+    entry_type = str(entry.get("type", ""))
+    field_limit = _TYPE_EXCERPT_FIELD_CHARS.get(entry_type, _MAX_EXCERPT_FIELD_CHARS)
+    order = _EXCERPT_ORDER.get(entry_type, ())
     keys = [key for key in order if key in content and _norm_text(content[key])]
     keys.extend(
         key for key in sorted(content) if key not in keys and _norm_text(content[key])
     )
     excerpt: dict[str, str] = {}
     for key in keys[:_MAX_EXCERPT_FIELDS]:
-        excerpt[key] = _clip(content[key], _MAX_EXCERPT_FIELD_CHARS)
+        preserve = isinstance(content[key], str) and (
+            "\n|" in content[key] or "\n## " in content[key]
+        )
+        excerpt[key] = _clip(content[key], field_limit, preserve_lines=preserve)
     return excerpt
 
 
@@ -235,23 +381,65 @@ def _conflict_index(
     return index, conflicts, ""
 
 
+def _is_off_domain(
+    entry: dict[str, Any],
+    detected_bundles: set[str],
+    matched_ids: set[str],
+    mismatched_ids: set[str],
+) -> bool:
+    if not detected_bundles:
+        return False
+    entry_id = str(entry.get("id") or "")
+    if entry_id in matched_ids:
+        return False
+    if entry_id in mismatched_ids:
+        return True
+    # Only apply lexical off-domain hint when a single domain family is detected.
+    if len(detected_bundles) == 1:
+        only_bundle = next(iter(detected_bundles))
+        hint = _OFF_DOMAIN_HINTS.get(only_bundle)
+        if hint is not None:
+            probe = (
+                f"{entry_id} {entry.get('title', '')} {entry.get('valid_range', '')}"
+            )
+            if hint.search(probe):
+                return True
+    return False
+
+
 def _rank_key(
     entry: dict[str, Any],
     *,
     stage: str,
     conflict_ids: list[str],
+    max_strength: float = 0.0,
+    matched_bundle_ids: set[str] | None = None,
+    mismatched_bundle_ids: set[str] | None = None,
+    detected_bundles: set[str] | None = None,
 ) -> tuple[float, str]:
     status = str(entry.get("status") or "candidate")
     entry_type = str(entry.get("type") or "")
+    entry_id = str(entry.get("id") or "")
+    matched_ids = matched_bundle_ids or set()
+    mismatched_ids = mismatched_bundle_ids or set()
+    bundles = detected_bundles or set()
+
     score = _STATUS_BASE.get(status, 0.6)
     score += (
         _STAGE_TYPE_PRIORITY.get(stage, {}).get(entry_type, _UNKNOWN_TYPE_PRIORITY)
         * 0.35
     )
     score += _CONFIDENCE_PENALTY.get(str(entry.get("confidence") or ""), 0.08)
+    if max_strength > 0.0:
+        rel_norm = min(1.0, _fts_strength(entry) / max_strength)
+        score += (1.0 - rel_norm) * 0.45
+    if entry_id in matched_ids:
+        score -= 0.08
+    elif _is_off_domain(entry, bundles, matched_ids, mismatched_ids):
+        score += 0.14
     if status == "canonical" and conflict_ids:
         score += _CONTESTED_PENALTY
-    return score, str(entry.get("id") or "")
+    return score, entry_id
 
 
 def _select_entries(
@@ -261,8 +449,53 @@ def _select_entries(
     stage: str,
     conflict_index: dict[str, list[str]],
     limit: int,
+    query: str = "",
 ) -> list[dict[str, Any]]:
-    """Select canonical-first, with a small candidate reserve for new work."""
+    """Select canonical-first using FTS5 relevance, domain routing, and candidate gating."""
+
+    detected_bundles = _detect_domain_bundles(query)
+    wiki_root = builtin_wiki_dir()
+    bundle_map = _load_bundle_entry_ids(str(wiki_root) if wiki_root is not None else "")
+    matched_bundle_ids: set[str] = set()
+    mismatched_bundle_ids: set[str] = set()
+    if detected_bundles and bundle_map:
+        for bname, ids in bundle_map.items():
+            if bname in detected_bundles:
+                matched_bundle_ids.update(ids)
+            else:
+                mismatched_bundle_ids.update(ids)
+        mismatched_bundle_ids -= matched_bundle_ids
+
+    all_entries = [*canonical, *candidates]
+    max_strength = max((_fts_strength(e) for e in all_entries), default=0.0)
+    max_canonical_strength = max((_fts_strength(e) for e in canonical), default=0.0)
+
+    canonical_ids = {str(e.get("id") or "") for e in canonical}
+    conflicted_candidate_ids: set[str] = set()
+    for cid in canonical_ids:
+        conflicted_candidate_ids.update(conflict_index.get(cid, ()))
+
+    # Gate candidates against relevance when strong canonical entries exist so
+    # incidental single-token hits (e.g. shared "太阳") cannot displace on-topic
+    # canonical knowledge. Unresolved counterexamples always bypass the gate.
+    filtered_candidates: list[dict[str, Any]] = []
+    for entry in candidates:
+        entry_id = str(entry.get("id") or "")
+        if not canonical or max_canonical_strength <= 0.0:
+            filtered_candidates.append(entry)
+            continue
+        if entry_id in conflicted_candidate_ids:
+            filtered_candidates.append(entry)
+            continue
+        strength = _fts_strength(entry)
+        off_domain = _is_off_domain(
+            entry, detected_bundles, matched_bundle_ids, mismatched_bundle_ids
+        )
+        min_ratio = (
+            _MISMATCHED_CANDIDATE_RATIO if off_domain else _CANDIDATE_RELEVANCE_RATIO
+        )
+        if strength >= max_canonical_strength * min_ratio:
+            filtered_candidates.append(entry)
 
     def ranked(entries: list[dict[str, Any]]) -> list[tuple[float, dict[str, Any]]]:
         rows = [
@@ -271,6 +504,10 @@ def _select_entries(
                     entry,
                     stage=stage,
                     conflict_ids=conflict_index.get(str(entry.get("id")), []),
+                    max_strength=max_strength,
+                    matched_bundle_ids=matched_bundle_ids,
+                    mismatched_bundle_ids=mismatched_bundle_ids,
+                    detected_bundles=detected_bundles,
                 )[0],
                 entry,
             )
@@ -279,8 +516,13 @@ def _select_entries(
         return sorted(rows, key=lambda item: (item[0], str(item[1].get("id") or "")))
 
     canonical_rows = ranked(canonical)
-    candidate_rows = ranked(candidates)
-    candidate_slots = min(2, limit, len(candidate_rows))
+    candidate_rows = ranked(filtered_candidates)
+    has_conflict_candidate = any(
+        str(entry.get("id") or "") in conflicted_candidate_ids
+        for _, entry in candidate_rows
+    )
+    max_reserved_candidates = 2 if has_conflict_candidate else 1
+    candidate_slots = min(max_reserved_candidates, limit, len(candidate_rows))
     canonical_cap = max(0, limit - candidate_slots)
     selected = canonical_rows[:canonical_cap] + candidate_rows[:candidate_slots]
 
@@ -346,6 +588,7 @@ def build_knowledge_context(
         stage=stage,
         conflict_index=conflict_index,
         limit=limit,
+        query=query,
     )
 
     entries: list[dict[str, Any]] = []
