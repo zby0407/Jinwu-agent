@@ -30,7 +30,7 @@ def seeded_store(tmp_path: Path) -> KnowledgeStore:
     )
     stats = ensure_builtin_wiki(store)
     assert stats["status"] == "ok", stats
-    assert stats["inserted"] >= 43
+    assert stats["inserted"] >= 82
     try:
         yield store
     finally:
@@ -251,3 +251,40 @@ def test_eval_08_negative_result_writeback_dedups_and_promotes(
     promoted = seeded_store.get_entry(entry_id)
     assert promoted["status"] == "canonical"
     assert promoted["type"] == "lesson"
+
+
+def test_eval_09_foundational_solar_physics_backbone_retrievable(
+    seeded_store: KnowledgeStore,
+) -> None:
+    for query, stage, expected_id in (
+        (
+            "太阳耀斑 磁重联 CSHKP 磁自由能",
+            "hypothesis",
+            "kb_mechanism_magnetic_reconnection_001",
+        ),
+        (
+            "SDO AIA 94 131 193 304 多波段 太阳大气分层",
+            "data",
+            "kb_concept_solar_atmosphere_sdo_channels_001",
+        ),
+        (
+            "活动区 Hale McIntosh PIL R_VALUE TOTUSJH 磁中性线",
+            "data",
+            "kb_concept_magnetic_classification_and_pil_001",
+        ),
+        (
+            "差分旋转 Omega效应 差旋层 环向场 极向场",
+            "hypothesis",
+            "kb_mechanism_differential_rotation_001",
+        ),
+        (
+            "F10.7 Adjusted Observed DRAO Penticton 数据产品",
+            "data",
+            "kb_data_source_f107_001",
+        ),
+    ):
+        pkt = build_knowledge_context(
+            seeded_store, query, stage=stage, limit=6, record_usage=False
+        )
+        ids = {e["id"] for e in pkt["entries"]}
+        assert expected_id in ids, f"{expected_id} not in {ids} for query={query!r}"

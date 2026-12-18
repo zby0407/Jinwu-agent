@@ -1,6 +1,6 @@
 schema_version: llm-wiki-manifest-v1
 wiki_id: solar_cycle_co_scientist
-version: 0.5.0
+version: 1.0.0
 status: active
 language: zh-CN
 design_basis: docs/architecture/2026-06-20-solar-cycle-co-scientist-design.md
@@ -10,204 +10,315 @@ purpose:
   loading_strategy: deterministic_task_bundle
   statement_zh: 为太阳活动周、极区前兆、代理漂移与耀斑预测提供可追溯的机制、数据和实验约束
   boundary_zh: Wiki 只约束机制、适用范围与检验方法，不替代项目观测或实验事实
-
 scope:
   primary:
-    - cycle26_prediction
-    - polar_precursor_review
-    - indicator_drift_analysis
-    - dynamo_mechanism_review
-    - knowledge_provenance_conflict
-    - flare_forecast
+  - cycle26_prediction
+  - polar_precursor_review
+  - indicator_drift_analysis
+  - dynamo_mechanism_review
+  - knowledge_provenance_conflict
+  - flare_forecast
   secondary:
-    - active_region_and_flare_context
+  - active_region_and_flare_context
   out_of_scope:
-    - general_astronomy_encyclopedia
-    - unbounded_operational_space_weather_forecasting
-    - raw_book_chunk_storage
-    - model_generated_numerical_results
-
+  - general_astronomy_encyclopedia
+  - unbounded_operational_space_weather_forecasting
+  - raw_book_chunk_storage
+  - model_generated_numerical_results
 always_load:
-  - 00_core/scope_and_epistemic_rules.md
-  - 00_core/core_mechanism_map.md
-  - 00_core/agent_usage_contract.md
-
+- 00_core/scope_and_epistemic_rules.md
+- 00_core/core_mechanism_map.md
+- 00_core/agent_usage_contract.md
 task_bundles:
   cycle26_prediction:
     title_zh: 第26活动周假设
     purpose_zh: 形成可区分的第26活动周强度、形态与前兆机制候选
     modules:
-      - 10_solar_cycle/index.md
-      - 20_dynamo_and_polar_field/index.md
-      - 30_indicators_and_features/index.md
-      - 50_data_sources/index.md
-      - 60_experiment_paradigms/index.md
-      - 70_hypothesis_templates/index.md
-      - 80_evidence_review/index.md
+    - 10_solar_cycle/index.md
+    - 20_dynamo_and_polar_field/index.md
+    - 30_indicators_and_features/index.md
+    - 50_data_sources/index.md
+    - 60_experiment_paradigms/index.md
+    - 70_hypothesis_templates/index.md
+    - 80_evidence_review/index.md
     seed_entries:
-      - concept_sunspot_cycle.md
-      - concept_waldmeier_effect.md
-      - mechanism_babcock_leighton.md
-      - mechanism_polar_precursor.md
-      - mechanism_surface_flux_transport.md
-      - mechanism_hemispheric_coupling.md
-      - concept_f107_flux.md
-      - concept_proxy_relationship_drift.md
-      - concept_polar_field_observable.md
-      - concept_flare_cycle_relation.md
-      - concept_small_cycle_sample.md
-      - data_source_silso.md
-      - experiment_paradigm_backtest.md
-      - experiment_paradigm_statistical_baseline.md
-      - experiment_paradigm_feature_ablation.md
-      - experiment_paradigm_indicator_drift.md
-      - experiment_paradigm_evidence_scoring.md
-      - hypothesis_template_polar_precursor.md
-
+    - concept_correlation_mechanism_boundary.md
+    - concept_cycle_length_feature.md
+    - concept_cycle_length_relation.md
+    - concept_cycle_peak_feature.md
+    - concept_cycle_phase.md
+    - concept_cycle_strength.md
+    - concept_evidence_classes.md
+    - concept_f107_flux.md
+    - concept_flare_cycle_relation.md
+    - concept_forecast_time_availability.md
+    - concept_forecast_wording_risk.md
+    - concept_hale_cycle.md
+    - concept_hemispheric_asymmetry.md
+    - concept_hemispheric_asymmetry_index.md
+    - concept_integrated_activity.md
+    - concept_knowledge_gap.md
+    - concept_long_term_modulation.md
+    - concept_polar_field_observable.md
+    - concept_poloidal_toroidal_field.md
+    - concept_proxy_relationship_drift.md
+    - concept_rise_time_slope.md
+    - concept_small_cycle_sample.md
+    - concept_sunspot_cycle.md
+    - concept_sunspot_number_proxy.md
+    - concept_waldmeier_effect.md
+    - data_source_cycle_extrema.md
+    - data_source_f107.md
+    - data_source_hemispheric_sunspot.md
+    - data_source_polar_field.md
+    - data_source_polar_proxy.md
+    - data_source_silso.md
+    - experiment_paradigm_backtest.md
+    - experiment_paradigm_conflict_review.md
+    - experiment_paradigm_cycle_similarity.md
+    - experiment_paradigm_evidence_scoring.md
+    - experiment_paradigm_feature_ablation.md
+    - experiment_paradigm_hemispheric_asymmetry.md
+    - experiment_paradigm_indicator_drift.md
+    - experiment_paradigm_mechanism_diagnostic.md
+    - experiment_paradigm_polar_precursor.md
+    - experiment_paradigm_robustness.md
+    - experiment_paradigm_statistical_baseline.md
+    - experiment_paradigm_waldmeier.md
+    - hypothesis_template_cycle_length_state.md
+    - hypothesis_template_hemispheric_asymmetry.md
+    - hypothesis_template_polar_precursor.md
+    - hypothesis_template_proxy_drift.md
+    - hypothesis_template_waldmeier_constraint.md
+    - mechanism_active_region_tilt.md
+    - mechanism_babcock_leighton.md
+    - mechanism_differential_rotation.md
+    - mechanism_hemispheric_coupling.md
+    - mechanism_meridional_circulation.md
+    - mechanism_polar_field_reversal.md
+    - mechanism_polar_precursor.md
+    - mechanism_stochastic_flux_emergence.md
+    - mechanism_surface_flux_transport.md
   polar_precursor_review:
     title_zh: 极区场前兆
     purpose_zh: 区分极区场定义、半球耦合与下一活动周预测机制
     modules:
-      - 20_dynamo_and_polar_field/index.md
-      - 30_indicators_and_features/index.md
-      - 50_data_sources/index.md
-      - 60_experiment_paradigms/index.md
-      - 70_hypothesis_templates/index.md
-      - 80_evidence_review/index.md
+    - 20_dynamo_and_polar_field/index.md
+    - 30_indicators_and_features/index.md
+    - 50_data_sources/index.md
+    - 60_experiment_paradigms/index.md
+    - 70_hypothesis_templates/index.md
+    - 80_evidence_review/index.md
     seed_entries:
-      - mechanism_babcock_leighton.md
-      - mechanism_polar_precursor.md
-      - mechanism_surface_flux_transport.md
-      - mechanism_hemispheric_coupling.md
-      - concept_polar_field_observable.md
-      - concept_small_cycle_sample.md
-      - experiment_paradigm_backtest.md
-      - experiment_paradigm_statistical_baseline.md
-      - experiment_paradigm_feature_ablation.md
-      - hypothesis_template_polar_precursor.md
-
+    - concept_correlation_mechanism_boundary.md
+    - concept_evidence_classes.md
+    - concept_forecast_wording_risk.md
+    - concept_knowledge_gap.md
+    - concept_polar_field_observable.md
+    - concept_poloidal_toroidal_field.md
+    - concept_small_cycle_sample.md
+    - data_source_cycle_extrema.md
+    - data_source_polar_field.md
+    - data_source_polar_proxy.md
+    - experiment_paradigm_backtest.md
+    - experiment_paradigm_conflict_review.md
+    - experiment_paradigm_evidence_scoring.md
+    - experiment_paradigm_feature_ablation.md
+    - experiment_paradigm_mechanism_diagnostic.md
+    - experiment_paradigm_polar_precursor.md
+    - experiment_paradigm_robustness.md
+    - experiment_paradigm_statistical_baseline.md
+    - hypothesis_template_hemispheric_asymmetry.md
+    - hypothesis_template_polar_precursor.md
+    - mechanism_active_region_tilt.md
+    - mechanism_babcock_leighton.md
+    - mechanism_differential_rotation.md
+    - mechanism_hemispheric_coupling.md
+    - mechanism_meridional_circulation.md
+    - mechanism_polar_field_reversal.md
+    - mechanism_polar_precursor.md
+    - mechanism_stochastic_flux_emergence.md
+    - mechanism_surface_flux_transport.md
   indicator_drift_analysis:
     title_zh: F10.7代理漂移
     purpose_zh: 区分稳定非线性、活动周相位、测量口径与剩余漂移
     modules:
-      - 10_solar_cycle/index.md
-      - 30_indicators_and_features/index.md
-      - 50_data_sources/index.md
-      - 60_experiment_paradigms/index.md
-      - 70_hypothesis_templates/index.md
-      - 80_evidence_review/index.md
+    - 10_solar_cycle/index.md
+    - 30_indicators_and_features/index.md
+    - 50_data_sources/index.md
+    - 60_experiment_paradigms/index.md
+    - 70_hypothesis_templates/index.md
+    - 80_evidence_review/index.md
     seed_entries:
-      - concept_sunspot_cycle.md
-      - concept_f107_flux.md
-      - concept_proxy_relationship_drift.md
-      - data_source_silso.md
-      - experiment_paradigm_backtest.md
-      - experiment_paradigm_feature_ablation.md
-      - experiment_paradigm_indicator_drift.md
-
+    - concept_correlation_mechanism_boundary.md
+    - concept_cycle_phase.md
+    - concept_evidence_classes.md
+    - concept_f107_flux.md
+    - concept_forecast_wording_risk.md
+    - concept_knowledge_gap.md
+    - concept_proxy_relationship_drift.md
+    - concept_small_cycle_sample.md
+    - concept_sunspot_cycle.md
+    - concept_sunspot_number_proxy.md
+    - data_source_cycle_extrema.md
+    - data_source_f107.md
+    - data_source_silso.md
+    - experiment_paradigm_backtest.md
+    - experiment_paradigm_conflict_review.md
+    - experiment_paradigm_evidence_scoring.md
+    - experiment_paradigm_feature_ablation.md
+    - experiment_paradigm_indicator_drift.md
+    - experiment_paradigm_robustness.md
+    - hypothesis_template_proxy_drift.md
   dynamo_mechanism_review:
     title_zh: 发电机机制审查
     purpose_zh: 把Babcock-Leighton机制、半球耦合与可观测预测连接起来
     modules:
-      - 10_solar_cycle/index.md
-      - 20_dynamo_and_polar_field/index.md
-      - 30_indicators_and_features/index.md
-      - 70_hypothesis_templates/index.md
-      - 80_evidence_review/index.md
+    - 10_solar_cycle/index.md
+    - 20_dynamo_and_polar_field/index.md
+    - 30_indicators_and_features/index.md
+    - 70_hypothesis_templates/index.md
+    - 80_evidence_review/index.md
     seed_entries:
-      - concept_sunspot_cycle.md
-      - mechanism_babcock_leighton.md
-      - mechanism_surface_flux_transport.md
-      - mechanism_polar_precursor.md
-      - mechanism_hemispheric_coupling.md
-      - concept_polar_field_observable.md
-      - concept_correlation_mechanism_boundary.md
-      - hypothesis_template_polar_precursor.md
-
+    - concept_correlation_mechanism_boundary.md
+    - concept_cycle_length_relation.md
+    - concept_cycle_phase.md
+    - concept_cycle_strength.md
+    - concept_evidence_classes.md
+    - concept_forecast_wording_risk.md
+    - concept_hale_cycle.md
+    - concept_hemispheric_asymmetry.md
+    - concept_knowledge_gap.md
+    - concept_long_term_modulation.md
+    - concept_polar_field_observable.md
+    - concept_poloidal_toroidal_field.md
+    - concept_small_cycle_sample.md
+    - concept_sunspot_cycle.md
+    - concept_waldmeier_effect.md
+    - experiment_paradigm_conflict_review.md
+    - experiment_paradigm_evidence_scoring.md
+    - experiment_paradigm_mechanism_diagnostic.md
+    - hypothesis_template_hemispheric_asymmetry.md
+    - hypothesis_template_polar_precursor.md
+    - hypothesis_template_waldmeier_constraint.md
+    - mechanism_active_region_tilt.md
+    - mechanism_babcock_leighton.md
+    - mechanism_differential_rotation.md
+    - mechanism_hemispheric_coupling.md
+    - mechanism_meridional_circulation.md
+    - mechanism_polar_field_reversal.md
+    - mechanism_polar_precursor.md
+    - mechanism_stochastic_flux_emergence.md
+    - mechanism_surface_flux_transport.md
   knowledge_provenance_conflict:
     title_zh: 知识冲突与溯源
     purpose_zh: 检查来源、适用范围、版本冲突与知识缺口
     modules:
-      - 80_evidence_review/index.md
-      - 90_research_memory/index.md
+    - 80_evidence_review/index.md
+    - 90_research_memory/index.md
     seed_entries:
-      - concept_evidence_classes.md
-      - concept_correlation_mechanism_boundary.md
-      - concept_small_cycle_sample.md
-      - experiment_paradigm_evidence_scoring.md
-      - experiment_paradigm_conflict_review.md
-      - concept_forecast_wording_risk.md
-      - concept_knowledge_gap.md
-
+    - concept_correlation_mechanism_boundary.md
+    - concept_evidence_classes.md
+    - concept_forecast_wording_risk.md
+    - concept_knowledge_gap.md
+    - concept_small_cycle_sample.md
+    - experiment_paradigm_conflict_review.md
+    - experiment_paradigm_evidence_scoring.md
   flare_forecast:
     title_zh: 太阳耀斑概率预测
     purpose_zh: 约束全日面或活动区GOES阈值预测的任务定义、数据时点、回测、基线、概率校准与验证
     modules:
-      - 30_indicators_and_features/index.md
-      - 40_active_regions_and_flares/index.md
-      - 50_data_sources/index.md
-      - 60_experiment_paradigms/index.md
-      - 80_evidence_review/index.md
+    - 30_indicators_and_features/index.md
+    - 40_active_regions_and_flares/index.md
+    - 50_data_sources/index.md
+    - 60_experiment_paradigms/index.md
+    - 80_evidence_review/index.md
     seed_entries:
-      - concept_forecast_time_availability.md
-      - concept_goes_flare_class.md
-      - concept_flare_cycle_relation.md
-      - concept_flare_cme_boundary.md
-      - concept_flare_forecast_target.md
-      - concept_flare_event_association.md
-      - concept_full_disk_active_region_forecast.md
-      - concept_flare_forecasting_sota_landscape.md
-      - concept_flare_cme_association_and_limb.md
-      - concept_evidence_classes.md
-      - concept_forecast_wording_risk.md
-      - data_source_goes_flare_catalog.md
-      - data_source_hmi_sharp.md
-      - data_source_noaa_solar_region_summary.md
-      - data_source_swpc_flare_forecast_archive.md
-      - data_source_jw_fd_v2.md
-      - data_source_flare_benchmark_datasets.md
-      - experiment_paradigm_flare_chronological_backtest.md
-      - experiment_paradigm_flare_baselines.md
-      - experiment_paradigm_flare_sota_benchmark_protocol.md
-      - experiment_paradigm_evidence_scoring.md
-      - experiment_paradigm_probabilistic_calibration.md
-      - experiment_paradigm_rare_event_metrics.md
-      - experiment_paradigm_forecast_drift_monitoring.md
-
+    - concept_correlation_mechanism_boundary.md
+    - concept_evidence_classes.md
+    - concept_flare_cme_association_and_limb.md
+    - concept_flare_cme_boundary.md
+    - concept_flare_cycle_relation.md
+    - concept_flare_energy_measures.md
+    - concept_flare_event_association.md
+    - concept_flare_forecast_target.md
+    - concept_flare_forecasting_sota_landscape.md
+    - concept_forecast_time_availability.md
+    - concept_forecast_wording_risk.md
+    - concept_full_disk_active_region_forecast.md
+    - concept_goes_flare_class.md
+    - concept_knowledge_gap.md
+    - concept_magnetic_classification_and_pil.md
+    - concept_small_cycle_sample.md
+    - concept_solar_active_region.md
+    - concept_solar_atmosphere_sdo_channels.md
+    - concept_solar_flare.md
+    - data_source_flare_benchmark_datasets.md
+    - data_source_goes_flare_catalog.md
+    - data_source_hmi_sharp.md
+    - data_source_jw_fd_v2.md
+    - data_source_noaa_solar_region_summary.md
+    - data_source_swpc_flare_forecast_archive.md
+    - experiment_paradigm_conflict_review.md
+    - experiment_paradigm_evidence_scoring.md
+    - experiment_paradigm_flare_baselines.md
+    - experiment_paradigm_flare_chronological_backtest.md
+    - experiment_paradigm_flare_sota_benchmark_protocol.md
+    - experiment_paradigm_forecast_drift_monitoring.md
+    - experiment_paradigm_mechanism_diagnostic.md
+    - experiment_paradigm_probabilistic_calibration.md
+    - experiment_paradigm_rare_event_metrics.md
+    - experiment_paradigm_robustness.md
+    - mechanism_magnetic_reconnection.md
   active_region_and_flare_context:
     title_zh: 活动区与耀斑
     purpose_zh: 约束耀斑统计在活动周假设中的信息边界
     modules:
-      - 10_solar_cycle/index.md
-      - 30_indicators_and_features/index.md
-      - 40_active_regions_and_flares/index.md
-      - 50_data_sources/index.md
-      - 80_evidence_review/index.md
+    - 10_solar_cycle/index.md
+    - 30_indicators_and_features/index.md
+    - 40_active_regions_and_flares/index.md
+    - 50_data_sources/index.md
+    - 80_evidence_review/index.md
     seed_entries:
-      - concept_sunspot_cycle.md
-      - concept_flare_cycle_relation.md
-      - experiment_paradigm_feature_ablation.md
-
+    - concept_cycle_phase.md
+    - concept_flare_cme_association_and_limb.md
+    - concept_flare_cme_boundary.md
+    - concept_flare_cycle_relation.md
+    - concept_flare_energy_measures.md
+    - concept_flare_event_association.md
+    - concept_flare_forecast_target.md
+    - concept_flare_forecasting_sota_landscape.md
+    - concept_full_disk_active_region_forecast.md
+    - concept_goes_flare_class.md
+    - concept_magnetic_classification_and_pil.md
+    - concept_solar_active_region.md
+    - concept_solar_atmosphere_sdo_channels.md
+    - concept_solar_flare.md
+    - concept_sunspot_cycle.md
+    - experiment_paradigm_feature_ablation.md
+    - mechanism_magnetic_reconnection.md
 agent_consumers:
   unified_research_agent:
     contract: coordinate scope, conflicts, and candidate writeback
   research_planner:
-    contract: use mechanisms, forecast definitions, standard paradigms, and known gaps
+    contract: use mechanisms, forecast definitions, standard paradigms, and known
+      gaps
   data_and_features:
-    contract: use source limitations, issue-time availability, label semantics, and feature-to-physics boundaries
+    contract: use source limitations, issue-time availability, label semantics, and
+      feature-to-physics boundaries
   automatic_experiment:
-    contract: use standard paradigms, leakage controls, baselines, and historical memory
+    contract: use standard paradigms, leakage controls, baselines, and historical
+      memory
   scientific_hypothesis:
     contract: ground mechanisms and bind falsification conditions
   evidence_review:
-    contract: apply canonical boundaries, baseline-relative skill, calibration, counterexamples, and wording controls
+    contract: apply canonical boundaries, baseline-relative skill, calibration, counterexamples,
+      and wording controls
   knowledge_manager:
     contract: maintain ingest, lifecycle, conflict, and provenance
-
 catalogs:
   entries: _meta/entry_catalog.yaml
   sources: _meta/sources/catalog.yaml
-
 templates:
   entry: templates/entry_template.md
   source: _meta/templates/source_record_template.yaml

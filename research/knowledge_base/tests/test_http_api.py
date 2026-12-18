@@ -188,8 +188,8 @@ class TestWikiOverviewAndSourcesApi(HttpApiTestCase):
         entry_ids = {entry["id"] for entry in body["catalog_entries"]}
         self.assertIn("kb_concept_f107_flux_001", entry_ids)
         self.assertIn("kb_mechanism_hemispheric_coupling_001", entry_ids)
-        self.assertGreater(body["stats"]["seeded_total"], 0)
-        self.assertGreater(body["stats"]["planned_total"], 0)
+        self.assertGreaterEqual(body["stats"]["seeded_total"], 82)
+        self.assertGreaterEqual(body["stats"]["planned_total"], 0)
 
     def test_sources_list_detail_and_state_filter(self):
         source, entry = self._source_backed_entry()

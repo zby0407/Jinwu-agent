@@ -1,553 +1,588 @@
 schema_version: llm-wiki-entry-catalog-v1
-catalog_status: scaffold
+catalog_status: complete
 state_values:
-  - seeded
-  - planned
-  - candidate
-  - canonical
-  - deprecated
-  - superseded
+- seeded
+- planned
+- candidate
+- canonical
+- deprecated
+- superseded
 priority_values:
-  - P0
-  - P1
-  - P2
-
+- P0
+- P1
+- P2
 entries:
-  # Module 10: solar-cycle state and morphology
-  - id: kb_concept_sunspot_cycle_001
-    type: concept
-    module: solar_cycle
-    title_zh: 约11年太阳黑子活动周
-    state: seeded
-    priority: P0
-    path: concept_sunspot_cycle.md
-  - id: kb_concept_cycle_phase_001
-    type: concept
-    module: solar_cycle
-    title_zh: 活动周阶段与边界
-    state: planned
-    priority: P0
-  - id: kb_concept_cycle_strength_001
-    type: concept
-    module: solar_cycle
-    title_zh: 活动周强度与形态指标
-    state: planned
-    priority: P0
-  - id: kb_concept_hale_cycle_001
-    type: concept
-    module: solar_cycle
-    title_zh: Hale 22年磁周期
-    state: planned
-    priority: P0
-  - id: kb_concept_waldmeier_effect_001
-    type: concept
-    module: solar_cycle
-    title_zh: Waldmeier效应与上升期—峰值反相关边界
-    state: seeded
-    priority: P0
-    path: concept_waldmeier_effect.md
-  - id: kb_concept_cycle_length_relation_001
-    type: concept
-    module: solar_cycle
-    title_zh: 活动周长度与强度关系
-    state: planned
-    priority: P1
-  - id: kb_concept_hemispheric_asymmetry_001
-    type: concept
-    module: solar_cycle
-    title_zh: 太阳活动南北半球不对称
-    state: planned
-    priority: P1
-  - id: kb_concept_long_term_modulation_001
-    type: concept
-    module: solar_cycle
-    title_zh: 太阳活动的长期调制
-    state: planned
-    priority: P2
-
-  # Module 20: dynamo and polar field
-  - id: kb_mechanism_babcock_leighton_001
-    type: mechanism
-    module: dynamo_and_polar_field
-    title_zh: Babcock-Leighton太阳发电机
-    state: seeded
-    priority: P0
-    path: mechanism_babcock_leighton.md
-  - id: kb_concept_poloidal_toroidal_field_001
-    type: concept
-    module: dynamo_and_polar_field
-    title_zh: 极向场与环向场
-    state: planned
-    priority: P0
-  - id: kb_mechanism_differential_rotation_001
-    type: mechanism
-    module: dynamo_and_polar_field
-    title_zh: 差分旋转与Omega效应
-    state: planned
-    priority: P0
-  - id: kb_mechanism_active_region_tilt_001
-    type: mechanism
-    module: dynamo_and_polar_field
-    title_zh: 活动区倾角与极向场再生
-    state: planned
-    priority: P0
-  - id: kb_mechanism_surface_flux_transport_001
-    type: mechanism
-    module: dynamo_and_polar_field
-    title_zh: 太阳表面磁通输运与非线性反馈（含2026进展）
-    state: seeded
-    priority: P0
-    path: mechanism_surface_flux_transport.md
-  - id: kb_mechanism_polar_field_reversal_001
-    type: mechanism
-    module: dynamo_and_polar_field
-    title_zh: 极区磁场反转与重建
-    state: planned
-    priority: P0
-  - id: kb_mechanism_polar_precursor_001
-    type: mechanism
-    module: dynamo_and_polar_field
-    title_zh: 极区场前兆与下一活动周强度（含2025–2026进展）
-    state: seeded
-    priority: P0
-    path: mechanism_polar_precursor.md
-  - id: kb_mechanism_meridional_circulation_001
-    type: mechanism
-    module: dynamo_and_polar_field
-    title_zh: 子午环流的发电机作用
-    state: planned
-    priority: P1
-  - id: kb_mechanism_stochastic_flux_emergence_001
-    type: mechanism
-    module: dynamo_and_polar_field
-    title_zh: 随机磁通涌现与活动周不确定性
-    state: planned
-    priority: P1
-  - id: kb_mechanism_hemispheric_coupling_001
-    type: mechanism
-    module: dynamo_and_polar_field
-    title_zh: 跨赤道耦合与半球同步
-    state: seeded
-    priority: P2
-    path: mechanism_hemispheric_coupling.md
-
-  # Module 30: indicators and features
-  - id: kb_concept_sunspot_number_proxy_001
-    type: concept
-    module: indicators_and_features
-    title_zh: 太阳黑子数的物理含义与代理边界
-    state: planned
-    priority: P0
-  - id: kb_concept_f107_flux_001
-    type: concept
-    module: indicators_and_features
-    title_zh: F10.7厘米射电流量
-    state: seeded
-    priority: P0
-    path: concept_f107_flux.md
-  - id: kb_concept_polar_field_observable_001
-    type: concept
-    module: indicators_and_features
-    title_zh: 极区磁场观测量与代理
-    state: seeded
-    priority: P0
-    path: concept_polar_field_observable.md
-  - id: kb_concept_cycle_peak_feature_001
-    type: concept
-    module: indicators_and_features
-    title_zh: 活动周峰值强度特征
-    state: planned
-    priority: P0
-  - id: kb_concept_rise_time_slope_001
-    type: concept
-    module: indicators_and_features
-    title_zh: 上升期时长与上升斜率
-    state: planned
-    priority: P0
-  - id: kb_concept_cycle_length_feature_001
-    type: concept
-    module: indicators_and_features
-    title_zh: 活动周长度特征
-    state: planned
-    priority: P0
-  - id: kb_concept_integrated_activity_001
-    type: concept
-    module: indicators_and_features
-    title_zh: 活动周积分活动量
-    state: planned
-    priority: P1
-  - id: kb_concept_hemispheric_asymmetry_index_001
-    type: concept
-    module: indicators_and_features
-    title_zh: 半球不对称指标
-    state: planned
-    priority: P1
-  - id: kb_concept_proxy_relationship_drift_001
-    type: concept
-    module: indicators_and_features
-    title_zh: 太阳活动代理指标关系漂移
-    state: seeded
-    priority: P0
-    path: concept_proxy_relationship_drift.md
-  - id: kb_concept_forecast_time_availability_001
-    type: concept
-    module: indicators_and_features
-    title_zh: 预测时点可用性与特征泄漏
-    state: seeded
-    priority: P0
-    path: concept_forecast_time_availability.md
-
-  # Module 40: active regions and flares
-  - id: kb_concept_solar_active_region_001
-    type: concept
-    module: active_regions_and_flares
-    title_zh: 太阳活动区
-    state: planned
-    priority: P1
-  - id: kb_concept_solar_flare_001
-    type: concept
-    module: active_regions_and_flares
-    title_zh: 太阳耀斑
-    state: planned
-    priority: P1
-  - id: kb_mechanism_magnetic_reconnection_001
-    type: mechanism
-    module: active_regions_and_flares
-    title_zh: 耀斑能量释放中的磁重联
-    state: planned
-    priority: P1
-  - id: kb_concept_goes_flare_class_001
-    type: concept
-    module: active_regions_and_flares
-    title_zh: GOES软X射线耀斑等级
-    state: seeded
-    priority: P0
-    path: concept_goes_flare_class.md
-  - id: kb_concept_flare_energy_measures_001
-    type: concept
-    module: active_regions_and_flares
-    title_zh: 耀斑峰值、持续时间、积分通量与总能量
-    state: planned
-    priority: P2
-  - id: kb_concept_flare_cycle_relation_001
-    type: concept
-    module: active_regions_and_flares
-    title_zh: 耀斑发生率与太阳活动周
-    state: seeded
-    priority: P1
-    path: concept_flare_cycle_relation.md
-  - id: kb_concept_flare_cme_boundary_001
-    type: concept
-    module: active_regions_and_flares
-    title_zh: 耀斑、CME与SEP预测目标边界
-    state: seeded
-    priority: P0
-    path: concept_flare_cme_boundary.md
-  - id: kb_concept_flare_forecast_target_001
-    type: concept
-    module: active_regions_and_flares
-    title_zh: 太阳耀斑概率预测目标
-    state: seeded
-    priority: P0
-    path: concept_flare_forecast_target.md
-  - id: kb_concept_flare_event_association_001
-    type: concept
-    module: active_regions_and_flares
-    title_zh: 耀斑事件窗口与活动区关联
-    state: seeded
-    priority: P0
-    path: concept_flare_event_association.md
-  - id: kb_concept_full_disk_active_region_forecast_001
-    type: concept
-    module: active_regions_and_flares
-    title_zh: 全日面与活动区耀斑预测
-    state: seeded
-    priority: P0
-    path: concept_full_disk_active_region_forecast.md
-  - id: kb_concept_flare_forecasting_sota_landscape_001
-    type: concept
-    module: active_regions_and_flares
-    title_zh: 太阳耀斑预测前沿进展谱系（2023–2026）
-    state: seeded
-    priority: P0
-    path: concept_flare_forecasting_sota_landscape.md
-  - id: kb_concept_flare_cme_association_and_limb_001
-    type: concept
-    module: active_regions_and_flares
-    title_zh: 耀斑-CME关联预测与4π全日球层临边耀斑前沿
-    state: seeded
-    priority: P1
-    path: concept_flare_cme_association_and_limb.md
-
-  # Module 50: data sources
-  - id: kb_data_source_silso_001
-    type: data_source
-    module: data_sources
-    title_zh: SILSO国际太阳黑子数
-    state: seeded
-    priority: P0
-    path: data_source_silso.md
-  - id: kb_data_source_f107_001
-    type: data_source
-    module: data_sources
-    title_zh: F10.7射电流量数据产品
-    state: planned
-    priority: P0
-  - id: kb_data_source_polar_field_001
-    type: data_source
-    module: data_sources
-    title_zh: 极区磁场观测数据
-    state: planned
-    priority: P0
-  - id: kb_data_source_polar_proxy_001
-    type: data_source
-    module: data_sources
-    title_zh: 历史极区前兆代理数据
-    state: planned
-    priority: P0
-  - id: kb_data_source_cycle_extrema_001
-    type: data_source
-    module: data_sources
-    title_zh: 太阳活动周极小与极大元数据
-    state: planned
-    priority: P0
-  - id: kb_data_source_hemispheric_sunspot_001
-    type: data_source
-    module: data_sources
-    title_zh: 南北半球太阳黑子活动数据
-    state: planned
-    priority: P1
-  - id: kb_data_source_goes_flare_catalog_001
-    type: data_source
-    module: data_sources
-    title_zh: NOAA/NCEI GOES耀斑事件报告
-    state: seeded
-    priority: P0
-    path: data_source_goes_flare_catalog.md
-  - id: kb_data_source_hmi_sharp_001
-    type: data_source
-    module: data_sources
-    title_zh: SDO/HMI Space-weather Active Region Patches
-    state: seeded
-    priority: P0
-    path: data_source_hmi_sharp.md
-  - id: kb_data_source_noaa_solar_region_summary_001
-    type: data_source
-    module: data_sources
-    title_zh: NOAA Solar Region Summary
-    state: seeded
-    priority: P0
-    path: data_source_noaa_solar_region_summary.md
-  - id: kb_data_source_swpc_flare_forecast_archive_001
-    type: data_source
-    module: data_sources
-    title_zh: NOAA/SWPC耀斑概率预报存档
-    state: seeded
-    priority: P0
-    path: data_source_swpc_flare_forecast_archive.md
-  - id: kb_data_source_jw_fd_v2_001
-    type: data_source
-    module: data_sources
-    title_zh: JW-FD_V2 十五年多模态太阳耀斑预测数据集与官方基线
-    state: seeded
-    priority: P0
-    path: data_source_jw_fd_v2.md
-  - id: kb_data_source_flare_benchmark_datasets_001
-    type: data_source
-    module: data_sources
-    title_zh: 现代太阳耀斑预测公开基准数据集谱系与可比边界
-    state: seeded
-    priority: P0
-    path: data_source_flare_benchmark_datasets.md
-
-  # Module 60: experiment paradigms
-  - id: kb_experiment_paradigm_backtest_001
-    type: experiment_paradigm
-    module: experiment_paradigms
-    title_zh: 跨活动周回测
-    state: seeded
-    priority: P0
-    path: experiment_paradigm_backtest.md
-  - id: kb_experiment_paradigm_statistical_baseline_001
-    type: experiment_paradigm
-    module: experiment_paradigms
-    title_zh: 太阳活动周可解释统计基线协议
-    state: seeded
-    priority: P0
-    path: experiment_paradigm_statistical_baseline.md
-  - id: kb_experiment_paradigm_cycle_similarity_001
-    type: experiment_paradigm
-    module: experiment_paradigms
-    title_zh: 历史活动周相似性分析
-    state: planned
-    priority: P1
-  - id: kb_experiment_paradigm_feature_ablation_001
-    type: experiment_paradigm
-    module: experiment_paradigms
-    title_zh: 特征消融与单代理依赖检查
-    state: seeded
-    priority: P0
-    path: experiment_paradigm_feature_ablation.md
-  - id: kb_experiment_paradigm_polar_precursor_001
-    type: experiment_paradigm
-    module: experiment_paradigms
-    title_zh: 极区前兆历史验证
-    state: planned
-    priority: P0
-  - id: kb_experiment_paradigm_waldmeier_001
-    type: experiment_paradigm
-    module: experiment_paradigms
-    title_zh: Waldmeier效应检验
-    state: planned
-    priority: P0
-  - id: kb_experiment_paradigm_indicator_drift_001
-    type: experiment_paradigm
-    module: experiment_paradigms
-    title_zh: F10.7与黑子数关系漂移检验
-    state: seeded
-    priority: P0
-    path: experiment_paradigm_indicator_drift.md
-  - id: kb_experiment_paradigm_hemispheric_asymmetry_001
-    type: experiment_paradigm
-    module: experiment_paradigms
-    title_zh: 半球不对称诊断实验
-    state: planned
-    priority: P1
-  - id: kb_experiment_paradigm_robustness_001
-    type: experiment_paradigm
-    module: experiment_paradigms
-    title_zh: 稳健性与不确定性分析
-    state: planned
-    priority: P0
-  - id: kb_experiment_paradigm_mechanism_diagnostic_001
-    type: experiment_paradigm
-    module: experiment_paradigms
-    title_zh: 机制诊断与替代解释比较
-    state: planned
-    priority: P1
-  - id: kb_experiment_paradigm_flare_chronological_backtest_001
-    type: experiment_paradigm
-    module: experiment_paradigms
-    title_zh: 耀斑预测时间推进与活动区隔离回测
-    state: seeded
-    priority: P0
-    path: experiment_paradigm_flare_chronological_backtest.md
-  - id: kb_experiment_paradigm_flare_baselines_001
-    type: experiment_paradigm
-    module: experiment_paradigms
-    title_zh: 耀斑预测气候率、持续性与双层强基线规则
-    state: seeded
-    priority: P0
-    path: experiment_paradigm_flare_baselines.md
-  - id: kb_experiment_paradigm_flare_sota_benchmark_protocol_001
-    type: experiment_paradigm
-    module: experiment_paradigms
-    title_zh: 太阳耀斑预测双层基线与SOTA对标实验协议
-    state: seeded
-    priority: P0
-    path: experiment_paradigm_flare_sota_benchmark_protocol.md
-  - id: kb_experiment_paradigm_probabilistic_calibration_001
-    type: experiment_paradigm
-    module: experiment_paradigms
-    title_zh: 耀斑概率校准与可靠性检验
-    state: seeded
-    priority: P0
-    path: experiment_paradigm_probabilistic_calibration.md
-  - id: kb_experiment_paradigm_rare_event_metrics_001
-    type: experiment_paradigm
-    module: experiment_paradigms
-    title_zh: 稀有耀斑事件的概率与列联表评价
-    state: seeded
-    priority: P0
-    path: experiment_paradigm_rare_event_metrics.md
-  - id: kb_experiment_paradigm_forecast_drift_monitoring_001
-    type: experiment_paradigm
-    module: experiment_paradigms
-    title_zh: 耀斑预测数据漂移与技能监测
-    state: seeded
-    priority: P0
-    path: experiment_paradigm_forecast_drift_monitoring.md
-
-  # Module 70: hypothesis templates
-  - id: kb_hypothesis_template_polar_precursor_001
-    type: hypothesis_template
-    module: hypothesis_templates
-    title_zh: 极区前兆假设模板
-    state: seeded
-    priority: P0
-    path: hypothesis_template_polar_precursor.md
-  - id: kb_hypothesis_template_waldmeier_constraint_001
-    type: hypothesis_template
-    module: hypothesis_templates
-    title_zh: Waldmeier约束假设模板
-    state: planned
-    priority: P0
-  - id: kb_hypothesis_template_proxy_drift_001
-    type: hypothesis_template
-    module: hypothesis_templates
-    title_zh: 代理指标漂移假设模板
-    state: planned
-    priority: P0
-  - id: kb_hypothesis_template_cycle_length_state_001
-    type: hypothesis_template
-    module: hypothesis_templates
-    title_zh: 活动周长度状态假设模板
-    state: planned
-    priority: P1
-  - id: kb_hypothesis_template_hemispheric_asymmetry_001
-    type: hypothesis_template
-    module: hypothesis_templates
-    title_zh: 半球不对称扰动假设模板
-    state: planned
-    priority: P1
-
-  # Module 80: evidence review and self-correction
-  - id: kb_concept_evidence_classes_001
-    type: concept
-    module: evidence_review
-    title_zh: 观测、统计、模型与机制证据分级
-    state: seeded
-    priority: P0
-    path: concept_evidence_classes.md
-  - id: kb_concept_correlation_mechanism_boundary_001
-    type: concept
-    module: evidence_review
-    title_zh: 相关关系、预测能力与物理机制边界
-    state: seeded
-    priority: P0
-    path: concept_correlation_mechanism_boundary.md
-  - id: kb_concept_small_cycle_sample_001
-    type: concept
-    module: evidence_review
-    title_zh: 少活动周样本的不确定性
-    state: seeded
-    priority: P0
-    path: concept_small_cycle_sample.md
-  - id: kb_experiment_paradigm_evidence_scoring_001
-    type: experiment_paradigm
-    module: evidence_review
-    title_zh: 假设证据评分与降权规则
-    state: seeded
-    priority: P0
-    path: experiment_paradigm_evidence_scoring.md
-  - id: kb_experiment_paradigm_conflict_review_001
-    type: experiment_paradigm
-    module: evidence_review
-    title_zh: Canonical知识冲突审查
-    state: seeded
-    priority: P0
-    path: experiment_paradigm_conflict_review.md
-  - id: kb_concept_forecast_wording_risk_001
-    type: concept
-    module: evidence_review
-    title_zh: 趋势判断、预测与官方预报的表述边界
-    state: seeded
-    priority: P0
-    path: concept_forecast_wording_risk.md
-  - id: kb_concept_knowledge_gap_001
-    type: concept
-    module: evidence_review
-    title_zh: 知识缺口与下一步验证
-    state: seeded
-    priority: P1
-    path: concept_knowledge_gap.md
+- id: kb_concept_sunspot_cycle_001
+  type: concept
+  module: solar_cycle
+  title_zh: 约11年太阳黑子活动周
+  state: seeded
+  priority: P0
+  path: concept_sunspot_cycle.md
+- id: kb_concept_cycle_phase_001
+  type: concept
+  module: solar_cycle
+  title_zh: 活动周阶段与边界
+  state: seeded
+  priority: P0
+  path: concept_cycle_phase.md
+- id: kb_concept_cycle_strength_001
+  type: concept
+  module: solar_cycle
+  title_zh: 活动周强度与形态指标
+  state: seeded
+  priority: P0
+  path: concept_cycle_strength.md
+- id: kb_concept_hale_cycle_001
+  type: concept
+  module: solar_cycle
+  title_zh: Hale 22年磁周期
+  state: seeded
+  priority: P0
+  path: concept_hale_cycle.md
+- id: kb_concept_waldmeier_effect_001
+  type: concept
+  module: solar_cycle
+  title_zh: Waldmeier效应与上升期—峰值反相关边界
+  state: seeded
+  priority: P0
+  path: concept_waldmeier_effect.md
+- id: kb_concept_cycle_length_relation_001
+  type: concept
+  module: solar_cycle
+  title_zh: 活动周长度与强度关系
+  state: seeded
+  priority: P1
+  path: concept_cycle_length_relation.md
+- id: kb_concept_hemispheric_asymmetry_001
+  type: concept
+  module: solar_cycle
+  title_zh: 太阳活动南北半球不对称
+  state: seeded
+  priority: P1
+  path: concept_hemispheric_asymmetry.md
+- id: kb_concept_long_term_modulation_001
+  type: concept
+  module: solar_cycle
+  title_zh: 太阳活动的长期调制
+  state: seeded
+  priority: P2
+  path: concept_long_term_modulation.md
+- id: kb_mechanism_babcock_leighton_001
+  type: mechanism
+  module: dynamo_and_polar_field
+  title_zh: Babcock-Leighton太阳发电机
+  state: seeded
+  priority: P0
+  path: mechanism_babcock_leighton.md
+- id: kb_concept_poloidal_toroidal_field_001
+  type: concept
+  module: dynamo_and_polar_field
+  title_zh: 极向场与环向场
+  state: seeded
+  priority: P0
+  path: concept_poloidal_toroidal_field.md
+- id: kb_mechanism_differential_rotation_001
+  type: mechanism
+  module: dynamo_and_polar_field
+  title_zh: 差分旋转与Omega效应
+  state: seeded
+  priority: P0
+  path: mechanism_differential_rotation.md
+- id: kb_mechanism_active_region_tilt_001
+  type: mechanism
+  module: dynamo_and_polar_field
+  title_zh: 活动区倾角与极向场再生（Joy定律）
+  state: seeded
+  priority: P0
+  path: mechanism_active_region_tilt.md
+- id: kb_mechanism_surface_flux_transport_001
+  type: mechanism
+  module: dynamo_and_polar_field
+  title_zh: 太阳表面磁通输运与非线性反馈（含2026进展）
+  state: seeded
+  priority: P0
+  path: mechanism_surface_flux_transport.md
+- id: kb_mechanism_polar_field_reversal_001
+  type: mechanism
+  module: dynamo_and_polar_field
+  title_zh: 极区磁场反转与重建
+  state: seeded
+  priority: P0
+  path: mechanism_polar_field_reversal.md
+- id: kb_mechanism_polar_precursor_001
+  type: mechanism
+  module: dynamo_and_polar_field
+  title_zh: 极区场前兆与下一活动周强度（含2025–2026进展）
+  state: seeded
+  priority: P0
+  path: mechanism_polar_precursor.md
+- id: kb_mechanism_meridional_circulation_001
+  type: mechanism
+  module: dynamo_and_polar_field
+  title_zh: 子午环流的发电机作用
+  state: seeded
+  priority: P1
+  path: mechanism_meridional_circulation.md
+- id: kb_mechanism_stochastic_flux_emergence_001
+  type: mechanism
+  module: dynamo_and_polar_field
+  title_zh: 随机磁通涌现与活动周不确定性
+  state: seeded
+  priority: P1
+  path: mechanism_stochastic_flux_emergence.md
+- id: kb_mechanism_hemispheric_coupling_001
+  type: mechanism
+  module: dynamo_and_polar_field
+  title_zh: 跨赤道耦合与太阳活动半球同步
+  state: seeded
+  priority: P2
+  path: mechanism_hemispheric_coupling.md
+- id: kb_concept_sunspot_number_proxy_001
+  type: concept
+  module: indicators_and_features
+  title_zh: 太阳黑子数的物理含义与代理边界
+  state: seeded
+  priority: P0
+  path: concept_sunspot_number_proxy.md
+- id: kb_concept_f107_flux_001
+  type: concept
+  module: indicators_and_features
+  title_zh: F10.7厘米太阳射电流量
+  state: seeded
+  priority: P0
+  path: concept_f107_flux.md
+- id: kb_concept_polar_field_observable_001
+  type: concept
+  module: indicators_and_features
+  title_zh: 极区磁场观测量与代理边界
+  state: seeded
+  priority: P0
+  path: concept_polar_field_observable.md
+- id: kb_concept_cycle_peak_feature_001
+  type: concept
+  module: indicators_and_features
+  title_zh: 活动周峰值强度特征
+  state: seeded
+  priority: P0
+  path: concept_cycle_peak_feature.md
+- id: kb_concept_rise_time_slope_001
+  type: concept
+  module: indicators_and_features
+  title_zh: 上升期时长与上升斜率
+  state: seeded
+  priority: P0
+  path: concept_rise_time_slope.md
+- id: kb_concept_cycle_length_feature_001
+  type: concept
+  module: indicators_and_features
+  title_zh: 活动周长度特征
+  state: seeded
+  priority: P0
+  path: concept_cycle_length_feature.md
+- id: kb_concept_integrated_activity_001
+  type: concept
+  module: indicators_and_features
+  title_zh: 活动周积分活动量
+  state: seeded
+  priority: P1
+  path: concept_integrated_activity.md
+- id: kb_concept_hemispheric_asymmetry_index_001
+  type: concept
+  module: indicators_and_features
+  title_zh: 半球不对称指标
+  state: seeded
+  priority: P1
+  path: concept_hemispheric_asymmetry_index.md
+- id: kb_concept_proxy_relationship_drift_001
+  type: concept
+  module: indicators_and_features
+  title_zh: 太阳活动代理指标关系漂移
+  state: seeded
+  priority: P0
+  path: concept_proxy_relationship_drift.md
+- id: kb_concept_forecast_time_availability_001
+  type: concept
+  module: indicators_and_features
+  title_zh: 预测时点可用性与特征泄漏
+  state: seeded
+  priority: P0
+  path: concept_forecast_time_availability.md
+- id: kb_concept_solar_active_region_001
+  type: concept
+  module: active_regions_and_flares
+  title_zh: 太阳活动区
+  state: seeded
+  priority: P1
+  path: concept_solar_active_region.md
+- id: kb_concept_solar_flare_001
+  type: concept
+  module: active_regions_and_flares
+  title_zh: 太阳耀斑
+  state: seeded
+  priority: P1
+  path: concept_solar_flare.md
+- id: kb_mechanism_magnetic_reconnection_001
+  type: mechanism
+  module: active_regions_and_flares
+  title_zh: 耀斑能量释放中的磁重联
+  state: seeded
+  priority: P1
+  path: mechanism_magnetic_reconnection.md
+- id: kb_concept_goes_flare_class_001
+  type: concept
+  module: active_regions_and_flares
+  title_zh: GOES软X射线耀斑等级
+  state: seeded
+  priority: P0
+  path: concept_goes_flare_class.md
+- id: kb_concept_flare_energy_measures_001
+  type: concept
+  module: active_regions_and_flares
+  title_zh: 耀斑峰值、持续时间、积分通量与总能量
+  state: seeded
+  priority: P2
+  path: concept_flare_energy_measures.md
+- id: kb_concept_flare_cycle_relation_001
+  type: concept
+  module: active_regions_and_flares
+  title_zh: 耀斑发生率与太阳活动周的关系边界
+  state: seeded
+  priority: P1
+  path: concept_flare_cycle_relation.md
+- id: kb_concept_flare_cme_boundary_001
+  type: concept
+  module: active_regions_and_flares
+  title_zh: 耀斑、CME与SEP预测目标边界
+  state: seeded
+  priority: P0
+  path: concept_flare_cme_boundary.md
+- id: kb_concept_flare_forecast_target_001
+  type: concept
+  module: active_regions_and_flares
+  title_zh: 太阳耀斑概率预测目标
+  state: seeded
+  priority: P0
+  path: concept_flare_forecast_target.md
+- id: kb_concept_flare_event_association_001
+  type: concept
+  module: active_regions_and_flares
+  title_zh: 耀斑事件窗口与活动区关联
+  state: seeded
+  priority: P0
+  path: concept_flare_event_association.md
+- id: kb_concept_full_disk_active_region_forecast_001
+  type: concept
+  module: active_regions_and_flares
+  title_zh: 全日面与活动区耀斑预测
+  state: seeded
+  priority: P0
+  path: concept_full_disk_active_region_forecast.md
+- id: kb_concept_flare_forecasting_sota_landscape_001
+  type: concept
+  module: active_regions_and_flares
+  title_zh: 太阳耀斑预测前沿进展谱系（2023–2026）
+  state: seeded
+  priority: P0
+  path: concept_flare_forecasting_sota_landscape.md
+- id: kb_concept_flare_cme_association_and_limb_001
+  type: concept
+  module: active_regions_and_flares
+  title_zh: 耀斑-CME关联预测与4π全日球层临边耀斑前沿
+  state: seeded
+  priority: P1
+  path: concept_flare_cme_association_and_limb.md
+- id: kb_data_source_silso_001
+  type: data_source
+  module: data_sources
+  title_zh: SILSO国际太阳黑子数
+  state: seeded
+  priority: P0
+  path: data_source_silso.md
+- id: kb_data_source_f107_001
+  type: data_source
+  module: data_sources
+  title_zh: F10.7射电流量数据产品（DRAO/Penticton与NOAA SWPC）
+  state: seeded
+  priority: P0
+  path: data_source_f107.md
+- id: kb_data_source_polar_field_001
+  type: data_source
+  module: data_sources
+  title_zh: 极区磁场观测数据（WSO/MWO/MDI/HMI与怀柔SMFT）
+  state: seeded
+  priority: P0
+  path: data_source_polar_field.md
+- id: kb_data_source_polar_proxy_001
+  type: data_source
+  module: data_sources
+  title_zh: 历史极区前兆代理数据（极区光斑与地磁aa指数）
+  state: seeded
+  priority: P0
+  path: data_source_polar_proxy.md
+- id: kb_data_source_cycle_extrema_001
+  type: data_source
+  module: data_sources
+  title_zh: 太阳活动周极小与极大元数据（SILSO TableCyclesMiMa）
+  state: seeded
+  priority: P0
+  path: data_source_cycle_extrema.md
+- id: kb_data_source_hemispheric_sunspot_001
+  type: data_source
+  module: data_sources
+  title_zh: 南北半球太阳黑子活动数据（SILSO Hemispheric与RGO/USAF）
+  state: seeded
+  priority: P1
+  path: data_source_hemispheric_sunspot.md
+- id: kb_data_source_goes_flare_catalog_001
+  type: data_source
+  module: data_sources
+  title_zh: NOAA/NCEI GOES耀斑事件报告
+  state: seeded
+  priority: P0
+  path: data_source_goes_flare_catalog.md
+- id: kb_data_source_hmi_sharp_001
+  type: data_source
+  module: data_sources
+  title_zh: SDO/HMI Space-weather Active Region Patches
+  state: seeded
+  priority: P0
+  path: data_source_hmi_sharp.md
+- id: kb_data_source_noaa_solar_region_summary_001
+  type: data_source
+  module: data_sources
+  title_zh: NOAA Solar Region Summary
+  state: seeded
+  priority: P0
+  path: data_source_noaa_solar_region_summary.md
+- id: kb_data_source_swpc_flare_forecast_archive_001
+  type: data_source
+  module: data_sources
+  title_zh: NOAA/SWPC耀斑概率预报存档
+  state: seeded
+  priority: P0
+  path: data_source_swpc_flare_forecast_archive.md
+- id: kb_data_source_jw_fd_v2_001
+  type: data_source
+  module: data_sources
+  title_zh: JW-FD_V2 十五年多模态太阳耀斑预测数据集与官方基线
+  state: seeded
+  priority: P0
+  path: data_source_jw_fd_v2.md
+- id: kb_data_source_flare_benchmark_datasets_001
+  type: data_source
+  module: data_sources
+  title_zh: 现代太阳耀斑预测公开基准数据集谱系与可比边界
+  state: seeded
+  priority: P0
+  path: data_source_flare_benchmark_datasets.md
+- id: kb_experiment_paradigm_backtest_001
+  type: experiment_paradigm
+  module: experiment_paradigms
+  title_zh: 跨活动周留一回测
+  state: seeded
+  priority: P0
+  path: experiment_paradigm_backtest.md
+- id: kb_experiment_paradigm_statistical_baseline_001
+  type: experiment_paradigm
+  module: experiment_paradigms
+  title_zh: 太阳活动周可解释统计基线协议
+  state: seeded
+  priority: P0
+  path: experiment_paradigm_statistical_baseline.md
+- id: kb_experiment_paradigm_cycle_similarity_001
+  type: experiment_paradigm
+  module: experiment_paradigms
+  title_zh: 历史活动周相似性分析
+  state: seeded
+  priority: P1
+  path: experiment_paradigm_cycle_similarity.md
+- id: kb_experiment_paradigm_feature_ablation_001
+  type: experiment_paradigm
+  module: experiment_paradigms
+  title_zh: 特征组消融与独立信息检验
+  state: seeded
+  priority: P0
+  path: experiment_paradigm_feature_ablation.md
+- id: kb_experiment_paradigm_polar_precursor_001
+  type: experiment_paradigm
+  module: experiment_paradigms
+  title_zh: 极区前兆历史验证
+  state: seeded
+  priority: P0
+  path: experiment_paradigm_polar_precursor.md
+- id: kb_experiment_paradigm_waldmeier_001
+  type: experiment_paradigm
+  module: experiment_paradigms
+  title_zh: Waldmeier效应检验
+  state: seeded
+  priority: P0
+  path: experiment_paradigm_waldmeier.md
+- id: kb_experiment_paradigm_indicator_drift_001
+  type: experiment_paradigm
+  module: experiment_paradigms
+  title_zh: F10.7与太阳黑子数关系漂移检验
+  state: seeded
+  priority: P0
+  path: experiment_paradigm_indicator_drift.md
+- id: kb_experiment_paradigm_hemispheric_asymmetry_001
+  type: experiment_paradigm
+  module: experiment_paradigms
+  title_zh: 半球不对称诊断实验
+  state: seeded
+  priority: P1
+  path: experiment_paradigm_hemispheric_asymmetry.md
+- id: kb_experiment_paradigm_robustness_001
+  type: experiment_paradigm
+  module: experiment_paradigms
+  title_zh: 稳健性与不确定性分析
+  state: seeded
+  priority: P0
+  path: experiment_paradigm_robustness.md
+- id: kb_experiment_paradigm_mechanism_diagnostic_001
+  type: experiment_paradigm
+  module: experiment_paradigms
+  title_zh: 机制诊断与替代解释比较
+  state: seeded
+  priority: P1
+  path: experiment_paradigm_mechanism_diagnostic.md
+- id: kb_experiment_paradigm_flare_chronological_backtest_001
+  type: experiment_paradigm
+  module: experiment_paradigms
+  title_zh: 耀斑预测时间推进与活动区隔离回测
+  state: seeded
+  priority: P0
+  path: experiment_paradigm_flare_chronological_backtest.md
+- id: kb_experiment_paradigm_flare_baselines_001
+  type: experiment_paradigm
+  module: experiment_paradigms
+  title_zh: 耀斑预测气候率、持续性与双层强基线规则
+  state: seeded
+  priority: P0
+  path: experiment_paradigm_flare_baselines.md
+- id: kb_experiment_paradigm_flare_sota_benchmark_protocol_001
+  type: experiment_paradigm
+  module: experiment_paradigms
+  title_zh: 太阳耀斑预测双层基线与SOTA对标实验协议
+  state: seeded
+  priority: P0
+  path: experiment_paradigm_flare_sota_benchmark_protocol.md
+- id: kb_experiment_paradigm_probabilistic_calibration_001
+  type: experiment_paradigm
+  module: experiment_paradigms
+  title_zh: 耀斑概率校准与可靠性检验
+  state: seeded
+  priority: P0
+  path: experiment_paradigm_probabilistic_calibration.md
+- id: kb_experiment_paradigm_rare_event_metrics_001
+  type: experiment_paradigm
+  module: experiment_paradigms
+  title_zh: 稀有耀斑事件的概率与列联表评价
+  state: seeded
+  priority: P0
+  path: experiment_paradigm_rare_event_metrics.md
+- id: kb_experiment_paradigm_forecast_drift_monitoring_001
+  type: experiment_paradigm
+  module: experiment_paradigms
+  title_zh: 耀斑预测数据漂移与技能监测
+  state: seeded
+  priority: P0
+  path: experiment_paradigm_forecast_drift_monitoring.md
+- id: kb_hypothesis_template_polar_precursor_001
+  type: hypothesis_template
+  module: hypothesis_templates
+  title_zh: 极区场前兆假设模板
+  state: seeded
+  priority: P0
+  path: hypothesis_template_polar_precursor.md
+- id: kb_hypothesis_template_waldmeier_constraint_001
+  type: hypothesis_template
+  module: hypothesis_templates
+  title_zh: Waldmeier约束假设模板
+  state: seeded
+  priority: P0
+  path: hypothesis_template_waldmeier_constraint.md
+- id: kb_hypothesis_template_proxy_drift_001
+  type: hypothesis_template
+  module: hypothesis_templates
+  title_zh: 代理指标漂移假设模板
+  state: seeded
+  priority: P0
+  path: hypothesis_template_proxy_drift.md
+- id: kb_hypothesis_template_cycle_length_state_001
+  type: hypothesis_template
+  module: hypothesis_templates
+  title_zh: 活动周长度状态假设模板
+  state: seeded
+  priority: P1
+  path: hypothesis_template_cycle_length_state.md
+- id: kb_hypothesis_template_hemispheric_asymmetry_001
+  type: hypothesis_template
+  module: hypothesis_templates
+  title_zh: 半球不对称扰动假设模板
+  state: seeded
+  priority: P1
+  path: hypothesis_template_hemispheric_asymmetry.md
+- id: kb_concept_evidence_classes_001
+  type: concept
+  module: evidence_review
+  title_zh: 观测、统计、模型与机制证据分级
+  state: seeded
+  priority: P0
+  path: concept_evidence_classes.md
+- id: kb_concept_correlation_mechanism_boundary_001
+  type: concept
+  module: evidence_review
+  title_zh: 相关关系、预测能力与物理机制边界
+  state: seeded
+  priority: P0
+  path: concept_correlation_mechanism_boundary.md
+- id: kb_concept_small_cycle_sample_001
+  type: concept
+  module: evidence_review
+  title_zh: 少活动周样本的不确定性
+  state: seeded
+  priority: P0
+  path: concept_small_cycle_sample.md
+- id: kb_experiment_paradigm_evidence_scoring_001
+  type: experiment_paradigm
+  module: evidence_review
+  title_zh: 假设证据评分与降权规则
+  state: seeded
+  priority: P0
+  path: experiment_paradigm_evidence_scoring.md
+- id: kb_experiment_paradigm_conflict_review_001
+  type: experiment_paradigm
+  module: evidence_review
+  title_zh: Canonical知识冲突审查
+  state: seeded
+  priority: P0
+  path: experiment_paradigm_conflict_review.md
+- id: kb_concept_forecast_wording_risk_001
+  type: concept
+  module: evidence_review
+  title_zh: 趋势判断、预测与官方预报的表述边界
+  state: seeded
+  priority: P0
+  path: concept_forecast_wording_risk.md
+- id: kb_concept_knowledge_gap_001
+  type: concept
+  module: evidence_review
+  title_zh: 知识缺口与下一步验证
+  state: seeded
+  priority: P1
+  path: concept_knowledge_gap.md
+- id: kb_concept_magnetic_classification_and_pil_001
+  type: concept
+  module: active_regions_and_flares
+  title_zh: 活动区磁场分类（Hale/McIntosh）与强梯度磁中性线（PIL）前兆
+  state: seeded
+  priority: P0
+  path: concept_magnetic_classification_and_pil.md
+- id: kb_concept_solar_atmosphere_sdo_channels_001
+  type: concept
+  module: active_regions_and_flares
+  title_zh: 太阳大气分层与SDO/AIA-HMI多波段物理对应
+  state: seeded
+  priority: P0
+  path: concept_solar_atmosphere_sdo_channels.md
