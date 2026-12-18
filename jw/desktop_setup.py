@@ -680,6 +680,20 @@ def _filter_chat_models(model_ids: list[str]) -> list[str]:
     return result
 
 
+def _scope_opencode_go_models(model_ids: list[str], base_url: str) -> list[str]:
+    """Expose OpenCode Go's unscoped upstream ids in JW's scoped format."""
+    try:
+        parsed = urlparse(base_url)
+    except ValueError:
+        return model_ids
+    if parsed.hostname != "opencode.ai" or not parsed.path.startswith("/inference/go"):
+        return model_ids
+    return [
+        model_id if "/" in model_id else f"opencode-go/{model_id}"
+        for model_id in model_ids
+    ]
+
+
 def _list_openai_compatible_models(api_key: str, base_url: str) -> list[str]:
     import httpx
     import openai
@@ -748,11 +762,12 @@ def list_provider_models(payload: Any) -> dict[str, Any]:
             ) from None
         raise SetupError(f"获取模型列表失败：{_redact_error(exc, api_key)}") from None
 
-    models = [
-        name
-        for name in _filter_chat_models(model_ids)
-        if not api_key or api_key not in name
-    ][:_MODEL_LIST_LIMIT]
+    models = _filter_chat_models(model_ids)
+    if provider == CUSTOM:
+        models = _scope_opencode_go_models(models, base_url)
+    models = [name for name in models if not api_key or api_key not in name][
+        :_MODEL_LIST_LIMIT
+    ]
     if not models:
         raise SetupError("接口没有返回可用的对话模型，请手动填写模型名称。")
     return {"provider": provider, "models": models}

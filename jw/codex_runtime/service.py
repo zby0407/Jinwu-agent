@@ -27,13 +27,13 @@ from jw.workspace_git import checkpoint_workspace_git, ensure_workspace_git
 
 from .client import CodexAppServerClient, CodexRpcError
 from .hook import _bot_instructions, _update_research_question
-from .research_control import save_scope, turn_scope
 from .process import (
     MIN_CODEX_VERSION,
     CodexAppServerProcess,
     default_runtime_state_dir,
     migrate_legacy_sessions,
 )
+from .research_control import save_scope, turn_scope
 
 
 class CodexRuntimeError(RuntimeError):
@@ -74,6 +74,12 @@ def map_jw_model(provider: str | None, model: str | None) -> tuple[str, str] | N
         return None
     normalized = _provider_id(provider)
     if normalized != "openai":
+        # OpenCode Go exposes OpenAI Responses models under unscoped upstream
+        # ids (for example kimi-k3). JW keeps the account-scoped spelling
+        # opencode-go/<model> in its own configuration so model selection stays
+        # unambiguous, then strips that routing prefix before calling Codex.
+        if model.startswith("opencode-go/"):
+            return normalized, model.split("/", 1)[1]
         # This product's custom OpenAI-compatible gateway exposes provider-scoped
         # model ids (for example autoclaw-cn/zai_auto). Legacy short picker names
         # such as qwen3.7-plus are not valid upstream Responses API model ids;
