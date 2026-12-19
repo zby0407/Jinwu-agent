@@ -1261,12 +1261,12 @@ test("research workspace slides both ways and stays in the current conversation"
   await expect(drawer).toHaveAttribute("data-last-slide", "out");
   await expect(close).toHaveAttribute("aria-expanded", "true");
   expect((await close.boundingBox()).x).toBeLessThan(closedButton.x - 200);
-  await expect(tabs.getByRole("tab")).toHaveText(["工作区", "git", "实时活动", "资源监控"]);
+  await expect(tabs.getByRole("tab")).toHaveText(["工作区", "git", "子 Agent 活动", "资源监控"]);
   await expect(page.getByRole("tabpanel", { name: "工作区" }).getByText("目录树")).toBeVisible();
   await tabs.getByRole("tab", { name: "git", exact: true }).click();
   await expect(page.getByRole("tabpanel", { name: "git", exact: true }).getByTestId("git-graph-panel")).toBeVisible();
   await tabs.getByRole("tab", { name: "git", exact: true }).press("ArrowRight");
-  await expect(page.getByRole("tabpanel", { name: "实时活动" }).getByText("空闲")).toBeVisible();
+  await expect(page.getByRole("tabpanel", { name: "子 Agent 活动" }).getByText("当前会话暂无子 Agent 活动")).toBeVisible();
   await expect(page.getByText(HUMAN.content, { exact: true })).toBeVisible();
   await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_ID}`));
 
@@ -1279,7 +1279,7 @@ test("research workspace slides both ways and stays in the current conversation"
   await conversationWorkspace.click();
   await expect(tabs).toBeVisible();
   // The conversation toggle reopens on the tab the user last had selected.
-  await expect(page.getByRole("tabpanel", { name: "实时活动" })).toBeVisible();
+  await expect(page.getByRole("tabpanel", { name: "子 Agent 活动" })).toBeVisible();
   await expect(page).not.toHaveURL(/view=workspace/);
 });
 
@@ -1339,7 +1339,7 @@ test("mobile keeps the workspace arrow reachable and can open an old artifacts l
   await open.click();
   await expect(page.getByRole("tablist", { name: "研究工作区" })).toBeInViewport();
   expect(await background.boundingBox()).toEqual(backgroundBefore);
-  await page.getByRole("tab", { name: "实时活动" }).press("Escape");
+  await page.getByRole("tab", { name: "子 Agent 活动" }).press("Escape");
   await expect(open).toBeFocused();
   await expect(page.getByRole("tablist", { name: "研究工作区" })).toBeHidden();
 });
