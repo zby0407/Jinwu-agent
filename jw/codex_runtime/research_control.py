@@ -308,6 +308,9 @@ def tool_denial(scope: dict, workspace: Path, tool: str) -> str:
         "jw_bot_task_comment",
         "jw_bot_task_close",
         "jw_bot_conversations",
+        "jw_bot_swarms",
+        "jw_bot_swarm_status",
+        "jw_bot_swarm_synthesize",
     }:
         return "任务动态不是新授权，不能自动创建、重派任务或扩大操作。"
     if scope["mode"] == "clarify":

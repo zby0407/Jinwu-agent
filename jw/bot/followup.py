@@ -40,6 +40,20 @@ def _service(base: str) -> TaskService:
     return _services[base]
 
 
+def _swarm_wake_message(summary: dict[str, Any]) -> str:
+    import json
+
+    payload = {
+        **summary,
+        "instruction": (
+            "全部并行分支已收敛。请调用 jw_bot_swarm_status 读取完整结论、指标与产物，"
+            "按需用 jw_bot_task_close 关闭有效交付的分支，调用 jw_bot_swarm_synthesize 存档对比报告，"
+            "并向用户输出一份统一的综合实验报告。"
+        ),
+    }
+    return f"{WAKE_MARKER}\n" + json.dumps(payload, ensure_ascii=False)
+
+
 def _wake_message(task: dict[str, Any], rows: list[dict[str, Any]]) -> str:
     events = [
         {
@@ -152,11 +166,61 @@ def _plan_pass(service: TaskService, codex, bot_id: str) -> dict[str, Any] | Non
     rows = pending_activity(service)
     if not rows:
         return None
+    from jw.bot.swarm import (
+        SWARM_WAKE_PREFIX,
+        is_swarm_settled,
+        mark_swarm_awaiting_synthesis,
+        running_swarms_by_task,
+        swarm_branch_activity_bounds,
+    )
+
     order: list[str] = []
     for row in rows:
         if row["task_id"] not in order:
             order.append(row["task_id"])
+    swarm_map = running_swarms_by_task(service, order)
+    settled_checked: set[str] = set()
     for task_id in order:
+        swarm_meta = swarm_map.get(task_id)
+        if swarm_meta is not None:
+            swarm_id = swarm_meta["swarm_id"]
+            if swarm_id not in settled_checked:
+                settled_checked.add(swarm_id)
+                settled, summary = is_swarm_settled(service, swarm_id)
+                if settled:
+                    min_rowid, max_rowid, _branch_ids = swarm_branch_activity_bounds(
+                        service, swarm_id
+                    )
+                    if max_rowid > 0:
+                        mark_swarm_awaiting_synthesis(service, swarm_id)
+                        enqueue_wake(
+                            service,
+                            f"{SWARM_WAKE_PREFIX}{swarm_id}",
+                            min_rowid,
+                            max_rowid,
+                            _swarm_wake_message(summary),
+                            now=now(),
+                        )
+                        return queued_wake(service)
+            # Swarm is still running: never suppress direct user activity on a
+            # branch task, but hold agent/system progress until all branches settle.
+            user_group = [
+                row
+                for row in rows
+                if row["task_id"] == task_id
+                and (row.get("actor") or {}).get("kind") == "user"
+            ]
+            if not user_group:
+                continue
+            if _task_in_cooldown(service, task_id):
+                continue
+            task = service.get(task_id)["task"]
+            cursor_to = user_group[-1]["rowid"]
+            message = _wake_message(task, user_group)
+            enqueue_wake(
+                service, task_id, user_group[0]["rowid"], cursor_to, message, now=now()
+            )
+            return queued_wake(service)
         if _task_in_cooldown(service, task_id):
             continue
         group = [row for row in rows if row["task_id"] == task_id]

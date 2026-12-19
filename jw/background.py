@@ -27,6 +27,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import psutil
 
@@ -332,3 +333,86 @@ def list_all(thread_id: str | None = None, *, include_all: bool = False) -> str:
                 f"  {p.process_id}  {state:12}  {_elapsed(p)}s  name={p.name!r}"
             )
         return f"{len(procs)} background process(es):\n" + "\n".join(lines)
+
+
+def _serialize_proc(proc: BgProcess, *, output_tail: str = "") -> dict[str, Any]:
+    """Build a JSON-serializable snapshot dict. Caller MUST hold ``_LOCK``."""
+    if proc.returncode is None:
+        state = "running"
+    elif proc.stopped:
+        state = "stopped"
+    elif proc.returncode == 0:
+        state = "exited"
+    else:
+        state = "failed"
+    return {
+        "process_id": proc.process_id,
+        "name": proc.name,
+        "command": proc.command,
+        "pid": proc.pid,
+        "log_path": str(proc.log_path),
+        "origin_thread_id": proc.origin_thread_id,
+        "started_at": proc.started_at,
+        "started_ts": proc.started_ts,
+        "finished_at": proc.finished_at,
+        "finished_ts": proc.finished_ts,
+        "returncode": proc.returncode,
+        "stopped": proc.stopped,
+        "elapsed_seconds": _elapsed(proc),
+        "status": state,
+        "output_tail": output_tail,
+    }
+
+
+def snapshot_all(
+    thread_id: str | None = None,
+    *,
+    include_all: bool = False,
+    tail_bytes: int = 4000,
+) -> list[dict[str, Any]]:
+    """Return structured snapshots of tracked background processes.
+
+    Does NOT mutate ``last_checked_by_thread`` so passive UI polling never
+    suppresses the agent's completion notification.
+    """
+    with _LOCK:
+        all_procs = list(_PROCESSES.values())
+        if include_all or thread_id is None:
+            procs = all_procs
+        else:
+            procs = [p for p in all_procs if p.origin_thread_id == thread_id]
+        pending: list[tuple[Path, dict[str, Any]]] = []
+        for p in procs:
+            _record_exit(p)
+            pending.append((p.log_path, _serialize_proc(p)))
+
+    items: list[dict[str, Any]] = []
+    for log_path, data in pending:
+        if tail_bytes > 0:
+            data["output_tail"] = _read_tail(log_path, tail_bytes)
+        items.append(data)
+    items.sort(
+        key=lambda item: (
+            0 if item["status"] == "running" else 1,
+            -float(item.get("started_ts") or 0.0),
+        )
+    )
+    return items
+
+
+def snapshot_one(
+    process_id: str,
+    *,
+    tail_bytes: int = 8000,
+) -> dict[str, Any] | None:
+    """Return a structured snapshot for a single background process, or ``None``."""
+    with _LOCK:
+        proc = _PROCESSES.get(process_id)
+        if proc is None:
+            return None
+        _record_exit(proc)
+        log_path = proc.log_path
+        data = _serialize_proc(proc)
+    if tail_bytes > 0:
+        data["output_tail"] = _read_tail(log_path, tail_bytes)
+    return data

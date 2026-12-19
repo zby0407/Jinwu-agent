@@ -117,6 +117,32 @@ def _deliverables(service: TaskService, limit: int = 20) -> list[dict]:
 
 
 @endpoint
+async def bot_swarms(request):
+    dispatcher = await get_dispatcher()
+    service = dispatcher.service
+    from jw.bot.swarm import list_swarms
+
+    status = str(request.query_params.get("status") or "").strip()
+    try:
+        limit = int(request.query_params.get("limit") or "20")
+    except ValueError:
+        limit = 20
+    result = await asyncio.to_thread(list_swarms, service, status=status, limit=limit)
+    return response(result)
+
+
+@endpoint
+async def bot_swarm_detail(request):
+    dispatcher = await get_dispatcher()
+    service = dispatcher.service
+    from jw.bot.swarm import swarm_status
+
+    swarm_id = request.path_params["swarm_id"]
+    result = await asyncio.to_thread(swarm_status, service, swarm_id)
+    return response(result)
+
+
+@endpoint
 async def bot_overview(_request):
     dispatcher = await get_dispatcher()
     service = dispatcher.service
@@ -124,12 +150,15 @@ async def bot_overview(_request):
     codex = codex_runtime_service()
 
     def work():
+        from jw.bot.swarm import list_swarms
+
         _mark_record(codex, bot_id)
         _latch_materialized(service, codex, bot_id)
         tasks = service.list({}, 50)
-        return tasks, read_bot_state(service)["paused"]
+        swarms = list_swarms(service, limit=20)["items"]
+        return tasks, read_bot_state(service)["paused"], swarms
 
-    tasks, paused = await asyncio.to_thread(work)
+    tasks, paused, swarms = await asyncio.to_thread(work)
     deliverables = await asyncio.to_thread(_deliverables, service)
     return response(
         {
@@ -137,6 +166,7 @@ async def bot_overview(_request):
             "workspace_revision": tasks["workspace_revision"],
             "tasks": tasks["items"],
             "deliverables": deliverables,
+            "swarms": swarms,
         }
     )
 
@@ -144,5 +174,7 @@ async def bot_overview(_request):
 BOT_ROUTES = [
     Route("/api/bot/overview", bot_overview, methods=["GET"]),
     Route("/api/bot/enable", bot_enable, methods=["POST"]),
+    Route("/api/bot/swarms/{swarm_id}", bot_swarm_detail, methods=["GET"]),
+    Route("/api/bot/swarms", bot_swarms, methods=["GET"]),
     Route("/api/bot", bot_info, methods=["GET"]),
 ]

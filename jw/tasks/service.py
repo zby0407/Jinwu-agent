@@ -237,12 +237,14 @@ def _interrupted(dispatch):
 
 def _public_task(task):
     latest = task["latest_dispatch"]
+    result = dict(task)
     if _interrupted(latest) and latest["state"] == "failed":
-        return {
-            **task,
-            "latest_dispatch": {**latest, "state": "interrupted", "error": None},
-        }
-    return task
+        result["latest_dispatch"] = {**latest, "state": "interrupted", "error": None}
+    result.setdefault("parent_task_id", None)
+    result.setdefault("swarm_id", None)
+    result.setdefault("swarm_role", None)
+    result.setdefault("branch_key", None)
+    return result
 
 
 class TaskService:
@@ -268,8 +270,13 @@ class TaskService:
             return self._response(conn, self._task(conn, task_id))
 
     def _response(self, conn, task):
+        public = _public_task(task)
+        if public.get("swarm_id"):
+            from jw.bot.swarm import enrich_task_detail
+
+            public = enrich_task_detail(conn, public)
         return {
-            "task": _public_task(task),
+            "task": public,
             "workspace_revision": self.store.revision(conn),
         }
 
@@ -309,7 +316,7 @@ class TaskService:
                 if query in f"{t['code']} {t['title']} {t['description']}".casefold()
             ]
             items.sort(key=lambda t: (t["updated_at"], t["id"]), reverse=True)
-            return page(
+            result = page(
                 items,
                 limit,
                 cursor,
@@ -317,6 +324,11 @@ class TaskService:
                 key=lambda t: [t["updated_at"], t["id"]],
                 revision=self.store.revision(conn),
             )
+            if any(item.get("swarm_id") for item in result["items"]):
+                from jw.bot.swarm import enrich_task_summaries
+
+                result["items"] = enrich_task_summaries(conn, result["items"])
+            return result
 
     def records(self, task_id, kind, limit=50, cursor=None):
         if kind not in ("comments", "activity", "results"):
@@ -434,7 +446,17 @@ class TaskService:
                 }
             return result
 
-    def create(self, body, key, *, actor=None):
+    def create(
+        self,
+        body,
+        key,
+        *,
+        actor=None,
+        parent_task_id=None,
+        swarm_id=None,
+        swarm_role=None,
+        branch_key=None,
+    ):
         fields(body, ("title", "description", "status", "priority"), ("title",))
         with self.store.transaction() as conn:
             replay = self._replay(conn, "create", key, body)
@@ -457,6 +479,10 @@ class TaskService:
                 "result": None,
                 "cancellation_reason": None,
                 "comment_count": 0,
+                "parent_task_id": parent_task_id,
+                "swarm_id": swarm_id,
+                "swarm_role": swarm_role,
+                "branch_key": branch_key,
                 "created_at": now(),
                 "updated_at": now(),
                 "completed_at": None,
@@ -470,6 +496,77 @@ class TaskService:
             response = self._response(conn, task)
             self._remember(conn, "create", key, body, response)
             return response
+
+    def bind_task_to_swarm(
+        self,
+        task_id,
+        *,
+        swarm_id,
+        swarm_role="parent",
+        actor=None,
+        status=None,
+    ):
+        """Attach an existing open task to a research swarm atomically."""
+        with self.store.transaction() as conn:
+            task = self._task(conn, task_id)
+            if task["status"] not in OPEN_STATUSES:
+                raise TaskError(
+                    "invalid_transition", "请先重开任务，再发起研究集群", 409
+                )
+            if task.get("parent_task_id"):
+                raise TaskError("validation_error", "不能从子分支任务再创建研究集群")
+            existing_swarm = task.get("swarm_id")
+            if existing_swarm and existing_swarm != swarm_id:
+                row = conn.execute(
+                    "SELECT status FROM bot_swarms WHERE id=?", (existing_swarm,)
+                ).fetchone()
+                if row is not None and row["status"] != "canceled":
+                    raise TaskError(
+                        "invalid_transition", "该任务已绑定其他活跃研究集群", 409
+                    )
+            changed = ["swarm_id", "swarm_role"]
+            task["swarm_id"] = swarm_id
+            task["swarm_role"] = swarm_role
+            if (
+                status
+                and status in OPEN_STATUSES
+                and task["status"] in ("backlog", "todo")
+            ):
+                task["status"] = status
+                changed.append("status")
+            self._save(
+                conn,
+                task,
+                "updated",
+                actor or USER,
+                {"changed_fields": changed},
+            )
+            return self._response(conn, task)
+
+    def transition_parent_status(
+        self,
+        task_id,
+        new_status,
+        *,
+        expected_statuses,
+        actor,
+    ):
+        """Safely transition a parent swarm task's open status (e.g. in_progress -> in_review)."""
+        if new_status not in OPEN_STATUSES:
+            raise TaskError("validation_error", "status 不合法")
+        with self.store.transaction() as conn:
+            task = self._task(conn, task_id)
+            if task["status"] not in expected_statuses or task["status"] == new_status:
+                return False
+            task["status"] = new_status
+            self._save(
+                conn,
+                task,
+                "updated",
+                actor,
+                {"changed_fields": ["status"]},
+            )
+            return True
 
     def _remember(self, conn, scope, key, body, response):
         conn.execute(
@@ -811,6 +908,17 @@ class TaskService:
                     extra["dispatch"] = public
                     data["dispatch_id"] = dispatch["id"]
                 self._save(conn, task, event, actor, data)
+                if operation in ("cancel", "reopen") and task.get("swarm_id"):
+                    from jw.bot.swarm import sync_swarm_from_task_mutation
+
+                    sync_swarm_from_task_mutation(
+                        conn,
+                        self,
+                        task,
+                        operation,
+                        actor,
+                        reason=data.get("reason", ""),
+                    )
                 response = {**self._response(conn, task), **extra}
                 self._remember(conn, scope, key, body, response)
                 return response

@@ -13,7 +13,7 @@ import {
   type ThreadMessage,
   type ToolCallMessagePartProps,
 } from "@assistant-ui/react";
-import { Archive, Bot, Brain, Check, ChevronLeft, ChevronRight, Copy, Globe, ListChecks, LoaderCircle as Loader2, MessageSquareText, Pencil, PencilLine as FilePenLine, RotateCcw, Terminal, Undo2, Wrench } from "@/components/kubai-icons";
+import { Archive, Bot, Brain, Check, ChevronLeft, ChevronRight, Copy, ExternalLink, Globe, ListChecks, LoaderCircle as Loader2, MessageSquareText, Pencil, PencilLine as FilePenLine, RotateCcw, Terminal, Undo2, Wrench } from "@/components/kubai-icons";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
 import { dispatchFileLink } from "@/lib/fileLink";
 import { cn } from "@/lib/utils";
@@ -34,6 +34,14 @@ import {
   formatElapsedDuration,
   type CardStatus,
 } from "@/components/trace/TraceCard";
+import { DiffStatPills, TraceDiffViewer } from "@/components/trace/TraceDiffViewer";
+import { extractFileChanges, summarizeDiffFiles, type ParsedDiffFile } from "@/lib/traceDiff";
+import {
+  extractPidAndLogFromOutput,
+  isBackgroundShellCommand,
+  isDetachedShellCommand,
+  openBackgroundCommandFloat,
+} from "@/lib/backgroundCommands";
 import {
   resolveWorkspaceImage,
   workspaceImageFileName,
@@ -382,6 +390,20 @@ function toolFailed(props: ToolCallMessagePartProps): boolean {
   return false;
 }
 
+function fileChangesForPart(props: ToolCallMessagePartProps): ParsedDiffFile[] {
+  if (props.toolName !== "fileChange") return [];
+  const result = isObject(props.result) ? props.result : {};
+  const artifact = isObject(props.artifact) ? props.artifact : {};
+  if (Array.isArray(result.changes)) return extractFileChanges(result.changes);
+  if (Array.isArray(artifact.changes)) return extractFileChanges(artifact.changes);
+  return [];
+}
+
+function fileChangeLabelPath(path: string): string {
+  const cleaned = path.replace(/\\/g, "/");
+  return cleaned.split("/").filter(Boolean).at(-1) || cleaned;
+}
+
 function toolMeta(props: ToolCallMessagePartProps): string | null {
   const artifact = isObject(props.artifact) ? props.artifact : {};
   const args = callArguments(props);
@@ -394,6 +416,9 @@ function toolMeta(props: ToolCallMessagePartProps): string | null {
     return typeof args.query === "string" && args.query.trim() ? compact(args.query, 100) : null;
   }
   if (props.toolName === "fileChange") {
+    const files = fileChangesForPart(props);
+    if (files.length === 1) return files[0].path;
+    if (files.length > 1) return `${fileChangeLabelPath(files[0].path)} 等 ${files.length} 个文件`;
     return typeof args.files === "number" ? `${args.files} 个文件` : null;
   }
   if (props.toolName === "mcpToolCall") {
@@ -476,10 +501,20 @@ function toolIcon(toolName: string) {
 function toolTitle(props: ToolCallMessagePartProps): string {
   const artifact = isObject(props.artifact) ? props.artifact : {};
   const args = callArguments(props);
-  if (props.toolName === "commandExecution") return "运行命令";
+  if (props.toolName === "commandExecution") {
+    const cmd = typeof args.command === "string" ? args.command : "";
+    return isBackgroundShellCommand(cmd) ? "后台运行命令" : "运行命令";
+  }
   if (props.toolName === "fileChange") {
-    const count = typeof args.files === "number" ? args.files : undefined;
-    return count ? `更新 ${count} 个文件` : "更新文件";
+    const files = fileChangesForPart(props);
+    if (files.length === 1) {
+      if (files[0].status === "A") return "新增文件";
+      if (files[0].status === "D") return "删除文件";
+      if (files[0].status === "R") return "移动文件";
+      return "修改文件";
+    }
+    const count = files.length || (typeof args.files === "number" ? args.files : undefined);
+    return count ? `修改 ${count} 个文件` : "修改文件";
   }
   if (props.toolName === "plan") return "更新执行计划";
   if (props.toolName === "webSearch") return "搜索网络";
@@ -567,7 +602,7 @@ function detailSections(props: ToolCallMessagePartProps): Array<{ title: string;
   if (typeof result.output === "string" && result.output.trim()) {
     sections.push({ title: "输出", content: result.output, mono: true });
   }
-  if (Array.isArray(result.changes)) {
+  if (Array.isArray(result.changes) && props.toolName !== "fileChange") {
     const content = result.changes
       .map((change) => {
         if (!isObject(change)) return stringifyDetail(change);
@@ -609,8 +644,29 @@ function CodexToolPart(props: ToolCallMessagePartProps) {
     }
   }, [running, failed]);
   const artifact = isObject(props.artifact) ? props.artifact : {};
+  const args = callArguments(props);
+  const result = isObject(props.result) ? props.result : {};
   const Icon = toolIcon(props.toolName);
-  const sections = detailSections(props);
+  const diffFiles = fileChangesForPart(props);
+  const diffStats = diffFiles.length > 0 ? summarizeDiffFiles(diffFiles) : null;
+  const commandText =
+    props.toolName === "commandExecution" && typeof args.command === "string"
+      ? args.command
+      : "";
+  const isBgCommand =
+    props.toolName === "commandExecution" && isBackgroundShellCommand(commandText);
+  const isDetachedBg =
+    props.toolName === "commandExecution" && isDetachedShellCommand(commandText);
+  const bgActive = isBgCommand && !failed && (running || isDetachedBg);
+  const bgMeta = isBgCommand
+    ? extractPidAndLogFromOutput(
+        commandText,
+        typeof result.output === "string" ? result.output : ""
+      )
+    : {};
+  const sections = detailSections(props).filter(
+    (section) => !(diffFiles.length > 0 && section.title === "结果")
+  );
   const status: CardStatus = failed ? "error" : running ? "running" : "complete";
 
   return (
@@ -618,14 +674,89 @@ function CodexToolPart(props: ToolCallMessagePartProps) {
       icon={Icon}
       name={toolTitle(props)}
       meta={toolMeta(props)}
-      summary={toolSummary(props, running)}
+      summary={diffFiles.length > 0 ? null : toolSummary(props, running)}
+      badge={
+        diffStats ? (
+          <DiffStatPills
+            additions={diffStats.additions}
+            deletions={diffStats.deletions}
+          />
+        ) : isBgCommand ? (
+          <button
+            type="button"
+            title="在浮窗中查看"
+            onClick={(event) => {
+              event.stopPropagation();
+              openBackgroundCommandFloat({
+                traceId: props.toolCallId,
+                command: commandText,
+                pid: bgMeta.pid,
+              });
+            }}
+            className={cn(
+              "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium leading-4 transition-colors",
+              bgActive
+                ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 hover:border-emerald-500/60 hover:bg-emerald-500/15 dark:text-emerald-300"
+                : "border-border/70 bg-muted/60 text-muted-foreground hover:bg-muted"
+            )}
+          >
+            {bgActive && (
+              <span className="relative flex size-1.5 shrink-0" aria-hidden="true">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                <span className="relative inline-flex size-1.5 rounded-full bg-emerald-500" />
+              </span>
+            )}
+            <span>{bgActive ? "后台运行中" : "后台命令"}</span>
+            {bgActive && bgMeta.pid !== undefined && (
+              <span className="font-mono text-[10px] opacity-80">PID {bgMeta.pid}</span>
+            )}
+          </button>
+        ) : undefined
+      }
       status={status}
       open={open}
       onToggle={() => setOpen((value) => !value)}
-      expandable={sections.length > 0}
+      expandable={sections.length > 0 || diffFiles.length > 0}
       duration={formatDuration(artifact.durationMs)}
     >
       <div className="space-y-2.5">
+        {isBgCommand && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/25 bg-emerald-500/[0.06] px-2.5 py-2 text-[11.5px]">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <span className="font-medium text-emerald-800 dark:text-emerald-200">
+                {bgActive ? "此命令已在后台独立运行" : "后台命令记录"}
+              </span>
+              {bgMeta.pid !== undefined && (
+                <span className="rounded border border-emerald-500/25 bg-background/70 px-1.5 py-0.5 font-mono text-[10.5px] text-emerald-700 dark:text-emerald-300">
+                  PID {bgMeta.pid}
+                </span>
+              )}
+              {bgMeta.logPath && (
+                <span
+                  className="max-w-[220px] truncate rounded border border-border/60 bg-background/70 px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground"
+                  title={bgMeta.logPath}
+                >
+                  {bgMeta.logPath}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                openBackgroundCommandFloat({
+                  traceId: props.toolCallId,
+                  command: commandText,
+                  pid: bgMeta.pid,
+                })
+              }
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-emerald-500/30 bg-background/80 px-2 py-0.5 text-[11px] font-medium text-emerald-700 transition-colors hover:bg-emerald-500/10 dark:text-emerald-300"
+            >
+              <ExternalLink className="size-3" aria-hidden="true" />
+              <span>在浮窗中打开</span>
+            </button>
+          </div>
+        )}
+        {diffFiles.length > 0 && <TraceDiffViewer files={diffFiles} />}
         {sections.map((section) =>
           section.mono ? (
             <CardMonoBlock

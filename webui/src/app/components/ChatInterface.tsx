@@ -97,6 +97,7 @@ import {
 import { SelectionActionMenu } from "@/app/components/SelectionActionMenu";
 import { PendingAnnotationsBar } from "@/app/components/PendingAnnotationsBar";
 import { ImageLightbox } from "@/app/components/ImageLightbox";
+import { BackgroundCommandFloat } from "@/components/trace/BackgroundCommandFloat";
 import {
   buildFeedbackMessage,
   buildFileFeedbackPrompt,
@@ -2029,6 +2030,13 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         />
         <SelectionActionMenu containerRef={scrollRef} />
         <ImageLightbox />
+        <BackgroundCommandFloat
+          codexItems={codexItems}
+          messages={messages}
+          threadId={threadId}
+          isLoading={isLoading}
+          visible={visible}
+        />
         {onToggleWorkspace && (
           <div className="chat-workspace-controls relative z-10 flex shrink-0 justify-end px-4 pt-2 sm:px-5">
             <button
