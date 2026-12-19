@@ -29,6 +29,7 @@ from .client import CodexAppServerClient, CodexRpcError
 from .hook import _bot_instructions, _update_research_question
 from .process import (
     MIN_CODEX_VERSION,
+    CodexAppServerError,
     CodexAppServerProcess,
     default_runtime_state_dir,
     migrate_legacy_sessions,
@@ -38,6 +39,11 @@ from .research_control import save_scope, turn_scope
 
 class CodexRuntimeError(RuntimeError):
     pass
+
+
+MIN_AUTO_COMPACT_TOKENS = 32_000
+MAX_AUTO_COMPACT_TOKENS = 2_000_000
+_COMPACT_LIMIT_KEY = "model_auto_compact_token_limit"
 
 
 def _is_missing_codex_thread_error(error: Exception) -> bool:
@@ -379,6 +385,53 @@ class CodexRuntimeService:
             self._loaded_codex_threads.clear()
             await asyncio.to_thread(self.process.shutdown_owned_process)
 
+    async def auto_compact_settings(self) -> dict[str, Any]:
+        client = await self._ensure_client()
+        response = await client.request("config/read", {"includeLayers": False})
+        config = response["config"]
+        return {
+            "tokenLimit": config.get(_COMPACT_LIMIT_KEY),
+            "bodyOnly": config.get("model_auto_compact_token_limit_scope")
+            == "body_after_prefix",
+            "minTokens": MIN_AUTO_COMPACT_TOKENS,
+            "maxTokens": MAX_AUTO_COMPACT_TOKENS,
+        }
+
+    async def set_auto_compact_limit(self, limit: int | None) -> None:
+        if limit is not None and (
+            type(limit) is not int
+            or not MIN_AUTO_COMPACT_TOKENS <= limit <= MAX_AUTO_COMPACT_TOKENS
+        ):
+            raise ValueError(
+                f"压缩上限须为 {MIN_AUTO_COMPACT_TOKENS:,} 至 {MAX_AUTO_COMPACT_TOKENS:,} 之间的整数。"
+            )
+        if self.configuring or self.has_active_turns():
+            raise CodexRuntimeError("请等运行中的会话或配置更新结束后再保存。")
+        client = await self._ensure_client()
+        if self.configuring or self.has_active_turns():
+            raise CodexRuntimeError("请等运行中的会话或配置更新结束后再保存。")
+        self.configuring = True
+        try:
+            try:
+                await self.process.confirm_idle()
+            except CodexAppServerError as exc:
+                raise CodexRuntimeError("请等运行中的会话结束后再保存。") from exc
+            result = await client.request(
+                "config/value/write",
+                {
+                    "keyPath": _COMPACT_LIMIT_KEY,
+                    "value": limit,
+                    "mergeStrategy": "replace",
+                },
+            )
+            if result.get("status") != "ok":
+                raise CodexRuntimeError(
+                    "压缩上限未生效，请检查是否有更高优先级的配置。"
+                )
+            await self.restart_for_configuration()
+        finally:
+            self.configuring = False
+
     async def status(self) -> dict[str, Any]:
         healthy = await self.process.healthy()
         initialize = self.client.initialize_result if self.client is not None else None
@@ -519,13 +572,15 @@ class CodexRuntimeService:
         model: str | None,
         provider: str | None,
         approval_mode: str = "manual",
+        *,
+        resume_only: bool = False,
     ) -> dict[str, Any]:
         if self.configuring or thread_id in self._opening_threads:
             raise CodexRuntimeError("配置或会话正在更新，请稍后重试。")
         self._opening_threads.add(thread_id)
         try:
             return await self._open_thread(
-                thread_id, cwd, model, provider, approval_mode
+                thread_id, cwd, model, provider, approval_mode, resume_only=resume_only
             )
         finally:
             self._opening_threads.discard(thread_id)
@@ -537,6 +592,8 @@ class CodexRuntimeService:
         model: str | None,
         provider: str | None,
         approval_mode: str = "manual",
+        *,
+        resume_only: bool = False,
     ) -> dict[str, Any]:
         from jw.config import get_effective_config
 
@@ -616,6 +673,8 @@ class CodexRuntimeService:
                 self._save_state()
                 return record
 
+        if resume_only:
+            raise CodexRuntimeError("无法恢复原会话，已取消压缩。")
         method = "thread/start"
         permissions = _workspace_permissions(cwd)
         params: dict[str, Any] = {
@@ -670,6 +729,8 @@ class CodexRuntimeService:
         approval_mode: str = "manual",
         research_mode: str | None = None,
     ) -> dict[str, Any]:
+        if self.configuring:
+            raise CodexRuntimeError("模型配置正在更新，请稍后重试。")
         if thread_id in self._starting_turns or thread_id in self._active_turns:
             raise CodexRuntimeError("This thread already has an active turn.")
         self._starting_turns.add(thread_id)
@@ -1760,6 +1821,14 @@ class CodexRuntimeService:
         record = self._threads.get(thread_id)
         if not record:
             raise CodexRuntimeError("Unknown Codex thread.")
+        if record["codexThreadId"] not in self._loaded_codex_threads:
+            record = await self.ensure_thread(
+                thread_id,
+                str(record.get("cwd") or ""),
+                record.get("model"),
+                record.get("provider"),
+                resume_only=True,
+            )
         try:
             response = await client.request(
                 "thread/compact/start",

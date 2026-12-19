@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Layers, TriangleAlert as AlertTriangle } from "@/components/kubai-icons";
 import { cn } from "@/lib/utils";
+import { AutoCompactSettings } from "./AutoCompactSettings";
 import {
   contextUsageTone,
   formatContextPercent,
@@ -143,7 +144,8 @@ export function ContextUsageIndicator({
         <div
           role="dialog"
           aria-label="上下文占用详情"
-          className="absolute bottom-full right-0 z-50 mb-2 w-[min(19.5rem,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-border/80 bg-popover/95 p-3.5 text-popover-foreground shadow-xl shadow-black/15 backdrop-blur-xl dark:shadow-black/45"
+          onFocusCapture={() => setPinnedOpen(true)}
+          className="absolute bottom-full -right-11 z-50 mb-2 max-h-[65dvh] w-[min(19.5rem,calc(100vw-2rem))] overflow-y-auto rounded-2xl border border-border/80 bg-popover/95 p-3.5 text-popover-foreground shadow-xl shadow-black/15 backdrop-blur-xl sm:right-0 dark:shadow-black/45"
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
@@ -260,6 +262,10 @@ export function ContextUsageIndicator({
               <span>较早轮次已压缩以释放上下文空间</span>
             </div>
           )}
+
+          <div className="mt-3 border-t border-border/60 pt-2.5 empty:hidden">
+            <AutoCompactSettings />
+          </div>
 
           {tone !== "normal" && (
             <div

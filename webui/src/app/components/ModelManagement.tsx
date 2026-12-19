@@ -4,6 +4,7 @@ import { useState, type ComponentType } from "react";
 import { KeyRound, Orbit, Sliders as SlidersHorizontal } from "@/components/kubai-icons";
 import { ModelSettings } from "@/app/components/ModelSettings";
 import { ResearchModeSettings } from "@/app/components/ResearchModeSettings";
+import { AutoCompactSettings } from "@/app/components/AutoCompactSettings";
 import { ScientificDataInterfaces } from "@/app/components/ScientificDataInterfaces";
 import { cn } from "@/lib/utils";
 import { useCollapseAgentActions } from "@/lib/uiSettings";
@@ -86,6 +87,9 @@ export function ModelManagement() {
               <div className="flex flex-col gap-4">
                 <InterfacePreferences />
                 <ResearchModeSettings />
+                <div className="max-w-2xl rounded-xl border border-border bg-background p-4 empty:hidden">
+                  <AutoCompactSettings />
+                </div>
               </div>
             )}
           </section>
