@@ -15,6 +15,8 @@ import {
   type ExperimentLedgerEntry,
 } from "@/lib/gitGraph";
 import { useResearchRunActive } from "@/lib/researchRunStatus";
+import { DiffLinesTable, DiffStatPills } from "@/components/trace/TraceDiffViewer";
+import { parseDiffText } from "@/lib/traceDiff";
 
 const ROW_HEIGHT = 44;
 const LANE_SPACING = 14;
@@ -886,52 +888,34 @@ export function GitGraphPanel({
                                   二进制
                                 </span>
                               ) : (
-                                <span className="flex shrink-0 items-center gap-1 font-mono text-[10px]">
-                                  {file.additions > 0 && (
-                                    <span className="text-emerald-600 dark:text-emerald-400">
-                                      +{file.additions}
-                                    </span>
-                                  )}
-                                  {file.deletions > 0 && (
-                                    <span className="text-rose-600 dark:text-rose-400">
-                                      -{file.deletions}
-                                    </span>
-                                  )}
-                                </span>
+                                <DiffStatPills
+                                  additions={file.additions}
+                                  deletions={file.deletions}
+                                  className="text-[10px]"
+                                />
                               )}
                             </button>
 
                             {isOpen && (
-                              <div className="max-h-52 overflow-auto border-t border-border/70 bg-muted/20 font-mono text-[11px] leading-[1.45]">
+                              <div className="border-t border-[#d0d7de] dark:border-[#30363d]">
                                 {file.binary ? (
-                                  <p className="px-2.5 py-2 text-muted-foreground">
+                                  <p className="px-2.5 py-2 text-[11px] text-muted-foreground">
                                     二进制文件，不支持文本 Diff 预览。
                                   </p>
                                 ) : section && section.lines.length > 0 ? (
-                                  <pre className="m-0 py-1">
-                                    {section.lines.map((line, i) => (
-                                      <div
-                                        key={i}
-                                        className={cn(
-                                          "whitespace-pre px-2",
-                                          line.kind === "add" &&
-                                            "bg-emerald-500/15 text-emerald-800 dark:text-emerald-200",
-                                          line.kind === "del" &&
-                                            "bg-rose-500/15 text-rose-800 dark:text-rose-200",
-                                          line.kind === "hunk" &&
-                                            "bg-sky-500/10 text-sky-700 dark:text-sky-300",
-                                          line.kind === "context" &&
-                                            "text-foreground/80",
-                                          line.kind === "meta" &&
-                                            "text-muted-foreground"
-                                        )}
-                                      >
-                                        {line.text || " "}
-                                      </div>
-                                    ))}
-                                  </pre>
+                                  <DiffLinesTable
+                                    lines={
+                                      parseDiffText(
+                                        section.lines.map((line) => line.text).join("\n"),
+                                        file.path,
+                                        file.status,
+                                        file.oldPath
+                                      ).lines
+                                    }
+                                    maxHeightClass="max-h-72"
+                                  />
                                 ) : (
-                                  <p className="px-2.5 py-2 text-muted-foreground">
+                                  <p className="px-2.5 py-2 text-[11px] text-muted-foreground">
                                     无文本差异内容。
                                   </p>
                                 )}

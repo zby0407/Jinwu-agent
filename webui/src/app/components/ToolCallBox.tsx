@@ -18,6 +18,32 @@ import {
   type CardStatus,
   type ToolKind,
 } from "@/components/trace/TraceCard";
+import { DiffStatPills, TraceDiffViewer } from "@/components/trace/TraceDiffViewer";
+import { extractToolCallDiffs, summarizeDiffFiles } from "@/lib/traceDiff";
+import {
+  extractPidAndLogFromOutput,
+  isBackgroundShellCommand,
+  isBackgroundToolName,
+  isDetachedShellCommand,
+  openBackgroundCommandFloat,
+} from "@/lib/backgroundCommands";
+import { cn } from "@/lib/utils";
+
+const DIFF_ARG_KEYS = new Set([
+  "old_string",
+  "new_string",
+  "old_text",
+  "new_text",
+  "old_str",
+  "new_str",
+  "Target",
+  "Replacement",
+  "edits",
+  "content",
+  "Content",
+  "patch",
+  "diff",
+]);
 
 function formatValue(value: unknown, options?: { pretty?: boolean }): string {
   return stringifyUnknown(value, options?.pretty ? 2 : 0);
@@ -200,7 +226,22 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
     }, []);
 
     const hasResult = result !== undefined && result !== null;
-    const hasContent = hasResult || Object.keys(args).length > 0;
+    const diffFiles = useMemo(
+      () => extractToolCallDiffs(toolCall.name, args, result),
+      [toolCall.name, args, result]
+    );
+    const diffStats = useMemo(
+      () => (diffFiles.length > 0 ? summarizeDiffFiles(diffFiles) : null),
+      [diffFiles]
+    );
+    const visibleArgsEntries = useMemo(
+      () =>
+        diffFiles.length > 0
+          ? Object.entries(args).filter(([key]) => !DIFF_ARG_KEYS.has(key))
+          : Object.entries(args),
+      [args, diffFiles.length]
+    );
+    const hasContent = hasResult || diffFiles.length > 0 || visibleArgsEntries.length > 0;
     const isActionRequestSubmitted =
       actionRequestSubmitted ?? submittedActionRequestKey === actionRequestKey;
     const showApproval =
@@ -217,6 +258,28 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
             ? "interrupted"
             : "complete";
 
+    const commandText = typeof args.command === "string" ? args.command : "";
+    const isBgTool =
+      isBackgroundToolName(toolCall.name) ||
+      (toolKindFor(toolCall.name) === "terminal" &&
+        isBackgroundShellCommand(commandText));
+    const bgActive =
+      isBgTool &&
+      status !== "error" &&
+      (status === "pending" ||
+        isBackgroundToolName(toolCall.name) ||
+        isDetachedShellCommand(commandText));
+    const bgMeta = useMemo(
+      () =>
+        isBgTool
+          ? extractPidAndLogFromOutput(
+              commandText,
+              typeof result === "string" ? result : formatValue(result)
+            )
+          : {},
+      [isBgTool, commandText, result]
+    );
+
     const expandable =
       hasContent || !!showApproval;
 
@@ -224,8 +287,46 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
       <TraceStepRow
         kind={toolKindFor(toolCall.name)}
         name={name}
-        meta={metaPreview(args)}
-        summary={resultSummary(result, status)}
+        meta={diffFiles.length === 1 ? diffFiles[0].path : metaPreview(args)}
+        summary={diffFiles.length > 0 ? null : resultSummary(result, status)}
+        badge={
+          diffStats ? (
+            <DiffStatPills
+              additions={diffStats.additions}
+              deletions={diffStats.deletions}
+            />
+          ) : isBgTool ? (
+            <button
+              type="button"
+              title="在浮窗中查看"
+              onClick={(event) => {
+                event.stopPropagation();
+                openBackgroundCommandFloat({
+                  traceId: toolCall.id,
+                  command: commandText || toolCall.name,
+                  pid: bgMeta.pid,
+                });
+              }}
+              className={cn(
+                "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium leading-4 transition-colors",
+                bgActive
+                  ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 hover:border-emerald-500/60 hover:bg-emerald-500/15 dark:text-emerald-300"
+                  : "border-border/70 bg-muted/60 text-muted-foreground hover:bg-muted"
+              )}
+            >
+              {bgActive && (
+                <span className="relative flex size-1.5 shrink-0" aria-hidden="true">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                  <span className="relative inline-flex size-1.5 rounded-full bg-emerald-500" />
+                </span>
+              )}
+              <span>{bgActive ? "后台运行中" : "后台命令"}</span>
+              {bgActive && bgMeta.pid !== undefined && (
+                <span className="font-mono text-[10px] opacity-80">PID {bgMeta.pid}</span>
+              )}
+            </button>
+          ) : undefined
+        }
         status={traceStatus}
         open={isExpanded && expandable}
         onToggle={toggleExpanded}
@@ -248,10 +349,11 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
           />
         ) : (
           <div className="space-y-2.5">
-            {Object.keys(args).length > 0 && (
+            {diffFiles.length > 0 && <TraceDiffViewer files={diffFiles} />}
+            {visibleArgsEntries.length > 0 && (
               <CardMonoBlock label="输入">
                 <div className="space-y-0.5">
-                  {Object.entries(args).map(([key, value]) => {
+                  {visibleArgsEntries.map(([key, value]) => {
                     const preview = traceCompact(
                       String(formatValue(value, { pretty: false }))
                         .replace(/\s+/g, " ")

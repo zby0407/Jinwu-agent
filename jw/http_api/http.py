@@ -2,41 +2,39 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
+from contextlib import asynccontextmanager
 from pathlib import Path
 
-import asyncio
-from contextlib import asynccontextmanager
-
-from starlette.middleware.cors import CORSMiddleware
-from starlette.responses import PlainTextResponse, Response
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
+from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
 
+from jw import background as _background
 from jw.coding_plan_usage import collect_coding_plan_usage
 from jw.config import get_effective_config
-from jw.http_api.codex_api import CODEX_ROUTES
 from jw.http_api.bot_api import BOT_ROUTES
-from jw.http_api.data_sources_api import DATA_SOURCE_ROUTES
+from jw.http_api.codex_api import CODEX_ROUTES
+from jw.http_api.cron_api import CRON_ROUTES
 from jw.http_api.daily_papers_api import DAILY_PAPERS_ROUTES
+from jw.http_api.data_sources_api import DATA_SOURCE_ROUTES
 from jw.http_api.knowledge_api import KB_ROUTES
 from jw.http_api.literature_credentials_api import LITERATURE_CREDENTIAL_ROUTES
 from jw.http_api.maintenance import (
     DesktopMaintenanceMiddleware,
     desktop_maintenance,
 )
-from jw.http_api.cron_api import CRON_ROUTES
 from jw.http_api.mcp_connections_api import MCP_CONNECTION_ROUTES
 from jw.http_api.resource_monitor import (
     RESOURCE_MONITOR_PATH,
     get_resource_monitor,
 )
 from jw.http_api.runtime import runtime_status
-from jw.http_api.tasks_api import TASK_ROUTES, run_task_dispatcher
 from jw.http_api.scientific_data_interfaces_api import (
     SCIENTIFIC_DATA_INTERFACE_ROUTES,
 )
@@ -44,6 +42,7 @@ from jw.http_api.solar_activity_api import SOLAR_ACTIVITY_ROUTES
 from jw.http_api.solar_collections_api import SOLAR_COLLECTIONS_ROUTES
 from jw.http_api.solar_live_api import SOLAR_LIVE_ROUTES
 from jw.http_api.solarmonitor_api import SOLARMONITOR_ROUTES
+from jw.http_api.tasks_api import TASK_ROUTES, run_task_dispatcher
 from jw.http_api.thread_title_api import THREAD_TITLE_ROUTES
 from jw.http_api.usage_stats_api import USAGE_STATS_ROUTES
 from jw.http_api.workspace_git_api import WORKSPACE_GIT_ROUTES
@@ -345,6 +344,92 @@ async def post_runtime_turn(_request: Request) -> JSONResponse:
     )
 
 
+def _parse_tail_bytes(raw: str | None, *, default: int, maximum: int) -> int:
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        return default
+    return max(0, min(value, maximum))
+
+
+async def get_background_processes(request: Request) -> JSONResponse:
+    thread_id = (request.query_params.get("thread_id") or "").strip() or None
+    include_all_raw = (request.query_params.get("all") or "").strip().lower()
+    include_all = include_all_raw in {"1", "true", "yes"} or thread_id is None
+    tail_bytes = _parse_tail_bytes(
+        request.query_params.get("tail_bytes"),
+        default=4000,
+        maximum=32768,
+    )
+    items = await asyncio.to_thread(
+        _background.snapshot_all,
+        thread_id,
+        include_all=include_all,
+        tail_bytes=tail_bytes,
+    )
+    return JSONResponse(
+        {"processes": items},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def get_background_process(request: Request) -> JSONResponse:
+    process_id = request.path_params["process_id"]
+    tail_bytes = _parse_tail_bytes(
+        request.query_params.get("tail_bytes"),
+        default=8000,
+        maximum=65536,
+    )
+    item = await asyncio.to_thread(
+        _background.snapshot_one,
+        process_id,
+        tail_bytes=tail_bytes,
+    )
+    if item is None:
+        return JSONResponse(
+            {
+                "error": "not_found",
+                "message": f"No such background process: {process_id}",
+            },
+            status_code=404,
+            headers={"Cache-Control": "no-store"},
+        )
+    return JSONResponse(
+        {"process": item},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def post_stop_background_process(request: Request) -> JSONResponse:
+    process_id = request.path_params["process_id"]
+    existing = await asyncio.to_thread(
+        _background.snapshot_one,
+        process_id,
+        tail_bytes=0,
+    )
+    if existing is None:
+        return JSONResponse(
+            {
+                "error": "not_found",
+                "message": f"No such background process: {process_id}",
+            },
+            status_code=404,
+            headers={"Cache-Control": "no-store"},
+        )
+    message = await asyncio.to_thread(_background.stop, process_id)
+    updated = await asyncio.to_thread(
+        _background.snapshot_one,
+        process_id,
+        tail_bytes=4000,
+    )
+    return JSONResponse(
+        {"process": updated, "message": message},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 app = Starlette(
     lifespan=lifespan,
     middleware=[Middleware(DesktopMaintenanceMiddleware)],
@@ -354,6 +439,17 @@ app = Starlette(
         Route("/api/runtime/retry", post_runtime_retry, methods=["POST"]),
         Route("/api/runtime/schema", get_runtime_schema, methods=["GET"]),
         Route("/api/runtime/turns", post_runtime_turn, methods=["POST"]),
+        Route("/api/background-processes", get_background_processes, methods=["GET"]),
+        Route(
+            "/api/background-processes/{process_id}",
+            get_background_process,
+            methods=["GET"],
+        ),
+        Route(
+            "/api/background-processes/{process_id}/stop",
+            post_stop_background_process,
+            methods=["POST"],
+        ),
         Route("/api/desktop-maintenance", desktop_maintenance, methods=["POST"]),
         Route("/api/models", get_models, methods=["GET"]),
         Route(
