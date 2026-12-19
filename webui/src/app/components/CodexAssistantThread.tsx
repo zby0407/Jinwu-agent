@@ -20,6 +20,8 @@ import { cn } from "@/lib/utils";
 import { copyText } from "@/lib/clipboard";
 import { AssistantForkButton } from "@/app/components/AssistantForkButton";
 import { AssistantWikiIngestButton } from "@/app/components/AssistantWikiIngestButton";
+import { TaskActivityCard } from "@/app/components/bot/TaskActivityCard";
+import { TASK_ACTIVITY_PREFIX } from "@/lib/taskActivity";
 import { SubAgentCallGroup } from "@/app/components/SubAgentCallCard";
 import type {
   CodexSubAgentProgressEvent,
@@ -998,32 +1000,10 @@ function MessageBranchSwitcher({ messageId, kind }: { messageId: string; kind: "
   );
 }
 
-const taskActivityPrefix = "[金乌任务动态]";
-const taskEventNames: Record<string, string> = {
-  created: "创建了任务", updated: "更新了任务", commented: "有了新评论",
-  dispatched: "派发了任务", dispatch_updated: "运行状态更新",
-  completed: "提交了交付", canceled: "取消了任务", reopened: "重开了任务",
-};
-
 function TaskActivityMessage({ text }: { text: string }) {
-  const raw = text.slice(taskActivityPrefix.length).trim();
-  let payload: Record<string, unknown> | null = null;
-  try { payload = raw ? JSON.parse(raw) as Record<string, unknown> : null; } catch { payload = null; }
-  const events = Array.isArray(payload?.events) ? payload.events as Record<string, unknown>[] : [];
   return (
     <MessagePrimitive.Root className="group mb-5 flex justify-start">
-      <div className="bot-task-activity" role="note" data-testid="bot-task-activity">
-        <div className="bot-task-activity-head">
-          <span className="bot-task-activity-label">任务动态</span>
-          {typeof payload?.code === "string" && <span className="bot-task-activity-code">{payload.code}</span>}
-          {typeof payload?.title === "string" && <span className="bot-task-activity-title">{payload.title}</span>}
-        </div>
-        {events.length > 0 ? <p>{events.map(event => {
-          const name = taskEventNames[String(event.type)] ?? String(event.type ?? "更新");
-          const state = event.data && typeof event.data === "object" ? (event.data as Record<string, unknown>).state : null;
-          return typeof state === "string" ? `${name}（${state}）` : name;
-        }).join(" · ")}</p> : raw && <p>{raw}</p>}
-      </div>
+      <TaskActivityCard text={text} />
     </MessagePrimitive.Root>
   );
 }
@@ -1055,7 +1035,7 @@ function UserMessage({ message }: { message: ThreadMessage }) {
     }
   };
 
-  if (text.startsWith(taskActivityPrefix)) return <TaskActivityMessage text={text} />;
+  if (text.startsWith(TASK_ACTIVITY_PREFIX)) return <TaskActivityMessage text={text} />;
 
   return (
     <MessagePrimitive.Root className="group mb-5 flex justify-end">
