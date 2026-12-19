@@ -1,0 +1,87 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  detectTaskLink,
+  normalizeTaskCode,
+  parseTaskLinkHref,
+  rehypeTaskLinks,
+} from "../src/lib/taskLink.ts";
+
+test("normalizeTaskCode, detectTaskLink, and parseTaskLinkHref handle valid and invalid inputs", () => {
+  assert.equal(normalizeTaskCode("TASK-2"), "TASK-2");
+  assert.equal(normalizeTaskCode("task 2"), "TASK-2");
+  assert.equal(normalizeTaskCode("Task 12"), "TASK-12");
+  assert.equal(normalizeTaskCode("  task-03  "), "TASK-3");
+  assert.equal(detectTaskLink("TASK-5"), "TASK-5");
+  assert.equal(detectTaskLink("task-0"), null);
+  assert.equal(detectTaskLink("subtask-2"), null);
+  assert.equal(detectTaskLink("TASK-2 extra"), null);
+  assert.equal(parseTaskLinkHref("#jw-task:TASK-7"), "TASK-7");
+  assert.equal(parseTaskLinkHref("#jw-task:task%208"), "TASK-8");
+  assert.equal(parseTaskLinkHref("#other:TASK-7"), null);
+  assert.equal(parseTaskLinkHref(undefined), null);
+});
+
+test("rehypeTaskLinks converts prose and strong task mentions while skipping code, pre, and links", () => {
+  const tree = {
+    type: "root",
+    children: [
+      {
+        type: "element",
+        tagName: "p",
+        children: [
+          { type: "text", value: "请查看task 4的进展，以及 " },
+          {
+            type: "element",
+            tagName: "strong",
+            children: [{ type: "text", value: "TASK-5" }],
+          },
+          { type: "text", value: " 和 subtask-2 / my_task_2 / /task-2 / task-0 / TASK-2。" },
+        ],
+      },
+      {
+        type: "element",
+        tagName: "code",
+        children: [{ type: "text", value: "TASK-9" }],
+      },
+      {
+        type: "element",
+        tagName: "pre",
+        children: [{ type: "text", value: "TASK-10" }],
+      },
+      {
+        type: "element",
+        tagName: "a",
+        properties: { href: "https://example.com" },
+        children: [{ type: "text", value: "TASK-11" }],
+      },
+    ],
+  };
+
+  rehypeTaskLinks()(tree);
+
+  const p = tree.children[0];
+  assert.equal(p.children[0].type, "text");
+  assert.equal(p.children[0].value, "请查看");
+  assert.equal(p.children[1].tagName, "a");
+  assert.equal(p.children[1].properties.href, "#jw-task:TASK-4");
+  assert.equal(p.children[1].children[0].value, "task 4");
+
+  const strong = p.children[3];
+  assert.equal(strong.tagName, "strong");
+  assert.equal(strong.children[0].tagName, "a");
+  assert.equal(strong.children[0].properties.href, "#jw-task:TASK-5");
+  assert.equal(strong.children[0].children[0].value, "TASK-5");
+
+  const trailingText = p.children[4];
+  assert.equal(trailingText.value, " 和 subtask-2 / my_task_2 / /task-2 / task-0 / ");
+  const lastLink = p.children[5];
+  assert.equal(lastLink.tagName, "a");
+  assert.equal(lastLink.properties.href, "#jw-task:TASK-2");
+  assert.equal(lastLink.children[0].value, "TASK-2");
+
+  // code, pre, and existing anchor children remain untouched
+  assert.equal(tree.children[1].children[0].type, "text");
+  assert.equal(tree.children[2].children[0].type, "text");
+  assert.equal(tree.children[3].children[0].type, "text");
+});
