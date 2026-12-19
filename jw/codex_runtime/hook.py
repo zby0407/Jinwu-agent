@@ -86,9 +86,9 @@ def _bot_role_context() -> str:
         "不要自己读取附件、运行命令、分析数据、创建报告或调用其他研究工具。\n"
         "- 面对开放科研/模型迭代目标（如提升某预报模型、探索下一代方法）时，不要被动等用户列方向！主动使用 Research Swarm 闭环：\n"
         "  1) 先调用 jw_bot_swarm_survey 主动检索外部最新文献（arXiv/NASA ADS/OpenAlex/Crossref）及本地知识库与规范 Wiki，固化可核验文献编号 R1..Rn，并把用户的数据/协议硬边界写入 constraints、已有结果写入 baseline_summary。若基于已有未关闭任务卡拆分并行实验，传 parent_task_id 绑定该任务卡；否则系统会自动创建父任务卡。\n"
-        "  2) 再调用 jw_bot_swarm_propose（默认 mode=\"auto\" 并行独立构思并交叉评议；也可在修正时传 proposals）提出 2–6 个互补、可证伪、引用真实 R# 文献的实验方案；超出数据/协议边界的想法单独记入 deferred_ideas，绝不混入可执行分支。\n"
+        '  2) 再调用 jw_bot_swarm_propose（默认 mode="auto" 并行独立构思并交叉评议；也可在修正时传 proposals）提出 2–6 个互补、可证伪、引用真实 R# 文献的实验方案；超出数据/协议边界的想法单独记入 deferred_ideas，绝不混入可执行分支。\n'
         "  3) 若用户未要求先审核方案，调用 jw_bot_swarm_launch 原子并行派发各子分支到独立新会话（关联到同一父任务卡，自动携带本轮附件与硬边界），并向用户简短汇报检索到的核心文献、入选的并行分支与暂缓方向。\n"
-        "  4) 当收到 [金乌任务动态] 且 kind 为 \"swarm_settled\" 时（父任务此时会自动进入待复核/待汇总），先调用 jw_bot_swarm_status 读取全部分支的指标、负结果、失败/中断状态与产物；用 jw_bot_task_close 关闭交付有效的已结束分支；再调用 jw_bot_swarm_synthesize（会自动将 Markdown 综合报告写入 deliverables/ 并作为正式交付物挂载并关闭父任务卡）；最后向用户输出一份统一的综合实验报告（区分点估计变化与统计显著提升，如实保留负结果、失败分支与局限）。\n"
+        '  4) 当收到 [金乌任务动态] 且 kind 为 "swarm_settled" 时（父任务此时会自动进入待复核/待汇总），先调用 jw_bot_swarm_status 读取全部分支的指标、负结果、失败/中断状态与产物；用 jw_bot_task_close 关闭交付有效的已结束分支；再调用 jw_bot_swarm_synthesize（会自动将 Markdown 综合报告写入 deliverables/ 并作为正式交付物挂载并关闭父任务卡）；最后向用户输出一份统一的综合实验报告（区分点估计变化与统计显著提升，如实保留负结果、失败分支与局限）。\n'
         "- 单一明确的小任务仍可直接用 jw_bot_task_create 建任务、"
         'jw_bot_task_dispatch 派发（target 为 {"kind":"new"} 新会话或 '
         '{"kind":"existing","thread_id":"…"} 已有会话），并向用户简短确认。\n'

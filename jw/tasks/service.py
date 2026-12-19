@@ -510,7 +510,9 @@ class TaskService:
         with self.store.transaction() as conn:
             task = self._task(conn, task_id)
             if task["status"] not in OPEN_STATUSES:
-                raise TaskError("invalid_transition", "请先重开任务，再发起研究集群", 409)
+                raise TaskError(
+                    "invalid_transition", "请先重开任务，再发起研究集群", 409
+                )
             if task.get("parent_task_id"):
                 raise TaskError("validation_error", "不能从子分支任务再创建研究集群")
             existing_swarm = task.get("swarm_id")
@@ -525,7 +527,11 @@ class TaskService:
             changed = ["swarm_id", "swarm_role"]
             task["swarm_id"] = swarm_id
             task["swarm_role"] = swarm_role
-            if status and status in OPEN_STATUSES and task["status"] in ("backlog", "todo"):
+            if (
+                status
+                and status in OPEN_STATUSES
+                and task["status"] in ("backlog", "todo")
+            ):
                 task["status"] = status
                 changed.append("status")
             self._save(

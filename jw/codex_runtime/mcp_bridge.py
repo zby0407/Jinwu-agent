@@ -2094,9 +2094,7 @@ async def jw_bot_lit_search(
     annotations=_READ_ONLY,
     description="金乌 bot：列出研究集群（Research Swarm）及其分支进度与推荐结果。",
 )
-async def jw_bot_swarms(
-    status: str = "", limit: int = 20, ctx: Context = None
-) -> str:
+async def jw_bot_swarms(status: str = "", limit: int = 20, ctx: Context = None) -> str:
     return await _bot_tool("swarms", {"status": status, "limit": limit}, ctx)
 
 
