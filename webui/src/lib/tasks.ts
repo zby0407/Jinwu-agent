@@ -25,6 +25,77 @@ export const dispatchNames: Record<TaskDispatch["state"], string> = {
   pending: "等待派发", starting: "正在启动会话", running: "会话运行中", finished: "会话已结束",
   interrupted: "本轮已中断", failed: "派发失败", unknown: "启动状态未知", superseded: "派发已失效",
 };
+export type TaskSwarmPaper = {
+  id: string;
+  title: string;
+  authors?: string[];
+  year?: number;
+  url?: string;
+};
+export type TaskSwarmBranch = {
+  branch_key: string;
+  title: string;
+  task_id: string | null;
+  task_code: string | null;
+  task_status?: TaskStatus | null;
+  branch_state: string;
+  settled: boolean;
+  literature_refs: string[];
+};
+export type TaskSwarmDeferredIdea = {
+  title: string;
+  reason: string;
+  literature_refs?: string[];
+  future_requirement?: string;
+};
+export type TaskSwarmComparisonRow = {
+  branch_key: string;
+  outcome: string;
+  key_metrics: string;
+  vs_baseline: string;
+  statistical_note: string;
+  verdict: string;
+};
+export type TaskSwarmSynthesis = {
+  summary: string;
+  comparison_table?: TaskSwarmComparisonRow[];
+  recommended_branch?: string;
+  negative_results?: string[];
+  limitations?: string[];
+  next_steps?: string[];
+  report_path?: string;
+  synthesized_at?: string;
+};
+export type TaskSwarmProgress = {
+  total: number;
+  settled: number;
+  running: number;
+  done: number;
+  finished_open: number;
+  failed: number;
+  interrupted: number;
+  canceled: number;
+  superseded?: number;
+  all_settled: boolean;
+};
+export type TaskSwarmInfo = {
+  id: string;
+  code: string;
+  status: "surveyed" | "proposed" | "running" | "awaiting_synthesis" | "completed" | "canceled";
+  role: "parent" | "branch";
+  title: string;
+  branch_key?: string | null;
+  parent_task_id?: string | null;
+  parent_task_code?: string | null;
+  paper_count: number;
+  papers?: TaskSwarmPaper[];
+  deferred_ideas?: TaskSwarmDeferredIdea[];
+  progress: TaskSwarmProgress;
+  branches?: TaskSwarmBranch[];
+  siblings?: TaskSwarmBranch[];
+  synthesis?: TaskSwarmSynthesis | null;
+  recommended_branch?: string | null;
+};
 export type WorkspaceTask = {
   id: string; code: string; title: string; description: string; status: TaskStatus;
   priority: TaskPriority; revision: number; created_by: TaskActor;
@@ -32,6 +103,11 @@ export type WorkspaceTask = {
   latest_dispatch: TaskDispatch | null; result: TaskResult | null; cancellation_reason: string | null;
   comment_count: number; created_at: string; updated_at: string;
   completed_at: string | null; canceled_at: string | null;
+  parent_task_id?: string | null;
+  swarm_id?: string | null;
+  swarm_role?: "parent" | "branch" | null;
+  branch_key?: string | null;
+  swarm?: TaskSwarmInfo | null;
 };
 export type TaskComment = { id: string; body: string; artifacts: TaskArtifact[]; author: TaskActor; created_at: string };
 export type TaskActivity = { seq: number; type: string; actor: TaskActor; data: Record<string, unknown>; created_at: string };

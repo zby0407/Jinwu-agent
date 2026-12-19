@@ -21,11 +21,52 @@ export type BotDeliverable = {
   completed_at: string;
 };
 
+export type BotSwarmBranch = {
+  branch_key: string;
+  title: string;
+  task_id: string | null;
+  task_code: string | null;
+  branch_state: string;
+  settled: boolean;
+  literature_refs: string[];
+};
+
+export type BotSwarmProgress = {
+  total: number;
+  settled: number;
+  running: number;
+  done: number;
+  finished_open: number;
+  failed: number;
+  interrupted: number;
+  canceled: number;
+  all_settled: boolean;
+};
+
+export type BotSwarmSummary = {
+  id: string;
+  code: string;
+  title: string;
+  goal: string;
+  status: "surveyed" | "proposed" | "running" | "awaiting_synthesis" | "completed" | "canceled";
+  parent_task_id: string | null;
+  parent_task_code: string | null;
+  paper_count: number;
+  proposal_count: number;
+  deferred_count: number;
+  progress: BotSwarmProgress;
+  branches: BotSwarmBranch[];
+  recommended_branch: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
 export type BotOverview = {
   bot: BotInfo;
   workspace_revision: number;
   tasks: WorkspaceTask[];
   deliverables: BotDeliverable[];
+  swarms: BotSwarmSummary[];
 };
 
 export type BotClient = ReturnType<typeof createBotClient>;
@@ -60,6 +101,58 @@ function normalizeInfo(value: unknown): BotInfo {
   };
 }
 
+function normalizeSwarmSummary(value: unknown): BotSwarmSummary {
+  const rec = value && typeof value === "object" ? value as Record<string, unknown> : {};
+  const prog = rec.progress && typeof rec.progress === "object" ? rec.progress as Record<string, unknown> : {};
+  const statusRaw = rec.status;
+  const status =
+    statusRaw === "surveyed" || statusRaw === "proposed" || statusRaw === "running" ||
+    statusRaw === "awaiting_synthesis" || statusRaw === "completed" || statusRaw === "canceled"
+      ? statusRaw
+      : "surveyed";
+  const branches: BotSwarmBranch[] = Array.isArray(rec.branches)
+    ? rec.branches.map(item => {
+        const b = item && typeof item === "object" ? item as Record<string, unknown> : {};
+        return {
+          branch_key: typeof b.branch_key === "string" ? b.branch_key : "",
+          title: typeof b.title === "string" ? b.title : "",
+          task_id: typeof b.task_id === "string" ? b.task_id : null,
+          task_code: typeof b.task_code === "string" ? b.task_code : null,
+          branch_state: typeof b.branch_state === "string" ? b.branch_state : "pending",
+          settled: b.settled === true,
+          literature_refs: Array.isArray(b.literature_refs) ? b.literature_refs.filter((r): r is string => typeof r === "string") : [],
+        };
+      })
+    : [];
+  return {
+    id: typeof rec.id === "string" ? rec.id : "",
+    code: typeof rec.code === "string" ? rec.code : "",
+    title: typeof rec.title === "string" ? rec.title : "",
+    goal: typeof rec.goal === "string" ? rec.goal : "",
+    status,
+    parent_task_id: typeof rec.parent_task_id === "string" ? rec.parent_task_id : null,
+    parent_task_code: typeof rec.parent_task_code === "string" ? rec.parent_task_code : null,
+    paper_count: typeof rec.paper_count === "number" ? rec.paper_count : 0,
+    proposal_count: typeof rec.proposal_count === "number" ? rec.proposal_count : 0,
+    deferred_count: typeof rec.deferred_count === "number" ? rec.deferred_count : 0,
+    progress: {
+      total: typeof prog.total === "number" ? prog.total : branches.length,
+      settled: typeof prog.settled === "number" ? prog.settled : 0,
+      running: typeof prog.running === "number" ? prog.running : 0,
+      done: typeof prog.done === "number" ? prog.done : 0,
+      finished_open: typeof prog.finished_open === "number" ? prog.finished_open : 0,
+      failed: typeof prog.failed === "number" ? prog.failed : 0,
+      interrupted: typeof prog.interrupted === "number" ? prog.interrupted : 0,
+      canceled: typeof prog.canceled === "number" ? prog.canceled : 0,
+      all_settled: prog.all_settled === true,
+    },
+    branches,
+    recommended_branch: typeof rec.recommended_branch === "string" ? rec.recommended_branch : null,
+    created_at: typeof rec.created_at === "string" ? rec.created_at : "",
+    updated_at: typeof rec.updated_at === "string" ? rec.updated_at : "",
+  };
+}
+
 function normalizeOverview(value: unknown): BotOverview {
   const record = value && typeof value === "object" ? value as Record<string, unknown> : {};
   return {
@@ -67,6 +160,7 @@ function normalizeOverview(value: unknown): BotOverview {
     workspace_revision: typeof record.workspace_revision === "number" ? record.workspace_revision : 0,
     tasks: Array.isArray(record.tasks) ? record.tasks as WorkspaceTask[] : [],
     deliverables: Array.isArray(record.deliverables) ? record.deliverables as BotDeliverable[] : [],
+    swarms: Array.isArray(record.swarms) ? record.swarms.map(normalizeSwarmSummary) : [],
   };
 }
 
@@ -92,6 +186,14 @@ export function createBotClient(config: { deploymentUrl: string; langsmithApiKey
     },
     async enable(signal?: AbortSignal) {
       return normalizeInfo(await request("/api/bot/enable", signal, "POST"));
+    },
+    async swarms(signal?: AbortSignal) {
+      const payload = await request("/api/bot/swarms", signal);
+      return Array.isArray(payload?.items) ? payload.items.map(normalizeSwarmSummary) : [];
+    },
+    async swarm(swarmId: string, signal?: AbortSignal) {
+      const payload = await request(`/api/bot/swarms/${encodeURIComponent(swarmId)}`, signal);
+      return payload?.swarm ?? null;
     },
   };
 }

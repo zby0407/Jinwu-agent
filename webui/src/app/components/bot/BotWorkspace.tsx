@@ -82,6 +82,7 @@ export function BotWorkspace({ config, open, onClose, panelSize, onOpenThread }:
 
   const tasks = overview.overview?.tasks ?? [];
   const deliveries = overview.overview?.deliverables ?? [];
+  const swarms = overview.overview?.swarms ?? [];
   const error = mutationError || overview.error;
 
   return <>
@@ -92,6 +93,7 @@ export function BotWorkspace({ config, open, onClose, panelSize, onOpenThread }:
       onTab={setTab}
       tasks={tasks}
       deliveries={deliveries}
+      swarms={swarms}
       conversations={overview.conversations}
       selectedId={selectedId}
       detail={detail.detail}

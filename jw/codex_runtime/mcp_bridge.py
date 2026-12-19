@@ -1859,7 +1859,7 @@ async def _bot_tool(operation: str, arguments: dict[str, Any], ctx: Context) -> 
         thread_id = await asyncio.to_thread(_task_caller_thread, ctx)
         base, wake = await asyncio.to_thread(_bot_execution, thread_id)
         turn = None
-        if operation == "dispatch":
+        if operation in {"dispatch", "swarm_launch"}:
             from jw.workspaces import read_binding
             from jw.codex_runtime.research_control import session_state
 
@@ -2055,6 +2055,204 @@ async def jw_bot_task_cancel(
             "reason": reason,
             "mutation_id": mutation_id,
         },
+        ctx,
+    )
+
+
+@mcp.tool(
+    annotations=_READ_ONLY,
+    description="金乌 bot：主动检索外部最新文献（arXiv/NASA ADS/OpenAlex/Crossref）及本地知识库摘要与规范 Wiki 锚点，供自主研究构思使用。",
+)
+async def jw_bot_lit_search(
+    query: str,
+    queries: list[str] | None = None,
+    source: str = "all",
+    limit: int = 6,
+    from_year: int = 0,
+    to_year: int = 0,
+    sort: str = "recent",
+    include_kb: bool = True,
+    ctx: Context = None,
+) -> str:
+    return await _bot_tool(
+        "lit_search",
+        {
+            "query": query,
+            "queries": queries,
+            "source": source,
+            "limit": limit,
+            "from_year": from_year,
+            "to_year": to_year,
+            "sort": sort,
+            "include_kb": include_kb,
+        },
+        ctx,
+    )
+
+
+@mcp.tool(
+    annotations=_READ_ONLY,
+    description="金乌 bot：列出研究集群（Research Swarm）及其分支进度与推荐结果。",
+)
+async def jw_bot_swarms(
+    status: str = "", limit: int = 20, ctx: Context = None
+) -> str:
+    return await _bot_tool("swarms", {"status": status, "limit": limit}, ctx)
+
+
+@mcp.tool(
+    annotations=_READ_ONLY,
+    description="金乌 bot：读取指定研究集群的完整文献快照、实验方案、交叉评议、分支状态/结论/产物及综合报告。",
+)
+async def jw_bot_swarm_status(swarm_id: str, ctx: Context = None) -> str:
+    return await _bot_tool("swarm_status", {"swarm_id": swarm_id}, ctx)
+
+
+@mcp.tool(
+    description="金乌 bot：发起或补充研究集群的文献调研（主动检索外部最新论文 + 本地知识库与规范 Wiki），固化可追溯文献编号 R1..Rn。新建集群时可传 parent_task_id 绑定已有未关闭任务卡（否则自动创建父任务卡）；传入 swarm_id 可在已有草稿上补充文献。",
+)
+async def jw_bot_swarm_survey(
+    goal: str,
+    queries: list[str] | None = None,
+    title: str = "",
+    constraints: str = "",
+    baseline_summary: str = "",
+    from_year: int = 0,
+    to_year: int = 0,
+    source: str = "all",
+    limit_per_query: int = 6,
+    sort: str = "recent",
+    include_kb: bool = True,
+    allow_network: bool = True,
+    swarm_id: str = "",
+    parent_task_id: str = "",
+    priority: str = "normal",
+    ctx: Context = None,
+) -> str:
+    arguments: dict[str, Any] = {
+        "goal": goal,
+        "title": title,
+        "constraints": constraints,
+        "baseline_summary": baseline_summary,
+        "to_year": to_year,
+        "source": source,
+        "limit_per_query": limit_per_query,
+        "sort": sort,
+        "include_kb": include_kb,
+        "allow_network": allow_network,
+        "priority": priority,
+    }
+    if queries is not None:
+        arguments["queries"] = queries
+    if from_year > 0:
+        arguments["from_year"] = from_year
+    if swarm_id:
+        arguments["swarm_id"] = swarm_id
+    if parent_task_id:
+        arguments["parent_task_id"] = parent_task_id
+    return await _bot_tool("swarm_survey", arguments, ctx)
+
+
+@mcp.tool(
+    description="金乌 bot：基于调研文献为研究集群自主生成（mode=auto，并行独立构思+交叉评议）或校验写入（mode=manual，传 proposals）2–6 个可证伪实验方案；超出数据/协议边界的想法记入 deferred_ideas。",
+)
+async def jw_bot_swarm_propose(
+    swarm_id: str,
+    mode: str = "auto",
+    proposals: list[dict[str, Any]] | None = None,
+    angles: list[str] | None = None,
+    num_branches: int = 4,
+    critique: bool = True,
+    deferred_ideas: list[dict[str, Any]] | None = None,
+    ctx: Context = None,
+) -> str:
+    arguments: dict[str, Any] = {
+        "swarm_id": swarm_id,
+        "mode": mode,
+        "num_branches": num_branches,
+        "critique": critique,
+    }
+    if proposals is not None:
+        arguments["proposals"] = proposals
+    if angles is not None:
+        arguments["angles"] = angles
+    if deferred_ideas is not None:
+        arguments["deferred_ideas"] = deferred_ideas
+    return await _bot_tool("swarm_propose", arguments, ctx)
+
+
+@mcp.tool(
+    description="金乌 bot：原子并行启动研究集群的全部或选定实验分支（每个分支独立建卡并派发到新会话，自动携带本轮附件与硬边界）。仅用户明确指定模型时传 model 和 model_provider。mutation_id 为新 UUID，重试复用原 id。",
+)
+async def jw_bot_swarm_launch(
+    swarm_id: str,
+    mutation_id: str,
+    selected_branches: list[str] | None = None,
+    shared_instructions: str = "",
+    priority: str = "normal",
+    ctx: Context = None,
+    *,
+    model: str | None = None,
+    model_provider: str | None = None,
+) -> str:
+    arguments: dict[str, Any] = {
+        "swarm_id": swarm_id,
+        "mutation_id": mutation_id,
+        "shared_instructions": shared_instructions,
+        "priority": priority,
+    }
+    if selected_branches is not None:
+        arguments["selected_branches"] = selected_branches
+    if model is not None:
+        arguments["model"] = model
+    if model_provider is not None:
+        arguments["model_provider"] = model_provider
+    return await _bot_tool("swarm_launch", arguments, ctx)
+
+
+@mcp.tool(
+    description="金乌 bot：全部并行分支收敛后，持久化统一的综合对比报告（含推荐分支、对比表、负结果、局限与下一步）。mutation_id 为新 UUID，重试复用原 id。",
+)
+async def jw_bot_swarm_synthesize(
+    swarm_id: str,
+    mutation_id: str,
+    summary: str,
+    comparison_table: list[dict[str, Any]] | None = None,
+    recommended_branch: str = "none",
+    negative_results: list[str] | None = None,
+    limitations: list[str] | None = None,
+    next_steps: list[str] | None = None,
+    ctx: Context = None,
+) -> str:
+    arguments: dict[str, Any] = {
+        "swarm_id": swarm_id,
+        "mutation_id": mutation_id,
+        "summary": summary,
+        "recommended_branch": recommended_branch,
+    }
+    if comparison_table is not None:
+        arguments["comparison_table"] = comparison_table
+    if negative_results is not None:
+        arguments["negative_results"] = negative_results
+    if limitations is not None:
+        arguments["limitations"] = limitations
+    if next_steps is not None:
+        arguments["next_steps"] = next_steps
+    return await _bot_tool("swarm_synthesize", arguments, ctx)
+
+
+@mcp.tool(
+    description="金乌 bot：取消研究集群及其尚未结束的分支任务。mutation_id 为新 UUID，重试复用原 id。",
+)
+async def jw_bot_swarm_cancel(
+    swarm_id: str,
+    mutation_id: str,
+    reason: str,
+    ctx: Context = None,
+) -> str:
+    return await _bot_tool(
+        "swarm_cancel",
+        {"swarm_id": swarm_id, "mutation_id": mutation_id, "reason": reason},
         ctx,
     )
 

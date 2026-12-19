@@ -34,7 +34,7 @@ class TaskStore:
             )
             conn.executemany(
                 "INSERT OR IGNORE INTO meta VALUES (?,?)",
-                (("revision", 0), ("sequence", 0)),
+                (("revision", 0), ("sequence", 0), ("swarm_sequence", 0)),
             )
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS tasks (
@@ -73,6 +73,26 @@ class TaskStore:
                 CREATE TABLE IF NOT EXISTS bot_task_cursor (
                     task_id TEXT PRIMARY KEY, cursor INTEGER NOT NULL
                 )""")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS bot_swarms (
+                    id TEXT PRIMARY KEY,
+                    code TEXT NOT NULL UNIQUE,
+                    status TEXT NOT NULL,
+                    document TEXT NOT NULL CHECK(json_valid(document)),
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )""")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS bot_swarm_branches (
+                    swarm_id TEXT NOT NULL REFERENCES bot_swarms(id),
+                    branch_key TEXT NOT NULL,
+                    task_id TEXT,
+                    document TEXT NOT NULL CHECK(json_valid(document)),
+                    PRIMARY KEY(swarm_id, branch_key)
+                )""")
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_bot_swarm_branches_task_id
+                    ON bot_swarm_branches(task_id)""")
             conn.execute("PRAGMA user_version=1")
 
     @contextmanager

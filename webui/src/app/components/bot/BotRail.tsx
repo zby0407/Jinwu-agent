@@ -11,7 +11,7 @@ import {
   type TaskStatus,
   type WorkspaceTask,
 } from "@/lib/tasks";
-import { botOpenStatuses, type BotDeliverable } from "@/lib/bot";
+import { botOpenStatuses, type BotDeliverable, type BotSwarmSummary } from "@/lib/bot";
 import { TaskDetail } from "@/app/components/tasks/TaskDetail";
 import type { TaskDetailData } from "@/app/hooks/useWorkspaceTasks";
 import type { TaskAction } from "@/app/components/tasks/TaskDialogs";
@@ -55,13 +55,64 @@ function RailDelivery({ deliverable, onSelect }: { deliverable: BotDeliverable; 
   </button>;
 }
 
-export function BotRail({ open, size, tab, onTab, tasks, deliveries, conversations, selectedId, detail, loading, error, client, claimFocus, onClose, onSelectTask, onBack, onCreateTask, onAction, onStatus, onSaved, onRefresh, onOpenThread }: {
+const swarmStatusLabels: Record<BotSwarmSummary["status"], string> = {
+  surveyed: "已调研",
+  proposed: "待启动",
+  running: "并行中",
+  awaiting_synthesis: "待汇总",
+  completed: "已汇总",
+  canceled: "已取消",
+};
+
+function RailSwarmRow({ swarm, onSelectTask }: { swarm: BotSwarmSummary; onSelectTask: (id: string) => void }) {
+  return <div className="bot-rail-task" data-testid={`bot-swarm-${swarm.code}`} style={{ display: "flex", flexDirection: "column", alignItems: "stretch", gap: "6px", cursor: "default" }}>
+    <span className="bot-rail-task-main">
+      <span className="bot-rail-task-line">
+        <span className="bot-rail-task-code">{swarm.code}</span>
+        {swarm.parent_task_id
+          ? <button type="button" className="bot-text-button bot-rail-task-title" style={{ textAlign: "left", padding: 0 }} onClick={() => onSelectTask(swarm.parent_task_id!)}>{swarm.title}</button>
+          : <span className="bot-rail-task-title">{swarm.title}</span>}
+      </span>
+      <span className="bot-rail-task-meta">
+        <span>{swarmStatusLabels[swarm.status]}</span>
+        <span aria-hidden="true">·</span>
+        <span>文献 {swarm.paper_count}</span>
+        {swarm.progress.total > 0 && <>
+          <span aria-hidden="true">·</span>
+          <span>{swarm.progress.settled}/{swarm.progress.total} 收敛</span>
+        </>}
+        {swarm.recommended_branch && swarm.recommended_branch !== "none" && <>
+          <span aria-hidden="true">·</span>
+          <span>推荐 {swarm.recommended_branch}</span>
+        </>}
+      </span>
+    </span>
+    {swarm.branches.length > 0 && <span style={{ display: "flex", flexWrap: "wrap", gap: "4px" }}>
+      {swarm.branches.map(branch => (
+        <button
+          key={branch.branch_key}
+          type="button"
+          className="bot-text-button"
+          style={{ fontSize: "11px", padding: "2px 6px" }}
+          disabled={!branch.task_id}
+          onClick={() => branch.task_id && onSelectTask(branch.task_id)}
+          title={branch.title}
+        >
+          {branch.branch_key} ({branch.branch_state})
+        </button>
+      ))}
+    </span>}
+  </div>;
+}
+
+export function BotRail({ open, size, tab, onTab, tasks, deliveries, swarms = [], conversations, selectedId, detail, loading, error, client, claimFocus, onClose, onSelectTask, onBack, onCreateTask, onAction, onStatus, onSaved, onRefresh, onOpenThread }: {
   open: boolean;
   size?: SidebarSize;
   tab: "tasks" | "deliveries";
   onTab: (tab: "tasks" | "deliveries") => void;
   tasks: WorkspaceTask[];
   deliveries: BotDeliverable[];
+  swarms?: BotSwarmSummary[];
   conversations: TaskConversation[];
   selectedId: string | null;
   detail: TaskDetailData | null;
@@ -130,6 +181,7 @@ export function BotRail({ open, size, tab, onTab, tasks, deliveries, conversatio
           onSaved={onSaved}
           onRefresh={onRefresh}
           onOpenThread={onOpenThread}
+          onSelectTask={onSelectTask}
         />}
       </> : <>
         <div className="bot-rail-bar">
@@ -143,6 +195,10 @@ export function BotRail({ open, size, tab, onTab, tasks, deliveries, conversatio
           {loading && !tasks.length && <p className="bot-rail-loading" role="status"><Loader2 size={14} className="bot-spin" />正在读取任务…</p>}
           {error && <div className="bot-error bot-rail-error" role="alert">{error}<button type="button" onClick={onRefresh}>重新加载</button></div>}
           {tab === "tasks" ? <>
+            {swarms.length > 0 && <section className="bot-rail-section" aria-label="并行实验集群">
+              <div className="bot-rail-section-head"><h2>并行实验集群</h2></div>
+              <div className="bot-rail-list">{swarms.map(swarm => <RailSwarmRow key={swarm.id} swarm={swarm} onSelectTask={onSelectTask} />)}</div>
+            </section>}
             <section className="bot-rail-section" aria-label="进行中的任务">
               <div className="bot-rail-section-head"><h2>进行中</h2><button type="button" className="bot-text-button" data-bot-create-task onClick={onCreateTask}><Plus size={13} />新建</button></div>
               {openTasks.length === 0 ? <p className="bot-rail-empty">还没有进行中的任务。在对话里告诉 bot 要做什么，它会建好并派给会话。</p>

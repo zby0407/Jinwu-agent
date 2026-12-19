@@ -47,6 +47,46 @@ test("bot overview tolerates missing task arrays and falls back to idle", async 
   assert.equal(overview.workspace_revision, 7);
   assert.deepEqual(overview.tasks, []);
   assert.deepEqual(overview.deliverables, []);
+  assert.deepEqual(overview.swarms, []);
+});
+
+test("bot client normalizes swarms from overview and list endpoint", async () => {
+  const calls = [];
+  const sampleSwarm = {
+    id: "sw-1",
+    code: "SWARM-1",
+    title: "JW-FD v4",
+    goal: "提升 pAUC10",
+    status: "awaiting_synthesis",
+    parent_task_id: "t-parent",
+    parent_task_code: "TASK-10",
+    paper_count: 5,
+    proposal_count: 3,
+    deferred_count: 1,
+    progress: { total: 3, settled: 3, running: 0, done: 2, finished_open: 0, failed: 1, interrupted: 0, canceled: 0, all_settled: true },
+    branches: [{ branch_key: "loyo", title: "年份留一", task_id: "t-1", task_code: "TASK-1", branch_state: "done", settled: true, literature_refs: ["R1"] }],
+    recommended_branch: "loyo",
+    created_at: "2026-12-19T00:00:00Z",
+    updated_at: "2026-12-19T01:00:00Z",
+  };
+  const client = createBotClient({ deploymentUrl: "/be" }, async (url, init) => {
+    calls.push({ url, method: init.method });
+    if (url.endsWith("/api/bot/swarms")) return response({ items: [sampleSwarm], total: 1 });
+    return response({ swarm: { ...sampleSwarm, synthesis: { summary: "ok" } } });
+  });
+  const list = await client.swarms();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].code, "SWARM-1");
+  assert.equal(list[0].parent_task_id, "t-parent");
+  assert.equal(list[0].parent_task_code, "TASK-10");
+  assert.equal(list[0].progress.all_settled, true);
+  assert.equal(list[0].branches[0].branch_key, "loyo");
+  const detail = await client.swarm("sw-1");
+  assert.equal(detail.synthesis.summary, "ok");
+  assert.deepEqual(calls, [
+    { url: "/be/api/bot/swarms", method: "GET" },
+    { url: "/be/api/bot/swarms/sw-1", method: "GET" },
+  ]);
 });
 
 test("bot API failures surface the task error envelope", async () => {
