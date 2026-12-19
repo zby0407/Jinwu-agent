@@ -21,6 +21,14 @@ OPERATIONS = (
     "comment",
     "close",
     "cancel",
+    "lit_search",
+    "swarms",
+    "swarm_status",
+    "swarm_survey",
+    "swarm_propose",
+    "swarm_launch",
+    "swarm_synthesize",
+    "swarm_cancel",
 )
 
 
@@ -107,6 +115,58 @@ def run_bot_tool(
                     None,
                 )
             )
+        if operation == "lit_search":
+            from jw.bot.swarm import search_literature_for_bot
+
+            queries = arguments.get("queries")
+            if not queries:
+                single = str(arguments.get("query") or "").strip()
+                queries = [single] if single else []
+            return search_literature_for_bot(
+                queries,
+                source=str(arguments.get("source") or "all"),
+                limit_per_query=_integer(arguments.get("limit", 6), "limit", 1, 15),
+                from_year=int(arguments.get("from_year") or 0),
+                to_year=int(arguments.get("to_year") or 0),
+                sort=str(arguments.get("sort") or "recent"),
+                include_kb=bool(arguments.get("include_kb", True)),
+                allow_network=bool(arguments.get("allow_network", True)),
+                kb_query_text=str(arguments.get("query") or ""),
+            )
+        if operation == "swarms":
+            from jw.bot.swarm import list_swarms
+
+            return list_swarms(
+                service,
+                status=str(arguments.get("status") or ""),
+                limit=_integer(arguments.get("limit", 20), "limit", 1, 100),
+            )
+        if operation == "swarm_status":
+            from jw.bot.swarm import swarm_status
+
+            return swarm_status(service, _uuid(arguments.get("swarm_id"), "swarm_id"))
+        if operation == "swarm_survey":
+            from jw.bot.swarm import survey_swarm
+
+            return survey_swarm(service, arguments, actor=actor, wake=wake)
+        if operation == "swarm_propose":
+            from jw.bot.swarm import propose_swarm
+
+            return propose_swarm(service, arguments, actor=actor, wake=wake)
+        if operation == "swarm_launch":
+            from jw.bot.swarm import launch_swarm
+
+            return launch_swarm(
+                service, arguments, actor=actor, wake=wake, bot_turn=turn
+            )
+        if operation == "swarm_synthesize":
+            from jw.bot.swarm import synthesize_swarm
+
+            return synthesize_swarm(service, arguments, actor=actor, wake=wake)
+        if operation == "swarm_cancel":
+            from jw.bot.swarm import cancel_swarm
+
+            return cancel_swarm(service, arguments, actor=actor, wake=wake)
         mutation_id = _uuid(arguments.get("mutation_id"), "mutation_id")
         if wake is not None and operation in {"create", "dispatch"}:
             raise TaskError(

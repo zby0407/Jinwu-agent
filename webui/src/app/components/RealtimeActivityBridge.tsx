@@ -13,6 +13,10 @@ import type { TodoItem } from "@/app/types/types";
 import { setResearchRunActive } from "@/lib/researchRunStatus";
 import { activeRunProgressList } from "@/lib/runProgress.js";
 import type { ActiveRunProgress } from "@/lib/runProgress.js";
+import {
+  extractCodexSubAgentRuns,
+  type CodexSubAgentRun,
+} from "@/lib/codexAssistantMessages";
 
 function getLatestToolCalls(
   messages: Message[],
@@ -116,6 +120,38 @@ function sameTodos(a: TodoItem[], b: TodoItem[]): boolean {
   );
 }
 
+function sameSubAgentRuns(
+  a: CodexSubAgentRun[],
+  b: CodexSubAgentRun[]
+): boolean {
+  return (
+    a === b ||
+    (a.length === b.length &&
+      a.every((item, index) => {
+        const other = b[index];
+        return (
+          item.id === other?.id &&
+          item.agent === other.agent &&
+          item.task === other.task &&
+          item.status === other.status &&
+          item.state === other.state &&
+          item.startedAtMs === other.startedAtMs &&
+          item.completedAtMs === other.completedAtMs &&
+          item.resultText === other.resultText &&
+          item.error === other.error &&
+          item.toolCount === other.toolCount &&
+          item.progress.length === other.progress.length &&
+          item.progress[item.progress.length - 1]?.name ===
+            other.progress[other.progress.length - 1]?.name &&
+          item.progress[item.progress.length - 1]?.type ===
+            other.progress[other.progress.length - 1]?.type &&
+          item.progress[item.progress.length - 1]?.output ===
+            other.progress[other.progress.length - 1]?.output
+        );
+      }))
+  );
+}
+
 function sameActivityState(
   prev: RealtimeActivityState,
   next: RealtimeActivityState
@@ -126,14 +162,22 @@ function sameActivityState(
     prev.interruptType === next.interruptType &&
     sameToolCalls(prev.activeToolCalls, next.activeToolCalls) &&
     sameSubAgents(prev.subAgents, next.subAgents) &&
+    sameSubAgentRuns(prev.subAgentRuns, next.subAgentRuns) &&
     sameRunProgress(prev.runProgress, next.runProgress) &&
     sameTodos(prev.todos, next.todos)
   );
 }
 
 export function RealtimeActivityBridge() {
-  const { isLoading, interrupt, messages, subAgentActivity, runProgress, todos } =
-    useChatContext();
+  const {
+    isLoading,
+    interrupt,
+    messages,
+    codexItems,
+    subAgentActivity,
+    runProgress,
+    todos,
+  } = useChatContext();
   const { state, setState } = useRealtimeActivity();
 
   const activeToolCalls = useMemo(
@@ -150,6 +194,11 @@ export function RealtimeActivityBridge() {
       latestStep: steps[steps.length - 1],
     }));
   }, [isLoading, subAgentActivity]);
+
+  const subAgentRuns = useMemo<CodexSubAgentRun[]>(
+    () => extractCodexSubAgentRuns(Array.isArray(codexItems) ? codexItems : []),
+    [codexItems]
+  );
 
   const progressOperations = useMemo(
     () => (isLoading ? activeRunProgressList(runProgress) : []),
@@ -177,6 +226,7 @@ export function RealtimeActivityBridge() {
       interruptType,
       activeToolCalls,
       subAgents,
+      subAgentRuns,
       runProgress: progressOperations,
       todos: visibleTodos,
     };
@@ -189,6 +239,7 @@ export function RealtimeActivityBridge() {
     interruptType,
     activeToolCalls,
     subAgents,
+    subAgentRuns,
     progressOperations,
     visibleTodos,
     state,

@@ -464,3 +464,75 @@ test("keeps commentary inside the trace when its turn is not the active one", as
     ["text", "tool-call"]
   );
 });
+
+test("extractCodexSubAgentRuns extracts both native and MCP sub-agent runs with status and progress", async () => {
+  const { extractCodexSubAgentRuns } = await loadConverter();
+  const childId = "child-thread-42";
+  const startPayload = JSON.stringify({
+    status: "ok",
+    job_id: "job-99",
+    state: "running",
+    agent: "data-analyst",
+  });
+  const runs = extractCodexSubAgentRuns([
+    {
+      type: "collabAgentToolCall",
+      id: "spawn-1",
+      tool: "spawnAgent",
+      receiverThreadIds: [childId],
+      prompt: "JINWU_SPECIALIST:literature-reviewer\nSummarize flare papers",
+      agentsStates: { [childId]: { status: "running", message: null } },
+      status: "completed",
+      startedAtMs: 1000,
+    },
+    {
+      type: "collabAgentToolCall",
+      id: "wait-1",
+      tool: "wait",
+      receiverThreadIds: [childId],
+      childItemsByThreadId: {
+        [childId]: [
+          {
+            type: "commandExecution",
+            id: "c1",
+            command: "ls papers",
+            status: "completed",
+            aggregatedOutput: "paper1.pdf",
+          },
+        ],
+      },
+      agentsStates: {
+        [childId]: { status: "completed", message: "Found 3 key papers." },
+      },
+      status: "completed",
+      completedAtMs: 4500,
+    },
+    {
+      type: "mcpToolCall",
+      id: "mcp-start",
+      server: "jw",
+      tool: "jw_subagent_start",
+      status: "completed",
+      arguments: { agent: "data-analyst", task: "Plot lightcurve" },
+      result: { structuredContent: { result: startPayload } },
+      startedAtMs: 5000,
+    },
+  ]);
+
+  assert.equal(runs.length, 2);
+  assert.equal(runs[0].id, `native-subagent-${childId}`);
+  assert.equal(runs[0].agent, "literature-reviewer");
+  assert.equal(runs[0].task, "Summarize flare papers");
+  assert.equal(runs[0].status, "completed");
+  assert.equal(runs[0].native, true);
+  assert.equal(runs[0].startedAtMs, 1000);
+  assert.equal(runs[0].completedAtMs, 4500);
+  assert.equal(runs[0].toolCount, 1);
+  assert.equal(runs[0].resultText, "Found 3 key papers.");
+
+  assert.equal(runs[1].id, "jw-subagent-job-99");
+  assert.equal(runs[1].agent, "data-analyst");
+  assert.equal(runs[1].task, "Plot lightcurve");
+  assert.equal(runs[1].status, "running");
+  assert.equal(runs[1].native, false);
+});

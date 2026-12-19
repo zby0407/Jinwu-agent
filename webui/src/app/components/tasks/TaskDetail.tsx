@@ -75,11 +75,11 @@ export function TaskPanel({ open, label, code, status, size, onClose, children }
   </aside>;
 }
 
-export function TaskDetail({ data, loading, error, client, conversations, claimFocus, onAction, onStatus, onSaved, onRefresh, onOpenThread }: {
+export function TaskDetail({ data, loading, error, client, conversations, claimFocus, onAction, onStatus, onSaved, onRefresh, onOpenThread, onSelectTask }: {
   data: TaskDetailData | null; loading: boolean; error: string; client: TaskClient; conversations: TaskConversation[];
   claimFocus: () => boolean; onAction: (action: TaskAction, task: WorkspaceTask) => void;
   onStatus: (task: WorkspaceTask, status: TaskStatus) => void; onSaved: (response: TaskResponse) => void;
-  onRefresh: () => void; onOpenThread: (id: string) => void;
+  onRefresh: () => void; onOpenThread: (id: string) => void; onSelectTask?: (id: string) => void;
 }) {
   const [editor, setEditor] = useState<TaskEditor | null>(null);
   const [comment, setComment] = useState("");
@@ -203,6 +203,53 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
       </div>
 
       {!editor && <div className="task-description">{task.description ? <TaskMarkdown content={task.description} /> : <button type="button" className="task-text-button" onClick={() => setEditor(editorFor(task))}>添加描述…</button>}</div>}
+
+      {task.swarm && task.swarm.role === "parent" && <section className="task-dispatch-state task-swarm-section" aria-label="并行研究集群">
+        <div>
+          <strong>{task.swarm.code} · 并行研究集群</strong>
+          <span>{task.swarm.progress.settled}/{task.swarm.progress.total} 收敛 · 文献 {task.swarm.paper_count}</span>
+        </div>
+        {task.swarm.synthesis?.recommended_branch && task.swarm.synthesis.recommended_branch !== "none" && <p>推荐分支：<strong>{task.swarm.synthesis.recommended_branch}</strong></p>}
+        {task.swarm.branches && task.swarm.branches.length > 0 && <div style={{ display: "flex", flexDirection: "column", gap: "4px", marginTop: "6px" }}>
+          {task.swarm.branches.map(branch => (
+            <button key={branch.branch_key} type="button" className="task-text-button" style={{ justifyContent: "space-between", textAlign: "left" }} disabled={!branch.task_id || !onSelectTask} onClick={() => branch.task_id && onSelectTask?.(branch.task_id)}>
+              <span>{branch.task_code ?? branch.branch_key} · {branch.title}</span>
+              <span>{branch.branch_state}</span>
+            </button>
+          ))}
+        </div>}
+        {task.swarm.synthesis?.comparison_table && task.swarm.synthesis.comparison_table.length > 0 && <div style={{ overflowX: "auto", marginTop: "8px" }}>
+          <table style={{ width: "100%", fontSize: "12px", borderCollapse: "collapse" }}>
+            <thead><tr><th align="left">分支</th><th align="left">结果</th><th align="left">指标</th><th align="left">相对基线</th><th align="left">判定</th></tr></thead>
+            <tbody>{task.swarm.synthesis.comparison_table.map(row => (
+              <tr key={row.branch_key}><td>{row.branch_key}</td><td>{row.outcome}</td><td>{row.key_metrics}</td><td>{row.vs_baseline}</td><td>{row.verdict}</td></tr>
+            ))}</tbody>
+          </table>
+        </div>}
+        {task.swarm.papers && task.swarm.papers.length > 0 && <details style={{ marginTop: "6px" }}><summary>检索文献依据 · {task.swarm.papers.length}</summary>
+          <ul style={{ margin: "4px 0 0 16px", fontSize: "12px" }}>{task.swarm.papers.map(paper => (
+            <li key={paper.id}><strong>[{paper.id}]</strong> {paper.url ? <a href={paper.url} target="_blank" rel="noreferrer">{paper.title}</a> : paper.title} {paper.year ? `(${paper.year})` : ""}</li>
+          ))}</ul>
+        </details>}
+        {task.swarm.deferred_ideas && task.swarm.deferred_ideas.length > 0 && <details style={{ marginTop: "4px" }}><summary>暂缓方向（超边界） · {task.swarm.deferred_ideas.length}</summary>
+          <ul style={{ margin: "4px 0 0 16px", fontSize: "12px" }}>{task.swarm.deferred_ideas.map((idea, idx) => (
+            <li key={idx}><strong>{idea.title}</strong>：{idea.reason}</li>
+          ))}</ul>
+        </details>}
+      </section>}
+
+      {task.swarm && task.swarm.role === "branch" && <section className="task-dispatch-state task-swarm-section" aria-label="所属研究集群">
+        <div>
+          <strong>{task.swarm.code} · 分支 {task.swarm.branch_key ?? ""}</strong>
+          {task.swarm.parent_task_id && onSelectTask && <button type="button" className="task-text-button" onClick={() => onSelectTask(task.swarm!.parent_task_id!)}>← 返回父任务 {task.swarm.parent_task_code ?? ""}</button>}
+        </div>
+        {task.swarm.siblings && task.swarm.siblings.length > 0 && <div style={{ display: "flex", flexWrap: "wrap", gap: "4px", marginTop: "4px" }}>
+          <span style={{ fontSize: "12px" }}>兄弟分支：</span>
+          {task.swarm.siblings.map(sib => (
+            <button key={sib.branch_key} type="button" className="task-text-button" style={{ fontSize: "12px" }} disabled={!sib.task_id || !onSelectTask} onClick={() => sib.task_id && onSelectTask?.(sib.task_id)}>{sib.branch_key} ({sib.branch_state})</button>
+          ))}
+        </div>}
+      </section>}
 
       {dispatch && <section className="task-dispatch-state" data-state={dispatch.state} aria-label="派发状态"><div><span className="task-dispatch-dot" /><strong>{dispatchNames[dispatch.state]}</strong><button type="button" className="task-text-button" onClick={() => onOpenThread(dispatch.thread_id)}>查看会话<ExternalLink size={12} /></button></div>
         {dispatch.model && <p className="[overflow-wrap:anywhere]">指定模型：{dispatch.model}</p>}

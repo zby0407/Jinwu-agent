@@ -170,6 +170,20 @@ def settle_wake(service, batch: str, *, turn_id: str | None, failed: bool = Fals
             "ON CONFLICT(task_id) DO UPDATE SET cursor=excluded.cursor",
             (row["task_id"], row["cursor_to"]),
         )
+        from jw.bot.swarm import swarm_id_from_batch_target
+
+        swarm_id = swarm_id_from_batch_target(row["task_id"])
+        if swarm_id:
+            branch_rows = conn.execute(
+                "SELECT task_id FROM bot_swarm_branches WHERE swarm_id=? AND task_id IS NOT NULL",
+                (swarm_id,),
+            ).fetchall()
+            for branch in branch_rows:
+                conn.execute(
+                    "INSERT INTO bot_task_cursor(task_id,cursor) VALUES(?,?) "
+                    "ON CONFLICT(task_id) DO UPDATE SET cursor=MAX(cursor, excluded.cursor)",
+                    (branch["task_id"], row["cursor_to"]),
+                )
         if not failed:
             TaskStore.set_value(conn, MATERIALIZED_KEY, 1)
 
@@ -208,6 +222,19 @@ def wake_context_for_turn(
     attribution would silently skip it.
     """
 
+    def _wake_payload(row_data) -> dict[str, Any]:
+        payload = {
+            "batch": row_data["batch"],
+            "task_id": row_data["task_id"],
+            "cursor_to": row_data["cursor_to"],
+        }
+        from jw.bot.swarm import swarm_id_from_batch_target
+
+        swarm_id = swarm_id_from_batch_target(row_data["task_id"])
+        if swarm_id:
+            payload["swarm_id"] = swarm_id
+        return payload
+
     if active_turn is not None:
         with service.store.transaction(write=False) as conn:
             row = conn.execute(
@@ -216,21 +243,13 @@ def wake_context_for_turn(
                 (DELIVERED, active_turn),
             ).fetchone()
             if row is not None:
-                return {
-                    "batch": row["batch"],
-                    "task_id": row["task_id"],
-                    "cursor_to": row["cursor_to"],
-                }
+                return _wake_payload(row)
             queued = conn.execute(
                 "SELECT batch,task_id,cursor_to FROM bot_outbox WHERE state=?",
                 (QUEUED,),
             ).fetchall()
             if len(queued) == 1:
-                return {
-                    "batch": queued[0]["batch"],
-                    "task_id": queued[0]["task_id"],
-                    "cursor_to": queued[0]["cursor_to"],
-                }
+                return _wake_payload(queued[0])
         return None
     with service.store.transaction(write=False) as conn:
         row = conn.execute(
@@ -241,11 +260,7 @@ def wake_context_for_turn(
         ).fetchone()
     if row is None or row["turn_id"] in completed_turns:
         return None
-    return {
-        "batch": row["batch"],
-        "task_id": row["task_id"],
-        "cursor_to": row["cursor_to"],
-    }
+    return _wake_payload(row)
 
 
 def pending_activity(service, limit: int = 500) -> list[dict[str, Any]]:

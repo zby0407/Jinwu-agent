@@ -171,6 +171,7 @@ export function TraceStepRow({
   name,
   meta,
   summary,
+  badge,
   status = "complete",
   duration,
   open = false,
@@ -187,6 +188,8 @@ export function TraceStepRow({
   meta?: string | null;
   /** One-line muted summary visible in collapsed state. */
   summary?: string | null;
+  /** Optional inline badge (e.g. GitHub-style +N -M diffstat pills). */
+  badge?: React.ReactNode;
   status?: CardStatus;
   duration?: string | null;
   open?: boolean;
@@ -247,6 +250,7 @@ export function TraceStepRow({
           </span>
         )}
         {!meta && !summary && <span className="min-w-0 flex-1" />}
+        {badge}
         {duration && (
           <span className="shrink-0 font-mono text-[11px] tabular-nums leading-4 text-muted-foreground/65">
             {duration}

@@ -490,12 +490,32 @@ class Dispatcher:
 
     async def reconcile(self):
         dispatches = await asyncio.to_thread(self.service.dispatches)
+        pending = [
+            dispatch
+            for dispatch in dispatches
+            if dispatch["id"] not in self.in_flight and dispatch["state"] == "pending"
+        ]
+        if pending:
+            semaphore = asyncio.Semaphore(6)
+
+            async def launch_bounded(item):
+                async with semaphore:
+                    await self.launch(item)
+
+            outcomes = await asyncio.gather(
+                *(launch_bounded(item) for item in pending),
+                return_exceptions=True,
+            )
+            for outcome in outcomes:
+                if isinstance(outcome, BaseException):
+                    logger.warning(
+                        "Concurrent dispatch launch failed", exc_info=outcome
+                    )
         for dispatch in dispatches:
             if dispatch["id"] in self.in_flight:
                 continue
             previous = dispatch["state"]
             if previous == "pending":
-                await self.launch(dispatch)
                 continue
             legacy_failure = (
                 previous == "failed" and dispatch["run_id"] and not dispatch["error"]

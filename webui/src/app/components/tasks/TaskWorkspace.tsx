@@ -27,6 +27,7 @@ export function TaskWorkspace({ config, panelSize, onOpenThread, onBack }: { con
   const [mutationError, setMutationError] = useState("");
   const [busyTask, setBusyTask] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<TaskStatus | null>(null);
+  const [collapsedSwarms, setCollapsedSwarms] = useState<Set<string>>(() => new Set());
   const workspace = useWorkspaceTasks(client, filters, selectedId);
   const [panelSlot, setPanelSlot] = useState<HTMLElement | null>(null);
   const focusPanel = useRef(false);
@@ -86,17 +87,44 @@ export function TaskWorkspace({ config, panelSize, onOpenThread, onBack }: { con
   }
 
   const conversationNames = new Map(workspace.conversations.map(thread => [thread.thread_id, thread.title]));
+  const tasksById = new Map(workspace.tasks.map(task => [task.id, task]));
+  const childrenByParent = new Map<string, WorkspaceTask[]>();
+  for (const task of workspace.tasks) {
+    if (task.parent_task_id && tasksById.has(task.parent_task_id)) {
+      const list = childrenByParent.get(task.parent_task_id) ?? [];
+      list.push(task);
+      childrenByParent.set(task.parent_task_id, list);
+    }
+  }
   const groups = taskStatuses.filter(status => !filters.status || filters.status.split(",").includes(status));
   const anyFilter = Object.values(filters).some(Boolean);
   const error = mutationError || workspace.error;
 
-  function taskRow(task: WorkspaceTask) {
-    return <div key={task.id} className="task-list-row" data-testid={`task-row-${task.code}`}>
-      <button type="button" className="task-row-open" data-task-open={task.id} aria-current={selectedId === task.id ? "true" : undefined} onClick={() => openTask(task.id)} aria-label={`${task.code} ${task.title}`}>
-        <PriorityMark priority={task.priority} /><span className="task-code">{task.code}</span><StatusMark status={task.status} /><span className="task-row-title">{task.title}</span>
-        <span className="task-row-assignee">{task.assigned_thread_id && <><MessageSquare size={13} /><span>{conversationNames.get(task.assigned_thread_id) ?? "研究会话"}</span></>}</span>
-        {task.comment_count > 0 && <span className="task-row-comments"><MessageSquare size={12} />{task.comment_count}</span>}<TaskTime value={task.updated_at} />
-      </button>
+  function toggleSwarmCollapse(parentId: string) {
+    setCollapsedSwarms(current => {
+      const next = new Set(current);
+      if (next.has(parentId)) next.delete(parentId);
+      else next.add(parentId);
+      return next;
+    });
+  }
+
+  function taskRow(task: WorkspaceTask, nested = false) {
+    const children = nested ? [] : (childrenByParent.get(task.id) ?? []);
+    const collapsed = collapsedSwarms.has(task.id);
+    const swarmMeta = task.swarm;
+    return <div key={task.id} style={nested ? { paddingLeft: "28px" } : undefined}>
+      <div className="task-list-row" data-testid={`task-row-${task.code}`}>
+        <button type="button" className="task-row-open" data-task-open={task.id} aria-current={selectedId === task.id ? "true" : undefined} onClick={() => openTask(task.id)} aria-label={`${task.code} ${task.title}`}>
+          <PriorityMark priority={task.priority} /><span className="task-code">{task.code}</span><StatusMark status={task.status} /><span className="task-row-title">{task.title}</span>
+          {swarmMeta?.role === "parent" && <span className="task-code" style={{ fontSize: "11px" }}>{swarmMeta.code}{swarmMeta.progress.total > 0 ? ` · ${swarmMeta.progress.settled}/${swarmMeta.progress.total}` : ""}</span>}
+          {swarmMeta?.role === "branch" && swarmMeta.branch_key && <span className="task-code" style={{ fontSize: "11px" }}>{swarmMeta.branch_key}</span>}
+          <span className="task-row-assignee">{task.assigned_thread_id && <><MessageSquare size={13} /><span>{conversationNames.get(task.assigned_thread_id) ?? "研究会话"}</span></>}</span>
+          {task.comment_count > 0 && <span className="task-row-comments"><MessageSquare size={12} />{task.comment_count}</span>}<TaskTime value={task.updated_at} />
+        </button>
+        {children.length > 0 && <button type="button" className="task-text-button" style={{ fontSize: "11px", paddingRight: "10px" }} aria-expanded={!collapsed} onClick={() => toggleSwarmCollapse(task.id)}>{collapsed ? `展开 ${children.length} 分支` : "收起"}</button>}
+      </div>
+      {!collapsed && children.map(child => taskRow(child, true))}
     </div>;
   }
 
@@ -117,9 +145,9 @@ export function TaskWorkspace({ config, panelSize, onOpenThread, onBack }: { con
     <div className="task-content" aria-busy={workspace.loading}>
       {workspace.loading && !workspace.tasks.length ? <div className="task-empty" role="status"><div className="task-loading-mark" />正在加载任务…</div> : !workspace.tasks.length && view === "list" ? <div className="task-empty"><ClipboardList size={30} /><h2>{anyFilter ? "没有符合条件的任务" : "把下一步研究放进任务"}</h2><p>{anyFilter ? "调整筛选条件，查看其他任务。" : "从一个明确的目标开始，持续跟进进度和交付结果。"}</p><button className="task-button" type="button" onClick={() => anyFilter ? (setFilters({}), setSearch("")) : setCreating(true)}>{anyFilter ? "清除筛选" : "新建任务"}</button></div> : view === "list" ? <div className="task-list" aria-label="任务列表">
         {groups.map(status => {
-          const tasks = workspace.tasks.filter(task => task.status === status);
+          const tasks = workspace.tasks.filter(task => task.status === status && !(task.parent_task_id && tasksById.has(task.parent_task_id)));
           if (!tasks.length) return null;
-          return <section key={status} className="task-list-group" aria-label={statusNames[status]}><h2><StatusMark status={status} />{statusNames[status]}<span>{tasks.length}</span></h2>{tasks.map(taskRow)}</section>;
+          return <section key={status} className="task-list-group" aria-label={statusNames[status]}><h2><StatusMark status={status} />{statusNames[status]}<span>{tasks.length}</span></h2>{tasks.map(task => taskRow(task, false))}</section>;
         })}
       </div> : <div className="task-board" aria-label="任务看板">
         {taskStatuses.map(status => {
@@ -131,7 +159,7 @@ export function TaskWorkspace({ config, panelSize, onOpenThread, onBack }: { con
           }}>
             <h2><StatusMark status={status} />{statusNames[status]}<span>{tasks.length}</span></h2>
             <div className="task-board-stack">{tasks.map(task => <article key={task.id} className="task-board-card" draggable={!busyTask} data-testid={`task-card-${task.code}`} onDragStart={event => { event.dataTransfer.setData("text/plain", task.id); event.dataTransfer.effectAllowed = "move"; }} onDragEnd={() => setDropTarget(null)}>
-              <button type="button" className="task-card-open" data-task-open={task.id} aria-current={selectedId === task.id ? "true" : undefined} onClick={() => openTask(task.id)} aria-label={`${task.code} ${task.title}`}><span className="task-code">{task.code}</span><h3>{task.title}</h3>{task.result && <p className="task-card-result">{task.result.conclusion || `${task.result.artifacts.length} 个交付产物`}</p>}{task.latest_dispatch && !isTaskClosed(task.status) && <span className="task-card-dispatch" data-state={task.latest_dispatch.state}>{task.latest_dispatch.state === "finished" ? "等待提交结果" : dispatchNames[task.latest_dispatch.state]}</span>}</button>
+              <button type="button" className="task-card-open" data-task-open={task.id} aria-current={selectedId === task.id ? "true" : undefined} onClick={() => openTask(task.id)} aria-label={`${task.code} ${task.title}`}><span className="task-code">{task.code}{task.swarm ? ` · ${task.swarm.code}${task.swarm.role === "parent" && task.swarm.progress.total > 0 ? ` (${task.swarm.progress.settled}/${task.swarm.progress.total})` : task.swarm.branch_key ? ` · ${task.swarm.branch_key}` : ""}` : ""}</span><h3>{task.title}</h3>{task.result && <p className="task-card-result">{task.result.conclusion || `${task.result.artifacts.length} 个交付产物`}</p>}{task.latest_dispatch && !isTaskClosed(task.status) && <span className="task-card-dispatch" data-state={task.latest_dispatch.state}>{task.latest_dispatch.state === "finished" ? "等待提交结果" : dispatchNames[task.latest_dispatch.state]}</span>}</button>
               <div className="task-card-footer"><PriorityMark priority={task.priority} /><span className="task-card-assignee" title={task.assigned_thread_id ? conversationNames.get(task.assigned_thread_id) ?? task.assigned_thread_id : "未指派"}>{task.assigned_thread_id ? <><MessageSquare size={12} />{conversationNames.get(task.assigned_thread_id) ?? "研究会话"}</> : "未指派"}</span><select aria-label={`移动 ${task.code}`} value={task.status} disabled={Boolean(busyTask)} onChange={event => void changeStatus(task, event.target.value as TaskStatus)}>{taskStatuses.map(next => <option key={next} value={next}>{statusNames[next]}</option>)}</select></div>
             </article>)}{!tasks.length && <div className="task-column-empty">暂无任务</div>}</div>
           </section>;
@@ -139,7 +167,7 @@ export function TaskWorkspace({ config, panelSize, onOpenThread, onBack }: { con
       </div>}
     </div>
     {panelSlot && createPortal(<TaskPanel open={Boolean(selectedId)} label="任务详情" code={workspace.detail?.task.code} status={workspace.detail?.task.status} size={panelSize} onClose={closeDetail}>
-      {selectedId && <TaskDetail key={selectedId} data={workspace.detail} loading={workspace.loading} error={error} client={client} conversations={workspace.conversations} claimFocus={claimPanelFocus} onAction={(kind, task) => setAction({ kind, task })} onStatus={(task, status) => void changeStatus(task, status)} onSaved={accept} onRefresh={workspace.refresh} onOpenThread={onOpenThread} />}
+      {selectedId && <TaskDetail key={selectedId} data={workspace.detail} loading={workspace.loading} error={error} client={client} conversations={workspace.conversations} claimFocus={claimPanelFocus} onAction={(kind, task) => setAction({ kind, task })} onStatus={(task, status) => void changeStatus(task, status)} onSaved={accept} onRefresh={workspace.refresh} onOpenThread={onOpenThread} onSelectTask={openTask} />}
     </TaskPanel>, panelSlot)}
     {creating && <CreateTaskDialog client={client} onClose={() => setCreating(false)} onSaved={response => { accept(response); setCreating(false); openTask(response.task.id); }} />}
     {action && <TaskActionDialog key={`${action.kind}-${action.task.id}`} action={action.kind} task={action.task} client={client} conversations={workspace.conversations} onSaved={accept} onRefresh={workspace.refresh} onClose={() => setAction(null)} />}

@@ -459,6 +459,37 @@ class CodexAppServerProcess:
         )
         self._write_process_metadata()
 
+    async def confirm_idle(self) -> None:
+        from .client import CodexAppServerClient
+
+        client = CodexAppServerClient(self.ws_url, self.token())
+        try:
+            await client.connect()
+            cursor = None
+            while True:
+                page = await client.request(
+                    "thread/loaded/list", {"cursor": cursor, "limit": 100}, timeout=5
+                )
+                for thread_id in page["data"]:
+                    record = await client.request(
+                        "thread/read",
+                        {"threadId": thread_id, "includeTurns": False},
+                        timeout=5,
+                    )
+                    if record["thread"]["status"]["type"] not in {
+                        "idle",
+                        "notLoaded",
+                        "systemError",
+                    }:
+                        raise CodexAppServerError(
+                            "金乌运行时待更新，请等运行中的会话结束后重试。"
+                        )
+                cursor = page.get("nextCursor")
+                if not cursor:
+                    break
+        finally:
+            await client.close()
+
     async def ensure_started(self) -> tuple[str, str, bool]:
         from jw.config import get_effective_config
 
