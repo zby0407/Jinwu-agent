@@ -18,6 +18,12 @@ import {
   FILE_LINK_HREF_PREFIX,
   rehypePathLinks,
 } from "@/lib/fileLink";
+import {
+  detectTaskLink,
+  dispatchTaskLink,
+  parseTaskLinkHref,
+  rehypeTaskLinks,
+} from "@/lib/taskLink";
 import { resolveWorkspaceImage } from "@/lib/workspaceImage";
 import {
   collectAssistantImagesInContainer,
@@ -166,6 +172,7 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
           rehypePlugins={[
             rehypeRaw,
             rehypePathLinks,
+            rehypeTaskLinks,
             [rehypeSanitize, sanitizeSchema],
             [rehypeKatex, { throwOnError: false, strict: false }],
           ]}
@@ -228,6 +235,19 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
                     className="rounded-sm bg-[var(--color-surface)] px-1 py-0.5 font-mono text-[0.9em] text-primary underline underline-offset-2 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     {link.display}
+                  </button>
+                );
+              }
+              const taskCode = !projectFileUrl && !isBlock && !isLinkLabel ? detectTaskLink(code) : null;
+              if (taskCode) {
+                return (
+                  <button
+                    type="button"
+                    onClick={() => dispatchTaskLink(taskCode)}
+                    title={`打开任务 ${taskCode}`}
+                    className="mx-[0.08em] inline-flex items-baseline whitespace-nowrap rounded-[5px] border border-primary/30 bg-primary/[0.08] px-1.5 py-[0.08em] font-mono text-[0.86em] font-medium text-primary transition-colors hover:border-primary/60 hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {code}
                   </button>
                 );
               }
@@ -294,6 +314,19 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
                     onClick={() => dispatchFileLink(link)}
                     title={`打开 ${link.display}`}
                     className="text-primary underline underline-offset-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <FileLinkLabelContext.Provider value={true}>{children}</FileLinkLabelContext.Provider>
+                  </button>
+                );
+              }
+              const taskCode = parseTaskLinkHref(href);
+              if (taskCode && !projectFileUrl) {
+                return (
+                  <button
+                    type="button"
+                    onClick={() => dispatchTaskLink(taskCode)}
+                    title={`打开任务 ${taskCode}`}
+                    className="-mx-0.5 inline-flex items-baseline whitespace-nowrap rounded px-1 font-medium text-primary underline decoration-primary/45 underline-offset-2 transition-colors hover:bg-primary/10 hover:decoration-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <FileLinkLabelContext.Provider value={true}>{children}</FileLinkLabelContext.Provider>
                   </button>

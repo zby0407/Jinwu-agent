@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQueryState } from "nuqs";
-import { ArrowLeft, ClipboardList, Layers as Columns, ListTodo, MessageSquare, Plus, RefreshCw, Search } from "@/components/kubai-icons";
+import { ArrowLeft, ChevronDown, ChevronRight, ClipboardList, Layers as Columns, ListTodo, MessageSquare, Plus, RefreshCw, Search } from "@/components/kubai-icons";
 import type { DeploymentConfig } from "@/lib/config";
 import { createTaskClient, dispatchNames, isTaskClosed, taskPriorities, taskStatuses, type TaskFilters, type TaskResponse, type TaskStatus, type WorkspaceTask } from "@/lib/tasks";
 import { useWorkspaceTasks } from "@/app/hooks/useWorkspaceTasks";
@@ -96,6 +96,16 @@ export function TaskWorkspace({ config, panelSize, onOpenThread, onBack }: { con
       childrenByParent.set(task.parent_task_id, list);
     }
   }
+  const taskCodeOrder = (code: string) => {
+    const match = code.match(/(\d+)/);
+    return match ? Number.parseInt(match[1], 10) : Number.MAX_SAFE_INTEGER;
+  };
+  for (const list of childrenByParent.values()) {
+    list.sort((a, b) => {
+      const diff = taskCodeOrder(a.code) - taskCodeOrder(b.code);
+      return diff !== 0 ? diff : a.code.localeCompare(b.code);
+    });
+  }
   const groups = taskStatuses.filter(status => !filters.status || filters.status.split(",").includes(status));
   const anyFilter = Object.values(filters).some(Boolean);
   const error = mutationError || workspace.error;
@@ -113,18 +123,53 @@ export function TaskWorkspace({ config, panelSize, onOpenThread, onBack }: { con
     const children = nested ? [] : (childrenByParent.get(task.id) ?? []);
     const collapsed = collapsedSwarms.has(task.id);
     const swarmMeta = task.swarm;
-    return <div key={task.id} style={nested ? { paddingLeft: "28px" } : undefined}>
-      <div className="task-list-row" data-testid={`task-row-${task.code}`}>
+    return <div key={task.id}>
+      <div
+        className="task-list-row"
+        data-testid={`task-row-${task.code}`}
+        data-nested={nested ? "true" : undefined}
+        data-has-children={children.length > 0 ? "true" : undefined}
+      >
+        {children.length > 0 ? (
+          <button
+            type="button"
+            className="task-swarm-chevron"
+            aria-expanded={!collapsed}
+            aria-label={collapsed ? `展开 ${children.length} 个子任务` : `收起 ${children.length} 个子任务`}
+            title={collapsed ? `展开 ${children.length} 个分支` : "收起分支"}
+            onClick={() => toggleSwarmCollapse(task.id)}
+          >
+            {collapsed ? <ChevronRight size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
+          </button>
+        ) : !nested ? (
+          <span className="task-swarm-chevron-spacer" aria-hidden="true" />
+        ) : null}
         <button type="button" className="task-row-open" data-task-open={task.id} aria-current={selectedId === task.id ? "true" : undefined} onClick={() => openTask(task.id)} aria-label={`${task.code} ${task.title}`}>
           <PriorityMark priority={task.priority} /><span className="task-code">{task.code}</span><StatusMark status={task.status} /><span className="task-row-title">{task.title}</span>
-          {swarmMeta?.role === "parent" && <span className="task-code" style={{ fontSize: "11px" }}>{swarmMeta.code}{swarmMeta.progress.total > 0 ? ` · ${swarmMeta.progress.settled}/${swarmMeta.progress.total}` : ""}</span>}
-          {swarmMeta?.role === "branch" && swarmMeta.branch_key && <span className="task-code" style={{ fontSize: "11px" }}>{swarmMeta.branch_key}</span>}
+          {swarmMeta?.role === "branch" && swarmMeta.branch_key && <span className="task-branch-tag" title={swarmMeta.branch_key}>{swarmMeta.branch_key}</span>}
           <span className="task-row-assignee">{task.assigned_thread_id && <><MessageSquare size={13} /><span>{conversationNames.get(task.assigned_thread_id) ?? "研究会话"}</span></>}</span>
           {task.comment_count > 0 && <span className="task-row-comments"><MessageSquare size={12} />{task.comment_count}</span>}<TaskTime value={task.updated_at} />
         </button>
-        {children.length > 0 && <button type="button" className="task-text-button" style={{ fontSize: "11px", paddingRight: "10px" }} aria-expanded={!collapsed} onClick={() => toggleSwarmCollapse(task.id)}>{collapsed ? `展开 ${children.length} 分支` : "收起"}</button>}
+        {children.length > 0 && (
+          <button
+            type="button"
+            className="task-swarm-pill"
+            aria-expanded={!collapsed}
+            onClick={() => toggleSwarmCollapse(task.id)}
+            title={collapsed ? `展开 ${children.length} 个子任务` : "收起子任务"}
+          >
+            <span>{swarmMeta?.code ?? "SWARM"}</span>
+            <span aria-hidden="true">·</span>
+            <span>{swarmMeta && swarmMeta.progress.total > 0 ? `${swarmMeta.progress.settled}/${swarmMeta.progress.total}` : children.length}</span>
+            {collapsed ? <ChevronRight size={12} aria-hidden="true" /> : <ChevronDown size={12} aria-hidden="true" />}
+          </button>
+        )}
       </div>
-      {!collapsed && children.map(child => taskRow(child, true))}
+      {!collapsed && children.length > 0 && (
+        <div className="task-children-group" role="group" aria-label={`${task.code} 子任务`}>
+          {children.map(child => taskRow(child, true))}
+        </div>
+      )}
     </div>;
   }
 
@@ -179,5 +224,5 @@ export function ConversationTaskChip({ config, threadId, visible, onOpenTask }: 
   const workspace = useWorkspaceTasks(client, { assignee_thread_id: threadId ?? "none", status: "backlog,todo,in_progress,in_review" }, null, visible && Boolean(threadId));
   const assigned = workspace.tasks.filter(task => task.assigned_thread_id === threadId && !isTaskClosed(task.status));
   if (!visible || !threadId || !assigned.length) return null;
-  return <div className="task-conversation-chips" aria-label="关联任务">{assigned.map(task => <button key={task.id} type="button" onClick={() => onOpenTask(task.id)}><StatusMark status={task.status} /><span>{task.code}</span><span>{task.title}</span></button>)}</div>;
+  return <div className="task-conversation-chips" aria-label="关联任务">{assigned.map(task => <button key={task.id} type="button" onClick={() => onOpenTask(task.id)}><StatusMark status={task.status} /><span className="task-chip-code">{task.code}</span><span className="task-chip-title">{task.title}</span></button>)}</div>;
 }
