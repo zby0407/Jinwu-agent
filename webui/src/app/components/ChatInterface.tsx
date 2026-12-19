@@ -2030,13 +2030,6 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         />
         <SelectionActionMenu containerRef={scrollRef} />
         <ImageLightbox />
-        <BackgroundCommandFloat
-          codexItems={codexItems}
-          messages={messages}
-          threadId={threadId}
-          isLoading={isLoading}
-          visible={visible}
-        />
         {onToggleWorkspace && (
           <div className="chat-workspace-controls relative z-10 flex shrink-0 justify-end px-4 pt-2 sm:px-5">
             <button
@@ -2130,7 +2123,14 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
           </div>
         </div>
 
-        <div className="flex-shrink-0 bg-transparent">
+        <div className="relative flex-shrink-0 bg-transparent">
+          <BackgroundCommandFloat
+            codexItems={codexItems}
+            messages={messages}
+            threadId={threadId}
+            isLoading={isLoading}
+            visible={visible}
+          />
           {questionCardQuestions && (
             <div className="relative z-20 mx-auto mb-2 w-[calc(100%-16px)] max-w-[960px] px-2 sm:w-[calc(100%-24px)]">
               <QuestionCard
@@ -2932,7 +2932,11 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                     </div>
                   )}
                   <CodingPlanUsageIndicator
-                    activeProvider={modelOverride?.model_provider}
+                    activeProvider={
+                      modelOverride?.model_provider ??
+                      modelRegistry.defaultEntry?.provider ??
+                      null
+                    }
                     activeModel={modelOverride?.model ?? modelRegistry.defaultEntry?.name ?? null}
                   />
                   {runtime.agentRuntime !== "codex" && <div ref={autoApproveMenuRef} className="relative">

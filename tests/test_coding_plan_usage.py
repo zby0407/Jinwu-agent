@@ -843,3 +843,183 @@ async def test_magpie_proxy_uses_selected_provider_scoped_model_owner(monkeypatc
     assert seen[0][1] is True
     assert payload["plans"][0]["id"] == "magpie-autoclaw-cn"
     assert "secret-magpie-key" not in json.dumps(payload, ensure_ascii=False)
+
+
+@pytest.mark.asyncio
+async def test_named_custom_openai_coding_plan_account_is_detected_and_active(
+    monkeypatch,
+):
+    import jw.coding_plan_usage as module
+
+    module._cache.clear()
+    named_id = "custom-openai-" + "a" * 32
+    config = SimpleNamespace(
+        provider="custom-openai",
+        model="auto/claude-opus-5-5",
+        custom_openai_base_url="http://127.0.0.1:3425/v1",
+        custom_openai_api_key="magpie-key",
+        custom_openai_accounts={
+            named_id: {
+                "name": "Zhipu Coding",
+                "model": "glm-5",
+                "base_url": "https://open.bigmodel.cn/api/coding/paas/v4",
+                "api_key": "secret-zhipu-key",
+            }
+        },
+        custom_anthropic_base_url="",
+        custom_anthropic_api_key="",
+        zhipu_api_key="",
+        dashscope_api_key="",
+        kimi_api_key="",
+    )
+    monkeypatch.setattr("jw.config.get_effective_config", lambda: config)
+
+    async def fake_active(_client, candidate, active):
+        return {
+            "id": candidate["id"],
+            "label": "智谱 CodePlan",
+            "connected": True,
+            "active": active,
+            "status": "ok",
+            "windows": [{"id": "fiveHour", "label": "5 小时滚动窗口", "percent": 20}],
+            "metadata": {},
+            "error": None,
+            "errorKind": None,
+        }
+
+    async def fake_magpie(_client, context, active):
+        return [
+            {
+                "id": "magpie-autoclaw-cn",
+                "label": "AutoClaw 国内 (Zhipu)",
+                "connected": True,
+                "active": active,
+                "status": "ok",
+                "windows": [
+                    {"id": "magpieWindow1", "label": "本轮消耗", "percent": 40}
+                ],
+                "metadata": {"source": "magpie"},
+                "error": None,
+                "errorKind": None,
+            }
+        ]
+
+    monkeypatch.setattr(module, "_fetch_active_plan", fake_active)
+    monkeypatch.setattr(module, "_fetch_magpie_plan", fake_magpie)
+
+    payload = await module.collect_coding_plan_usage(
+        include_codex=False,
+        active_provider=named_id,
+        active_model="glm-5",
+        refresh=True,
+    )
+    plans = {plan["id"]: plan for plan in payload["plans"]}
+    assert plans["zhipu-code"]["active"] is True
+    assert plans["magpie-autoclaw-cn"]["active"] is False
+    assert "secret-zhipu-key" not in json.dumps(payload, ensure_ascii=False)
+
+
+def test_magpie_auto_or_unscoped_model_returns_all_subscription_rows():
+    import jw.coding_plan_usage as module
+
+    payload = {
+        "data": [
+            {
+                "provider": "autoclaw-cn",
+                "name": "AutoClaw 国内",
+                "kind": "subscription",
+                "windows": [
+                    {
+                        "name": "本轮消耗",
+                        "used": 35.0,
+                        "amount": 350,
+                        "limit": 1000,
+                        "unit": "积分",
+                    }
+                ],
+            },
+            {
+                "provider": "kimi-coding",
+                "name": "Kimi Coding",
+                "kind": "subscription",
+                "windows": [
+                    {
+                        "name": "5小时",
+                        "used": 10.0,
+                        "amount": 10,
+                        "limit": 100,
+                        "unit": "次",
+                    }
+                ],
+            },
+            {"provider": "siliconflow", "kind": "balance", "windows": []},
+        ]
+    }
+    plans = module.normalize_magpie_quotas(payload, "auto", active=True)
+    assert [p["id"] for p in plans] == ["magpie-autoclaw-cn", "magpie-kimi-coding"]
+    assert all(p["active"] is False for p in plans)
+
+    preferred = module.normalize_magpie_quotas(payload, "kimi-coding", active=True)
+    by_id = {p["id"]: p for p in preferred}
+    assert by_id["magpie-kimi-coding"]["active"] is True
+    assert by_id["magpie-autoclaw-cn"]["active"] is False
+
+
+@pytest.mark.asyncio
+async def test_switching_to_opencode_go_falls_back_to_local_magpie_quotas(monkeypatch):
+    import jw.coding_plan_usage as module
+
+    module._cache.clear()
+    opencode_id = "custom-openai-" + "b" * 32
+    config = SimpleNamespace(
+        provider="custom-openai",
+        model="auto/claude-opus-5-5",
+        custom_openai_base_url="http://127.0.0.1:3425/v1",
+        custom_openai_api_key="local-key",
+        custom_openai_accounts={
+            opencode_id: {
+                "name": "OpenCode Go",
+                "model": "subq-model",
+                "base_url": "https://opencode.ai/inference/go/openai/v1",
+                "api_key": "oc-key",
+            }
+        },
+        custom_anthropic_base_url="",
+        custom_anthropic_api_key="",
+        zhipu_api_key="",
+        dashscope_api_key="",
+        kimi_api_key="",
+    )
+    monkeypatch.setattr("jw.config.get_effective_config", lambda: config)
+    seen = []
+
+    async def fake_magpie(_client, context, active):
+        seen.append((context, active))
+        return [
+            {
+                "id": "magpie-autoclaw-cn",
+                "label": "AutoClaw 国内",
+                "connected": True,
+                "active": active,
+                "status": "ok",
+                "windows": [
+                    {"id": "magpieWindow1", "label": "本轮消耗", "percent": 50}
+                ],
+                "metadata": {"source": "magpie"},
+                "error": None,
+                "errorKind": None,
+            }
+        ]
+
+    monkeypatch.setattr(module, "_fetch_magpie_plan", fake_magpie)
+    payload = await module.collect_coding_plan_usage(
+        include_codex=False,
+        active_provider=opencode_id,
+        active_model="subq-model",
+        refresh=True,
+    )
+    assert len(seen) == 1
+    assert seen[0][0]["quotaUrl"] == "http://127.0.0.1:3425/v1/magpie/quotas"
+    assert seen[0][1] is False
+    assert payload["plans"][0]["id"] == "magpie-autoclaw-cn"
+    assert payload["plans"][0]["active"] is False

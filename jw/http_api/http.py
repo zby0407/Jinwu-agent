@@ -354,6 +354,25 @@ def _parse_tail_bytes(raw: str | None, *, default: int, maximum: int) -> int:
     return max(0, min(value, maximum))
 
 
+def _parse_pids_param(raw: str | None) -> list[int]:
+    if not raw:
+        return []
+    pids: list[int] = []
+    for token in raw.split(","):
+        token = token.strip()
+        if not token:
+            continue
+        try:
+            pid = int(token)
+        except ValueError:
+            continue
+        if pid > 0:
+            pids.append(pid)
+        if len(pids) >= 32:
+            break
+    return pids
+
+
 async def get_background_processes(request: Request) -> JSONResponse:
     thread_id = (request.query_params.get("thread_id") or "").strip() or None
     include_all_raw = (request.query_params.get("all") or "").strip().lower()
@@ -363,14 +382,18 @@ async def get_background_processes(request: Request) -> JSONResponse:
         default=4000,
         maximum=32768,
     )
+    pids = _parse_pids_param(request.query_params.get("pids"))
     items = await asyncio.to_thread(
         _background.snapshot_all,
         thread_id,
         include_all=include_all,
         tail_bytes=tail_bytes,
     )
+    pid_alive: dict[str, bool] = {}
+    if pids:
+        pid_alive = await asyncio.to_thread(_background.check_pids_alive, pids)
     return JSONResponse(
-        {"processes": items},
+        {"processes": items, "pid_alive": pid_alive},
         headers={"Cache-Control": "no-store"},
     )
 
