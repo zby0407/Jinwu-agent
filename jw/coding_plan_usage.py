@@ -17,6 +17,7 @@ import asyncio
 import copy
 import hashlib
 import json
+import re
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -899,9 +900,59 @@ def classify_coding_endpoint(base_url: str) -> str | None:
     return None
 
 
-def active_coding_plan(config: Any) -> dict[str, str] | None:
-    """Return the coding plan consumed by the configured default model, if any."""
-    provider = str(getattr(config, "provider", "") or "").strip()
+_NAMED_CUSTOM_OPENAI_RE = re.compile(r"^custom-openai-[0-9a-f]{32}$")
+_PROVIDER_ALIASES = {"openai-compatible": "custom-openai", "custom": "custom-openai"}
+
+
+def _normalize_provider_id(provider: str | None) -> str:
+    raw = str(provider or "").strip()
+    return _PROVIDER_ALIASES.get(raw, raw)
+
+
+def _loopback_host(base_url: str) -> bool:
+    return _host_of(base_url) in {"127.0.0.1", "localhost", "::1"}
+
+
+def _resolve_custom_openai_accounts(config: Any) -> dict[str, dict[str, str]]:
+    """Read legacy and named custom OpenAI accounts without requiring model_accounts."""
+    result: dict[str, dict[str, str]] = {}
+    legacy_url = str(getattr(config, "custom_openai_base_url", "") or "").strip()
+    legacy_key = str(getattr(config, "custom_openai_api_key", "") or "")
+    if legacy_url:
+        result["custom-openai"] = {
+            "id": "custom-openai",
+            "baseUrl": legacy_url,
+            "key": legacy_key,
+            "model": str(getattr(config, "custom_openai_model", "") or ""),
+        }
+    named = getattr(config, "custom_openai_accounts", None)
+    if isinstance(named, dict):
+        for account_id, entry in named.items():
+            if (
+                not isinstance(account_id, str)
+                or not _NAMED_CUSTOM_OPENAI_RE.match(account_id)
+                or not isinstance(entry, dict)
+            ):
+                continue
+            base_url = str(entry.get("base_url") or "").strip()
+            if not base_url:
+                continue
+            result[account_id] = {
+                "id": account_id,
+                "baseUrl": base_url,
+                "key": str(entry.get("api_key") or ""),
+                "model": str(entry.get("model") or ""),
+            }
+    return result
+
+
+def active_coding_plan(
+    config: Any, active_provider: str | None = None
+) -> dict[str, str] | None:
+    """Return the coding plan consumed by the active/default model, if any."""
+    provider = _normalize_provider_id(
+        active_provider or getattr(config, "provider", "")
+    )
     if provider in NATIVE_PLAN_KEY_FIELDS:
         field = NATIVE_PLAN_KEY_FIELDS[provider]
         return {
@@ -910,16 +961,18 @@ def active_coding_plan(config: Any) -> dict[str, str] | None:
             "baseUrl": "",
             "source": "provider",
         }
-    if provider == "custom-openai":
-        base_url = str(getattr(config, "custom_openai_base_url", "") or "")
-        kind = classify_coding_endpoint(base_url)
-        if kind:
-            return {
-                "id": kind,
-                "key": str(getattr(config, "custom_openai_api_key", "") or ""),
-                "baseUrl": base_url,
-                "source": "custom-openai",
-            }
+    if provider == "custom-openai" or _NAMED_CUSTOM_OPENAI_RE.match(provider):
+        account = _resolve_custom_openai_accounts(config).get(provider)
+        if account:
+            base_url = account["baseUrl"]
+            kind = classify_coding_endpoint(base_url)
+            if kind:
+                return {
+                    "id": kind,
+                    "key": account["key"],
+                    "baseUrl": base_url,
+                    "source": provider,
+                }
     if provider == "custom-anthropic":
         base_url = str(getattr(config, "custom_anthropic_base_url", "") or "")
         kind = classify_coding_endpoint(base_url)
@@ -933,31 +986,107 @@ def active_coding_plan(config: Any) -> dict[str, str] | None:
     return None
 
 
+def _configured_coding_plans(
+    config: Any, effective_active_provider: str
+) -> list[tuple[dict[str, str], bool]]:
+    """Collect active, default, and named custom coding-plan accounts (no PAYG keys)."""
+    configured_provider = _normalize_provider_id(getattr(config, "provider", ""))
+    normalized_active = _normalize_provider_id(effective_active_provider)
+    items: list[tuple[dict[str, str], bool]] = []
+    seen: set[tuple[str, str, str]] = set()
+
+    def add(candidate: dict[str, str] | None, *, active: bool) -> None:
+        if candidate is None:
+            return
+        dedup = (
+            candidate["id"],
+            candidate.get("baseUrl") or "",
+            candidate.get("key") or "",
+        )
+        if dedup in seen:
+            return
+        seen.add(dedup)
+        items.append((candidate, active))
+
+    add(active_coding_plan(config, normalized_active), active=True)
+    add(
+        active_coding_plan(config, configured_provider),
+        active=(normalized_active == configured_provider),
+    )
+    for account_id, account in _resolve_custom_openai_accounts(config).items():
+        if not _NAMED_CUSTOM_OPENAI_RE.match(account_id):
+            continue
+        kind = classify_coding_endpoint(account["baseUrl"])
+        if kind:
+            add(
+                {
+                    "id": kind,
+                    "key": account["key"],
+                    "baseUrl": account["baseUrl"],
+                    "source": account_id,
+                },
+                active=(account_id == normalized_active),
+            )
+    return items
+
+
 def _magpie_context(
-    config: Any, active_model: str | None = None
+    config: Any,
+    active_model: str | None = None,
+    active_provider: str | None = None,
 ) -> dict[str, str] | None:
-    """Return Magpie quota-routing context for provider-scoped custom models."""
-    provider = str(getattr(config, "provider", "") or "").strip()
-    if provider == "custom-openai":
-        base_url = str(getattr(config, "custom_openai_base_url", "") or "")
-    elif provider == "custom-anthropic":
-        base_url = str(getattr(config, "custom_anthropic_base_url", "") or "")
-    else:
-        return None
+    """Return Magpie quota-routing context for active or local-proxy accounts."""
+    normalized_active = _normalize_provider_id(
+        active_provider or getattr(config, "provider", "")
+    )
     model = str(active_model or getattr(config, "model", "") or "").strip()
-    owner, separator, _rest = model.partition("/")
-    owner = owner.strip()
-    if not separator or not owner:
-        return None
-    parsed = urlparse(base_url)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        return None
-    return {
-        "owner": owner,
-        "model": model,
-        "baseUrl": base_url,
-        "quotaUrl": f"{parsed.scheme}://{parsed.netloc}/v1/magpie/quotas",
-    }
+    custom_accounts = _resolve_custom_openai_accounts(config)
+
+    def _build_ctx(base_url: str, *, account_active: bool) -> dict[str, str] | None:
+        if not base_url or classify_coding_endpoint(base_url) is not None:
+            return None
+        parsed = urlparse(base_url)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            return None
+        owner, separator, _rest = model.partition("/")
+        owner = owner.strip() if separator else ""
+        return {
+            "owner": owner,
+            "model": model,
+            "baseUrl": base_url,
+            "quotaUrl": f"{parsed.scheme}://{parsed.netloc}/v1/magpie/quotas",
+            "accountActive": "1" if account_active else "0",
+        }
+
+    # 1. Check the currently active custom provider/account first.
+    active_base_url = ""
+    if normalized_active == "custom-openai" or _NAMED_CUSTOM_OPENAI_RE.match(
+        normalized_active
+    ):
+        entry = custom_accounts.get(normalized_active)
+        if entry:
+            active_base_url = entry["baseUrl"]
+    elif normalized_active == "custom-anthropic":
+        active_base_url = str(getattr(config, "custom_anthropic_base_url", "") or "")
+
+    if active_base_url and ("/" in model or _loopback_host(active_base_url)):
+        ctx = _build_ctx(active_base_url, account_active=True)
+        if ctx is not None:
+            return ctx
+
+    # 2. Fall back to any configured loopback proxy (e.g. local Magpie on 127.0.0.1)
+    #    so switching a chat to a different named account does not hide local quotas.
+    for entry in custom_accounts.values():
+        if _loopback_host(entry["baseUrl"]):
+            ctx = _build_ctx(entry["baseUrl"], account_active=False)
+            if ctx is not None:
+                return ctx
+    anthropic_url = str(getattr(config, "custom_anthropic_base_url", "") or "")
+    if anthropic_url and _loopback_host(anthropic_url):
+        ctx = _build_ctx(anthropic_url, account_active=False)
+        if ctx is not None:
+            return ctx
+    return None
 
 
 def normalize_magpie_quota(
@@ -1037,9 +1166,35 @@ def normalize_magpie_quota(
     }
 
 
+def normalize_magpie_quotas(
+    payload: dict[str, Any], preferred_owner: str = "", *, active: bool = True
+) -> list[dict[str, Any]]:
+    """Normalize all subscription rows from Magpie's aggregate quota snapshot."""
+    rows = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        return []
+    plans: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        owner = str(item.get("provider") or "").strip()
+        if not owner:
+            continue
+        is_preferred = bool(preferred_owner) and owner == preferred_owner
+        normalized = normalize_magpie_quota(
+            payload, owner, active=(active and is_preferred)
+        )
+        if normalized is None or normalized["id"] in seen_ids:
+            continue
+        seen_ids.add(normalized["id"])
+        plans.append(normalized)
+    return plans
+
+
 async def _fetch_magpie_plan(
     client: httpx.AsyncClient, context: dict[str, str], active: bool
-) -> dict[str, Any] | None:
+) -> list[dict[str, Any]] | None:
     try:
         response = await client.get(
             context["quotaUrl"], headers={"Accept": "application/json"}
@@ -1051,7 +1206,8 @@ async def _fetch_magpie_plan(
         return None
     if not isinstance(payload, dict):
         return None
-    return normalize_magpie_quota(payload, context["owner"], active=active)
+    plans = normalize_magpie_quotas(payload, context.get("owner") or "", active=active)
+    return plans or None
 
 
 async def _fetch_kimi(
@@ -1277,22 +1433,25 @@ async def _fetch_active_plan(
 
 
 def _cache_key(
-    candidate: dict[str, str] | None,
+    candidates: list[tuple[dict[str, str], bool]],
     include_codex: bool,
     active_provider: str,
     active_model: str,
     magpie_context: dict[str, str] | None,
 ) -> str:
     material = {
-        "candidate": None
-        if candidate is None
-        else {
-            "id": candidate["id"],
-            "baseUrl": candidate.get("baseUrl") or "",
-            "keyHash": hashlib.sha256(
-                (candidate.get("key") or "").encode()
-            ).hexdigest(),
-        },
+        "candidates": [
+            {
+                "id": candidate["id"],
+                "baseUrl": candidate.get("baseUrl") or "",
+                "source": candidate.get("source") or "",
+                "active": is_active,
+                "keyHash": hashlib.sha256(
+                    (candidate.get("key") or "").encode()
+                ).hexdigest(),
+            }
+            for candidate, is_active in candidates
+        ],
         "codex": include_codex,
         "activeProvider": active_provider,
         "activeModel": active_model,
@@ -1301,6 +1460,7 @@ def _cache_key(
         else {
             "owner": magpie_context["owner"],
             "quotaUrl": magpie_context["quotaUrl"],
+            "accountActive": magpie_context.get("accountActive", "1"),
         },
     }
     return hashlib.sha256(json.dumps(material, sort_keys=True).encode()).hexdigest()
@@ -1315,29 +1475,27 @@ async def collect_coding_plan_usage(
 ) -> dict[str, Any]:
     """Collect all locally relevant coding-plan snapshots.
 
-    "Relevant" intentionally means the configured default model's coding plan
-    plus the Codex account when this deployment runs the Codex runtime. Merely
-    having a pay-as-you-go key for Kimi/Zhipu/Aliyun does not make that account
-    a coding-plan subscription, so dormant credentials are not probed.
+    "Relevant" intentionally means the active/configured coding-plan accounts
+    (including named custom OpenAI accounts and local Magpie proxies) plus the
+    Codex account when this deployment runs the Codex runtime. Ordinary
+    pay-as-you-go keys for Kimi/Zhipu/Aliyun are never probed.
     """
     from jw.config import get_effective_config
 
     config = await asyncio.to_thread(get_effective_config)
-    configured_provider = str(getattr(config, "provider", "") or "")
+    configured_provider = _normalize_provider_id(getattr(config, "provider", ""))
     effective_active_provider = (
-        active_provider or configured_provider
-    ).strip() or configured_provider
+        _normalize_provider_id(active_provider) or configured_provider
+    )
     effective_active_model = str(
         active_model or getattr(config, "model", "") or ""
     ).strip()
-    candidate = active_coding_plan(config)
-    magpie_context = (
-        None
-        if candidate is not None
-        else _magpie_context(config, effective_active_model)
+    candidates = _configured_coding_plans(config, effective_active_provider)
+    magpie_context = _magpie_context(
+        config, effective_active_model, effective_active_provider
     )
     key = _cache_key(
-        candidate,
+        candidates,
         include_codex,
         effective_active_provider,
         effective_active_model,
@@ -1348,10 +1506,15 @@ async def collect_coding_plan_usage(
         return copy.deepcopy(_cache[key][1])
 
     tasks: list[tuple[str, Any]] = []
-    if candidate is not None:
-        tasks.append((candidate["id"], ("active", candidate)))
-    elif magpie_context is not None:
-        tasks.append((f"magpie-{magpie_context['owner']}", ("magpie", magpie_context)))
+    for candidate, is_active in candidates:
+        tasks.append((candidate["id"], ("active", (candidate, is_active))))
+    if magpie_context is not None:
+        magpie_id = (
+            f"magpie-{magpie_context['owner']}"
+            if magpie_context.get("owner")
+            else "magpie"
+        )
+        tasks.append((magpie_id, ("magpie", magpie_context)))
     if include_codex:
         tasks.append(("codex", ("codex", None)))
     if not tasks:
@@ -1364,28 +1527,25 @@ async def collect_coding_plan_usage(
         _cache[key] = (now, copy.deepcopy(payload))
         return payload
 
-    active_aliases = {"openai-compatible": "custom-openai", "custom": "custom-openai"}
-    normalized_active_provider = active_aliases.get(
-        effective_active_provider, effective_active_provider
-    )
-    candidate_is_active = normalized_active_provider == configured_provider
-
     async with httpx.AsyncClient(
         timeout=REQUEST_TIMEOUT, follow_redirects=False
     ) as client:
 
-        async def run(kind: str, spec: Any) -> dict[str, Any] | None:
+        async def run(
+            kind: str, spec: Any
+        ) -> dict[str, Any] | list[dict[str, Any]] | None:
             if kind == "codex":
-                active = normalized_active_provider in {"openai", "codex"}
+                active = effective_active_provider in {"openai", "codex"}
                 return await _fetch_codex(active)
             spec_kind, spec_value = spec
             if spec_kind == "magpie":
                 return await _fetch_magpie_plan(
-                    client, spec_value, active=candidate_is_active
+                    client,
+                    spec_value,
+                    active=(spec_value.get("accountActive", "1") == "1"),
                 )
-            return await _fetch_active_plan(
-                client, spec_value, active=candidate_is_active
-            )
+            candidate_spec, is_active = spec_value
+            return await _fetch_active_plan(client, candidate_spec, active=is_active)
 
         results = await asyncio.gather(
             *(run(kind, spec) for kind, spec in tasks), return_exceptions=True
@@ -1402,6 +1562,10 @@ async def collect_coding_plan_usage(
                     message="读取额度时发生本地错误。",
                 )
             )
+        elif isinstance(result, list):
+            for entry in result:
+                if isinstance(entry, dict):
+                    plans.append(entry)
         elif isinstance(result, dict):
             plans.append(result)
     order = {"codex": 0, "kimi-coding": 1, "zhipu-code": 2, "dashscope-code": 3}

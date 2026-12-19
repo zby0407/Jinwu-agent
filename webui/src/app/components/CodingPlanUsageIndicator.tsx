@@ -228,7 +228,7 @@ export function CodingPlanUsageIndicator({ activeProvider, activeModel }: { acti
         aria-haspopup="dialog"
         aria-expanded={open}
         data-tone={tone}
-        className="chat-composer-control h-8 min-w-0 gap-1.5 px-2 text-xs font-medium"
+        className="chat-composer-control h-7 min-w-0 gap-1.5 px-2 text-xs font-medium"
       >
         <Gauge className="size-3.5 shrink-0" aria-hidden="true" />
         {percent !== null && <span className="tabular-nums">{formatPercent(percent)}</span>}

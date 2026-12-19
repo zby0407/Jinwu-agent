@@ -56,6 +56,17 @@ def test_snapshot_all_and_http_list_and_stop(tmp_path) -> None:
             proc = background._PROCESSES[process_id]
             assert thread_id not in proc.last_checked_by_thread
 
+        # PID liveness check reports running PID alive and bogus PID dead.
+        alive_pid = matched["pid"]
+        liveness_resp = client.get(
+            "/api/background-processes",
+            params={"thread_id": thread_id, "pids": f"{alive_pid},99999999"},
+        )
+        assert liveness_resp.status_code == 200
+        pid_alive = liveness_resp.json()["pid_alive"]
+        assert pid_alive[str(alive_pid)] is True
+        assert pid_alive["99999999"] is False
+
         # Single process endpoint returns 200 for existing and 404 for unknown.
         detail_resp = client.get(f"/api/background-processes/{process_id}")
         assert detail_resp.status_code == 200

@@ -114,18 +114,59 @@ const DAEMON_COMMAND_PATTERNS: RegExp[] = [
   /\bwatch\s+/,
 ];
 
+/**
+ * Repeatedly unwrap shell invocation wrappers like
+ * `/bin/bash -lc 'cd /dir && python train.py ...'` so background detection
+ * and UI command summaries see the real inner command.
+ */
+export function unwrapShellWrapper(command: string): string {
+  let current = command.trim();
+  const pattern = /^(?:\/usr\/bin\/|\/bin\/)?(?:ba|z|da)?sh\s+-[a-zA-Z]*c\s+([\s\S]+)$/;
+  for (let depth = 0; depth < 3; depth += 1) {
+    const match = current.match(pattern);
+    if (!match) break;
+    const arg = match[1].trim();
+    if (arg.length >= 2 && arg.startsWith("'") && arg.endsWith("'")) {
+      current = arg.slice(1, -1).replace(/'\\''/g, "'").trim();
+      continue;
+    }
+    if (arg.length >= 2 && arg.startsWith('"') && arg.endsWith('"')) {
+      current = arg
+        .slice(1, -1)
+        .replace(/\\(["\\$`])/g, "$1")
+        .trim();
+      continue;
+    }
+    break;
+  }
+  return current;
+}
+
 export function isDetachedShellCommand(command: string): boolean {
-  const trimmed = command.trim();
+  const trimmed = unwrapShellWrapper(command);
   if (!trimmed) return false;
   const cleaned = stripQuotedAndRedirects(trimmed);
-  if (/(?:^|[\s;)\w./-])&(?:\s|$|;|#|\n)/.test(cleaned)) {
+  if (DETACHED_LAUNCHER_PATTERNS.some((pattern) => pattern.test(cleaned))) {
     return true;
   }
-  return DETACHED_LAUNCHER_PATTERNS.some((pattern) => pattern.test(cleaned));
+  const ampPattern = /(?:^|[\s;)\w./-])&(?:\s|$|;|#|\n)/g;
+  let lastAmpEnd = -1;
+  let match: RegExpExecArray | null;
+  while ((match = ampPattern.exec(cleaned)) !== null) {
+    lastAmpEnd = match.index + match[0].length;
+  }
+  if (lastAmpEnd === -1) return false;
+  // Exclude parallel in-command fan-out that explicitly waits before returning
+  // (e.g. `python a.py & python b.py & wait`).
+  const afterLastAmp = cleaned.slice(lastAmpEnd);
+  if (/(?:^|[;\n])\s*wait\b/.test(afterLastAmp)) {
+    return false;
+  }
+  return true;
 }
 
 export function isLongRunningDaemonCommand(command: string): boolean {
-  const trimmed = command.trim();
+  const trimmed = unwrapShellWrapper(command);
   if (!trimmed) return false;
   const cleaned = stripQuotedAndRedirects(trimmed);
   return DAEMON_COMMAND_PATTERNS.some((pattern) => pattern.test(cleaned));
@@ -158,7 +199,7 @@ function isTerminalToolName(toolName: string): boolean {
 }
 
 export function summarizeCommandName(command: string, maxLen = 44): string {
-  let s = command.trim();
+  let s = unwrapShellWrapper(command);
   if (!s) return "后台命令";
 
   // Strip chained echo PID statements at the end (after `&`, `;`, or `&&`).
@@ -189,6 +230,7 @@ export function extractPidAndLogFromOutput(
   command: string,
   output: string
 ): { pid?: number; logPath?: string } {
+  const unwrapped = unwrapShellWrapper(command);
   let pid: number | undefined;
   const text = output || "";
 
@@ -207,7 +249,7 @@ export function extractPidAndLogFromOutput(
       }
     }
   }
-  if (pid === undefined && command.includes("$!")) {
+  if (pid === undefined && unwrapped.includes("$!")) {
     const standalone = text.match(/^\s*(\d{2,7})\s*$/m);
     if (standalone) {
       const parsed = Number.parseInt(standalone[1], 10);
@@ -218,7 +260,7 @@ export function extractPidAndLogFromOutput(
   }
 
   let logPath: string | undefined;
-  const redirectMatch = command.match(/(?:>>?|&>>?|&>)\s*['"]?([^\s'"&;|]+)['"]?/);
+  const redirectMatch = unwrapped.match(/(?:>>?|&>>?|&>)\s*['"]?([^\s'"&;|]+)['"]?/);
   if (redirectMatch) {
     const candidate = redirectMatch[1].trim();
     if (candidate && candidate !== "/dev/null" && !/^&\d+$/.test(candidate)) {
@@ -657,21 +699,37 @@ function buildAuthHeaders(apiKey?: string): Record<string, string> {
   return headers;
 }
 
-export async function fetchBackgroundProcesses(
+export interface BackgroundProcessSnapshot {
+  processes: BackgroundCommandItem[];
+  pidAlive: Record<string, boolean>;
+}
+
+export async function fetchBackgroundProcessSnapshot(
   config: { deploymentUrl: string; langsmithApiKey?: string },
   options?: {
     threadId?: string | null;
     includeAll?: boolean;
     tailBytes?: number;
+    checkPids?: number[];
     signal?: AbortSignal;
   }
-): Promise<BackgroundCommandItem[]> {
+): Promise<BackgroundProcessSnapshot> {
   const base = config.deploymentUrl.replace(/\/+$/, "");
   const params = new URLSearchParams();
   if (options?.threadId) params.set("thread_id", options.threadId);
   if (options?.includeAll) params.set("all", "true");
   if (typeof options?.tailBytes === "number") {
     params.set("tail_bytes", String(options.tailBytes));
+  }
+  if (Array.isArray(options?.checkPids) && options.checkPids.length > 0) {
+    const uniquePids = Array.from(
+      new Set(
+        options.checkPids.filter((pid) => Number.isInteger(pid) && pid > 0)
+      )
+    ).slice(0, 32);
+    if (uniquePids.length > 0) {
+      params.set("pids", uniquePids.join(","));
+    }
   }
   const query = params.toString();
   const response = await fetch(
@@ -686,9 +744,30 @@ export async function fetchBackgroundProcesses(
   if (!response.ok) {
     throw new Error(`HTTP ${response.status}`);
   }
-  const data = (await response.json()) as { processes?: RawBackendBgProcess[] };
-  if (!Array.isArray(data.processes)) return [];
-  return data.processes.map(mapBackendProcess);
+  const data = (await response.json()) as {
+    processes?: RawBackendBgProcess[];
+    pid_alive?: Record<string, boolean>;
+  };
+  const processes = Array.isArray(data.processes)
+    ? data.processes.map(mapBackendProcess)
+    : [];
+  const pidAlive =
+    data.pid_alive && typeof data.pid_alive === "object" ? data.pid_alive : {};
+  return { processes, pidAlive };
+}
+
+export async function fetchBackgroundProcesses(
+  config: { deploymentUrl: string; langsmithApiKey?: string },
+  options?: {
+    threadId?: string | null;
+    includeAll?: boolean;
+    tailBytes?: number;
+    checkPids?: number[];
+    signal?: AbortSignal;
+  }
+): Promise<BackgroundCommandItem[]> {
+  const snapshot = await fetchBackgroundProcessSnapshot(config, options);
+  return snapshot.processes;
 }
 
 export async function stopBackgroundProcess(
