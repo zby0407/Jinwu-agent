@@ -29,6 +29,7 @@ from langchain_core.tools import tool  # noqa: E402
 
 from jw.tools.registry import register_tool_bundle  # noqa: E402
 from jw.workspaces import scope_thread_id, workspace_root_from_config  # noqa: E402
+from knowledge_base import benchmarks  # noqa: E402
 from knowledge_base import context as knowledge_context  # noqa: E402
 from knowledge_base import growth, literature, probes, service  # noqa: E402
 from knowledge_base.contracts import ContractError  # noqa: E402
@@ -1660,6 +1661,89 @@ def lit_distill(
         return _err(str(exc))
 
 
+@tool(parse_docstring=True)
+def kb_benchmark_lookup(
+    query: str = "",
+    dataset: str = "",
+    task: str = "",
+    domain: str = "",
+    limit: int = 6,
+) -> str:
+    """Look up registered published benchmarks, Tier-1/Tier-2 SOTA baselines, and known pitfalls.
+
+    Use before designing an experiment or auditing results so you never compare
+    only against weak internal baselines when stronger published references exist.
+
+    Args:
+        query: Free-text keywords (dataset, task, metric, or model names).
+        dataset: Optional dataset filter (e.g. 'JW-FD_V2', 'SWAN-SF', 'SuryaBench').
+        task: Optional task filter (e.g. '>=M1.0 24h', '>=X1.0 24h').
+        domain: Optional domain filter ('flare_forecast', 'cycle26_prediction').
+        limit: Maximum number of benchmark records to return (1-25, default 6).
+
+    Returns:
+        JSON string containing structured Tier-1/Tier-2 baselines, split rules,
+        source citations, and known pitfalls.
+    """
+    try:
+        return _ok(
+            benchmarks.lookup_benchmarks(
+                query=query,
+                dataset=dataset,
+                task=task,
+                domain=domain,
+                limit=limit,
+            )
+        )
+    except Exception as exc:
+        return _err(str(exc))
+
+
+@tool(parse_docstring=True)
+def kb_benchmark_audit(
+    dataset: str,
+    task: str = "",
+    reported_metrics: dict[str, float] | None = None,
+    declared_baselines: list[str] | None = None,
+    split_protocol: str = "",
+    input_modality: str = "",
+    claim_text: str = "",
+) -> str:
+    """Audit reported metrics, baselines, and claim wording against registered SOTA benchmarks.
+
+    Deterministically flags missing Tier-1/Tier-2 baselines, weak-baseline traps
+    (such as claiming SOTA by beating only a frozen tiny backbone linear probe),
+    split/modality mismatches, and overclaims.
+
+    Args:
+        dataset: Target benchmark dataset name (e.g. 'JW-FD_V2', 'SWAN-SF', 'SuryaBench').
+        task: Task/threshold identifier (e.g. '>=M1.0 24h').
+        reported_metrics: Mapping of metric names to numeric values (e.g. {'tss': 0.6032, 'roc_auc': 0.8874}).
+        declared_baselines: List of baseline model names actually evaluated in the experiment.
+        split_protocol: Split protocol used by the experiment (e.g. 'chronological year-forward').
+        input_modality: Input data modality/fidelity used (e.g. 'MP4-decoded 224px JPEG').
+        claim_text: Draft headline claim to check for overstatement.
+
+    Returns:
+        JSON verdict ('pass' | 'downgrade_required' | 'protocol_mismatch_warning'
+        | 'unregistered_benchmark') with metric gaps, warnings, and wording caps.
+    """
+    try:
+        return _ok(
+            benchmarks.audit_claim_against_benchmarks(
+                dataset=dataset,
+                task=task,
+                reported_metrics=reported_metrics,
+                declared_baselines=declared_baselines,
+                split_protocol=split_protocol,
+                input_modality=input_modality,
+                claim_text=claim_text,
+            )
+        )
+    except Exception as exc:
+        return _err(str(exc))
+
+
 KB_TOOLS = [
     kb_search,
     kb_context,
@@ -1693,6 +1777,8 @@ KB_READONLY_TOOLS = [
     kb_query,
     kb_context,
     kb_read,
+    kb_benchmark_lookup,
+    kb_benchmark_audit,
     lit_bundle_build,
     lit_bundle_read,
 ]
@@ -1700,6 +1786,8 @@ KB_INSPECTION_TOOLS = [
     kb_query,
     kb_context,
     kb_read,
+    kb_benchmark_lookup,
+    kb_benchmark_audit,
     lit_bundle_read,
 ]
 KB_LITERATURE_TOOLS = [

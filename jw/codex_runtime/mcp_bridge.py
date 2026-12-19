@@ -535,6 +535,60 @@ def jw_kb_repro_check(
 
 @mcp.tool(
     annotations=_READ_ONLY,
+    description="Look up registered published benchmarks, Tier-1/Tier-2 strong SOTA baselines, split rules, and pitfalls (e.g. JW-FD_V2, SWAN-SF, SuryaBench, SILSO).",
+)
+def jw_kb_benchmark_lookup(
+    query: str = "",
+    dataset: str = "",
+    task: str = "",
+    domain: str = "",
+    limit: int = 6,
+) -> str:
+    from jw.tools.knowledge_base import kb_benchmark_lookup
+
+    return _invoke_tool(
+        kb_benchmark_lookup,
+        {
+            "query": query,
+            "dataset": dataset,
+            "task": task,
+            "domain": domain,
+            "limit": limit,
+        },
+    )
+
+
+@mcp.tool(
+    annotations=_READ_ONLY,
+    description="Audit an experiment's reported metrics, declared baselines, split protocol, and headline claim against the registered SOTA benchmark table to detect weak-baseline traps or protocol mismatches.",
+)
+def jw_kb_benchmark_audit(
+    dataset: str,
+    task: str = "",
+    reported_metrics: dict[str, float] | None = None,
+    declared_baselines: list[str] | None = None,
+    split_protocol: str = "",
+    input_modality: str = "",
+    claim_text: str = "",
+) -> str:
+    from jw.tools.knowledge_base import kb_benchmark_audit
+
+    return _invoke_tool(
+        kb_benchmark_audit,
+        {
+            "dataset": dataset,
+            "task": task,
+            "reported_metrics": reported_metrics or {},
+            "declared_baselines": declared_baselines or [],
+            "split_protocol": split_protocol,
+            "input_modality": input_modality,
+            "claim_text": claim_text,
+        },
+    )
+
+
+@mcp.tool(
+    annotations=_READ_ONLY,
     description="Read one Jinwu benchmark_suite entry's full 口径变更记录: old and new suite definitions, old and new SHA-256 fingerprints, method-vs-measure kind, and reasons.",
 )
 def jw_kb_caliber_log(entry_id: str) -> str:

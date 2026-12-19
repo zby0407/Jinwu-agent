@@ -130,6 +130,44 @@
       "sort": "relevance",
       "limit": 25,
       "enabled": true
+    },
+    {
+      "id": "cme_sep_eruption_forecasting",
+      "title_zh": "耀斑-CME关联、临边爆发与SEP空间天气预测",
+      "query": "solar flare coronal mass ejection association limb flare prediction helioseismology SEP",
+      "required_terms": ["solar"],
+      "required_any_terms": [
+        "coronal mass ejection",
+        "cme",
+        "limb",
+        "energetic particle",
+        "sep",
+        "eruptive"
+      ],
+      "providers": ["ads", "arxiv", "openalex", "crossref"],
+      "lookback_years": 3,
+      "sort": "relevance",
+      "limit": 25,
+      "enabled": true
+    },
+    {
+      "id": "heliophysics_foundation_models",
+      "title_zh": "太阳物理基础模型与多仪器SDO基准（Surya等）",
+      "query": "heliophysics foundation model SDO AIA HMI SuryaBench space weather benchmark",
+      "required_terms": ["solar"],
+      "required_any_terms": [
+        "foundation model",
+        "surya",
+        "suryabench",
+        "heliophysics",
+        "sdo",
+        "benchmark"
+      ],
+      "providers": ["ads", "arxiv", "openalex", "crossref"],
+      "lookback_years": 3,
+      "sort": "relevance",
+      "limit": 25,
+      "enabled": true
     }
   ]
 }

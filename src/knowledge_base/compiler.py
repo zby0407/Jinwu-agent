@@ -28,6 +28,7 @@ from .store import KnowledgeStore
 
 __all__ = [
     "claim_key",
+    "compile_negative_result",
     "compile_run_claim",
     "normalize_substance",
 ]
@@ -195,3 +196,55 @@ def compile_run_claim(
     if decision == "promotion_blocked_by_conflict":
         outcome["conflicts"] = promotion.get("conflicts", [])
     return outcome
+
+
+def compile_negative_result(
+    store: KnowledgeStore,
+    *,
+    dataset_id: str,
+    failure_mode: str,
+    statement: str,
+    remediation: str,
+    run_id: str,
+    evidence_ref: str,
+    observed_gap: str = "",
+    confidence: str = "medium",
+    related_ids: list[str] | None = None,
+    agent: str = "post_run_compiler",
+) -> dict[str, Any]:
+    """Compile a validated negative result or failure mode into a deduplicated ``lesson``.
+
+    Two independent runs observing the same ``(dataset_id, failure_mode)`` land
+    on the same ``claim_key`` and trigger deterministic cross-run promotion so
+    subsequent experiments avoid repeating known dead ends.
+    """
+
+    clean_ds = " ".join(str(dataset_id or "").split())
+    clean_mode = " ".join(str(failure_mode or "").split())
+    title = (
+        f"[{clean_ds}] 负结果教训：{clean_mode}"
+        if clean_ds
+        else f"负结果教训：{clean_mode}"
+    )
+    content_extra: dict[str, Any] = {
+        "failure_mode": clean_mode,
+        "remediation": " ".join(str(remediation or "").split()),
+    }
+    if observed_gap:
+        content_extra["uncertainty"] = " ".join(str(observed_gap).split())
+    return compile_run_claim(
+        store,
+        entry_type="lesson",
+        title=title[:180],
+        statement=statement,
+        substance={"dataset_id": clean_ds.lower(), "failure_mode": clean_mode.lower()},
+        run_id=run_id,
+        evidence_ref=evidence_ref,
+        confidence=confidence,
+        valid_range=f"{clean_ds} 实验复盘与负结果约束"
+        if clean_ds
+        else "实验负结果约束",
+        related_ids=related_ids,
+        agent=agent,
+        content_extra=content_extra,
+    )

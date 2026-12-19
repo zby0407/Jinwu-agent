@@ -437,6 +437,8 @@ def test_hypothesis_agent_reads_wiki_before_generating_candidates():
         "kb_query",
         "kb_context",
         "kb_read",
+        "kb_benchmark_lookup",
+        "kb_benchmark_audit",
         "lit_bundle_build",
         "lit_bundle_read",
     }
