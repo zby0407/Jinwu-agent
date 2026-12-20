@@ -96,12 +96,14 @@ import {
 } from "@/app/components/ChatFeedbackContext";
 import { SelectionActionMenu } from "@/app/components/SelectionActionMenu";
 import { PendingAnnotationsBar } from "@/app/components/PendingAnnotationsBar";
+import { ChatAttachment } from "@/app/components/ChatAttachment";
 import { ImageLightbox } from "@/app/components/ImageLightbox";
 import { BackgroundCommandFloat } from "@/components/trace/BackgroundCommandFloat";
 import {
   buildFeedbackMessage,
   buildFileFeedbackPrompt,
   FILE_FEEDBACK_EVENT,
+  formatMessageWithFiles,
   hasPendingFeedback,
   type FileFeedbackDetail,
   type FeedbackSubmitResult,
@@ -275,21 +277,6 @@ interface QueuedMessage {
   text: string;
   files: UploadedWorkspaceFile[];
   threadId: string | null;
-}
-
-// Build the message body sent to the backend, appending the same workspace-file
-// annotation handleSubmit uses so queued messages keep their attachments.
-function formatMessageWithFiles(
-  text: string,
-  files: UploadedWorkspaceFile[]
-): string {
-  const workspaceFiles =
-    files.length > 0
-      ? `\n\nWorkspace files uploaded for this request:\n${files
-          .map((file) => `- ${file.path}`)
-          .join("\n")}`
-      : "";
-  return `${text}${workspaceFiles}`;
 }
 
 const getStatusIcon = (status: TodoItem["status"], className?: string) => {
@@ -2659,33 +2646,12 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                   className="flex flex-wrap gap-2 border-b border-border px-3 py-2"
                 >
                   {pendingFiles.map((file) => (
-                    <span
+                    <ChatAttachment
                       key={file.path}
-                      className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-muted px-2 py-1 text-xs text-foreground"
-                    >
-                      <FileIcon
-                        className="size-3.5 shrink-0 text-muted-foreground"
-                        aria-hidden="true"
-                      />
-                      <span
-                        className="max-w-48 truncate"
-                        title={file.path}
-                      >
-                        {file.name}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => removePendingFile(file.path)}
-                        aria-label={`从此消息中移除 ${file.name}`}
-                        title={`从此消息中移除 ${file.name}`}
-                        className="rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-                      >
-                        <X
-                          className="size-3.5"
-                          aria-hidden="true"
-                        />
-                      </button>
-                    </span>
+                      name={file.name}
+                      path={file.path}
+                      onRemove={() => removePendingFile(file.path)}
+                    />
                   ))}
                 </div>
               )}
