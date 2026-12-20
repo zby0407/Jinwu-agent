@@ -118,6 +118,14 @@ export function useCodexChat({
     messageBranches: [],
   });
   const [threadLoading, setThreadLoading] = useState(false);
+  const draftWorkspaceId = useRef<string | null>(null);
+  const reserveWorkspaceThreadId = useCallback(
+    () => threadId ?? (draftWorkspaceId.current ??= uuidv4()),
+    [threadId]
+  );
+  useEffect(() => {
+    draftWorkspaceId.current = null;
+  }, [threadId]);
   const currentThreadIdRef = useRef(threadId);
   currentThreadIdRef.current = threadId;
   const mountedRef = useRef(true);
@@ -456,7 +464,7 @@ export function useCodexChat({
 
   const sendMessage = useCallback(async (content: string) => {
     const researchMode = getResearchMode(threadId);
-    let id = threadId || uuidv4();
+    let id = threadId || draftWorkspaceId.current || uuidv4();
     const binding = await bindThreadWorkspace(id, undefined, getActiveProjectId());
     const cwd = binding?.workspace;
     if (!cwd) throw new Error("无法确定任务工作区。");
@@ -846,6 +854,7 @@ export function useCodexChat({
     isStopping: false,
     isThreadLoading: threadLoading,
     interrupt,
+    reserveWorkspaceThreadId,
     sendMessage,
     editMessage,
     editUserMessage,
