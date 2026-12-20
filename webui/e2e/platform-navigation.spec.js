@@ -607,6 +607,66 @@ test("data center lists built-in sources and opens preview and query panels", as
 });
 
 
+test("data center keeps the working set across queries and narrow layouts", async ({ page }) => {
+  const source = {
+    id: "archive-tap",
+    title_zh: "模拟星表",
+    provider: "Test Observatory",
+    authority_url: "https://example.invalid/tap",
+    category: "astronomy",
+    query_mode: "tap",
+    default_query: "SELECT TOP 10 ra, dec FROM stars",
+    enabled: true,
+    registration: null,
+  };
+  await page.route(`${config.deploymentUrl}/api/data-sources`, route => route.fulfill({ json: {
+    status: "ok",
+    sources: [source, { ...source, id: "archive-old", title_zh: "旧星表", enabled: false }],
+  } }));
+  await page.route(`${config.deploymentUrl}/api/update-center/status`, route => route.fulfill({ json: updateCenterPayload() }));
+  await page.route(`${config.deploymentUrl}/api/data-sources/archive-tap/query`, route => route.fulfill({ json: {
+    status: "ok",
+    source_id: source.id,
+    query: route.request().postDataJSON().query,
+    columns: ["ra", "dec"],
+    rows: [{ ra: 10.5, dec: null }],
+    row_count: 1,
+    truncated: true,
+    fetched_at: "2026-11-27T00:00:00Z",
+    source_url: source.authority_url,
+  } }));
+  await page.goto("/?view=data");
+  const center = page.getByRole("main", { name: "数据中心" });
+  const directory = center.getByRole("table", { name: "数据源目录" });
+  await center.getByRole("button", { name: /^在线观测/ }).click();
+  await center.getByLabel("搜索数据源").fill("星表");
+  await center.getByLabel("按状态筛选").selectOption("在线可用");
+  await expect(directory.locator("tbody tr")).toHaveCount(1);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await center.getByLabel("目录排序").selectOption("provider");
+  await center.getByRole("button", { name: "升序" }).click();
+  const entry = directory.getByRole("button", { name: /模拟星表/ });
+  await entry.click();
+  await center.getByRole("button", { name: "查询", exact: true }).click();
+  await expect(center.getByText(/已截断/)).toBeVisible();
+  await center.getByLabel(/只读 ADQL 查询/).fill("SELECT TOP 1 ra FROM stars");
+  await expect(center.getByText(/条件已修改/)).toBeVisible();
+  await center.getByRole("button", { name: "恢复默认" }).click();
+  await expect(center.getByLabel(/只读 ADQL 查询/)).toHaveValue(source.default_query);
+  await expect(center.getByText(/条件已修改/)).toHaveCount(0);
+  await center.getByRole("button", { name: "返回数据源目录" }).click();
+  await expect(entry).toBeFocused();
+  await expect(center.getByLabel("搜索数据源")).toHaveValue("星表");
+  await expect(center.getByLabel("按状态筛选")).toHaveValue("在线可用");
+  await expect(center.getByLabel("目录排序")).toHaveValue("provider");
+  await expect(center.getByRole("button", { name: "降序" })).toBeVisible();
+  await expect(center.getByRole("button", { name: /^在线观测/ })).toHaveAttribute("aria-pressed", "true");
+  await center.getByLabel("搜索数据源").fill("none");
+  await center.getByRole("button", { name: "清除筛选" }).click();
+  await expect(directory.locator("tbody tr")).toHaveCount(2);
+  expect(await center.evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0);
+});
+
 test("knowledge base hosts literature subscription management", async ({ page }) => {
   const feed = {
     id: "solar_cycle_prediction",
