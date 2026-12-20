@@ -13,6 +13,7 @@ export function DataPreviewTable({
   offset = 0,
   tailStart,
   className,
+  alignNumbers = false,
 }: {
   columns: string[];
   rows: unknown[][];
@@ -20,11 +21,13 @@ export function DataPreviewTable({
   offset?: number;
   tailStart?: { index: number; omitted: number };
   className?: string;
+  alignNumbers?: boolean;
 }) {
   if (rows.length === 0) {
     return <p className="rounded-md border border-dashed border-border p-4 text-center text-sm text-muted-foreground">暂无数据记录。</p>;
   }
 
+  const numeric = alignNumbers ? columns.map((_, i) => rows.some(row => typeof row[i] === "number")) : [];
   return (
     <div
       role="region"
@@ -37,7 +40,7 @@ export function DataPreviewTable({
           <tr>
             <th scope="col" className="whitespace-nowrap border-b border-r border-border px-3 py-2 font-medium">行号</th>
             {columns.map((column, index) => (
-              <th key={index} scope="col" className="whitespace-nowrap border-b border-r border-border px-3 py-2 font-medium last:border-r-0">
+              <th key={index} scope="col" className={cn("whitespace-nowrap border-b border-r border-border px-3 py-2 font-medium last:border-r-0", numeric[index] && "text-right")}>
                 {column}
               </th>
             ))}
@@ -64,7 +67,7 @@ export function DataPreviewTable({
                     return (
                       <td
                         key={columnIndex}
-                        className={cn("whitespace-pre border-b border-r border-border/70 px-3 py-1.5 last:border-r-0", typeof cell === "number" && "text-right tabular-nums", cell == null && "text-muted-foreground")}
+                        className={cn("whitespace-pre border-b border-r border-border/70 px-3 py-1.5 last:border-r-0", (numeric[columnIndex] || typeof cell === "number") && "text-right tabular-nums", cell == null && "text-muted-foreground")}
                       >
                         {formatCell(cell)}
                       </td>

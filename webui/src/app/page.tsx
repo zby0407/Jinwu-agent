@@ -462,7 +462,7 @@ function HomePageInner({
                   region: solarTarget.solarRegion ?? undefined,
                   range: solarTarget.solarRange ?? undefined,
                 }} />}
-                {view === "data" && <main className="research-page h-full overflow-y-auto [scrollbar-gutter:stable]" aria-label="数据中心"><div className="research-page-inner"><DataCenter /></div></main>}
+                {view === "data" && <DataCenter />}
                 {settingsSection && (
                   <PlatformSettings active={settingsSection} onSelect={navigate}>
                     {settingsSection === "models" && <main className="h-full overflow-y-auto" aria-label="模型管理"><ModelManagement /></main>}
