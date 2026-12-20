@@ -13,8 +13,9 @@ import {
   type ThreadMessage,
   type ToolCallMessagePartProps,
 } from "@assistant-ui/react";
-import { Archive, Bot, Brain, Check, ChevronLeft, ChevronRight, Copy, ExternalLink, Globe, ListChecks, LoaderCircle as Loader2, MessageSquareText, Pencil, PencilLine as FilePenLine, RotateCcw, Terminal, Undo2, Wrench } from "@/components/kubai-icons";
+import { Archive, Bot, Brain, Check, ChevronLeft, ChevronRight, Copy, ExternalLink, Globe, ListChecks, LoaderCircle as Loader2, MessageSquareText, Pencil, PencilLine as FilePenLine, Quote, RotateCcw, Terminal, Undo2, Wrench } from "@/components/kubai-icons";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
+import { splitFeedbackQuotes } from "@/lib/chatFeedback";
 import { dispatchFileLink } from "@/lib/fileLink";
 import { cn } from "@/lib/utils";
 import { copyText } from "@/lib/clipboard";
@@ -81,7 +82,22 @@ function stringifyDetail(value: unknown): string {
 }
 
 function UserTextPart({ text }: TextMessagePartProps) {
-  return <p className="whitespace-pre-wrap break-words text-sm leading-6">{text}</p>;
+  const feedback = splitFeedbackQuotes(text);
+  const body = feedback?.body ?? text;
+  return (
+    <>
+      {feedback?.quotes.map((quote, index) => (
+        <blockquote
+          key={index}
+          className="mb-2 flex items-start gap-2 rounded-lg bg-foreground/5 px-2.5 py-1.5 text-xs leading-5 text-foreground/80 last:mb-0"
+        >
+          <Quote className="mt-0.5 size-3.5 shrink-0 text-[var(--brand)]" aria-hidden="true" />
+          <span className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{quote}</span>
+        </blockquote>
+      ))}
+      {body && <p className="whitespace-pre-wrap break-words text-sm leading-6">{body}</p>}
+    </>
+  );
 }
 
 function AssistantTextPart({ text }: TextMessagePartProps) {

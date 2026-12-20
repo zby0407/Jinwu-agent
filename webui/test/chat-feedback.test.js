@@ -20,6 +20,47 @@ test("normalizeSelectionText trims and collapses excess blank lines", async () =
   assert.equal(normalizeSelectionText("   "), "");
 });
 
+test("sent quotes round-trip paragraphs, literal markers, multiple excerpts and empty replies", async () => {
+  const { buildFeedbackMessage, splitFeedbackQuotes } = await loadModule("../src/lib/chatFeedback.ts");
+  const excerpts = ["第一段\n换行\n\n> 保留原文中的符号", "第二条", "第三条"];
+  const reply = "> 手写开头\n\n比较 a > b\n\n```js\nif (x > 0) return;\n```\n\n引用内容：\n> 属于回复";
+  for (const quotes of [excerpts.slice(0, 1), excerpts]) {
+    for (const body of ["", reply]) {
+      const prompt = buildFeedbackMessage({
+        userText: body,
+        quotes: quotes.map((text, i) => ({ id: String(i), text })),
+      });
+      assert.deepEqual(splitFeedbackQuotes(prompt), { quotes, body });
+    }
+  }
+});
+
+test("legacy quote envelopes leave annotations, extra instructions and file paths intact", async () => {
+  const { buildFeedbackMessage, splitFeedbackQuotes } = await loadModule("../src/lib/chatFeedback.ts");
+  const suffix = buildFeedbackMessage({
+    userText: "按周汇总。",
+    textAnnotations: [{ id: "a", quote: "样本", comment: "列出数量", createdAt: 1 }],
+    imageFeedbacks: [{ id: "i", sourceLabel: "chart.png", annotations: [], createdAt: 1 }],
+  }) + "\n\nWorkspace files uploaded for this request:\n- /inputs/sample.csv";
+  assert.deepEqual(splitFeedbackQuotes(`引用内容：\n> 旧摘录\n> 第二行\n\n${suffix}`), {
+    quotes: ["旧摘录\n第二行"],
+    body: suffix,
+  });
+});
+
+test("plain text and incomplete quote envelopes stay literal", async () => {
+  const { splitFeedbackQuotes } = await loadModule("../src/lib/chatFeedback.ts");
+  for (const text of [
+    "> 手写\n> 内容", "a > b", "```md\n引用内容：\n> 示例\n```",
+    "说明\n\n引用内容：\n> 示例", "引用内容：\n>无空格", "引用内容：\n> ",
+    "引用内容：\n> 摘录\n没有分隔", "引用片段 1：\n> 只有一条",
+    "引用片段 1：\n> 第一条\n\n引用片段 3：\n> 编号跳跃",
+    "文件引用（report.md）\n\n原文\n> 摘录",
+  ]) {
+    assert.equal(splitFeedbackQuotes(text), null, text);
+  }
+});
+
 test("file feedback keeps the original excerpt, annotation, and file source in editable prompt text", async () => {
   const { buildFileFeedbackPrompt } = await loadModule("../src/lib/chatFeedback.ts");
   assert.equal(buildFileFeedbackPrompt({

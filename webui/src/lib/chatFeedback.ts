@@ -143,6 +143,30 @@ function formatBlockquote(text: string): string {
     .join("\n");
 }
 
+function quoteHeader(index: number, multiple: boolean): string {
+  return multiple ? `引用片段 ${index + 1}：` : "引用内容：";
+}
+
+export function splitFeedbackQuotes(text: string): { quotes: string[]; body: string } | null {
+  const multiple = text.startsWith(quoteHeader(0, true));
+  if (!multiple && !text.startsWith(quoteHeader(0, false))) return null;
+
+  const quotes: string[] = [];
+  const sections = text.split("\n\n");
+  for (const section of sections) {
+    const prefix = `${quoteHeader(quotes.length, multiple)}\n`;
+    if (!section.startsWith(prefix)) break;
+    const lines = section.slice(prefix.length).split("\n");
+    if (!lines.every((line) => line.startsWith("> "))) break;
+    const quote = lines.map((line) => line.slice(2)).join("\n");
+    if (!quote || quote !== quote.trim()) break;
+    quotes.push(quote);
+    if (!multiple) break;
+  }
+  if (quotes.length < (multiple ? 2 : 1)) return null;
+  return { quotes, body: sections.slice(quotes.length).join("\n\n") };
+}
+
 /**
  * Assemble the final user prompt combining quoted snippets, text annotations,
  * image annotation feedback, and optional extra user instructions.
@@ -161,7 +185,7 @@ export function buildFeedbackMessage(options: {
 
   if (quotes.length > 0) {
     const quoteBlocks = quotes.map((q, idx) => {
-      const header = quotes.length > 1 ? `引用片段 ${idx + 1}：` : "引用内容：";
+      const header = quoteHeader(idx, quotes.length > 1);
       return `${header}\n${formatBlockquote(q.text.trim())}`;
     });
     sections.push(quoteBlocks.join("\n\n"));
