@@ -64,12 +64,14 @@ test("add and edit custom accounts without overwriting the primary", async ({ pa
   await expect(page.getByRole("button", { name: "个人" })).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("#model-base-url")).toBeEditable();
   await page.locator("#model-account-name").fill("个人接口");
+  await page.getByText("高级设置", { exact: false }).click();
   await expect(page.locator("#model-reasoning-effort")).toHaveValue("low");
   await page.locator("#model-reasoning-effort").selectOption("medium");
   await page.locator("#agent-model-overrides").fill("");
   await page.getByRole("button", { name: "保存账号" }).click();
   await expect(page.getByRole("button", { name: "个人接口" })).toHaveAttribute("aria-pressed", "true");
   await page.reload();
+  await page.getByRole("button", { name: /研究组.*默认/ }).click();
   await expect(page.locator("#model-account-name")).toHaveValue("研究组");
   await expect(page.locator("#model-base-url")).toHaveValue(accounts[0].baseUrl);
   await page.getByRole("button", { name: "个人接口" }).click();
@@ -83,6 +85,8 @@ test("add and edit custom accounts without overwriting the primary", async ({ pa
   await page.getByRole("button", { name: "保存并设为默认" }).click();
   await expect(page.getByRole("button", { name: /个人接口.*默认/ })).toBeVisible();
   await page.reload();
+  await page.getByRole("button", { name: /个人接口.*默认/ }).click();
+  await page.getByText("高级设置", { exact: false }).click();
   await expect(page.locator("#model-account-name")).toHaveValue("个人接口");
   await expect(page.locator("#model-reasoning-effort")).toHaveValue("medium");
   await expect(page.locator("#agent-model-overrides")).toHaveValue("");

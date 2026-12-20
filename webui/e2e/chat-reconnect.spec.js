@@ -408,6 +408,13 @@ async function installBackend(
     }
     if (path.startsWith(backendPrefix)) {
       const apiPath = path.slice(backendPrefix.length);
+      if (method === "POST" && apiPath === "/api/codex/chatgpt" && request.postDataJSON()?.action === "status") {
+        expect(request.headers()["x-jw-local"]).toBe("1");
+        expect(request.postDataJSON()).toEqual({ action: "status" });
+        return json({ state: "disconnected" });
+      }
+      if (method === "GET" && apiPath === "/api/background-processes")
+        return json({ processes: [] });
       if (method === "GET" && apiPath === "/api/cron/runs")
         return json({ records: [], hasMore: false });
       if (method === "GET" && apiPath === "/api/bot")
