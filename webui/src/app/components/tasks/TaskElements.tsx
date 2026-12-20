@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, CircleAlert, Download, Eye, FileText, Plus, ChartBar, Search, Trash } from "@/components/kubai-icons";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, CircleAlert, Download, Eye, FileText, Plus, ChartBar, Search, Trash } from "@/components/kubai-icons";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import type { TaskActor, TaskArtifact, TaskArtifactInput, TaskClient, TaskConversation, TaskPriority, TaskResult, TaskStatus } from "@/lib/tasks";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
@@ -40,6 +40,61 @@ export function actorName(actor: TaskActor) {
 
 export function TaskMarkdown({ content }: { content: string }) {
   return <MarkdownContent content={content} className="task-markdown text-sm" />;
+}
+
+export function CollapsibleTaskMarkdown({
+  content,
+  maxHeight = 220,
+  defaultExpanded = false,
+}: {
+  content: string;
+  maxHeight?: number;
+  defaultExpanded?: boolean;
+}) {
+  const innerRef = useRef<HTMLDivElement | null>(null);
+  const [overflows, setOverflows] = useState(false);
+  const [expanded, setExpanded] = useState(defaultExpanded);
+
+  useEffect(() => {
+    const el = innerRef.current;
+    if (!el) return;
+    const measure = () => {
+      setOverflows(el.scrollHeight > maxHeight + 28);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [content, maxHeight]);
+
+  const collapsed = overflows && !expanded;
+
+  return (
+    <div className="task-collapsible">
+      <div
+        className="task-collapsible-body"
+        data-collapsed={collapsed ? "true" : "false"}
+        style={collapsed ? { maxHeight } : undefined}
+      >
+        <div ref={innerRef}>
+          <TaskMarkdown content={content} />
+        </div>
+        {collapsed && <div className="task-collapsible-fade" aria-hidden="true" />}
+      </div>
+      {overflows && (
+        <button
+          type="button"
+          className="task-collapsible-toggle"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(current => !current)}
+        >
+          {expanded ? <ChevronUp size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}
+          <span>{expanded ? "收起内容" : "展开全部"}</span>
+        </button>
+      )}
+    </div>
+  );
 }
 
 export function ArtifactFields({ value, onChange, conversations, defaultThread, showAdd = true }: {
@@ -183,7 +238,7 @@ export function ArtifactList({ artifacts, client }: { artifacts: TaskArtifact[];
 export function ResultCard({ result, client, historical = false }: { result: TaskResult; client: TaskClient; historical?: boolean }) {
   return <section className="task-result-card" aria-label={historical ? "历史结果" : "任务结果"}>
     <div className="task-result-heading"><span className="task-status-mark" data-status="done" /><h3>{historical ? "历史结果" : "交付结果"}</h3><span>{actorName(result.author)} · <time dateTime={result.created_at} title={new Date(result.created_at).toLocaleString("zh-CN")}>{relativeTime(result.created_at)}</time></span></div>
-    {result.conclusion && <TaskMarkdown content={result.conclusion} />}
+    {result.conclusion && <CollapsibleTaskMarkdown content={result.conclusion} maxHeight={240} />}
     <ArtifactList artifacts={result.artifacts} client={client} />
   </section>;
 }

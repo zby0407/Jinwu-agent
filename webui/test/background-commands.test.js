@@ -10,6 +10,7 @@ import {
   isDetachedShellCommand,
   mergeBackgroundCommands,
   summarizeCommandName,
+  unwrapShellWrapper,
 } from "../src/lib/backgroundCommands.ts";
 
 test("isDetachedShellCommand and isBackgroundShellCommand detect background commands accurately", () => {
@@ -213,6 +214,26 @@ test("mergeBackgroundCommands deduplicates matching PIDs and orders running item
   assert.deepEqual(
     merged.map((item) => item.id),
     ["codex-detached:other", "os-1", "os-done"]
+  );
+});
+
+test("unwrapShellWrapper unwraps bash -lc wrappers and excludes in-command wait fan-out", () => {
+  const wrapped =
+    `/bin/bash -lc 'cd /workspace && python train.py --lr 1e-4 > train.log 2>&1 & echo "PID: $!"'`;
+  assert.equal(
+    unwrapShellWrapper(wrapped),
+    'cd /workspace && python train.py --lr 1e-4 > train.log 2>&1 & echo "PID: $!"'
+  );
+  assert.equal(summarizeCommandName(wrapped), "python train.py --lr 1e-4");
+  assert.equal(isDetachedShellCommand(wrapped), true);
+
+  assert.equal(
+    isDetachedShellCommand("/bin/bash -lc 'python a.py & python b.py & wait'"),
+    false
+  );
+  assert.equal(
+    isDetachedShellCommand("/bin/bash -lc 'python a.py & pid=$!; wait $pid'"),
+    false
   );
 });
 

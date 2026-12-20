@@ -281,6 +281,67 @@ test("account overview edits the actual default and only applies a saved cloud c
   expect(saves).toEqual([{ provider: "deepseek", model: "deepseek-chat" }]);
 });
 
+test("ChatGPT keeps upload identity and local authorization through pending send, stop and queue", async ({ page }) => {
+  const account = await setup(page, true);
+  account.state = "connected";
+  let reserved;
+  let creation;
+  const calls = [];
+  let publishStart;
+  const started = new Promise((resolve) => { publishStart = resolve; });
+  await page.route(`**/be/api/codex/threads/${normalThreadId}/events?*`, async (route) => {
+    const event = await started;
+    await route.fulfill({ contentType: "text/event-stream", body: `data: ${JSON.stringify(event)}\n\n` });
+  }, { times: 1 });
+  await page.route("**/api/workspace/upload?*", (route) => {
+    reserved = new URL(route.request().url()).searchParams.get("threadId");
+    return route.fulfill({ json: { files: [{ name: "data.csv", path: "/inputs/data.csv", size: 3 }] } });
+  });
+  await page.route("**/be/api/codex/threads/*/metadata", (route) =>
+    route.fulfill({ json: { modelOverride: { model: "gpt-test", model_provider: "chatgpt" } } })
+  );
+  for (const operation of ["threads", "turns", "interrupt"]) {
+    await page.route(`**/be/api/codex/${operation}`, (route) => {
+      const request = route.request();
+      expect(request.headers()["x-jw-local"]).toBe("1");
+      calls.push({ operation, ...request.postDataJSON() });
+      if (operation === "threads") {
+        creation = route;
+        return;
+      }
+      const turnId = `turn-${calls.length}`;
+      if (operation === "turns") publishStart({ type: "turn.started", seq: 1, turnId });
+      return route.fulfill({ json: { threadId: normalThreadId, turnId } });
+    });
+  }
+  await page.goto("/?assistantId=JW");
+  await page.getByRole("button", { name: "更改当前会话的模型" }).click();
+  await page.getByRole("button", { name: /选择模型 gpt-test，账号 ChatGPT/ }).click();
+  await page.locator('input[type="file"][multiple]').first().setInputFiles({
+    name: "data.csv", mimeType: "text/csv", buffer: Buffer.from("abc"),
+  });
+  await expect(page.getByText("data.csv", { exact: true })).toBeVisible();
+  const input = page.getByRole("textbox", { name: "消息", exact: true });
+  await input.fill("读取附件");
+  await input.press("Enter");
+  await expect(page.getByText("等待确认…", { exact: true })).toBeVisible();
+  await expect.poll(() => calls.length).toBe(1);
+  expect(reserved).toBeTruthy();
+  expect(calls[0]).toMatchObject({ threadId: reserved, provider: "chatgpt", model: "gpt-test" });
+  await input.fill("下一条");
+  await input.press("Enter");
+  await expect(page.getByTestId("queue-counter")).toBeVisible();
+  await creation.fulfill({ json: { thread: { threadId: normalThreadId } } });
+  await page.getByRole("button", { name: "停止生成" }).click();
+  await expect.poll(() => calls.length).toBe(4);
+  const turn = { operation: "turns", threadId: normalThreadId, provider: "chatgpt", model: "gpt-test" };
+  expect(calls[1]).toMatchObject({
+    ...turn, text: "读取附件\n\nWorkspace files uploaded for this request:\n- /inputs/data.csv",
+  });
+  expect(calls[2]).toMatchObject({ operation: "interrupt", threadId: normalThreadId, turnId: "turn-2" });
+  expect(calls[3]).toMatchObject({ ...turn, text: "下一条" });
+});
+
 for (const apiKey of [false, true]) {
   test(`new turns explicitly use ChatGPT (API configured: ${apiKey})`, async ({ page }) => {
     const account = await setup(page, apiKey);

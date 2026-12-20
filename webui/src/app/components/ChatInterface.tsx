@@ -17,7 +17,7 @@ import {
 } from "@assistant-ui/react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Button } from "@/components/ui/button";
-import { ArrowUp, Check, ChevronDown, ChevronUp, Circle, CircleCheck as CheckCircle, Clock, CornerDownRight, File as FileIcon, FolderOpen, GripVertical, ListX, MoreHorizontal as Ellipsis, Paperclip, Pencil, Plus, Settings, ShieldCheck, Sparkles, Square, Trash as Trash2, TriangleAlert, X } from "@/components/kubai-icons";
+import { ArrowUp, Check, ChevronDown, ChevronUp, Circle, CircleCheck as CheckCircle, Clock, CornerDownRight, File as FileIcon, FolderOpen, GripVertical, ListX, LoaderCircle, MoreHorizontal as Ellipsis, Paperclip, Pencil, Plus, Settings, ShieldCheck, Sparkles, Square, Trash as Trash2, TriangleAlert, X } from "@/components/kubai-icons";
 import { CodexAssistantThread } from "@/app/components/CodexAssistantThread";
 import {
   getAppendMessageText,
@@ -39,7 +39,8 @@ import {
   formatWorkspaceFileMention,
   type WorkspaceMentionFile,
 } from "@/lib/workspaceFileMentions";
-import { v4 as uuidv4 } from "uuid";
+import { hasFileTransfer, transferredFiles } from "@/lib/composerFiles";
+import { useComposerUploads, type UploadedWorkspaceFile } from "@/app/hooks/useComposerUploads";
 import { GenuiProvider } from "@/app/components/GenuiProvider";
 import { ResearchDashboard } from "@/app/components/ResearchDashboard";
 import type { AskUserQuestion } from "@/app/components/AskUserInterrupt";
@@ -59,7 +60,6 @@ import {
 } from "@/lib/autoApprove";
 import {
   DEFAULT_PROJECT_ID,
-  getActiveProjectId,
   projectIdFromWorkspacePath,
 } from "@/lib/projectSelection";
 import { useActiveProjectId, useProjects } from "@/app/hooks/useProjects";
@@ -97,12 +97,14 @@ import {
 } from "@/app/components/ChatFeedbackContext";
 import { SelectionActionMenu } from "@/app/components/SelectionActionMenu";
 import { PendingAnnotationsBar } from "@/app/components/PendingAnnotationsBar";
+import { ChatAttachment } from "@/app/components/ChatAttachment";
 import { ImageLightbox } from "@/app/components/ImageLightbox";
 import { BackgroundCommandFloat } from "@/components/trace/BackgroundCommandFloat";
 import {
   buildFeedbackMessage,
   buildFileFeedbackPrompt,
   FILE_FEEDBACK_EVENT,
+  formatMessageWithFiles,
   hasPendingFeedback,
   type FileFeedbackDetail,
   type FeedbackSubmitResult,
@@ -262,12 +264,6 @@ function ComposerSendButton({
   );
 }
 
-interface UploadedWorkspaceFile {
-  name: string;
-  path: string;
-  size: number;
-}
-
 // A message typed while the agent is busy. It waits in the queue and is sent
 // verbatim (append-only — never replaces what's already in the thread) once the
 // current turn finishes or is stopped. Each carries its own attached files.
@@ -276,21 +272,6 @@ interface QueuedMessage {
   text: string;
   files: UploadedWorkspaceFile[];
   threadId: string | null;
-}
-
-// Build the message body sent to the backend, appending the same workspace-file
-// annotation handleSubmit uses so queued messages keep their attachments.
-function formatMessageWithFiles(
-  text: string,
-  files: UploadedWorkspaceFile[]
-): string {
-  const workspaceFiles =
-    files.length > 0
-      ? `\n\nWorkspace files uploaded for this request:\n${files
-          .map((file) => `- ${file.path}`)
-          .join("\n")}`
-      : "";
-  return `${text}${workspaceFiles}`;
 }
 
 const getStatusIcon = (status: TodoItem["status"], className?: string) => {
@@ -369,10 +350,8 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     const [commandMenuIndex, setCommandMenuIndex] = useState(0);
     const [commandMenuClosedToken, setCommandMenuClosedToken] = useState<string | null>(null);
     const [codexCommandResult, setCodexCommandResult] = useState<{ title: string; text: string } | null>(null);
-    const [pendingFiles, setPendingFiles] = useState<UploadedWorkspaceFile[]>(
-      []
-    );
-    const [isUploadingFiles, setIsUploadingFiles] = useState(false);
+    const [draggingFiles, setDraggingFiles] = useState(false);
+    const dragDepth = useRef(0);
     const feedbackRef = useRef<{
       quotes: QuoteItem[];
       textAnnotations: TextAnnotationItem[];
@@ -392,8 +371,8 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     const [projectMenuOpen, setProjectMenuOpen] = useState(false);
     const projectMenuRef = useRef<HTMLDivElement | null>(null);
     const boundProjectId = projectIdFromWorkspacePath(workspaceDir);
-    const displayedProjectId = threadId ? (boundProjectId ?? activeProjectId) : activeProjectId;
-    const projectBindingFixed = Boolean(threadId && boundProjectId);
+    const displayedProjectId = boundProjectId ?? activeProjectId;
+    const projectBindingFixed = Boolean(boundProjectId);
     const projectOptions = useMemo(
       () =>
         projects.length > 0
@@ -542,19 +521,20 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       modelOverride: ModelOverride | null;
     } | null>(null);
     const observedTitleThreadRef = useRef(threadId);
-    const { scrollRef, contentRef } =
-      useStickToBottom();
-
     const {
-      stream,
+      getMessageBranches,
       messages,
       todos,
       files,
       setFiles,
-      isLoading,
+      isLoading: running,
+      outgoing,
+      sending,
+      clearOutgoing,
       isStopping,
       isThreadLoading,
       interrupt,
+      reserveWorkspaceThreadId,
       sendMessage,
       regenerateMessage,
       forkMessage,
@@ -580,6 +560,15 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       codexActiveTurnId,
       codexTokenUsage,
     } = useChatContext();
+    const isLoading = running || sending;
+    const sendError = outgoing?.error;
+    const { scrollRef, contentRef } = useStickToBottom({
+      resize: outgoing ? "instant" : undefined,
+    });
+    const getRegenerationBlockReason = useCallback(
+      (messageId: string) => codexRegenerationBlockReason(codexItems, messageId, codexTurnStatuses),
+      [codexItems, codexTurnStatuses]
+    );
     // Picker source: only the provider-native models exposed by model
     // management. There is deliberately no static registry or curated fallback.
     const selectedProvider = canonicalProvider(modelOverride?.model_provider ?? modelRegistry.defaultEntry?.provider ?? undefined);
@@ -682,8 +671,10 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       interruptValue?.type === "ask_user" ||
       (Array.isArray(interruptValue?.action_requests) &&
         interruptValue.action_requests.length > 0);
-    const submitDisabled =
+    const submitDisabled = Boolean(sendError) ||
       isLoading || isThreadLoading || !canSend || hasPendingInterrupt;
+    const { pendingFiles, setPendingFiles, isUploadingFiles, uploadWorkspaceFiles, boundThreadId } =
+      useComposerUploads(threadId, reserveWorkspaceThreadId, displayedProjectId, setWorkspaceDir);
 
     const autoFireInFlightRef = useRef(false);
     useEffect(() => {
@@ -697,7 +688,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     // isLoading drops and the queue still drains (queued = intent to send).
     useEffect(() => {
       if (
-        !canSend || failure || isLoading ||
+        !canSend || failure || sendError || isLoading ||
         isThreadLoading ||
         hasPendingInterrupt ||
         autoFireInFlightRef.current
@@ -715,6 +706,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     }, [
       canSend,
       failure,
+      sendError,
       isLoading,
       isThreadLoading,
       hasPendingInterrupt,
@@ -730,7 +722,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     useEffect(() => {
       const prev = queueThreadRef.current;
       queueThreadRef.current = threadId;
-      if (prev === null && threadId !== null) {
+      if (prev === null && threadId !== null && outgoing?.threadId === threadId) {
         // The first submitted message creates the thread asynchronously. Carry
         // any follow-ups queued during that transition into the new thread.
         setQueuedMessages((messages) =>
@@ -741,20 +733,20 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         return;
       }
       if (prev !== threadId) setQueuedMessages([]);
-    }, [threadId]);
+    }, [outgoing?.threadId, threadId]);
 
     useEffect(() => {
       const previousThreadId = observedTitleThreadRef.current;
       observedTitleThreadRef.current = threadId;
       if (
         pendingAutoTitleRef.current &&
-        previousThreadId !== null &&
-        previousThreadId !== threadId
+        previousThreadId !== threadId &&
+        (previousThreadId !== null || outgoing?.threadId !== threadId)
       ) {
         pendingAutoTitleRef.current = null;
       }
       const pending = pendingAutoTitleRef.current;
-      if (!threadId || !isLoading || !pending) return;
+      if (!threadId || !running || !pending) return;
       pendingAutoTitleRef.current = null;
       void generateAutomaticThreadTitle(
         threadId,
@@ -762,7 +754,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         pending.runtime,
         pending.modelOverride
       ).catch(() => {});
-    }, [isLoading, threadId]);
+    }, [outgoing?.threadId, running, threadId]);
 
     const enableAutoApprove = useCallback(() => {
       setAutoApproveState(true);
@@ -805,6 +797,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       if (
         previousThreadId === null &&
         threadId !== null &&
+        outgoing?.threadId === threadId &&
         migrateAutoApproveForCreatedThreadRef.current
       ) {
         migrateNewThreadAutoApprove(threadId);
@@ -817,74 +810,44 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       setAutoApproveState(getThreadAutoApprove(threadId));
       autoApprovedRef.current = null;
       setAutoApproveMenuOpen(false);
-      setPendingFiles([]);
       migrateAutoApproveForCreatedThreadRef.current = false;
       previousThreadIdRef.current = threadId;
-    }, [threadId]);
+    }, [outgoing?.threadId, threadId]);
 
-    const uploadWorkspaceFiles = useCallback(
-      async (selectedFiles: File[], options?: { silent?: boolean }): Promise<UploadedWorkspaceFile[]> => {
-        if (selectedFiles.length === 0) return [];
-        setIsUploadingFiles(true);
-        try {
-          let taskThreadId = threadId;
-          if (!taskThreadId) {
-            taskThreadId = uuidv4();
-            await setThreadId(taskThreadId);
-          }
-          const bindResponse = await fetch("/api/workspace/bind", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              threadId: taskThreadId,
-              projectId: getActiveProjectId(),
-            }),
-          });
-          const bindData = (await bindResponse.json().catch(() => null)) as {
-            binding?: { workspace?: string };
-            error?: string;
-          } | null;
-          if (!bindResponse.ok) {
-            throw new Error(bindData?.error || "无法绑定任务工作区。");
-          }
-          if (bindData?.binding?.workspace) {
-            setWorkspaceDir(bindData.binding.workspace);
-          }
-          const formData = new FormData();
-          selectedFiles.forEach((file) => formData.append("files", file));
-          const response = await fetch(
-            `/api/workspace/upload?${new URLSearchParams({
-              threadId: taskThreadId,
-            })}`,
-            {
-              method: "POST",
-              body: formData,
-            }
-          );
-          const data = (await response.json()) as {
-            files?: UploadedWorkspaceFile[];
-            error?: string;
-          };
-          if (!response.ok || !data.files) {
-            throw new Error(data.error || "文件上传失败。");
-          }
-          setPendingFiles((currentFiles) => [...currentFiles, ...data.files!]);
-          window.dispatchEvent(new CustomEvent("jw:workspace-upload", { detail: { threadId: taskThreadId } }));
-          if (!options?.silent) {
-            toast.success(`已将 ${data.files.length} 个文件上传到工作区。`);
-          }
-          return data.files;
-        } catch (error) {
-          toast.error(
-            error instanceof Error ? error.message : "文件上传失败。"
-          );
-          return [];
-        } finally {
-          setIsUploadingFiles(false);
+    const clearFileDrag = useCallback(() => {
+      dragDepth.current = 0;
+      setDraggingFiles(false);
+    }, []);
+
+    useEffect(() => {
+      clearFileDrag();
+      if (visible === false) return;
+      const preventFileNavigation = (event: DragEvent) => {
+        if (event.dataTransfer && hasFileTransfer(event.dataTransfer)) {
+          if (!event.defaultPrevented) event.dataTransfer.dropEffect = "none";
+          event.preventDefault();
+          if (event.type === "drop") clearFileDrag();
         }
-      },
-      [setThreadId, threadId]
-    );
+      };
+      window.addEventListener("dragover", preventFileNavigation);
+      window.addEventListener("drop", preventFileNavigation);
+      window.addEventListener("dragend", clearFileDrag);
+      window.addEventListener("blur", clearFileDrag);
+      return () => {
+        window.removeEventListener("dragover", preventFileNavigation);
+        window.removeEventListener("drop", preventFileNavigation);
+        window.removeEventListener("dragend", clearFileDrag);
+        window.removeEventListener("blur", clearFileDrag);
+      };
+    }, [clearFileDrag, threadId, visible]);
+
+    const handleFileTransfer = (event: React.DragEvent | React.ClipboardEvent) => {
+      const transfer = "clipboardData" in event ? event.clipboardData : event.dataTransfer;
+      const files = transferredFiles(transfer);
+      if (!files.length) return;
+      event.preventDefault();
+      if (!hasPendingInterrupt) void uploadWorkspaceFiles(files);
+    };
 
     const handleFilesSelected = useCallback(
       async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -907,7 +870,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       setPendingFiles((currentFiles) =>
         currentFiles.filter((file) => file.path !== filePath)
       );
-    }, []);
+    }, [setPendingFiles]);
 
     const retryAgentInitialization = useCallback(async () => {
       const config = getConfig();
@@ -1199,7 +1162,8 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
           !canSend ||
           hasPendingInterrupt ||
           isUploadingFiles ||
-          isThreadLoading
+          isThreadLoading ||
+          sendError
         )
           return { accepted: false, reason: "blocked" } as const;
         if (!threadId && !modelOverride && !modelRegistry.defaultEntry && pickerModels.some(m => m.model_provider === CHATGPT)) {
@@ -1248,8 +1212,10 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         autoApprove,
         isLoading,
         isThreadLoading,
+        sendError,
         isUploadingFiles,
         pendingFiles,
+        setPendingFiles,
         modelOverride,
         modelRegistry.defaultEntry,
         pickerModels,
@@ -1319,7 +1285,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
           el.setSelectionRange(target.text.length, target.text.length);
         }
       });
-    }, [setComposerText]);
+    }, [setComposerText, setPendingFiles]);
 
     // "Steer": prioritize this instruction without interrupting the
     // active run. It remains in our visible queue and drains in the next idle
@@ -1393,7 +1359,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         { id: "/agents", label: "/agents", group: "Codex 命令", description: "打开 Agent 面板", disabled: !onShowAgents },
         { id: "/new", label: "/new", group: "Codex 命令", description: "在同一工作区开始新会话" },
         { id: "/mention", label: "/mention", group: "Codex 命令", description: "打开工作区文件提示" },
-        { id: "/stop", label: "/stop", group: "Codex 命令", description: "停止当前轮次", disabled: !isLoading },
+        { id: "/stop", label: "/stop", group: "Codex 命令", description: "停止当前轮次", disabled: !running },
       ];
       const webCommandCandidates = [
         ["/subagents", "切换子 Agent 线程"],
@@ -1455,7 +1421,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         disabled: true,
       }));
       return [...usable, ...webCommandCandidates, ...terminalOnly];
-    }, [isLoading, onShowAgents, threadId]);
+    }, [running, onShowAgents, threadId]);
 
     const commandItems = useMemo<ComposerMenuItem[]>(() => {
       if (!activeComposerTrigger) return [];
@@ -1495,7 +1461,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       let cancelled = false;
       setWorkspaceMentionLoading(true);
       const params = new URLSearchParams({ recursive: "1" });
-      if (threadId) params.set("threadId", threadId);
+      if (boundThreadId) params.set("threadId", boundThreadId);
       void fetch(`/api/workspace?${params.toString()}`)
         .then(async (response) => {
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -1518,7 +1484,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       return () => {
         cancelled = true;
       };
-    }, [activeComposerTrigger?.trigger, activeComposerTrigger?.start, threadId]);
+    }, [activeComposerTrigger?.trigger, activeComposerTrigger?.start, boundThreadId]);
 
     const replaceActiveComposerToken = useCallback((replacement: string) => {
       if (!activeComposerTrigger) return;
@@ -1641,6 +1607,10 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         // Don't submit while an IME is composing (e.g. pressing Enter to pick a
         // Chinese/Japanese/Korean candidate must confirm text, not send).
         if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+        if (isUploadingFiles && e.key === "Enter" && (!e.shiftKey || e.ctrlKey || e.metaKey)) {
+          e.preventDefault();
+          return;
+        }
         if (activeComposerTrigger) {
           if (e.key === "Escape") {
             e.preventDefault();
@@ -1676,6 +1646,10 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         // Pending quotes/annotations must ride along with Enter: compose the
         // structured message here instead of letting the composer submit the
         // bare text and strand the feedback for a later turn.
+        if (e.key === "Enter" && !e.shiftKey && (sendError || isUploadingFiles || !canSend || isThreadLoading)) {
+          e.preventDefault();
+          return;
+        }
         if (
           e.key === "Enter" &&
           !e.shiftKey &&
@@ -1691,7 +1665,11 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         commandItems,
         commandMenuIndex,
         editQueuedMessage,
+        canSend,
+        isThreadLoading,
+        sendError,
         hasPendingInterrupt,
+        isUploadingFiles,
         input,
         selectComposerCommand,
         submitMessageText,
@@ -1951,7 +1929,8 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     const assistantRuntime = useCodexAssistantRuntime({
       items: codexItems ?? [],
       backendMessages: messages,
-      isLoading,
+      outgoing,
+      isLoading: running,
       isThreadLoading,
       activeRunId: codexActiveTurnId,
       onSend: (text) => {
@@ -1978,7 +1957,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
           ]);
           return;
         }
-        if (!canSend || hasPendingInterrupt) {
+        if (!canSend || hasPendingInterrupt || sendError || isThreadLoading || isUploadingFiles) {
           toast.error("当前无法发送 GenUI 操作，请稍后重试。");
           return;
         }
@@ -1988,6 +1967,9 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         isLoading,
             canSend,
         hasPendingInterrupt,
+        sendError,
+        isThreadLoading,
+        isUploadingFiles,
         sendMessage,
         threadId,
       ]
@@ -2046,13 +2028,6 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         />
         <SelectionActionMenu containerRef={scrollRef} />
         <ImageLightbox />
-        <BackgroundCommandFloat
-          codexItems={codexItems}
-          messages={messages}
-          threadId={threadId}
-          isLoading={isLoading}
-          visible={visible}
-        />
         {onToggleWorkspace && (
           <div className="chat-workspace-controls relative z-10 flex shrink-0 justify-end px-4 pt-2 sm:px-5">
             <button
@@ -2091,7 +2066,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
               </div>
             ) : (
               <>
-                {messages.length === 0 && !isLoading && (
+                {messages.length === 0 && !isLoading && !outgoing && (
                   emptyState ? (
                     <div className="bot-empty-wrap">{emptyState}</div>
                   ) : (
@@ -2111,27 +2086,34 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                 )}
                   <CodexAssistantThread
                     threadId={threadId}
-                    getMessageBranches={(messageId) => {
-                      const message = messages.find((candidate) => candidate.id === messageId);
-                      const metadata = message ? stream.getMessagesMetadata(message) : undefined;
-                      return metadata?.branch && metadata.branchOptions
-                        ? { branch: metadata.branch, branchOptions: metadata.branchOptions }
-                        : undefined;
-                    }}
-                    onSelectBranch={async (branchId) => selectBranch(branchId)}
+                    getMessageBranches={getMessageBranches}
+                    onSelectBranch={selectBranch}
                     onEditUserMessage={handleEditUserMessage}
                     onWithdrawUserMessage={handleWithdrawUserMessage}
                     onForkAssistantMessage={forkMessage}
                     onRegenerateAssistantMessage={regenerateMessage}
-                    getRegenerationBlockReason={(messageId) =>
-                      codexRegenerationBlockReason(
-                        codexItems ?? [],
-                        messageId,
-                        codexTurnStatuses
-                      )
-                    }
+                    getRegenerationBlockReason={getRegenerationBlockReason}
                     messageActionsDisabled={isLoading || isThreadLoading}
                   />
+                {outgoing && sendError && (
+                  <div role="alert" className="-mt-4 mb-5 flex flex-wrap items-center justify-end gap-3 text-xs">
+                    <span className="text-destructive">发送未确认：{sendError}</span>
+                    <button
+                      type="button"
+                      className="text-primary hover:underline disabled:opacity-50"
+                      disabled={!canSend || isLoading || isThreadLoading || hasPendingInterrupt || isUploadingFiles}
+                      onClick={() => {
+                        clearOutgoing();
+                        void sendMessage(outgoing.content);
+                      }}
+                    >重试发送</button>
+                    <button type="button" className="text-muted-foreground hover:underline" onClick={() => {
+                      pendingAutoTitleRef.current = null;
+                      migrateAutoApproveForCreatedThreadRef.current = false;
+                      clearOutgoing();
+                    }}>移除</button>
+                  </div>
+                )}
                 {runtime.agentRuntime === "codex" && actionRequests.length > 0 && (
                   <CodexApprovalCard
                     requests={actionRequests}
@@ -2146,7 +2128,14 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
           </div>
         </div>
 
-        <div className="flex-shrink-0 bg-transparent">
+        <div className="relative flex-shrink-0 bg-transparent">
+          <BackgroundCommandFloat
+            codexItems={codexItems}
+            messages={messages}
+            threadId={threadId}
+            isLoading={isLoading}
+            visible={visible}
+          />
           {questionCardQuestions && (
             <div className="relative z-20 mx-auto mb-2 w-[calc(100%-16px)] max-w-[960px] px-2 sm:w-[calc(100%-24px)]">
               <QuestionCard
@@ -2369,11 +2358,36 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
           )}
           </AnimatePresence>
           <div
+            onDragEnter={(event) => {
+              if (!hasFileTransfer(event.dataTransfer)) return;
+              event.preventDefault();
+              dragDepth.current++;
+              setDraggingFiles(true);
+            }}
+            onDragOver={(event) => {
+              if (!hasFileTransfer(event.dataTransfer)) return;
+              event.preventDefault();
+              event.dataTransfer.dropEffect = hasPendingInterrupt ? "none" : "copy";
+            }}
+            onDragLeave={() => {
+              if (--dragDepth.current <= 0) clearFileDrag();
+            }}
+            onDrop={(event) => {
+              clearFileDrag();
+              handleFileTransfer(event);
+            }}
             className={cn(
               "chat-composer-surface relative z-10 mx-auto mb-2 flex w-[calc(100%-16px)] max-w-[960px] flex-shrink-0 flex-col overflow-visible rounded-[1.4rem] border border-slate-500/40 transition-colors duration-200 ease-in-out dark:border-slate-300/25 sm:mb-4 sm:w-[calc(100%-24px)]",
-              "focus-within:border-sky-600/70 dark:focus-within:border-sky-300/70"
+              "focus-within:border-sky-600/70 dark:focus-within:border-sky-300/70",
+              draggingFiles && !hasPendingInterrupt && "outline outline-2 outline-offset-2 outline-sky-600 dark:outline-sky-300"
             )}
           >
+            {draggingFiles && !hasPendingInterrupt && (
+              <span role="status" className="pointer-events-none absolute left-1/2 top-0 z-20 inline-flex -translate-x-1/2 -translate-y-1/2 items-center gap-1.5 whitespace-nowrap rounded-full bg-sky-700 px-3 py-1 text-xs font-medium text-white shadow-md dark:bg-sky-300 dark:text-slate-950">
+                <Paperclip className="size-3.5" aria-hidden="true" />
+                松开添加附件
+              </span>
+            )}
             {
               <div className="flex max-h-60 flex-col overflow-y-auto rounded-t-[1.35rem] border-b border-border/70 bg-sidebar/80 empty:hidden sm:max-h-72">
                 {!metaOpen && (
@@ -2675,33 +2689,12 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                   className="flex flex-wrap gap-2 border-b border-border px-3 py-2"
                 >
                   {pendingFiles.map((file) => (
-                    <span
+                    <ChatAttachment
                       key={file.path}
-                      className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-muted px-2 py-1 text-xs text-foreground"
-                    >
-                      <FileIcon
-                        className="size-3.5 shrink-0 text-muted-foreground"
-                        aria-hidden="true"
-                      />
-                      <span
-                        className="max-w-48 truncate"
-                        title={file.path}
-                      >
-                        {file.name}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => removePendingFile(file.path)}
-                        aria-label={`从此消息中移除 ${file.name}`}
-                        title={`从此消息中移除 ${file.name}`}
-                        className="rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-                      >
-                        <X
-                          className="size-3.5"
-                          aria-hidden="true"
-                        />
-                      </button>
-                    </span>
+                      name={file.name}
+                      path={file.path}
+                      onRemove={() => removePendingFile(file.path)}
+                    />
                   ))}
                 </div>
               )}
@@ -2726,6 +2719,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                 render={<textarea />}
                 ref={textareaRef}
                 onKeyDown={handleKeyDown}
+                onPaste={handleFileTransfer}
                 onChange={(event) => setComposerCaret(event.target.selectionStart ?? event.target.value.length)}
                 onSelect={(event) => setComposerCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length)}
                 onClick={(event) => setComposerCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length)}
@@ -2757,7 +2751,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                     multiple
                     onChange={handleFilesSelected}
                     disabled={
-                      hasPendingInterrupt || isUploadingFiles
+                      hasPendingInterrupt || isUploadingFiles || (!threadId && sending)
                     }
                     className="hidden"
                   />
@@ -2765,16 +2759,17 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                     type="button"
                     onClick={() => uploadInputRef.current?.click()}
                     disabled={
-                      hasPendingInterrupt || isUploadingFiles
+                      hasPendingInterrupt || isUploadingFiles || (!threadId && sending)
                     }
                     aria-label="上传文件到工作区"
-                    title="上传文件到工作区（单个文件最大 50 MB）"
+                    title="点击、拖入或粘贴文件（单个文件最大 50 MB）"
                     className="chat-composer-control size-7 justify-center disabled:opacity-50"
                   >
-                    <Plus
-                      className="size-3.5"
-                      aria-hidden="true"
-                    />
+                    {isUploadingFiles ? (
+                      <LoaderCircle className="size-3.5 motion-safe:animate-spin" aria-label="正在上传附件" />
+                    ) : (
+                      <Plus className="size-3.5" aria-hidden="true" />
+                    )}
                   </button>
                   {projectBindingFixed ? (
                     <span
@@ -2796,7 +2791,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                         type="button"
                         onPointerDown={(event) => event.stopPropagation()}
                         onClick={() => setProjectMenuOpen((open) => !open)}
-                        disabled={hasPendingInterrupt}
+                        disabled={hasPendingInterrupt || isUploadingFiles}
                         title={`新会话将共享项目工作区：${displayedProjectLabel}。点击切换项目`}
                         aria-label="选择项目工作区"
                         aria-haspopup="menu"
@@ -2948,7 +2943,11 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                     </div>
                   )}
                   {selectedProvider !== CHATGPT && <CodingPlanUsageIndicator
-                    activeProvider={modelOverride?.model_provider}
+                    activeProvider={
+                      modelOverride?.model_provider ??
+                      modelRegistry.defaultEntry?.provider ??
+                      null
+                    }
                     activeModel={modelOverride?.model ?? modelRegistry.defaultEntry?.name ?? null}
                   />}
                   {runtime.agentRuntime !== "codex" && <div ref={autoApproveMenuRef} className="relative">
@@ -3050,7 +3049,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                         : undefined
                     }
                   />
-                  {isLoading ? (
+                  {running ? (
                     <ComposerPrimitive.Cancel
                       disabled={isStopping}
                       aria-label={isStopping ? "正在停止生成" : "停止生成"}

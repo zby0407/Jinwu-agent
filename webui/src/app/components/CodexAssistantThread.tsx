@@ -13,13 +13,17 @@ import {
   type ThreadMessage,
   type ToolCallMessagePartProps,
 } from "@assistant-ui/react";
-import { Archive, Bot, Brain, Check, ChevronLeft, ChevronRight, Copy, ExternalLink, Globe, ListChecks, LoaderCircle as Loader2, MessageSquareText, Pencil, PencilLine as FilePenLine, RotateCcw, Terminal, Undo2, Wrench } from "@/components/kubai-icons";
+import { Archive, Bot, Brain, Check, ChevronLeft, ChevronRight, Copy, ExternalLink, Globe, ListChecks, LoaderCircle as Loader2, MessageSquareText, Pencil, PencilLine as FilePenLine, Quote, RotateCcw, Terminal, Undo2, Wrench } from "@/components/kubai-icons";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
+import { ChatAttachment } from "@/app/components/ChatAttachment";
+import { splitFeedbackQuotes, splitMessageFiles } from "@/lib/chatFeedback";
 import { dispatchFileLink } from "@/lib/fileLink";
 import { cn } from "@/lib/utils";
 import { copyText } from "@/lib/clipboard";
 import { AssistantForkButton } from "@/app/components/AssistantForkButton";
 import { AssistantWikiIngestButton } from "@/app/components/AssistantWikiIngestButton";
+import { TaskActivityCard } from "@/app/components/bot/TaskActivityCard";
+import { TASK_ACTIVITY_PREFIX } from "@/lib/taskActivity";
 import { SubAgentCallGroup } from "@/app/components/SubAgentCallCard";
 import type {
   CodexSubAgentProgressEvent,
@@ -81,7 +85,32 @@ function stringifyDetail(value: unknown): string {
 }
 
 function UserTextPart({ text }: TextMessagePartProps) {
-  return <p className="whitespace-pre-wrap break-words text-sm leading-6">{text}</p>;
+  const { body: prompt, names } = splitMessageFiles(text);
+  const feedback = splitFeedbackQuotes(prompt);
+  const body = feedback?.body ?? prompt;
+  return (
+    <>
+      {feedback?.quotes.map((quote, index) => (
+        <blockquote
+          key={index}
+          className="mb-2 flex items-start gap-2 rounded-lg bg-foreground/5 px-2.5 py-1.5 text-xs leading-5 text-foreground/80 last:mb-0"
+        >
+          <Quote className="mt-0.5 size-3.5 shrink-0 text-[var(--brand)]" aria-hidden="true" />
+          <span className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{quote}</span>
+        </blockquote>
+      ))}
+      {names.length > 0 && (
+        <ul aria-label="已发送附件" className="mb-2 flex flex-wrap gap-1.5 pl-0 last:mb-0">
+          {names.map((name, index) => (
+            <li className="mb-0 flex min-w-0 max-w-full" key={index}>
+              <ChatAttachment name={name} />
+            </li>
+          ))}
+        </ul>
+      )}
+      {body && <p className="whitespace-pre-wrap break-words text-sm leading-6">{body}</p>}
+    </>
+  );
 }
 
 function AssistantTextPart({ text }: TextMessagePartProps) {
@@ -998,32 +1027,10 @@ function MessageBranchSwitcher({ messageId, kind }: { messageId: string; kind: "
   );
 }
 
-const taskActivityPrefix = "[金乌任务动态]";
-const taskEventNames: Record<string, string> = {
-  created: "创建了任务", updated: "更新了任务", commented: "有了新评论",
-  dispatched: "派发了任务", dispatch_updated: "运行状态更新",
-  completed: "提交了交付", canceled: "取消了任务", reopened: "重开了任务",
-};
-
 function TaskActivityMessage({ text }: { text: string }) {
-  const raw = text.slice(taskActivityPrefix.length).trim();
-  let payload: Record<string, unknown> | null = null;
-  try { payload = raw ? JSON.parse(raw) as Record<string, unknown> : null; } catch { payload = null; }
-  const events = Array.isArray(payload?.events) ? payload.events as Record<string, unknown>[] : [];
   return (
     <MessagePrimitive.Root className="group mb-5 flex justify-start">
-      <div className="bot-task-activity" role="note" data-testid="bot-task-activity">
-        <div className="bot-task-activity-head">
-          <span className="bot-task-activity-label">任务动态</span>
-          {typeof payload?.code === "string" && <span className="bot-task-activity-code">{payload.code}</span>}
-          {typeof payload?.title === "string" && <span className="bot-task-activity-title">{payload.title}</span>}
-        </div>
-        {events.length > 0 ? <p>{events.map(event => {
-          const name = taskEventNames[String(event.type)] ?? String(event.type ?? "更新");
-          const state = event.data && typeof event.data === "object" ? (event.data as Record<string, unknown>).state : null;
-          return typeof state === "string" ? `${name}（${state}）` : name;
-        }).join(" · ")}</p> : raw && <p>{raw}</p>}
-      </div>
+      <TaskActivityCard text={text} />
     </MessagePrimitive.Root>
   );
 }
@@ -1035,6 +1042,7 @@ function UserMessage({ message }: { message: ThreadMessage }) {
     messageActionsDisabled,
   } = useContext(CodexThreadRenderContext);
   const text = userText(message);
+  const local = message.metadata.custom.jwKind;
 
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(text);
@@ -1055,7 +1063,7 @@ function UserMessage({ message }: { message: ThreadMessage }) {
     }
   };
 
-  if (text.startsWith(taskActivityPrefix)) return <TaskActivityMessage text={text} />;
+  if (text.startsWith(TASK_ACTIVITY_PREFIX)) return <TaskActivityMessage text={text} />;
 
   return (
     <MessagePrimitive.Root className="group mb-5 flex justify-end">
@@ -1110,7 +1118,11 @@ function UserMessage({ message }: { message: ThreadMessage }) {
             <MessagePrimitive.Parts components={{ Text: UserTextPart }} />
           )}
         </div>
-        {!editing && (
+        {local === "sending" ? (
+          <div role="status" className="mt-1 flex h-7 items-center justify-end px-2 text-xs text-muted-foreground">
+            等待确认…
+          </div>
+        ) : !editing && local !== "failed" && (
           <ActionBarPrimitive.Root className="mt-1 flex justify-end gap-1 opacity-75 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
             <MessageBranchSwitcher messageId={message.id} kind="消息" />
             <ActionBarPrimitive.Copy
@@ -1182,13 +1194,11 @@ function AssistantReplyActionBar({
   const regenerateBusyRef = useRef(false);
   const mountedRef = useRef(true);
   const regenerateReasonId = useId();
-  const regenerateBlockReason =
-    message.id && getRegenerationBlockReason
-      ? getRegenerationBlockReason(message.id)
-      : "当前 Codex 回复不支持安全重放。";
   const regenerateDisabledReason = messageActionsDisabled
     ? "当前对话仍在运行。"
-    : regenerateBlockReason;
+    : message.id && getRegenerationBlockReason
+      ? getRegenerationBlockReason(message.id)
+      : "当前 Codex 回复不支持安全重放。";
 
   useEffect(
     () => {
@@ -1260,10 +1270,9 @@ function AssistantReplyActionBar({
         type="button"
         onClick={() => void handleRegenerate()}
         disabled={
-          messageActionsDisabled ||
           regenerating ||
           !onRegenerateAssistantMessage ||
-          Boolean(regenerateBlockReason)
+          Boolean(regenerateDisabledReason)
         }
         aria-label={regenerating ? "正在重新生成回复" : "重新生成回答"}
         aria-describedby={
@@ -1525,7 +1534,7 @@ function TraceMessage({ message }: { message: ThreadMessage }) {
   );
 }
 
-export function CodexAssistantThread({
+export const CodexAssistantThread = React.memo(function CodexAssistantThread({
   threadId,
   onEditUserMessage,
   onWithdrawUserMessage,
@@ -1558,4 +1567,4 @@ export function CodexAssistantThread({
       </ThreadPrimitive.Root>
     </CodexThreadRenderContext.Provider>
   );
-}
+});

@@ -8,7 +8,7 @@ import { ArrowUp, Check, ChevronRight, Ellipsis, ExternalLink, MessageSquare, Pa
 import { SidebarResizeHandle, type SidebarSize } from "@/app/components/SidebarResizeHandle";
 import { dispatchNames, isTaskClosed, TaskApiError, taskPriorities, taskStatuses, type TaskArtifactInput, type TaskClient, type TaskConversation, type TaskResponse, type TaskStatus, type TaskUpdate, type WorkspaceTask } from "@/lib/tasks";
 import type { TaskDetailData } from "@/app/hooks/useWorkspaceTasks";
-import { actorName, ArtifactFields, ArtifactList, PriorityMark, priorityNames, relativeTime, ResultCard, StatusMark, statusNames, TaskMarkdown } from "./TaskElements";
+import { actorName, ArtifactFields, ArtifactList, CollapsibleTaskMarkdown, PriorityMark, priorityNames, relativeTime, ResultCard, StatusMark, statusNames, TaskMarkdown } from "./TaskElements";
 import type { TaskAction } from "./TaskDialogs";
 
 const activityNames: Record<string, string> = { created: "创建了任务", updated: "更新了任务", dispatched: "派发了任务", dispatch_updated: "更新了派发状态", completed: "提交了交付结果", canceled: "取消了任务", reopened: "重开了任务" };
@@ -202,7 +202,7 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
           : <button type="button" className="task-pill task-pill-muted" disabled={closed || busy} onClick={() => onAction("dispatch", task)}><MessageSquare size={14} /><span>未指派</span></button>}
       </div>
 
-      {!editor && <div className="task-description">{task.description ? <TaskMarkdown content={task.description} /> : <button type="button" className="task-text-button" onClick={() => setEditor(editorFor(task))}>添加描述…</button>}</div>}
+      {!editor && <div className="task-description">{task.description ? <CollapsibleTaskMarkdown content={task.description} maxHeight={220} /> : <button type="button" className="task-text-button" onClick={() => setEditor(editorFor(task))}>添加描述…</button>}</div>}
 
       {task.swarm && task.swarm.role === "parent" && <section className="task-dispatch-state task-swarm-section" aria-label="并行研究集群">
         <div>
@@ -212,9 +212,12 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
         {task.swarm.synthesis?.recommended_branch && task.swarm.synthesis.recommended_branch !== "none" && <p>推荐分支：<strong>{task.swarm.synthesis.recommended_branch}</strong></p>}
         {task.swarm.branches && task.swarm.branches.length > 0 && <div style={{ display: "flex", flexDirection: "column", gap: "4px", marginTop: "6px" }}>
           {task.swarm.branches.map(branch => (
-            <button key={branch.branch_key} type="button" className="task-text-button" style={{ justifyContent: "space-between", textAlign: "left" }} disabled={!branch.task_id || !onSelectTask} onClick={() => branch.task_id && onSelectTask?.(branch.task_id)}>
-              <span>{branch.task_code ?? branch.branch_key} · {branch.title}</span>
-              <span>{branch.branch_state}</span>
+            <button key={branch.branch_key} type="button" className="task-text-button" style={{ justifyContent: "space-between", textAlign: "left", gap: "8px" }} disabled={!branch.task_id || !onSelectTask} onClick={() => branch.task_id && onSelectTask?.(branch.task_id)}>
+              <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
+                <span style={{ whiteSpace: "nowrap", flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>{branch.task_code ?? branch.branch_key}</span>
+                {" · "}{branch.title}
+              </span>
+              <span style={{ whiteSpace: "nowrap", flexShrink: 0 }}>{branch.branch_state}</span>
             </button>
           ))}
         </div>}
@@ -269,7 +272,7 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
         </div>
         {timeline.map(item => item.comment ? <article key={item.id} className="task-comment">
           <div className="task-timeline-heading"><span className="task-author-avatar" data-actor={item.author.kind}>{item.author.kind === "bot" ? <Image src="/jw-logo.jpg" alt="" width={20} height={20} /> : item.author.kind === "agent" ? "AI" : item.author.kind === "user" ? "你" : "·"}</span><strong>{actorName(item.author)}</strong><time dateTime={item.date} title={new Date(item.date).toLocaleString("zh-CN")}>{relativeTime(item.date)}</time></div>
-          <div className="task-comment-body">{item.comment.body && <TaskMarkdown content={item.comment.body} />}<ArtifactList artifacts={item.comment.artifacts} client={client} /></div>
+          <div className="task-comment-body">{item.comment.body && <CollapsibleTaskMarkdown content={item.comment.body} maxHeight={280} />}<ArtifactList artifacts={item.comment.artifacts} client={client} /></div>
         </article> : <div key={item.id} className="task-activity">
           <span className="task-activity-dot" data-actor={item.author.kind} /><strong>{actorName(item.author)}</strong>
           <span>{activityNames[item.activity!.type] ?? item.activity!.type}{Array.isArray(item.activity!.data.changed_fields) ? ` · ${item.activity!.data.changed_fields.map(field => fieldNames[String(field)] ?? String(field)).join("、")}` : ""}{typeof item.activity!.data.state === "string" ? ` · ${dispatchNames[item.activity!.data.state as keyof typeof dispatchNames] ?? item.activity!.data.state}` : ""}</span>
