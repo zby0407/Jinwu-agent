@@ -2733,7 +2733,8 @@ class CodexRuntimeService:
             "Codex connection close handler: %d active turns",
             len(self._active_turns),
         )
-        self._unload_threads(subscription)
+        if subscription:
+            self._unload_threads(subscription=True)
         for jw_thread_id, active_turn in list(self._active_turns.items()):
             if (
                 self._threads.get(jw_thread_id, {}).get("provider") == CHATGPT
