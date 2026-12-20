@@ -173,6 +173,9 @@ function quoteHeader(index: number, multiple: boolean): string {
 }
 
 export function splitFeedbackQuotes(text: string): { quotes: string[]; body: string } | null {
+  const start = /^\/[ \t]*swarm\s/i.test(text) ? text.search(/\n\n引用(?:内容|片段 1)：\n> /) : -1;
+  const command = start < 0 ? [] : [text.slice(0, start)];
+  if (start >= 0) text = text.slice(start + 2);
   const multiple = text.startsWith(quoteHeader(0, true));
   if (!multiple && !text.startsWith(quoteHeader(0, false))) return null;
 
@@ -189,7 +192,7 @@ export function splitFeedbackQuotes(text: string): { quotes: string[]; body: str
     if (!multiple) break;
   }
   if (quotes.length < (multiple ? 2 : 1)) return null;
-  return { quotes, body: sections.slice(quotes.length).join("\n\n") };
+  return { quotes, body: command.concat(sections.slice(quotes.length)).join("\n\n") };
 }
 
 /**

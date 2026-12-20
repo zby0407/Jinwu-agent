@@ -58,17 +58,38 @@ for (const bot of [false, true]) {
 }
 
 test("ordinary language, embedded examples and explicit confirmation keep their original text", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.EventSource = class {
+      constructor() {
+        window.events = this;
+        queueMicrotask(() => this.onopen?.());
+      }
+      close() {}
+    };
+  });
   await setup(page, false);
   const texts = [];
+  const items = [];
+  await page.route(`**/be/api/codex/threads/${normalThreadId}`, route => route.fulfill({
+    json: { items, messages: [], events: [], activeTurnId: null },
+  }));
   await page.route("**/be/api/codex/turns", route => {
-    texts.push(route.request().postDataJSON().text);
-    return route.fulfill({ json: { threadId: normalThreadId, turnId: null } });
+    const { text } = route.request().postDataJSON();
+    const turnId = String(texts.push(text));
+    items.push({ id: turnId, type: "userMessage", turnId, content: [{ type: "text", text }] });
+    return route.fulfill({ json: { threadId: normalThreadId, turnId } });
   });
   const messages = ["请提出两个创新点并行验证", "引用内容：\n> 普通段落\n\n/swarm 确认启动", "/swarm.md", "/swarm 确认启动"];
   for (const [index, text] of messages.entries()) {
     await composer(page).fill(text);
     await composer(page).press("Enter");
     await expect.poll(() => texts).toEqual(messages.slice(0, index + 1));
+    await page.evaluate(({ item, seq }) => {
+      window.events.onmessage({ data: JSON.stringify({ seq, type: "item.completed", item }) });
+      window.events.onmessage({ data: JSON.stringify({ seq: seq + 1, type: "turn.completed", turnId: item.turnId, status: "completed" }) });
+    }, { item: items[index], seq: 2 * index + 1 });
+    await expect(page.locator(".chat-user-message")).toHaveCount(index + 1);
+    await expect(page.getByText("等待确认…", { exact: true })).toHaveCount(0);
   }
 });
 
@@ -103,5 +124,9 @@ for (const command of [true, false]) {
     const context = `引用内容：\n> ${quote}`;
     const expected = command ? `${text}\n\n${context}` : `${context}\n\n${text}`;
     await expect.poll(() => turns().map(turn => turn.text)).toEqual([`${expected}\n\nWorkspace files uploaded for this request:\n- ${path}`]);
+    const bubble = page.locator(".chat-user-message");
+    await expect(bubble.locator("blockquote")).toHaveText(quote);
+    await expect(bubble.getByLabel("已发送附件")).toContainText(filename);
+    await expect(bubble.locator("p")).toHaveText(text);
   });
 }

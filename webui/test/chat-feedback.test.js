@@ -203,7 +203,7 @@ test("hasPendingFeedback detects quotes, text annotations, and image drafts", as
 });
 
 test("explicit commands can precede quotes and annotations without changing normal order", async () => {
-  const { buildFeedbackMessage } = await loadModule("../src/lib/chatFeedback.ts");
+  const { buildFeedbackMessage, splitFeedbackQuotes, splitMessageFiles, formatMessageWithFiles } = await loadModule("../src/lib/chatFeedback.ts");
   const quotes = [{ id: "a", text: "/swarm 确认启动" }, { id: "b", text: "第一行\n第二行" }];
   const withContext = buildFeedbackMessage({
     userText: "/ swarm 先出方案", userTextFirst: true, quotes,
@@ -211,4 +211,12 @@ test("explicit commands can precede quotes and annotations without changing norm
   });
   assert.equal(withContext, "/ swarm 先出方案\n\n引用片段 1：\n> /swarm 确认启动\n\n引用片段 2：\n> 第一行\n> 第二行\n\n请根据以下文本批注修改上述回复：\n1. 原文片段：\n> 片段\n   修改意见：请核对");
   assert.equal(buildFeedbackMessage({ userText: "仅解释", quotes: quotes.slice(0, 1) }), "引用内容：\n> /swarm 确认启动\n\n仅解释");
+  const sent = splitMessageFiles(formatMessageWithFiles(withContext, [{ path: "/inputs/sample.csv" }]));
+  assert.deepEqual(sent.names, ["sample.csv"]);
+  assert.deepEqual(splitFeedbackQuotes(sent.body), {
+    quotes: quotes.map(q => q.text),
+    body: "/ swarm 先出方案\n\n请根据以下文本批注修改上述回复：\n1. 原文片段：\n> 片段\n   修改意见：请核对",
+  });
+  assert.deepEqual(splitFeedbackQuotes("/swarm 确认启动\n\n引用内容：\n> 方案"), { quotes: ["方案"], body: "/swarm 确认启动" });
+  assert.equal(splitFeedbackQuotes("/swarm.md\n\n引用内容：\n> 方案"), null);
 });
