@@ -61,6 +61,30 @@ test("plain text and incomplete quote envelopes stay literal", async () => {
   }
 });
 
+test("only the final complete upload list becomes filenames, independently of quotes", async () => {
+  const { formatMessageWithFiles, splitMessageFiles, splitFeedbackQuotes } = await loadModule("../src/lib/chatFeedback.ts");
+  const names = ["观测 (2).csv", "sample #1.png", "<b>report.txt", "论文.pdf"];
+  const body = "引用内容：\n> 摘录\n\n示例：\n\nWorkspace files uploaded for this request:\n- /inputs/example.txt\n\n请核实。";
+  const prompt = formatMessageWithFiles(body, names.map((name) => ({ path: `/inputs/${name}` })));
+  assert.deepEqual(splitMessageFiles(prompt), { body, names });
+  assert.deepEqual(splitFeedbackQuotes(splitMessageFiles(prompt).body)?.quotes, ["摘录"]);
+  assert.equal(formatMessageWithFiles(body, []), body);
+});
+
+test("ordinary file references, invalid paths and partial lists stay untouched", async () => {
+  const { splitMessageFiles } = await loadModule("../src/lib/chatFeedback.ts");
+  const prefix = "查看文件\n\nWorkspace files uploaded for this request:\n";
+  for (const body of [
+    "/inputs/report.csv", "正文\n- /inputs/report.csv", "```text\n" + prefix + "- /inputs/demo.txt\n```",
+    prefix, prefix + "- /etc/notes", prefix + "- /inputs/demo.txt\n更多正文",
+    ...["", ".", "..", "../test", "a/b", "a\\b", "a\tb", "a\0b", " name"].map(
+      (name) => `${prefix}- /inputs/ok.txt\n- /inputs/${name}`
+    ),
+  ]) {
+    assert.deepEqual(splitMessageFiles(body), { body, names: [] });
+  }
+});
+
 test("file feedback keeps the original excerpt, annotation, and file source in editable prompt text", async () => {
   const { buildFileFeedbackPrompt } = await loadModule("../src/lib/chatFeedback.ts");
   assert.equal(buildFileFeedbackPrompt({

@@ -15,7 +15,8 @@ import {
 } from "@assistant-ui/react";
 import { Archive, Bot, Brain, Check, ChevronLeft, ChevronRight, Copy, ExternalLink, Globe, ListChecks, LoaderCircle as Loader2, MessageSquareText, Pencil, PencilLine as FilePenLine, Quote, RotateCcw, Terminal, Undo2, Wrench } from "@/components/kubai-icons";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
-import { splitFeedbackQuotes } from "@/lib/chatFeedback";
+import { ChatAttachment } from "@/app/components/ChatAttachment";
+import { splitFeedbackQuotes, splitMessageFiles } from "@/lib/chatFeedback";
 import { dispatchFileLink } from "@/lib/fileLink";
 import { cn } from "@/lib/utils";
 import { copyText } from "@/lib/clipboard";
@@ -82,8 +83,9 @@ function stringifyDetail(value: unknown): string {
 }
 
 function UserTextPart({ text }: TextMessagePartProps) {
-  const feedback = splitFeedbackQuotes(text);
-  const body = feedback?.body ?? text;
+  const { body: prompt, names } = splitMessageFiles(text);
+  const feedback = splitFeedbackQuotes(prompt);
+  const body = feedback?.body ?? prompt;
   return (
     <>
       {feedback?.quotes.map((quote, index) => (
@@ -95,6 +97,15 @@ function UserTextPart({ text }: TextMessagePartProps) {
           <span className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{quote}</span>
         </blockquote>
       ))}
+      {names.length > 0 && (
+        <ul aria-label="已发送附件" className="mb-2 flex flex-wrap gap-1.5 pl-0 last:mb-0">
+          {names.map((name, index) => (
+            <li className="mb-0 flex min-w-0 max-w-full" key={index}>
+              <ChatAttachment name={name} />
+            </li>
+          ))}
+        </ul>
+      )}
       {body && <p className="whitespace-pre-wrap break-words text-sm leading-6">{body}</p>}
     </>
   );

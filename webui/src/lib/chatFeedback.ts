@@ -143,6 +143,31 @@ function formatBlockquote(text: string): string {
     .join("\n");
 }
 
+const uploadHeader = "\n\nWorkspace files uploaded for this request:\n";
+
+export function formatMessageWithFiles(text: string, files: readonly { path: string }[]): string {
+  if (!files.length) return text;
+  return text + uploadHeader + files.map((file) => `- ${file.path}`).join("\n");
+}
+
+export function splitMessageFiles(text: string): { body: string; names: string[] } {
+  const start = text.lastIndexOf(uploadHeader);
+  const unchanged = { body: text, names: [] };
+  if (start === -1) return unchanged;
+
+  const names: string[] = [];
+  const prefix = "- /inputs/";
+  for (const line of text.slice(start + uploadHeader.length).split("\n")) {
+    if (!line.startsWith(prefix)) return unchanged;
+    const name = line.slice(prefix.length);
+    if (!name || name.trim() !== name || name === "." || name === ".." || /[\\/\p{Cc}\u2028\u2029]/u.test(name)) {
+      return unchanged;
+    }
+    names.push(name);
+  }
+  return { body: text.slice(0, start), names };
+}
+
 function quoteHeader(index: number, multiple: boolean): string {
   return multiple ? `引用片段 ${index + 1}：` : "引用内容：";
 }
