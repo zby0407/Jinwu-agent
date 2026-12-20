@@ -18,6 +18,16 @@ import { toast } from "sonner";
 const EMPTY_SUB_AGENT_ACTIVITY: Record<string, SubAgentStep[]> = {};
 const EMPTY_RUN_PROGRESS: Record<string, ActiveRunProgress> = {};
 
+interface OutgoingTurn {
+  id: string;
+  threadId: string | null;
+  origin: string | null;
+  content: string;
+  priorUsers: Set<string>;
+  turnId?: string;
+  error?: string;
+}
+
 interface CodexBranchMessageMetadata {
   messageId: string;
   branch: string;
@@ -56,6 +66,7 @@ function textOf(content: unknown): string {
 
 function syntheticMessages(items: any[], messages: Message[]): Message[] {
   const out: Message[] = [];
+  const byId = new Map(messages.map((message) => [message.id, message]));
   for (const item of items) {
     if (!item || typeof item !== "object") continue;
     const id = String(item.id || uuidv4());
@@ -64,7 +75,7 @@ function syntheticMessages(items: any[], messages: Message[]): Message[] {
       continue;
     }
     if (item.type === "agentMessage") {
-      const streamed = messages.find((m) => m.id === id);
+      const streamed = byId.get(id);
       out.push((streamed || { type: "ai", id, content: String(item.text || "") }) as Message);
       continue;
     }
@@ -89,7 +100,12 @@ function syntheticMessages(items: any[], messages: Message[]): Message[] {
     out.push({ type: "ai", id: `${id}:action`, content: "", tool_calls: [{ id: callId, name, args }] } as Message);
     out.push({ type: "tool", id: `${id}:result`, tool_call_id: callId, name, content: output || "(running)", status: item.status === "failed" ? "error" : "success" } as Message);
   }
-  for (const message of messages) if (!out.some((m) => m.id === message.id)) out.push(message);
+  const included = new Set(out.map((message) => message.id));
+  for (const message of messages) {
+    if (included.has(message.id)) continue;
+    included.add(message.id);
+    out.push(message);
+  }
   return out;
 }
 
@@ -123,6 +139,10 @@ export function useCodexChat({
   const mountedRef = useRef(true);
   const snapshotRequestSeqRef = useRef(0);
   const lastSeqRef = useRef(0);
+  const initialSnapshot = useRef<Promise<void> | null>(null);
+  const finishedTurns = useRef(new Set<string>());
+  const [outgoing, setOutgoing] = useState<OutgoingTurn | null>(null);
+  const sendingRef = useRef<OutgoingTurn | null>(null);
   const sourceRef = useRef<EventSource | null>(null);
   const threadLoadSeqRef = useRef(0);
   const historyRevalidateRef = useRef(onHistoryRevalidate);
@@ -167,7 +187,8 @@ export function useCodexChat({
     setBackendMessages((snapshot.messages || []) as Message[]);
     setSavedEffort(parseReasoningEffort(snapshot.thread?.reasoningEffort));
     setItems(snapshot.items || []);
-    setActiveTurnId(snapshot.activeTurnId || null);
+    for (const id of Object.keys(snapshot.turnStatuses || {})) finishedTurns.current.add(id);
+    setActiveTurnId(finishedTurns.current.has(snapshot.activeTurnId) ? null : snapshot.activeTurnId || null);
     setTokenUsage(snapshot.tokenUsage || null);
     setTurnStatuses(snapshot.turnStatuses || {});
     setApprovals(snapshot.pendingApprovals || []);
@@ -191,7 +212,8 @@ export function useCodexChat({
         currentThreadIdRef.current === id &&
         snapshotRequestSeqRef.current === requestSeq
       ) {
-        applySnapshot(snapshot);
+        const seq = snapshot.events?.at(-1)?.seq ?? 0;
+        if (seq >= lastSeqRef.current) applySnapshot(snapshot);
       }
     } catch (error) {
       if (
@@ -210,6 +232,7 @@ export function useCodexChat({
     fallbackThreadId: string,
     originThreadId?: string | null,
     originLoadSeq?: number,
+    onSelected?: (id: string) => void,
   ) => {
     const responseThreadId: string = typeof payload?.threadId === "string"
       ? payload.threadId
@@ -219,19 +242,17 @@ export function useCodexChat({
     const snapshot = payload?.snapshot && typeof payload.snapshot === "object"
       ? payload.snapshot
       : null;
-    if (
-      originThreadId !== undefined &&
-      (
-        !mountedRef.current ||
-        currentThreadIdRef.current !== originThreadId ||
-        (originLoadSeq !== undefined && threadLoadSeqRef.current !== originLoadSeq)
-      )
-    ) {
-      return null;
-    }
+    const stale = () => originThreadId !== undefined && (
+      !mountedRef.current ||
+      currentThreadIdRef.current !== originThreadId ||
+      (originLoadSeq !== undefined && threadLoadSeqRef.current !== originLoadSeq)
+    );
+    if (stale()) return null;
     // A new conversation has no id until creation. Save its draft on the
     // canonical thread before loading its first snapshot or starting a turn.
     if (initialEffort) await saveEffort(responseThreadId, initialEffort);
+    if (stale()) return null;
+    onSelected?.(responseThreadId);
     snapshotRequestSeqRef.current += 1;
     if (snapshot && responseThreadId === currentThreadIdRef.current) {
       applySnapshot(snapshot);
@@ -251,6 +272,12 @@ export function useCodexChat({
   useEffect(() => {
     threadLoadSeqRef.current += 1;
     const loadSeq = threadLoadSeqRef.current;
+    initialSnapshot.current = null;
+    finishedTurns.current.clear();
+    if (sendingRef.current?.threadId !== threadId) {
+      sendingRef.current = null;
+      setOutgoing(null);
+    }
     setSavedEffort(null);
     setEffortDraft(undefined);
     if (!enabled || !threadId) {
@@ -285,10 +312,12 @@ export function useCodexChat({
     setActiveTurnId(null);
     setTokenUsage(null);
     setTurnStatuses({});
-    setThreadLoading(true);
-    void refreshSnapshot(threadId).finally(() => {
+    const creating = Boolean(sendingRef.current);
+    setThreadLoading(!creating);
+    const load = refreshSnapshot(threadId).finally(() => {
       if (!cancelled && threadLoadSeqRef.current === loadSeq) setThreadLoading(false);
     });
+    if (!creating) initialSnapshot.current = load;
     return () => { cancelled = true; };
   }, [applySnapshot, enabled, refreshSnapshot, threadId]);
 
@@ -343,7 +372,10 @@ export function useCodexChat({
         if (closed || currentThreadIdRef.current !== threadId) return;
         try {
           const event = JSON.parse(message.data);
-          if (typeof event.seq === "number") lastSeqRef.current = Math.max(lastSeqRef.current, event.seq);
+          if (typeof event.seq === "number") {
+            if (event.seq <= lastSeqRef.current) return;
+            lastSeqRef.current = event.seq;
+          }
           if (event.type === "message.delta") {
             setBackendMessages((current) => {
               const index = current.findIndex((m) => m.id === event.itemId);
@@ -419,8 +451,9 @@ export function useCodexChat({
           } else if (event.type === "thread.reverted") {
             void refreshSnapshot(threadId, false);
           } else if (event.type === "turn.started") {
-            setActiveTurnId(event.turnId || null);
+            if (!finishedTurns.current.has(event.turnId)) setActiveTurnId(event.turnId || null);
           } else if (event.type === "turn.completed") {
+            finishedTurns.current.add(event.turnId);
             if (
               typeof event.turnId === "string" &&
               typeof event.status === "string"
@@ -430,7 +463,7 @@ export function useCodexChat({
                 [event.turnId]: event.status,
               }));
             }
-            setActiveTurnId(null);
+            setActiveTurnId((active) => active === event.turnId ? null : active);
             if (event.error) toast.error(`Codex 轮次失败：${typeof event.error === "string" ? event.error : event.error?.message || "未知错误"}`);
             void refreshSnapshot(threadId, false);
             historyRevalidateRef.current?.();
@@ -450,14 +483,20 @@ export function useCodexChat({
         if (!closed) setTimeout(connect, 1500);
       };
     };
-    connect();
+    if (initialSnapshot.current) void initialSnapshot.current.then(connect);
+    else connect();
     return () => { closed = true; source?.close(); sourceRef.current = null; };
   }, [enabled, refreshSnapshot, threadId]);
 
-  const sendMessage = useCallback(async (content: string) => {
+  const startTurn = useCallback(async (attempt: OutgoingTurn) => {
+    const { content } = attempt;
+    const originLoadSeq = threadLoadSeqRef.current;
+    const current = () => mountedRef.current && sendingRef.current === attempt &&
+      (currentThreadIdRef.current === attempt.threadId || currentThreadIdRef.current === attempt.origin);
     const researchMode = getResearchMode(threadId);
     let id = threadId || uuidv4();
     const binding = await bindThreadWorkspace(id, undefined, getActiveProjectId());
+    if (!current()) return;
     const cwd = binding?.workspace;
     if (!cwd) throw new Error("无法确定任务工作区。");
     const model = modelOverride?.model;
@@ -475,31 +514,82 @@ export function useCodexChat({
       });
       const threadPayload = await threadResponse.json().catch(() => null);
       if (!threadResponse.ok) throw new Error(threadPayload?.error || `HTTP ${threadResponse.status}`);
-      const selectedId = await selectResponseThread(threadPayload, id);
+      const selectedId = await selectResponseThread(threadPayload, id, threadId, originLoadSeq, (canonicalId) => {
+        attempt.threadId = canonicalId;
+        setOutgoing({ ...attempt });
+      });
       if (!selectedId) return;
       id = selectedId;
     }
     await effortWrite.current;
+    if (!current()) return;
     setResearchMode(id, researchMode);
     const response = await fetch(`${apiBase()}/api/codex/turns`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ threadId: id, text: content, cwd, model, provider, researchMode, approvalMode: "auto" }),
     });
     const payload = await response.json().catch(() => null);
+    if (!current()) return;
     if (!response.ok) throw new Error(payload?.error || `HTTP ${response.status}`);
+    if (!payload?.turnId) throw new Error("未收到轮次确认。");
     for (const warning of Array.isArray(payload?.mentionWarnings) ? payload.mentionWarnings : []) {
       toast.warning(String(warning));
     }
-    setActiveTurnId(payload.turnId || null);
+    setOutgoing({ ...attempt, turnId: payload.turnId });
+    if (!finishedTurns.current.has(payload.turnId)) setActiveTurnId(payload.turnId);
   }, [modelOverride, selectResponseThread, threadId]);
+
+  const sendMessage = useCallback(async (content: string) => {
+    if (sendingRef.current) return;
+    const attempt: OutgoingTurn = {
+      id: uuidv4(),
+      threadId,
+      origin: threadId,
+      content,
+      priorUsers: new Set(items.filter((item) => item.type === "userMessage").map((item) => item.id)),
+    };
+    sendingRef.current = attempt;
+    setOutgoing({ ...attempt });
+    try {
+      await startTurn(attempt);
+    } catch (error) {
+      if (mountedRef.current && sendingRef.current === attempt) {
+        setOutgoing({ ...attempt, error: error instanceof Error && error.message ? error.message : "发送失败。" });
+      }
+    }
+  }, [items, startTurn, threadId]);
+
+  const clearOutgoing = useCallback(() => {
+    sendingRef.current = null;
+    setOutgoing(null);
+  }, []);
+  const local = outgoing && (outgoing.threadId === threadId || outgoing.origin === threadId) ? outgoing : null;
+  const echoed = local && items.some((item) =>
+    item.type === "userMessage" && !local.priorUsers.has(item.id) &&
+    (local.turnId && item.turnId ? item.turnId === local.turnId : textOf(item.content) === local.content)
+  );
+  useEffect(() => {
+    if (!local) return;
+    if (echoed && (local.turnId || local.error)) clearOutgoing();
+    else if (local.turnId && !local.error && turnStatuses[local.turnId]) {
+      setOutgoing({ ...local, error: "轮次已结束，尚未收到消息记录。" });
+    }
+  }, [clearOutgoing, echoed, local, turnStatuses]);
 
   const stopStream = useCallback(async () => {
     if (!threadId) return;
-    await fetch(`${apiBase()}/api/codex/interrupt`, {
+    const response = await fetch(`${apiBase()}/api/codex/interrupt`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ threadId, turnId: activeTurnId }),
     });
-    setActiveTurnId(null);
-  }, [activeTurnId, threadId]);
+    if (currentThreadIdRef.current !== threadId) return;
+    if (!response.ok) {
+      toast.error("停止生成失败，请重试。");
+      return;
+    }
+    if (activeTurnId) finishedTurns.current.add(activeTurnId);
+    if (outgoing?.turnId === activeTurnId && sendingRef.current?.id === outgoing.id) clearOutgoing();
+    setActiveTurnId((active) => active === activeTurnId ? null : active);
+  }, [activeTurnId, clearOutgoing, outgoing, threadId]);
 
   const withdrawMessage = useCallback(async (messageId: string) => {
     if (!threadId) throw new Error("当前会话尚未创建。");
@@ -636,6 +726,7 @@ export function useCodexChat({
     () => new Map(branchSnapshot.messageBranches.map((entry) => [entry.messageId, entry])),
     [branchSnapshot.messageBranches]
   );
+  const getMessageBranches = useCallback((id: string) => messageBranchById.get(id), [messageBranchById]);
   const stream = useMemo(() => ({
     messages,
     values: { messages, todos: [] as TodoItem[], files: {} },
@@ -832,6 +923,7 @@ export function useCodexChat({
 
   return {
     stream,
+    getMessageBranches,
     todos: [] as TodoItem[],
     files: {},
     email: undefined,
@@ -841,6 +933,9 @@ export function useCodexChat({
     setFiles,
     messages,
     codexItems: items,
+    outgoing: echoed ? null : local,
+    sending: Boolean(local && (!local.error || echoed)),
+    clearOutgoing,
     codexTurnStatuses: turnStatuses,
     isLoading: Boolean(activeTurnId),
     isStopping: false,

@@ -8,6 +8,8 @@ import {
 import type { ChatMessage as Message } from "@/lib/chatMessage";
 import { codexItemsToThreadMessages } from "@/lib/codexAssistantMessages";
 
+const convertMessage = (message: ThreadMessageLike) => message;
+
 export function getAppendMessageText(message: AppendMessage): string {
   return message.content
     .map((part) => (part.type === "text" ? part.text : ""))
@@ -18,6 +20,7 @@ export function getAppendMessageText(message: AppendMessage): string {
 export function useCodexAssistantRuntime({
   items,
   backendMessages,
+  outgoing,
   isLoading,
   isThreadLoading,
   activeRunId,
@@ -27,6 +30,7 @@ export function useCodexAssistantRuntime({
 }: {
   items: readonly unknown[];
   backendMessages: readonly Message[];
+  outgoing?: { id: string; content: string; error?: string } | null;
   isLoading: boolean;
   isThreadLoading: boolean;
   activeRunId?: string | null;
@@ -34,14 +38,23 @@ export function useCodexAssistantRuntime({
   onCancel?: () => Promise<void> | void;
   queue?: ExternalThreadQueueAdapter;
 }) {
-  const threadMessages = useMemo(
+  const history = useMemo(
     () => codexItemsToThreadMessages(items, backendMessages, activeRunId),
     [activeRunId, backendMessages, items]
   );
+  const threadMessages = useMemo<ThreadMessageLike[]>(() => outgoing ? [
+    ...history,
+    {
+      id: outgoing.id,
+      role: "user",
+      content: [{ type: "text", text: outgoing.content }],
+      metadata: { custom: { jwKind: outgoing.error ? "failed" : "sending" } },
+    },
+  ] : history, [history, outgoing]);
 
   return useExternalStoreRuntime<ThreadMessageLike>({
     messages: threadMessages,
-    convertMessage: (message) => message,
+    convertMessage,
     isRunning: isLoading,
     activeRunId: activeRunId ?? undefined,
     isLoading: isThreadLoading,
