@@ -48,6 +48,8 @@ import { BotHeader } from "@/app/components/bot/BotHeader";
 import { BotEmptyState } from "@/app/components/bot/BotEmptyState";
 import { useBotInfo } from "@/app/hooks/useBotInfo";
 import { PROJECT_DELETED_EVENT, setActiveProjectId } from "@/lib/projectSelection";
+import { TASK_LINK_EVENT, type TaskLinkDetail } from "@/lib/taskLink";
+import { createTaskClient } from "@/lib/tasks";
 
 const historySidebarId = "research-history-sidebar";
 const compactNavigationWidth = 60;
@@ -234,6 +236,43 @@ function HomePageInner({
     window.addEventListener(PROJECT_DELETED_EVENT, onProjectDeleted);
     return () => window.removeEventListener(PROJECT_DELETED_EVENT, onProjectDeleted);
   }, [setThreadId, threadId]);
+  useEffect(() => {
+    const client = createTaskClient(config);
+    let cancelled = false;
+    const onOpenTaskLink = (event: Event) => {
+      const code = (event as CustomEvent<TaskLinkDetail>).detail?.code;
+      if (!code) return;
+      const targetUpper = code.toUpperCase();
+      void (async () => {
+        try {
+          let result = await client.list({ q: code });
+          let matched = result.items.find(item => item.code.toUpperCase() === targetUpper);
+          if (!matched) {
+            result = await client.list({});
+            matched = result.items.find(item => item.code.toUpperCase() === targetUpper);
+          }
+          if (cancelled) return;
+          if (!matched) {
+            toast.error(`未找到任务 ${code}`);
+            return;
+          }
+          void setTaskId(matched.id);
+          if (view === "bot") {
+            setBotRailOpen(true);
+          } else {
+            void setView("tasks");
+          }
+        } catch {
+          if (!cancelled) toast.error(`无法打开任务 ${code}`);
+        }
+      })();
+    };
+    window.addEventListener(TASK_LINK_EVENT, onOpenTaskLink);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(TASK_LINK_EVENT, onOpenTaskLink);
+    };
+  }, [config, setBotRailOpen, setTaskId, setView, view]);
   const openResearchDraft = useCallback((prompt: string) => {
     startNewChat();
     setChatDraft(prompt);
