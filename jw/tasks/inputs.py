@@ -44,19 +44,23 @@ def upload_entries(workspace: Path, paths: list[str]) -> list[dict]:
 
 
 def dispatch_inputs(base: Path, turn: dict) -> dict:
-    """Called after validating the bot's native session, before preparing a run."""
-    from jw.bot.service import bot_thread_id
-
-    source = read_binding(bot_thread_id(base), base)
-    if not source or turn.get("thread_id") != source.thread_id:
-        raise TaskError("workspace_mismatch", "无法确认 bot 附件来源", 403)
+    """Resolve project and attachments from the host-verified sending turn."""
+    source = read_binding(turn["thread_id"], base)
+    if not source or source.legacy or turn.get("thread_id") != source.thread_id:
+        raise TaskError("workspace_mismatch", "无法确认派发来源", 403)
+    selection = {
+        "source_project": source.project_id,
+        "source_thread_id": source.thread_id,
+    }
+    if not turn.get("uploads"):
+        return selection
     try:
         files = upload_entries(Path(source.workspace), turn["uploads"])
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         raise TaskError(
             "missing_upload", "本轮附件与上传清单不符，请检查原附件。", 422
         ) from exc
-    return {"source_project": source.project_id, "uploads": files}
+    return {**selection, "uploads": files}
 
 
 def read_upload(root: Path, item: dict) -> bytes:
@@ -83,9 +87,9 @@ def stage_inputs(base: Path, dispatch: dict) -> None:
     """Copy after claiming dispatch. Refuse missing, changed or cross-project inputs."""
     from jw.bot.service import bot_thread_id
 
-    if not dispatch.get("uploads"):
+    if not dispatch.get("uploads") and not dispatch.get("source_thread_id"):
         return
-    source = read_binding(bot_thread_id(base), base)
+    source = read_binding(dispatch.get("source_thread_id") or bot_thread_id(base), base)
     target = read_binding(dispatch["thread_id"], base)
     if (
         not source
@@ -95,7 +99,9 @@ def stage_inputs(base: Path, dispatch: dict) -> None:
         or target.workspace != dispatch["workspace"]
         or target.legacy
     ):
-        raise TaskError("workspace_mismatch", "附件与执行会话不在同一项目", 403)
+        raise TaskError("workspace_mismatch", "派发来源与执行会话不在同一项目", 403)
+    if not dispatch.get("uploads"):
+        return
     dest = Path(target.workspace)
     manifest_path = dest / "input_manifest.json"
     try:
@@ -129,7 +135,9 @@ def stage_inputs(base: Path, dispatch: dict) -> None:
                             **item,
                             "name": path.name,
                             "size": len(data),
-                            "source": "bot_upload",
+                            "source": "bot_upload"
+                            if source.thread_id == bot_thread_id(base)
+                            else "chat_upload",
                         }
                     )
             _atomic_write_json(manifest_path, manifest)

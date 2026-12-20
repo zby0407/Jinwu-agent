@@ -113,6 +113,7 @@ def enqueue_wake(
     message: str,
     *,
     now: str,
+    recipient: str | None = None,
 ) -> dict[str, Any]:
     """Persist one wake batch before any turn is started (crash-safe outbox)."""
 
@@ -124,7 +125,7 @@ def enqueue_wake(
         if existing is not None:
             return {"batch": batch, "already_queued": True}
         conn.execute(
-            "INSERT INTO bot_outbox VALUES (?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO bot_outbox VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (
                 batch,
                 task_id,
@@ -136,6 +137,7 @@ def enqueue_wake(
                 message,
                 now,
                 now,
+                recipient,
             ),
         )
         return {"batch": batch, "already_queued": False}
@@ -144,7 +146,7 @@ def enqueue_wake(
 def queued_wake(service) -> dict[str, Any] | None:
     with service.store.transaction(write=False) as conn:
         row = conn.execute(
-            "SELECT * FROM bot_outbox WHERE state=? ORDER BY created_at LIMIT 1",
+            "SELECT * FROM bot_outbox WHERE state=? AND recipient IS NULL ORDER BY created_at LIMIT 1",
             (QUEUED,),
         ).fetchone()
         return dict(row) if row is not None else None
@@ -155,7 +157,7 @@ def settle_wake(service, batch: str, *, turn_id: str | None, failed: bool = Fals
 
     with service.store.transaction() as conn:
         row = conn.execute(
-            "SELECT task_id,cursor_to FROM bot_outbox WHERE batch=?", (batch,)
+            "SELECT task_id,cursor_to,recipient FROM bot_outbox WHERE batch=?", (batch,)
         ).fetchone()
         if row is None:
             return
@@ -184,7 +186,7 @@ def settle_wake(service, batch: str, *, turn_id: str | None, failed: bool = Fals
                     "ON CONFLICT(task_id) DO UPDATE SET cursor=MAX(cursor, excluded.cursor)",
                     (branch["task_id"], row["cursor_to"]),
                 )
-        if not failed:
+        if not failed and row["recipient"] is None:
             TaskStore.set_value(conn, MATERIALIZED_KEY, 1)
 
 
@@ -235,18 +237,19 @@ def wake_context_for_turn(
             payload["swarm_id"] = swarm_id
         return payload
 
+    recipient = None if thread_id == bot_thread_id(service.base) else thread_id
     if active_turn is not None:
         with service.store.transaction(write=False) as conn:
             row = conn.execute(
                 "SELECT batch,task_id,cursor_to FROM bot_outbox "
-                "WHERE state=? AND turn_id=? ORDER BY updated_at DESC LIMIT 1",
-                (DELIVERED, active_turn),
+                "WHERE state=? AND turn_id=? AND recipient IS ? ORDER BY updated_at DESC LIMIT 1",
+                (DELIVERED, active_turn, recipient),
             ).fetchone()
             if row is not None:
                 return _wake_payload(row)
             queued = conn.execute(
-                "SELECT batch,task_id,cursor_to FROM bot_outbox WHERE state=?",
-                (QUEUED,),
+                "SELECT batch,task_id,cursor_to FROM bot_outbox WHERE state=? AND recipient IS ?",
+                (QUEUED, recipient),
             ).fetchall()
             if len(queued) == 1:
                 return _wake_payload(queued[0])
@@ -254,9 +257,9 @@ def wake_context_for_turn(
     with service.store.transaction(write=False) as conn:
         row = conn.execute(
             "SELECT batch,task_id,cursor_to,turn_id FROM bot_outbox "
-            "WHERE state=? AND turn_id IS NOT NULL "
+            "WHERE state=? AND turn_id IS NOT NULL AND recipient IS ? "
             "ORDER BY updated_at DESC LIMIT 1",
-            (DELIVERED,),
+            (DELIVERED, recipient),
         ).fetchone()
     if row is None or row["turn_id"] in completed_turns:
         return None
@@ -268,8 +271,9 @@ def pending_activity(service, limit: int = 500) -> list[dict[str, Any]]:
 
     with service.store.transaction(write=False) as conn:
         rows = conn.execute(
-            "SELECT r.rowid AS rid, r.task_id, r.document FROM records r "
-            "WHERE r.kind='activity' AND r.rowid > COALESCE("
+            "SELECT r.rowid AS rid, r.task_id, r.document FROM records r JOIN tasks t ON t.id=r.task_id "
+            "WHERE r.kind='activity' AND json_extract(t.document,'$.created_by.kind') IS NOT 'research' "
+            "AND r.rowid > COALESCE("
             "(SELECT c.cursor FROM bot_task_cursor c WHERE c.task_id=r.task_id), 0) "
             "ORDER BY r.rowid LIMIT ?",
             (limit,),

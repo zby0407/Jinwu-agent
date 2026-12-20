@@ -3,7 +3,7 @@ export type TaskStatus = typeof taskStatuses[number];
 export type OpenTaskStatus = Exclude<TaskStatus, "done" | "canceled">;
 export const taskPriorities = ["urgent", "high", "normal", "low"] as const;
 export type TaskPriority = typeof taskPriorities[number];
-export type TaskActor = { kind: "user" | "agent" | "bot" | "system"; thread_id: string | null };
+export type TaskActor = { kind: "user" | "agent" | "bot" | "research" | "system"; thread_id: string | null; project_id?: string | null };
 export type TaskArtifactInput = { thread_id: string; path: string; label?: string };
 export type TaskArtifact = {
   id: string; label: string; filename: string; media_type: string; size_bytes: number;
@@ -88,6 +88,8 @@ export type TaskSwarmInfo = {
   parent_task_id?: string | null;
   parent_task_code?: string | null;
   paper_count: number;
+  proposal_count?: number;
+  proposals?: { branch_key: string; title: string; hypothesis: string; control: string; success_criteria: string }[];
   papers?: TaskSwarmPaper[];
   deferred_ideas?: TaskSwarmDeferredIdea[];
   progress: TaskSwarmProgress;
@@ -118,7 +120,7 @@ export type TaskConversation = {
 };
 export type TaskResponse = { task: WorkspaceTask; workspace_revision: number };
 export type TaskPage<T> = { items: T[]; next_cursor: string | null; total: number; workspace_revision: number };
-export type TaskFilters = { status?: string; priority?: string; assignee_thread_id?: string; q?: string };
+export type TaskFilters = { status?: string; priority?: string; assignee_thread_id?: string; conversation_thread_id?: string; q?: string };
 export type TaskDraft = { title: string; description: string; status: OpenTaskStatus; priority: TaskPriority };
 export type TaskUpdate = { expected_revision: number; title?: string; description?: string; status?: OpenTaskStatus; priority?: TaskPriority };
 

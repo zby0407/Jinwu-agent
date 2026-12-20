@@ -123,7 +123,10 @@ export function TaskActionDialog({ action, task, client, conversations, onSaved,
   if (pickingModel) return <TaskModal title="选择执行模型" description="仅用于本次派发，不更改会话设置。" busy={false} onClose={() => setPickingModel(false)}>
     <DispatchModelPicker client={client} selected={model} onSelect={selection => { setModel(selection); setError(""); }} onClose={() => setPickingModel(false)} />
   </TaskModal>;
-  return <TaskModal title={actionNames[action]} description={`${task.code} · ${actionDescriptions[action]}`} busy={busy} onClose={onClose}>
+  const description = action === "cancel" && task.swarm?.role === "parent"
+    ? "同时取消尚未关闭的分支任务。正在运行的会话可能继续执行。请说明取消原因。"
+    : actionDescriptions[action];
+  return <TaskModal title={actionNames[action]} description={`${task.code} · ${description}`} busy={busy} onClose={onClose}>
     <form className="task-form" onSubmit={submit}>
       {action === "dispatch" && <label>目标会话<select value={target} onChange={event => setTarget(event.target.value)}>
         <option value="new">新建研究会话</option>

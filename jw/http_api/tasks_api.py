@@ -105,7 +105,16 @@ async def tasks(request):
         )
         return response(result, 201)
     params = query(
-        request, ("status", "priority", "assignee_thread_id", "q", "limit", "cursor")
+        request,
+        (
+            "status",
+            "priority",
+            "assignee_thread_id",
+            "conversation_thread_id",
+            "q",
+            "limit",
+            "cursor",
+        ),
     )
     limit = integer(params.pop("limit", "50"), "limit")
     cursor = params.pop("cursor", None)
