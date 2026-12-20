@@ -1249,10 +1249,9 @@ async def test_research_swarm_from_chat_to_report(service, monkeypatch, review_f
         assert summary["swarm"]["status"] == "completed", summary
         parent = (await cards(owner))[0]
         assert parent["result"]["artifacts"][0]["thread_id"] == owner
-        assert (
-            "没有提升"
-            in (workspace / summary["swarm"]["synthesis"]["report_path"]).read_text()
-        )
+        assert "没有提升" in (
+            workspace / summary["swarm"]["synthesis"]["report_path"]
+        ).read_text(encoding="utf-8")
         assert not await cards(other)
         overview = (await http.get("/api/bot/overview")).json()
         assert (
