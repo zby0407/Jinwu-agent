@@ -9,6 +9,7 @@ import { getActiveProjectId } from "@/lib/projectSelection";
 import { getResearchMode, setResearchMode } from "@/lib/researchMode";
 import { parseReasoningEffort, type ReasoningEffort } from "@/lib/reasoningEffort";
 import { getConfig } from "@/lib/config";
+import { CHATGPT, codexFetch } from "@/lib/chatgpt";
 import { notifyThreadListUpdated } from "@/lib/threadListEvents";
 import type { ModelOverride } from "@/lib/modelCommand";
 import type { SubAgentStep } from "@/lib/subAgentActivity";
@@ -454,6 +455,9 @@ export function useCodexChat({
     return () => { closed = true; source?.close(); sourceRef.current = null; };
   }, [enabled, refreshSnapshot, threadId]);
 
+  const mutate = useCallback((url: string, init: RequestInit) =>
+    codexFetch(url, init, modelOverride?.model_provider === CHATGPT), [modelOverride]);
+
   const sendMessage = useCallback(async (content: string) => {
     const researchMode = getResearchMode(threadId);
     let id = threadId || uuidv4();
@@ -463,7 +467,7 @@ export function useCodexChat({
     const model = modelOverride?.model;
     const provider = modelOverride?.model_provider;
     if (!threadId) {
-      const threadResponse = await fetch(`${apiBase()}/api/codex/threads`, {
+      const threadResponse = await mutate(`${apiBase()}/api/codex/threads`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           threadId: id,
@@ -481,7 +485,7 @@ export function useCodexChat({
     }
     await effortWrite.current;
     setResearchMode(id, researchMode);
-    const response = await fetch(`${apiBase()}/api/codex/turns`, {
+    const response = await mutate(`${apiBase()}/api/codex/turns`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ threadId: id, text: content, cwd, model, provider, researchMode, approvalMode: "auto" }),
     });
@@ -491,19 +495,19 @@ export function useCodexChat({
       toast.warning(String(warning));
     }
     setActiveTurnId(payload.turnId || null);
-  }, [modelOverride, selectResponseThread, threadId]);
+  }, [mutate, modelOverride, selectResponseThread, threadId]);
 
   const stopStream = useCallback(async () => {
     if (!threadId) return;
-    await fetch(`${apiBase()}/api/codex/interrupt`, {
+    await mutate(`${apiBase()}/api/codex/interrupt`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ threadId, turnId: activeTurnId }),
     });
     setActiveTurnId(null);
-  }, [activeTurnId, threadId]);
+  }, [mutate, activeTurnId, threadId]);
 
   const withdrawMessage = useCallback(async (messageId: string) => {
     if (!threadId) throw new Error("当前会话尚未创建。");
-    const response = await fetch(`${apiBase()}/api/codex/messages/withdraw`, {
+    const response = await mutate(`${apiBase()}/api/codex/messages/withdraw`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ threadId, messageId }),
     });
@@ -511,7 +515,7 @@ export function useCodexChat({
     if (!response.ok) throw new Error(payload?.error || `HTTP ${response.status}`);
     await refreshSnapshot(threadId, false);
     return payload;
-  }, [refreshSnapshot, threadId]);
+  }, [mutate, refreshSnapshot, threadId]);
 
   const editUserMessage = useCallback(async (messageId: string, text: string) => {
     if (!threadId) throw new Error("当前会话尚未创建。");
@@ -521,7 +525,7 @@ export function useCodexChat({
     const cwd = binding?.workspace;
     if (!cwd) throw new Error("无法确定任务工作区。");
     await effortWrite.current;
-    const response = await fetch(`${apiBase()}/api/codex/messages/edit`, {
+    const response = await mutate(`${apiBase()}/api/codex/messages/edit`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         threadId,
@@ -547,27 +551,27 @@ export function useCodexChat({
     if (!selectedId) return payload;
     setActiveTurnId(payload.turnId || null);
     return payload;
-  }, [modelOverride, selectResponseThread, threadId]);
+  }, [mutate, modelOverride, selectResponseThread, threadId]);
 
   const compactThread = useCallback(async () => {
     if (!threadId) throw new Error("当前会话尚未创建。");
-    const response = await fetch(`${apiBase()}/api/codex/compact`, {
+    const response = await mutate(`${apiBase()}/api/codex/compact`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ threadId }),
     });
     const payload = await response.json().catch(() => null);
     if (!response.ok) throw new Error(payload?.error || `HTTP ${response.status}`);
-  }, [threadId]);
+  }, [mutate, threadId]);
 
   const readCodexInfo = useCallback(async (kind: "usage" | "mcp" | "skills" | "memory") => {
-    const response = await fetch(`${apiBase()}/api/codex/info`, {
+    const response = await mutate(`${apiBase()}/api/codex/info`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ kind, threadId }),
     });
     const payload = await response.json().catch(() => null);
     if (!response.ok) throw new Error(payload?.error || `HTTP ${response.status}`);
     return payload as { title?: string; text?: string };
-  }, [threadId]);
+  }, [mutate, threadId]);
 
   const goalCommand = useCallback(async (action: "get" | "set" | "pause" | "resume" | "clear", objective?: string) => {
     let id = threadId;
@@ -577,7 +581,7 @@ export function useCodexChat({
       const binding = await bindThreadWorkspace(id, undefined, getActiveProjectId());
       const cwd = binding?.workspace;
       if (!cwd) throw new Error("无法确定任务工作区。");
-      const threadResponse = await fetch(`${apiBase()}/api/codex/threads`, {
+      const threadResponse = await mutate(`${apiBase()}/api/codex/threads`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           threadId: id,
@@ -594,7 +598,7 @@ export function useCodexChat({
       id = selectedId;
     }
     if (!id) throw new Error("当前会话还没有目标。");
-    const response = await fetch(`${apiBase()}/api/codex/goal`, {
+    const response = await mutate(`${apiBase()}/api/codex/goal`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ threadId: id, action, objective }),
     });
@@ -603,7 +607,7 @@ export function useCodexChat({
     setGoal(payload.goal || null);
     await refreshSnapshot(id, false);
     return payload;
-  }, [modelOverride, refreshSnapshot, selectResponseThread, setThreadId, threadId]);
+  }, [mutate, modelOverride, refreshSnapshot, selectResponseThread, setThreadId, threadId]);
 
   const resumeInterrupt = useCallback(async (payload: any) => {
     const explicitId = typeof payload?.approvalId === "string" ? payload.approvalId : null;
@@ -613,14 +617,14 @@ export function useCodexChat({
     const answers = payload?.answers && typeof payload.answers === "object" ? payload.answers : undefined;
     for (const approval of approvals) {
       if (explicitId && approval.approvalId !== explicitId) continue;
-      void fetch(`${apiBase()}/api/codex/approvals`, {
+      void mutate(`${apiBase()}/api/codex/approvals`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ approvalId: approval.approvalId, decision, answers }),
       });
     }
     setApprovals((current) => explicitId ? current.filter((approval) => approval.approvalId !== explicitId) : []);
     return true;
-  }, [approvals]);
+  }, [mutate, approvals]);
 
   const messages = useMemo(() => syntheticMessages(items, backendMessages), [backendMessages, items]);
   const interrupt = useMemo(() => approvals.length ? {
@@ -657,7 +661,7 @@ export function useCodexChat({
     branchSelectionRef.current = true;
     try {
       if (!threadId) throw new Error("当前会话尚未创建。");
-      const response = await fetch(`${apiBase()}/api/codex/branches/select`, {
+      const response = await mutate(`${apiBase()}/api/codex/branches/select`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ threadId, branchId }),
@@ -685,7 +689,7 @@ export function useCodexChat({
     } finally {
       branchSelectionRef.current = false;
     }
-  }, [activeTurnId, applySnapshot, setThreadId, threadId, threadLoading]);
+  }, [mutate, activeTurnId, applySnapshot, setThreadId, threadId, threadLoading]);
 
   const editMessage = useCallback(
     (messageId: string, text: string) => {
@@ -703,7 +707,7 @@ export function useCodexChat({
         throw new Error("请等待当前回复完成后再分叉。");
       }
       await effortWrite.current;
-      const response = await fetch(
+      const response = await mutate(
         `/be/api/codex/threads/${encodeURIComponent(sourceThreadId)}/fork`,
         {
           method: "POST",
@@ -726,7 +730,7 @@ export function useCodexChat({
         !mountedRef.current ||
         currentThreadIdRef.current !== sourceThreadId
       ) {
-        await fetch(
+        await mutate(
           `/be/api/codex/threads/${encodeURIComponent(payload.threadId)}/delete`,
           { method: "POST" }
         ).catch(() => undefined);
@@ -740,7 +744,7 @@ export function useCodexChat({
       await setThreadId(payload.threadId);
       return true;
     },
-    [activeTurnId, setThreadId, threadId, threadLoading]
+    [mutate, activeTurnId, setThreadId, threadId, threadLoading]
   );
   const regenerateCodexMessage = useCallback(
     async (messageId: string): Promise<boolean> => {
@@ -760,7 +764,7 @@ export function useCodexChat({
         throw new Error("此回复已不在当前 Codex 会话中。");
       }
       await effortWrite.current;
-      const response = await fetch("/be/api/codex/messages/regenerate", {
+      const response = await mutate("/be/api/codex/messages/regenerate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ threadId: sourceThreadId, messageId }),
@@ -782,7 +786,7 @@ export function useCodexChat({
       if (!mountedRef.current || currentThreadIdRef.current !== sourceThreadId) {
         let cleanupResponse: Response;
         try {
-          cleanupResponse = await fetch(
+          cleanupResponse = await mutate(
             `/be/api/codex/threads/${encodeURIComponent(payload.threadId)}/regeneration-cleanup`,
             {
               method: "POST",
@@ -823,7 +827,7 @@ export function useCodexChat({
       await setThreadId(payload.threadId);
       return true;
     },
-    [activeTurnId, items, setThreadId, threadId, threadLoading]
+    [mutate, activeTurnId, items, setThreadId, threadId, threadLoading]
   );
   const setFiles = useCallback(
     async (_files: Record<string, string>) => undefined,

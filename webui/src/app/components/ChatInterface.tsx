@@ -76,6 +76,7 @@ import {
   type ModelOverride,
 } from "@/lib/modelCommand";
 import { useAvailableModels } from "@/app/hooks/useAvailableModels";
+import { CHATGPT } from "@/lib/chatgpt";
 import { CodingPlanUsageIndicator } from "@/app/components/CodingPlanUsageIndicator";
 import { ContextUsageIndicator } from "@/app/components/ContextUsageIndicator";
 import { computeContextUsage } from "@/lib/contextUsage";
@@ -582,11 +583,14 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     // Picker source: only the provider-native models exposed by model
     // management. There is deliberately no static registry or curated fallback.
     const selectedProvider = canonicalProvider(modelOverride?.model_provider ?? modelRegistry.defaultEntry?.provider ?? undefined);
+    const subscriptionThread = Boolean(threadId && selectedProvider === CHATGPT);
     const selectedAccount = modelRegistry.accounts?.find((account) => account.id === selectedProvider);
     const pickerModels = useMemo(() => {
       return modelRegistry.entries
         .filter((e) => {
           const provider = canonicalProvider(e.provider.toLowerCase());
+          if (provider === CHATGPT) return !emptyState && (!threadId || subscriptionThread);
+          if (subscriptionThread) return false;
           if (provider === "openai") return true;
           if (e.accountName || provider === "custom-openai") {
             return isScopedModel(e.name);
@@ -598,7 +602,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
           model_provider: e.provider,
           accountName: e.accountName,
         }));
-    }, [modelRegistry.entries]);
+    }, [modelRegistry.entries, threadId, subscriptionThread, emptyState]);
     // What model will the next turn use? The pill is forward-looking — it
     // updates the moment the user changes (or clears) the override, instead
     // of lingering on what just ran. Priority:
@@ -632,9 +636,11 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         );
         if (info) return info;
       }
-      return null;
+      return !threadId && !emptyState ? { name: "连接模型", provider: null } : null;
     }, [
       messages,
+      threadId,
+      emptyState,
       modelOverride,
       modelRegistry.defaultEntry,
       selectedAccount,
@@ -971,6 +977,10 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     );
 
     const resetManagedModel = useCallback(async (): Promise<boolean> => {
+      if (subscriptionThread) {
+        toast.error("请新建会话使用默认 API 账号。");
+        return false;
+      }
       try {
         await setModelOverride(null);
         toast.success("已恢复使用默认模型。");
@@ -983,7 +993,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         );
         return false;
       }
-    }, [setModelOverride]);
+    }, [setModelOverride, subscriptionThread]);
 
     // Apply a parsed `/model` command. Three forms:
     //   - show  → open the model picker dialog
@@ -1192,6 +1202,10 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
           isThreadLoading
         )
           return { accepted: false, reason: "blocked" } as const;
+        if (!threadId && !modelOverride && !modelRegistry.defaultEntry && pickerModels.some(m => m.model_provider === CHATGPT)) {
+          setModelPickerOpen(true);
+          return { accepted: false, reason: "blocked" } as const;
+        }
         // Agent busy → queue it. The queue drains and sends
         // automatically once this turn finishes (or is stopped); the message is
         // appended as the next turn — it never replaces what's already running.
@@ -1237,6 +1251,8 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         isUploadingFiles,
         pendingFiles,
         modelOverride,
+        modelRegistry.defaultEntry,
+        pickerModels,
         runtime.agentRuntime,
         sendMessage,
         setComposerText,
@@ -2890,7 +2906,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                       >
                         <ModelTriggerIcon model={currentModel} />
                         <span className="min-w-0 truncate font-medium text-foreground">
-                          {selectedAccount ? `${selectedAccount.name} · ` : ""}{currentModel.name}
+                          {selectedProvider === CHATGPT ? "ChatGPT · " : selectedAccount ? `${selectedAccount.name} · ` : ""}{currentModel.name}
                         </span>
                         <ChevronDown className="size-3 shrink-0" aria-hidden="true" />
                       </button>
@@ -2920,7 +2936,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                               }
                             : null
                         }
-                        canReset={Boolean(modelOverride)}
+                        canReset={Boolean(modelOverride) && !subscriptionThread}
                         defaultEffort={modelRegistry.reasoningEffort}
                         effort={reasoningEffort}
                         onEffortChange={setReasoningEffort}
@@ -2931,10 +2947,10 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                       />
                     </div>
                   )}
-                  <CodingPlanUsageIndicator
+                  {selectedProvider !== CHATGPT && <CodingPlanUsageIndicator
                     activeProvider={modelOverride?.model_provider}
                     activeModel={modelOverride?.model ?? modelRegistry.defaultEntry?.name ?? null}
-                  />
+                  />}
                   {runtime.agentRuntime !== "codex" && <div ref={autoApproveMenuRef} className="relative">
                     <button
                       type="button"

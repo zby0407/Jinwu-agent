@@ -118,6 +118,7 @@ class RuntimeAdapter:
                     continue
             if (
                 (row.get("metadata") or {}).get("kind") == "cron"
+                or (row.get("modelOverride") or {}).get("model_provider") == "chatgpt"
                 or row.get("kind") in ("cron", BOT_KIND)
                 or thread_id == bot_id
             ):

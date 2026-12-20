@@ -112,7 +112,7 @@ def _native_subagent_model_call_limit(spec: dict[str, object]) -> int | None:
 
 
 def sync_jw_agents(
-    codex_home: Path, repo_root: Path | None = None
+    codex_home: Path, repo_root: Path | None = None, *, inherit_model: bool = False
 ) -> dict[str, object]:
     """Generate Codex-native custom agent roles from JW's canonical YAML specs."""
     root = repo_root or jw_repository_root()
@@ -209,9 +209,13 @@ def sync_jw_agents(
             f"developer_instructions = {_toml_basic_string(instructions)}",
         ]
         route = resolve_agent_model_route(route_config, name)
-        if route.model and route.model != route_config.model:
+        if not inherit_model and route.model and route.model != route_config.model:
             lines.append(f"model = {_toml_basic_string(route.model)}")
-        if route.provider and route.provider != route_config.provider:
+        if (
+            not inherit_model
+            and route.provider
+            and route.provider != route_config.provider
+        ):
             lines.append(f"model_provider = {_toml_basic_string(route.provider)}")
         if (
             route.reasoning_effort
@@ -373,11 +377,15 @@ def sync_jw_hook_trust(
     return changed
 
 
-def sync_jw_hooks(codex_home: Path, repo_root: Path | None = None) -> Path:
+def sync_jw_hooks(
+    codex_home: Path, repo_root: Path | None = None, *, interactive_only: bool = False
+) -> Path:
     """Install JW-owned lifecycle hooks inside the isolated Codex home."""
     root = repo_root or jw_repository_root()
     hook = root / "jw" / "codex_runtime" / "hook.py"
     command = f"{sys.executable} {hook}"
+    if interactive_only:
+        command += " --interactive-only"
     payload = {
         "description": "JW task-context, memory, Wiki, and specialist-boundary hooks.",
         "hooks": {

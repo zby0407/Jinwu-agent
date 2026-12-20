@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { MODEL_MANAGEMENT_CHANGED_EVENT } from "@/app/hooks/useAvailableModels";
+import { ChatGPTAccount } from "./ChatGPTAccount";
 import { cn } from "@/lib/utils";
 import { BrandLogoSvg, PROVIDER_ICONS } from "@/lib/providerIcons";
 import { CUSTOM_OPENAI, customAccounts, isScopedModel, type ModelAccount } from "@/lib/modelAccounts";
@@ -542,6 +543,7 @@ export function ModelSettings({ embedded = false }: { embedded?: boolean }) {
           </Button>
         </header>}
 
+        <ChatGPTAccount />
         <div className="grid overflow-hidden rounded-2xl border border-border bg-card shadow-sm lg:grid-cols-[290px_minmax(0,1fr)]">
           <aside className="border-b border-border bg-background/80 lg:border-b-0 lg:border-r">
             <div className="border-b border-border p-3">

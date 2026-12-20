@@ -25,6 +25,7 @@ from jw.model_accounts import (
 )
 from jw.workspace_git import checkpoint_workspace_git, ensure_workspace_git
 
+from .chatgpt import CHATGPT, ChatGPTSession, require_local_chat
 from .client import CodexAppServerClient, CodexRpcError
 from .hook import _bot_instructions, _update_research_question
 from .process import (
@@ -95,6 +96,19 @@ def map_jw_model(provider: str | None, model: str | None) -> tuple[str, str] | N
                 f"Codex runtime requires a provider-scoped custom model id (provider/model), got '{model}'. Select a provider-scoped model such as autoclaw-cn/zai_auto."
             )
     return normalized, model
+
+
+def _chat_model(record, provider, model):
+    if record and (record.get("provider") == CHATGPT) != (provider == CHATGPT):
+        raise UnsupportedCodexModelError(
+            "ChatGPT 与 API 使用独立会话，请新建会话切换。"
+        )
+    if provider == CHATGPT:
+        require_local_chat()
+        if not model:
+            raise UnsupportedCodexModelError("请选择 ChatGPT 的 Codex 模型。")
+        return "openai", model
+    return map_jw_model(provider, model)
 
 
 def _model_params(mapped: tuple[str, str] | None) -> dict[str, str]:
@@ -238,6 +252,7 @@ class CodexRuntimeService:
         self.state_dir = state_dir or default_runtime_state_dir()
         self.state_path = self.state_dir / "runtime-state.json"
         self.process = CodexAppServerProcess(state_dir=self.state_dir)
+        self.chatgpt = ChatGPTSession(self)
         self.client: CodexAppServerClient | None = None
         self._lock = asyncio.Lock()
         self._threads: dict[str, dict[str, Any]] = {}
@@ -382,7 +397,7 @@ class CodexRuntimeService:
             if self.client is not None:
                 await self.client.close()
                 self.client = None
-            self._loaded_codex_threads.clear()
+            self._unload_threads(subscription=False)
             await asyncio.to_thread(self.process.shutdown_owned_process)
 
     async def auto_compact_settings(self) -> dict[str, Any]:
@@ -452,6 +467,22 @@ class CodexRuntimeService:
             "activeTurns": dict(self._active_turns),
         }
 
+    def _unload_threads(self, subscription: bool):
+        subscription_ids = {
+            row["codexThreadId"]
+            for row in self._threads.values()
+            if row.get("provider") == CHATGPT and row.get("codexThreadId")
+        }
+        if subscription:
+            self._loaded_codex_threads.difference_update(subscription_ids)
+        else:
+            self._loaded_codex_threads.intersection_update(subscription_ids)
+
+    async def _thread_client(self, thread_id: str | None) -> CodexAppServerClient:
+        if self._threads.get(thread_id, {}).get("provider") == CHATGPT:
+            return await self.chatgpt.for_chat()
+        return await self._ensure_client()
+
     async def _ensure_client(self) -> CodexAppServerClient:
         from jw.http_api import runtime
 
@@ -465,6 +496,7 @@ class CodexRuntimeService:
                 [
                     str(record.get("codexThreadId") or "")
                     for record in self._threads.values()
+                    if record.get("provider") != CHATGPT
                 ],
             )
             url, token, restarted = await self.process.ensure_started()
@@ -473,7 +505,7 @@ class CodexRuntimeService:
             if self.client is not None:
                 await self.client.close()
                 self.client = None
-                self._loaded_codex_threads.clear()
+                self._unload_threads(subscription=False)
             client = CodexAppServerClient(url, token)
             client.on_notification(self._handle_notification)
             client.on_server_request(self._handle_server_request)
@@ -601,10 +633,14 @@ class CodexRuntimeService:
         if record:
             provider = provider or record.get("provider")
             model = model or record.get("model")
-        mapped = map_jw_model(provider, model)
+        mapped = _chat_model(record, provider, model)
         if provider and not mapped:
             raise UnsupportedCodexModelError("请选择此账号的模型。")
-        client = await self._ensure_client()
+        client = (
+            await self.chatgpt.for_chat(model, cwd)
+            if provider == CHATGPT
+            else await self._ensure_client()
+        )
         if mapped and (mapped[0] == "custom" or is_named(mapped[0])):
             config = await asyncio.to_thread(get_effective_config)
             try:
@@ -628,6 +664,7 @@ class CodexRuntimeService:
         # Fork the history on an account switch, keeping the JW conversation ID.
         switching = bool(
             record
+            and provider != CHATGPT
             and mapped
             and (
                 not record.get("provider")
@@ -657,6 +694,8 @@ class CodexRuntimeService:
                     _check_response(response, mapped)
                     self._loaded_codex_threads.add(codex_thread_id)
                 except CodexRpcError as exc:
+                    if provider == CHATGPT:
+                        raise CodexRuntimeError(str(exc)) from None
                     if _is_missing_codex_thread_error(exc):
                         missing = True
                     elif mapped or (
@@ -712,6 +751,8 @@ class CodexRuntimeService:
         else:
             record = {"threadId": thread_id, "createdAt": time.time()}
         record.update(codexThreadId=codex_id, cwd=cwd, model=model, provider=provider)
+        if provider == CHATGPT:
+            record["modelOverride"] = {"model": model, "model_provider": CHATGPT}
         self._loaded_codex_threads.add(codex_id)
         self._threads[thread_id] = record
         self._save_state()
@@ -763,9 +804,13 @@ class CodexRuntimeService:
             raise CodexRuntimeError(f"无法确认当前任务授权：{exc}") from exc
         if thread_id in self._active_turns:
             raise CodexRuntimeError("This thread already has an active turn.")
-        client = await self._ensure_client()
         record = await self.ensure_thread(
             thread_id, cwd, model, provider, approval_mode
+        )
+        client = (
+            await self.chatgpt.for_chat()
+            if record.get("provider") == CHATGPT
+            else await self._ensure_client()
         )
         mode = research_mode or record.get("researchMode") or "explore"
         if mode not in {"explore", "rigorous"}:
@@ -773,8 +818,15 @@ class CodexRuntimeService:
         from jw.research_mode import write_review
 
         record["researchMode"] = mode
-        mapped = map_jw_model(provider, model)
-        critic_config = self.process.codex_home / "agents" / "critic-agent.toml"
+        if record.get("provider") == CHATGPT:
+            provider, model = CHATGPT, record["model"]
+        mapped = _chat_model(record, provider, model)
+        home = (
+            self.state_dir / "chatgpt-home"
+            if provider == CHATGPT
+            else self.process.codex_home
+        )
+        critic_config = home / "agents" / "critic-agent.toml"
         critic_route = (
             tomllib.loads(critic_config.read_text()) if critic_config.is_file() else {}
         )
@@ -829,7 +881,9 @@ class CodexRuntimeService:
                 "networkAccess": online,
             }
         if mapped:
-            params["modelProvider"], params["model"] = mapped
+            params["model"] = mapped[1]
+            if provider != CHATGPT:
+                params["modelProvider"] = mapped[0]
 
         def bind_turn():
             from jw.tasks.inputs import uploaded_paths
@@ -915,7 +969,7 @@ class CodexRuntimeService:
     async def interrupt_turn(
         self, thread_id: str, turn_id: str | None = None
     ) -> dict[str, Any]:
-        client = await self._ensure_client()
+        client = await self._thread_client(thread_id)
         record = self._threads.get(thread_id)
         if not record:
             raise CodexRuntimeError("Unknown Codex thread.")
@@ -1006,6 +1060,12 @@ class CodexRuntimeService:
         if record is None:
             raise CodexRuntimeError("Unknown Codex thread.")
         override = patch.get("modelOverride")
+        if (
+            "modelOverride" in patch
+            and record.get("provider") == CHATGPT
+            and override is None
+        ):
+            raise UnsupportedCodexModelError("请新建会话使用默认 API 账号。")
         if override is not None:
             if not isinstance(override, dict) or not isinstance(
                 override.get("model"), str
@@ -1014,7 +1074,7 @@ class CodexRuntimeService:
             provider = override.get("model_provider", record.get("provider"))
             if not isinstance(provider, str) or not override["model"].strip():
                 raise CodexRuntimeError("模型选择无效。")
-            map_jw_model(provider, override["model"])
+            _chat_model(record, provider, override["model"])
             patch = {
                 **patch,
                 "modelOverride": {
@@ -1132,7 +1192,7 @@ class CodexRuntimeService:
             )
         original_text = _text_from_user_content(target.get("content"))
 
-        client = await self._ensure_client()
+        client = await self._thread_client(thread_id)
         await self.ensure_thread(
             thread_id,
             str(record.get("cwd") or ""),
@@ -1203,7 +1263,7 @@ class CodexRuntimeService:
     ) -> dict[str, Any]:
         if not text.strip():
             raise CodexRuntimeError("Message text is required.")
-        map_jw_model(provider, model)
+        _chat_model(self._threads.get(thread_id), provider, model)
         if thread_id in self._active_turns or thread_id in self._starting_turns:
             raise CodexRuntimeError("Cannot edit while this thread has an active turn.")
         record = self._threads.get(thread_id)
@@ -1442,10 +1502,10 @@ class CodexRuntimeService:
         child_thread_id = str(uuid.uuid4())
 
         if last_turn_id:
-            client = await self._ensure_client()
+            client = await self._thread_client(source_thread_id)
             await self.ensure_thread(source_thread_id, cwd, model, provider)
             # A fork without an explicit provider uses the app-server default.
-            mapped = map_jw_model(provider, model)
+            mapped = _chat_model(source, provider, model)
             try:
                 response = await client.request(
                     "thread/fork",
@@ -1777,7 +1837,7 @@ class CodexRuntimeService:
                 "The regeneration turn is still active; cleanup was not attempted."
             )
 
-        client = await self._ensure_client()
+        client = await self._thread_client(thread_id)
         codex_thread_id = str(record.get("codexThreadId") or "")
         if not codex_thread_id:
             raise CodexRuntimeError(
@@ -1817,7 +1877,7 @@ class CodexRuntimeService:
         }
 
     async def compact_thread(self, thread_id: str) -> dict[str, Any]:
-        client = await self._ensure_client()
+        client = await self._thread_client(thread_id)
         record = self._threads.get(thread_id)
         if not record:
             raise CodexRuntimeError("Unknown Codex thread.")
@@ -1950,9 +2010,15 @@ class CodexRuntimeService:
     async def read_info(
         self, kind: str, thread_id: str | None = None
     ) -> dict[str, Any]:
-        client = await self._ensure_client()
+        client = await self._thread_client(thread_id)
         try:
             if kind == "usage":
+                if self._threads.get(thread_id, {}).get("provider") == CHATGPT:
+                    return {
+                        "kind": kind,
+                        "title": "ChatGPT",
+                        "text": "请在模型与 API 中查看套餐内 Codex 额度。",
+                    }
                 snapshot = await self.read_usage_snapshot()
                 return {
                     "kind": kind,
@@ -2009,7 +2075,7 @@ class CodexRuntimeService:
         record = self._threads.get(thread_id)
         if not record:
             raise CodexRuntimeError("Unknown Codex thread.")
-        client = await self._ensure_client()
+        client = await self._thread_client(thread_id)
         await self.ensure_thread(
             thread_id,
             str(record.get("cwd") or ""),
@@ -2081,6 +2147,9 @@ class CodexRuntimeService:
         )
 
     async def delete_thread(self, thread_id: str) -> dict[str, Any]:
+        subscription = self._threads.get(thread_id, {}).get("provider") == CHATGPT
+        if subscription:
+            require_local_chat()
         record = self._threads.pop(thread_id, None)
         self._messages.pop(thread_id, None)
         self._items.pop(thread_id, None)
@@ -2095,7 +2164,11 @@ class CodexRuntimeService:
             ]:
                 self._loaded_codex_threads.discard(codex_id)
                 try:
-                    client = await self._ensure_client()
+                    client = (
+                        await self.chatgpt.for_chat()
+                        if subscription
+                        else await self._ensure_client()
+                    )
                     await client.request(
                         "thread/delete", {"threadId": codex_id}, timeout=10
                     )
@@ -2126,7 +2199,11 @@ class CodexRuntimeService:
         codex_id = str(record.get("codexThreadId") or "")
         if not codex_id:
             return
-        root = self.state_dir / "codex-home" / "sessions"
+        root = (
+            self.state_dir
+            / ("chatgpt-home" if record.get("provider") == CHATGPT else "codex-home")
+            / "sessions"
+        )
         try:
             paths = sorted(
                 root.rglob(f"*{codex_id}.jsonl"),
@@ -2263,6 +2340,8 @@ class CodexRuntimeService:
         approval = self._pending_approvals.get(approval_id)
         if waiter is None or approval is None:
             raise CodexRuntimeError("Unknown or already-resolved approval request.")
+        if self._threads.get(approval.get("jwThreadId"), {}).get("provider") == CHATGPT:
+            require_local_chat()
         if decision not in {"accept", "decline", "cancel"}:
             raise CodexRuntimeError("decision must be accept, decline, or cancel.")
         if not waiter.done():
@@ -2433,7 +2512,12 @@ class CodexRuntimeService:
     ) -> None:
         """Poll a native subagent child thread and attach its live item timeline to parent collab items."""
         try:
-            client = await self._ensure_client()
+            if self._threads.get(jw_thread_id, {}).get("provider") == CHATGPT:
+                client = self.chatgpt.client
+                if not client:
+                    return
+            else:
+                client = await self._ensure_client()
             try:
                 await client.request(
                     "thread/resume", {"threadId": child_thread_id}, timeout=15
@@ -2635,7 +2719,7 @@ class CodexRuntimeService:
         self._workspace_git_checkpoint_tasks.add(task)
         task.add_done_callback(self._workspace_git_checkpoint_tasks.discard)
 
-    def _handle_connection_closed(self) -> None:
+    def _handle_connection_closed(self, subscription: bool = False) -> None:
         """Fail every in-flight turn when the app-server connection drops.
 
         Completion notifications are fire-and-forget over the websocket, so a
@@ -2649,7 +2733,12 @@ class CodexRuntimeService:
             "Codex connection close handler: %d active turns",
             len(self._active_turns),
         )
+        self._unload_threads(subscription)
         for jw_thread_id, active_turn in list(self._active_turns.items()):
+            if (
+                self._threads.get(jw_thread_id, {}).get("provider") == CHATGPT
+            ) != subscription:
+                continue
             self._active_turns.pop(jw_thread_id, None)
             self._append_event(
                 jw_thread_id,
@@ -3023,6 +3112,11 @@ class CodexRuntimeService:
 
 
 _service: CodexRuntimeService | None = None
+
+
+async def close_chatgpt_session() -> None:
+    if _service is not None:
+        await _service.chatgpt.close()
 
 
 def codex_runtime_service() -> CodexRuntimeService:

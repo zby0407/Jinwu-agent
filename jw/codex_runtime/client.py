@@ -47,17 +47,20 @@ class CodexAppServerClient:
     def on_close(self, handler: CloseHandler) -> None:
         self._close_handler = handler
 
+    async def _open_transport(self) -> Any:
+        return await websockets.connect(
+            self.url,
+            additional_headers={"Authorization": f"Bearer {self.token}"},
+            ping_interval=30,
+            ping_timeout=120,
+            max_size=32 * 1024 * 1024,
+        )
+
     async def connect(self) -> None:
         async with self._connect_lock:
             if self._ws is not None:
                 return
-            ws = await websockets.connect(
-                self.url,
-                additional_headers={"Authorization": f"Bearer {self.token}"},
-                ping_interval=30,
-                ping_timeout=120,
-                max_size=32 * 1024 * 1024,
-            )
+            ws = await self._open_transport()
             self._ws = ws
             self._reader = asyncio.create_task(self._read_loop(ws))
             result = await self.request(
@@ -79,6 +82,10 @@ class CodexAppServerClient:
                     }
                 )
             self.initialize_result = result
+
+    async def initialized(self) -> None:
+        async with self._send_lock:
+            await self._ws.send(json.dumps({"method": "initialized"}))
 
     async def close(self) -> None:
         ws = self._ws

@@ -4,6 +4,17 @@ const nextConfig: NextConfig = {
   // Keep the Next.js dev badge clear of the chat composer controls.
   devIndicators: false,
   allowedDevOrigins: ["127.0.0.1"],
+  async rewrites() {
+    return {
+      beforeFiles: [{
+        source: "/be/api/codex/:route*",
+        has: [{ type: "header", key: "x-jw-local", value: "1" }],
+        destination: "/api/local-codex/:route*",
+      }],
+      afterFiles: [],
+      fallback: [],
+    };
+  },
   // Self-contained server bundle for the npm package (the bin launcher runs
   // dist/server.js). Needed because /api/skills is a server route.
   output: "standalone",

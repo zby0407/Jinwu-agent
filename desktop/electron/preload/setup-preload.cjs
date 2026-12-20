@@ -4,6 +4,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('jinwuSetup', {
   getStatus: () => ipcRenderer.invoke('setup:get-status'),
+  chatgpt: () => ipcRenderer.invoke('setup:chatgpt'),
   save: (payload) => ipcRenderer.invoke('setup:save', payload),
   test: (payload) => ipcRenderer.invoke('setup:test', payload),
   cancelTest: () => ipcRenderer.invoke('setup:cancel-test'),

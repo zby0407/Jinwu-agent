@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import secrets
 from collections.abc import AsyncGenerator
 from typing import Any
 
@@ -12,6 +13,13 @@ from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
 from jw.config import get_effective_config
+from jw.codex_runtime.chatgpt import (
+    CHATGPT,
+    LOCAL_CHAT,
+    UNAVAILABLE,
+    SubscriptionError,
+    require_local_chat,
+)
 from jw.codex_runtime.service import (
     CodexRuntimeError,
     UnsupportedCodexModelError,
@@ -19,7 +27,55 @@ from jw.codex_runtime.service import (
 )
 
 
+class LocalChatRoute(Route):
+    async def handle(self, scope, receive, send):
+        request = Request(scope)
+        proof = request.headers.get("x-jw-chat-bridge", "")
+        if (
+            request.client
+            and request.client.host in {"127.0.0.1", "::1"}
+            and len(proof) == 64
+            and proof.isascii()
+        ):
+            try:
+                expected = (
+                    codex_runtime_service().state_dir / "chat-bridge"
+                ).read_text()
+            except (OSError, UnicodeError):
+                expected = ""
+            if secrets.compare_digest(proof, expected):
+                token = LOCAL_CHAT.set(asyncio.current_task())
+                try:
+                    return await super().handle(scope, receive, send)
+                finally:
+                    LOCAL_CHAT.reset(token)
+        return await super().handle(scope, receive, send)
+
+
+async def post_chatgpt_account(request: Request) -> JSONResponse:
+    headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+    try:
+        require_local_chat()
+    except SubscriptionError as exc:
+        return _error(exc, 403)
+    body = await _json_body(request)
+    if isinstance(body, JSONResponse):
+        return body
+    action = body.get("action")
+    if action not in ("status", "start", "cancel", "logout"):
+        return _error(ValueError("未知的 ChatGPT 操作。"))
+    try:
+        result = await codex_runtime_service().chatgpt.manage(action)
+        return JSONResponse(result, headers=headers)
+    except SubscriptionError as exc:
+        return _error(exc, 409)
+    except Exception:
+        return _error(SubscriptionError(UNAVAILABLE), 503)
+
+
 def _error(exc: Exception, status: int = 400) -> JSONResponse:
+    if isinstance(exc, SubscriptionError) and not LOCAL_CHAT.get():
+        status = 403
     code = (
         "unsupported_model_provider"
         if isinstance(exc, UnsupportedCodexModelError)
@@ -60,12 +116,19 @@ async def _model_defaults(body: dict[str, Any]) -> tuple[str | None, str | None]
     provider = _string(body, "provider", required=False)
     if body.get("provider") is not None and not provider:
         raise UnsupportedCodexModelError("模型账号标识无效。")
+    if provider == CHATGPT:
+        require_local_chat()
     if model and provider:
         return model, provider
     thread_id = _string(body, "threadId", required=False)
     if thread_id:
         record = codex_runtime_service()._threads.get(thread_id) or {}
         override = record.get("modelOverride") or {}
+        if record.get("provider") == CHATGPT:
+            require_local_chat()
+            if provider and provider != CHATGPT:
+                raise UnsupportedCodexModelError("请新建会话使用 API 账号。")
+            return model or override.get("model") or record.get("model"), CHATGPT
         if not provider or provider == override.get("model_provider"):
             model = model or override.get("model")
             provider = provider or override.get("model_provider")
@@ -447,10 +510,13 @@ async def post_codex_thread_delete(request: Request) -> JSONResponse:
 
 
 CODEX_ROUTES = [
+    LocalChatRoute("/api/codex/chatgpt", post_chatgpt_account, methods=["POST"]),
     Route("/api/codex/status", get_codex_status, methods=["GET"]),
     Route("/api/codex/branches", get_codex_branches, methods=["GET"]),
-    Route("/api/codex/branches/select", post_codex_branch_select, methods=["POST"]),
-    Route("/api/codex/threads", post_codex_thread, methods=["POST"]),
+    LocalChatRoute(
+        "/api/codex/branches/select", post_codex_branch_select, methods=["POST"]
+    ),
+    LocalChatRoute("/api/codex/threads", post_codex_thread, methods=["POST"]),
     Route("/api/codex/threads/list", get_codex_thread_list, methods=["GET"]),
     Route("/api/codex/threads/{thread_id}", get_codex_thread, methods=["GET"]),
     Route(
@@ -459,39 +525,41 @@ CODEX_ROUTES = [
         methods=["GET"],
     ),
     Route("/api/codex/threads/{thread_id}/events", get_codex_events, methods=["GET"]),
-    Route(
+    LocalChatRoute(
         "/api/codex/threads/{thread_id}/fork",
         post_codex_thread_fork,
         methods=["POST"],
     ),
-    Route(
+    LocalChatRoute(
         "/api/codex/threads/{thread_id}/regeneration-cleanup",
         post_codex_regeneration_cleanup,
         methods=["POST"],
     ),
-    Route("/api/codex/turns", post_codex_turn, methods=["POST"]),
-    Route("/api/codex/interrupt", post_codex_interrupt, methods=["POST"]),
-    Route(
+    LocalChatRoute("/api/codex/turns", post_codex_turn, methods=["POST"]),
+    LocalChatRoute("/api/codex/interrupt", post_codex_interrupt, methods=["POST"]),
+    LocalChatRoute(
         "/api/codex/messages/withdraw", post_codex_message_withdraw, methods=["POST"]
     ),
-    Route("/api/codex/messages/edit", post_codex_message_edit, methods=["POST"]),
-    Route(
+    LocalChatRoute(
+        "/api/codex/messages/edit", post_codex_message_edit, methods=["POST"]
+    ),
+    LocalChatRoute(
         "/api/codex/messages/regenerate",
         post_codex_message_regenerate,
         methods=["POST"],
     ),
-    Route("/api/codex/compact", post_codex_compact, methods=["POST"]),
+    LocalChatRoute("/api/codex/compact", post_codex_compact, methods=["POST"]),
     Route("/api/codex/auto-compact", get_auto_compact, methods=["GET"]),
-    Route("/api/codex/auto-compact", patch_auto_compact, methods=["PATCH"]),
-    Route("/api/codex/goal", post_codex_goal, methods=["POST"]),
-    Route("/api/codex/info", post_codex_info, methods=["POST"]),
-    Route("/api/codex/approvals", post_codex_approval, methods=["POST"]),
-    Route(
+    LocalChatRoute("/api/codex/auto-compact", patch_auto_compact, methods=["PATCH"]),
+    LocalChatRoute("/api/codex/goal", post_codex_goal, methods=["POST"]),
+    LocalChatRoute("/api/codex/info", post_codex_info, methods=["POST"]),
+    LocalChatRoute("/api/codex/approvals", post_codex_approval, methods=["POST"]),
+    LocalChatRoute(
         "/api/codex/threads/{thread_id}/metadata",
         patch_codex_thread_metadata,
         methods=["PATCH"],
     ),
-    Route(
+    LocalChatRoute(
         "/api/codex/threads/{thread_id}/delete",
         post_codex_thread_delete,
         methods=["POST"],
