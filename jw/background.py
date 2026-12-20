@@ -416,3 +416,28 @@ def snapshot_one(
     if tail_bytes > 0:
         data["output_tail"] = _read_tail(log_path, tail_bytes)
     return data
+
+
+def check_pids_alive(pids: list[int]) -> dict[str, bool]:
+    """Return ``{str(pid): is_alive}`` for up to 32 unique positive PIDs."""
+    result: dict[str, bool] = {}
+    seen: set[int] = set()
+    for raw in pids:
+        if len(seen) >= 32:
+            break
+        try:
+            pid = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if pid <= 0 or pid in seen:
+            continue
+        seen.add(pid)
+        try:
+            proc = psutil.Process(pid)
+            alive = proc.is_running() and proc.status() != psutil.STATUS_ZOMBIE
+        except (psutil.NoSuchProcess, ValueError):
+            alive = False
+        except psutil.AccessDenied:
+            alive = True
+        result[str(pid)] = alive
+    return result

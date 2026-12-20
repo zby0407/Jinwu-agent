@@ -19,7 +19,7 @@ import {
   OPEN_BG_COMMAND_FLOAT_EVENT,
   extractCodexBackgroundCommands,
   extractLangGraphBackgroundCommands,
-  fetchBackgroundProcesses,
+  fetchBackgroundProcessSnapshot,
   formatElapsedSeconds,
   mergeBackgroundCommands,
   stopBackgroundProcess,
@@ -104,6 +104,7 @@ export function BackgroundCommandFloat({
   visible = true,
 }: BackgroundCommandFloatProps) {
   const [osProcesses, setOsProcesses] = useState<BackgroundCommandItem[]>([]);
+  const [pidAlive, setPidAlive] = useState<Record<string, boolean>>({});
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => new Set());
   const [stoppedLocalIds, setStoppedLocalIds] = useState<Set<string>>(
     () => new Set()
@@ -139,16 +140,44 @@ export function BackgroundCommandFloat({
     return [...codex, ...lg];
   }, [codexItems, messages, threadId, nowMs]);
 
+  const tracePids = useMemo(() => {
+    const pids: number[] = [];
+    for (const item of traceCommands) {
+      if (
+        (item.source === "codex_detached" || item.source === "tool_call") &&
+        item.pid !== undefined &&
+        item.pid > 0
+      ) {
+        pids.push(item.pid);
+      }
+    }
+    return pids;
+  }, [traceCommands]);
+  const tracePidsRef = useRef<number[]>([]);
+  tracePidsRef.current = tracePids;
+
   const commands = useMemo(() => {
+    const STALE_NO_PID_MS = 10 * 60 * 1000;
     const merged = mergeBackgroundCommands(osProcesses, traceCommands);
     return merged
       .filter((item) => !dismissedIds.has(item.id))
+      .filter((item) => {
+        if (item.source !== "codex_detached") return true;
+        if (item.pid !== undefined) {
+          return pidAlive[String(item.pid)] !== false;
+        }
+        const refTs = item.finishedAtMs ?? item.startedAtMs;
+        if (!isLoading && refTs !== undefined && nowMs - refTs > STALE_NO_PID_MS) {
+          return false;
+        }
+        return true;
+      })
       .map((item) =>
         stoppedLocalIds.has(item.id) && item.status === "running"
           ? { ...item, status: "stopped" as const, stoppable: false }
           : item
       );
-  }, [osProcesses, traceCommands, dismissedIds, stoppedLocalIds]);
+  }, [osProcesses, traceCommands, dismissedIds, stoppedLocalIds, pidAlive, isLoading, nowMs]);
 
   const runningCount = useMemo(
     () => commands.filter((item) => item.status === "running").length,
@@ -257,13 +286,17 @@ export function BackgroundCommandFloat({
       const config = getConfig();
       if (!config) return;
       try {
-        const items = await fetchBackgroundProcesses(config, {
+        const snapshot = await fetchBackgroundProcessSnapshot(config, {
           threadId,
           includeAll: true,
           tailBytes: 6000,
+          checkPids: tracePidsRef.current,
           signal,
         });
-        setOsProcesses(items);
+        setOsProcesses(snapshot.processes);
+        if (Object.keys(snapshot.pidAlive).length > 0) {
+          setPidAlive((prev) => ({ ...prev, ...snapshot.pidAlive }));
+        }
       } catch {
         // Older backends or transient offline states should fail silently.
       }
@@ -431,7 +464,7 @@ export function BackgroundCommandFloat({
       const maxY = Math.max(0, (typeof window !== "undefined" ? window.innerHeight : 800) - 180);
       setOffset({
         x: Math.min(24, Math.max(-maxX, state.originX + dx)),
-        y: Math.min(80, Math.max(-maxY, state.originY + dy)),
+        y: Math.min(0, Math.max(-maxY, state.originY + dy)),
       });
     },
     []
@@ -461,7 +494,8 @@ export function BackgroundCommandFloat({
 
   if (minimized) {
     return (
-      <div className="pointer-events-none absolute right-4 bottom-[108px] z-30 flex flex-col items-end sm:right-5">
+      <div className="pointer-events-none absolute inset-x-0 bottom-full z-30 mb-2.5 flex justify-center px-2 sm:px-3">
+        <div className="flex w-full max-w-[960px] justify-end">
         <button
           type="button"
           onClick={() => setMinimized(false)}
@@ -507,19 +541,21 @@ export function BackgroundCommandFloat({
           </span>
           <Maximize2 className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
         </button>
+        </div>
       </div>
     );
   }
 
   return (
     <div
-      className="pointer-events-none absolute right-4 bottom-[108px] z-30 flex flex-col items-end sm:right-5"
+      className="pointer-events-none absolute inset-x-0 bottom-full z-30 mb-2.5 flex justify-center px-2 sm:px-3"
       style={{ transform: `translate3d(${offset.x}px, ${offset.y}px, 0)` }}
     >
+      <div className="flex w-full max-w-[960px] justify-end">
       <section
         aria-label="后台运行命令"
         data-testid="bg-command-float-panel"
-        className="pointer-events-auto flex w-[min(430px,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border border-border/85 bg-background/95 shadow-2xl backdrop-blur-md"
+        className="pointer-events-auto flex max-h-[min(420px,55vh)] w-[min(430px,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border border-border/85 bg-background/95 shadow-2xl backdrop-blur-md"
       >
         {/* Header (drag handle) */}
         <div
@@ -639,7 +675,7 @@ export function BackgroundCommandFloat({
         )}
 
         {/* Selected command detail */}
-        <div className="space-y-2.5 p-3">
+        <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3">
           {/* Title + status + elapsed */}
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0 flex-1">
@@ -802,6 +838,7 @@ export function BackgroundCommandFloat({
           </div>
         </div>
       </section>
+      </div>
     </div>
   );
 }
