@@ -1042,6 +1042,7 @@ function UserMessage({ message }: { message: ThreadMessage }) {
     messageActionsDisabled,
   } = useContext(CodexThreadRenderContext);
   const text = userText(message);
+  const local = message.metadata.custom.jwKind;
 
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(text);
@@ -1117,7 +1118,11 @@ function UserMessage({ message }: { message: ThreadMessage }) {
             <MessagePrimitive.Parts components={{ Text: UserTextPart }} />
           )}
         </div>
-        {!editing && (
+        {local === "sending" ? (
+          <div role="status" className="mt-1 flex h-7 items-center justify-end px-2 text-xs text-muted-foreground">
+            等待确认…
+          </div>
+        ) : !editing && local !== "failed" && (
           <ActionBarPrimitive.Root className="mt-1 flex justify-end gap-1 opacity-75 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
             <MessageBranchSwitcher messageId={message.id} kind="消息" />
             <ActionBarPrimitive.Copy
@@ -1189,13 +1194,11 @@ function AssistantReplyActionBar({
   const regenerateBusyRef = useRef(false);
   const mountedRef = useRef(true);
   const regenerateReasonId = useId();
-  const regenerateBlockReason =
-    message.id && getRegenerationBlockReason
-      ? getRegenerationBlockReason(message.id)
-      : "当前 Codex 回复不支持安全重放。";
   const regenerateDisabledReason = messageActionsDisabled
     ? "当前对话仍在运行。"
-    : regenerateBlockReason;
+    : message.id && getRegenerationBlockReason
+      ? getRegenerationBlockReason(message.id)
+      : "当前 Codex 回复不支持安全重放。";
 
   useEffect(
     () => {
@@ -1267,10 +1270,9 @@ function AssistantReplyActionBar({
         type="button"
         onClick={() => void handleRegenerate()}
         disabled={
-          messageActionsDisabled ||
           regenerating ||
           !onRegenerateAssistantMessage ||
-          Boolean(regenerateBlockReason)
+          Boolean(regenerateDisabledReason)
         }
         aria-label={regenerating ? "正在重新生成回复" : "重新生成回答"}
         aria-describedby={
@@ -1532,7 +1534,7 @@ function TraceMessage({ message }: { message: ThreadMessage }) {
   );
 }
 
-export function CodexAssistantThread({
+export const CodexAssistantThread = React.memo(function CodexAssistantThread({
   threadId,
   onEditUserMessage,
   onWithdrawUserMessage,
@@ -1565,4 +1567,4 @@ export function CodexAssistantThread({
       </ThreadPrimitive.Root>
     </CodexThreadRenderContext.Provider>
   );
-}
+});
