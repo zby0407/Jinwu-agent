@@ -728,6 +728,8 @@ class CodexRuntimeService:
         provider: str | None,
         approval_mode: str = "manual",
         research_mode: str | None = None,
+        *,
+        user_input: bool = False,
     ) -> dict[str, Any]:
         if self.configuring:
             raise CodexRuntimeError("模型配置正在更新，请稍后重试。")
@@ -736,7 +738,14 @@ class CodexRuntimeService:
         self._starting_turns.add(thread_id)
         try:
             return await self._start_turn(
-                thread_id, text, cwd, model, provider, approval_mode, research_mode
+                thread_id,
+                text,
+                cwd,
+                model,
+                provider,
+                approval_mode,
+                research_mode,
+                user_input,
             )
         finally:
             self._starting_turns.discard(thread_id)
@@ -750,14 +759,24 @@ class CodexRuntimeService:
         provider: str | None,
         approval_mode: str = "manual",
         research_mode: str | None = None,
+        user_input: bool = False,
     ) -> dict[str, Any]:
+        from jw.bot.research import swarm_command
+
         if not text.strip():
             raise CodexRuntimeError("Message text is required.")
         workspace = Path(cwd).expanduser().resolve()
         previous = self._threads.get(thread_id, {}).get("researchScope", {})
         try:
+            command = swarm_command(text) if user_input else None
             scope = await asyncio.to_thread(
-                turn_scope, workspace, thread_id, text, previous
+                turn_scope,
+                workspace,
+                thread_id,
+                text,
+                previous,
+                command=command,
+                user_input=user_input,
             )
         except (ValueError, OSError, sqlite3.Error) as exc:
             raise CodexRuntimeError(f"无法确认当前任务授权：{exc}") from exc
@@ -804,7 +823,7 @@ class CodexRuntimeService:
             pass
         approval_policy = "never"
         online = scope.get("mode") != "notification" and _user_requested_network_access(
-            text
+            command or text
         )
         # Codex retains effort across turns. Explicitly restore the configured
         # default when a conversation stops overriding it.

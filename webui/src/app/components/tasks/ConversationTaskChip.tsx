@@ -114,7 +114,7 @@ function SwarmProgress({ task, client, onOpenTask, onClose, error, refresh }: {
           </dl>
         </li>)}
       </ol>
-      {!error && !failed && <p>如同意以上方案，可回复「确认启动并行验证」。</p>}
+      {!error && !failed && <p>如同意以上方案，可回复「/swarm 确认启动」。</p>}
     </> : null}
     {recommendation && recommendation !== "none" && <p>推荐分支：<strong>{recommendation}</strong></p>}
     {result ? <ResultCard result={result} client={client} /> : detail?.synthesis?.summary && <TaskMarkdown content={detail.synthesis.summary} />}

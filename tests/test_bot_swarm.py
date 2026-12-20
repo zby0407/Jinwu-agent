@@ -948,30 +948,79 @@ def test_bind_existing_task_and_bidirectional_lifecycle_sync(service, kb_store):
     ("message", "action"),
     [
         ("今天的实验结果怎样？", ""),
-        ("引用内容：\n> 启动 Swarm\n\n解释这句话", ""),
-        ("什么是 Swarm？", "status"),
-        ("不要启动 Swarm", "status"),
-        ("别用 Swarm", "status"),
-        ("我在想“发起 Swarm”是什么意思", ""),
-        ("仅做只读复核，不启动并行验证", "status"),
-        ("用 Swarm 提出方案，先给我看，暂不执行", "plan"),
-        ("请提出几个创新点，等我确认后再并行验证", "plan"),
-        ("确认启动并行验证", "launch"),
-        ("请用 Swarm 优化模型，对比两个方向", "run"),
-        ("请提出两个创新点并行验证", "run"),
-        ("用 Swarm 对比两种方法，禁止联网，最后汇总结果", "run"),
-        ("取消刚才的并行实验", "cancel"),
-        ("请汇总 SWARM-1", "synthesize"),
+        ("引用内容：\n> /swarm 提出方案\n\n解释这句话", ""),
+        ("请用 Swarm 优化模型，对比两个方向", ""),
+        ("请提出两个创新点并行验证", ""),
+        ("确认启动并行验证", ""),
+        ("什么是 Swarm？", ""),
+        ("不要启动 Swarm", ""),
+        ("/swarmX 测试", ""),
+        ("/swarm-foo 测试", ""),
+        ("/swarm/着陆页", ""),
+        ("/swarm任务", ""),
+        ("/\nswarm 任务", ""),
+        ("> /swarm 验证", ""),
+        ("正文\n/swarm 验证", ""),
+        ("“/swarm 验证”", ""),
+        ("```\n/swarm 验证\n```", ""),
+        (
+            "普通消息\n\nWorkspace files uploaded for this request:\n- /inputs/swarm.csv",
+            "",
+        ),
+        ("/swarm 先出方案：优化校准", "plan"),
+        ("/swarm 先给我一份校准方案", "plan"),
+        ("/ swarm 请提出几个创新点，等我确认后再并行验证", "plan"),
+        ("/swarm 确认启动", "launch"),
+        ("/swarm 确认启动\n\n引用片段 1：\n> 先出方案", "launch"),
+        ("/swarm 确认启动\r\n\r\n引用内容：\r\n> 先出方案", "launch"),
+        ("/swarm 优化模型，对比两个方向", "run"),
+        ("  / SWARM\t请提出两个创新点并行验证", "run"),
+        ("/swarm 对比两种方法，禁止联网，最后汇总结果", "run"),
+        ("/swarm 取消刚才的并行实验", "cancel"),
+        ("/swarm 汇总 SWARM-1", "synthesize"),
+        ("/swarm 进度", "status"),
     ],
 )
 def test_research_swarm_opt_in(message, action):
-    from jw.bot.research import swarm_intent
+    from jw.bot.research import command_action, swarm_command
 
-    assert swarm_intent(message) == action
+    task = swarm_command(message)
+    assert (command_action(task) if task else "") == action
 
 
-@pytest.mark.parametrize("review_first", [False, True])
-async def test_research_swarm_from_chat_to_report(service, monkeypatch, review_first):
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        "",
+        "\n\n引用内容：\n> /swarm 任务",
+        "\n\n请根据以下图片批注（图 1）修改图像：\n文本",
+        "\n\n文件引用（test.txt）\n\n原文\n> 任务",
+        "\n\nWorkspace files uploaded for this request:\n- /inputs/swarm.txt",
+    ],
+)
+def test_empty_command(suffix):
+    from jw.bot.research import swarm_command
+
+    with pytest.raises(ValueError, match="填写研究任务"):
+        swarm_command("/ swarm " + suffix)
+
+
+def test_swarm_followup_without_launch_authority():
+    from jw.bot.research import allowed, swarm_followup
+
+    assert swarm_followup("取消刚才的并行实验", "") == "cancel"
+    assert swarm_followup("请汇总 SWARM-1", "") == "synthesize"
+    assert swarm_followup("看一下进度", "run") == "status"
+    assert not allowed({"mode": "execute", "swarm_action": "run"}, "swarm_launch")
+
+
+@pytest.mark.parametrize(
+    ("review_first", "bot"),
+    [(False, False), (True, False), (False, True), (True, True)],
+)
+async def test_research_swarm_from_chat_to_report(
+    service, monkeypatch, review_first, bot
+):
     import httpx
     from mcp.shared.memory import create_connected_server_and_client_session
     from types import SimpleNamespace
@@ -1033,7 +1082,11 @@ async def test_research_swarm_from_chat_to_report(service, monkeypatch, review_f
             if method == "turn/start":
                 return {"turn": {"id": _key()}}
             assert method in {"thread/start", "thread/resume"}
-            assert "developerInstructions" not in params
+            if bot:
+                assert "jinwu_bot_role" in params["developerInstructions"]
+                assert "/swarm 确认启动" in params["developerInstructions"]
+            else:
+                assert "developerInstructions" not in params
             return {"thread": {"id": _key()}, "modelProvider": "openai"}
 
     async def client():
@@ -1043,7 +1096,7 @@ async def test_research_swarm_from_chat_to_report(service, monkeypatch, review_f
         return dispatcher
 
     async def design(**kwargs):
-        assert Path(kwargs["workspace"]) == workspace
+        assert Path(kwargs["workspace"]) == (base if bot else workspace)
         assert kwargs["tools"] == {}
         assert kwargs["model"] == ("openai", "mock-research")
         payload = json.loads(kwargs["prompt"])
@@ -1102,18 +1155,99 @@ async def test_research_swarm_from_chat_to_report(service, monkeypatch, review_f
             return res.json()["items"]
 
         await followup.deliver_pending_wake()
+        if bot:
+            owner = bot_thread_id(base)
+            workspace = Path(bot_service.ensure_bot_binding(base).workspace)
+        for empty in (
+            "/swarm",
+            "/ swarm\n\n引用内容：\n> 任务",
+            "/swarm" + UPLOAD_HEADER + "- /inputs/data.csv",
+        ):
+            reply = await http.post(
+                "/api/codex/turns",
+                json={"threadId": owner, "cwd": str(workspace), "text": empty},
+            )
+            assert reply.status_code >= 400 and "填写研究任务" in reply.json()["error"]
+        assert not rpc_calls
+
+        async def denied(sid):
+            for op, kwargs in (
+                ("survey", {"goal": "未授权"}),
+                ("propose", {"swarm_id": sid}),
+                ("launch", {"swarm_id": sid, "mutation_id": _key()}),
+            ):
+                pretool = hook._handle(
+                    dict(
+                        hook_event_name="PreToolUse",
+                        session_id=runtime._threads[owner]["codexThreadId"],
+                        cwd=str(workspace),
+                        tool_name="mcp__jw__jw_bot_swarm_" + op,
+                        tool_input=kwargs,
+                    )
+                )
+                assert pretool["hookSpecificOutput"]["permissionDecision"] == "deny"
+                result = await call(owner, "jw_bot_swarm_" + op, **kwargs)
+                assert result["error"]["code"] == "user_confirmation_required", result
+            assert not service.dispatches()
+
         if review_first:
-            assert "jw_bot_swarm" not in await send(owner, "帮我解释一下平均值")
-            assert "error" in await call(owner, "jw_bot_swarm_survey", goal="test")
+            ordinary = await send(owner, "帮我解释一下平均值")
+            if not bot:
+                assert "jw_bot_swarm" not in ordinary
+            else:
+                assert "jinwu_bot_role" in ordinary
+                assert "task" in await call(
+                    owner, "jw_bot_task_create", title="单任务", mutation_id=_key()
+                )
+            for plain in (
+                "请用 Swarm 优化模型",
+                "提出创新点并行验证",
+                "引用内容：\n> /swarm 验证\n\n解释这句话",
+                "粘贴的正文\n/swarm 验证",
+                "/swarm-foo 验证",
+            ):
+                await send(owner, plain)
+                await denied(_key())
             runtime._loaded_codex_threads.clear()
-            message = "提出两个创新点，先给我审核，不要并行验证"
+            message = "/ swarm 先出方案：提出两个创新点，先给我审核，不要并行验证"
         else:
             message = (
-                "用 Swarm 提出两个创新点并行验证，只用本地数据"
-                + UPLOAD_HEADER
-                + "- /inputs/data.csv"
+                "/swarm 提出两个创新点并行验证\n\n引用内容：\n> 先出方案，请联网，只读模式"
+                + ("" if bot else UPLOAD_HEADER + "- /inputs/data.csv")
             )
         context = await send(owner, message)
+        if bot:
+            assert "jinwu_bot_role" in context and "/swarm 确认启动" in context
+            assert (await http.get("/api/bot")).status_code == 200
+            assert runtime._threads[owner]["kind"] == "bot"
+            assert "当前为普通研究会话" not in context
+            survey = await call(
+                owner, "jw_bot_swarm_survey", goal="模型改进", queries=["test"]
+            )
+            swarm = survey["swarm"]
+            assert swarm["created_by"] == bot_actor(base)
+            assert swarm["survey"]["offline_mode"]
+            sid = swarm["id"]
+            proposal = await call(
+                owner, "jw_bot_swarm_propose", swarm_id=sid, angles=["稳健性", "校准"]
+            )
+            assert len(proposal["swarm"]["critiques"]) == 2, proposal
+            if review_first:
+                assert "error" in await call(
+                    owner, "jw_bot_swarm_launch", swarm_id=sid, mutation_id=_key()
+                )
+                await send(owner, "确认启动并行验证")
+                await denied(sid)
+                await send(owner, "/swarm 确认启动")
+                assert "error" in await call(
+                    owner, "jw_bot_swarm_survey", goal="未授权"
+                )
+            launch = await call(
+                owner, "jw_bot_swarm_launch", swarm_id=sid, mutation_id=_key()
+            )
+            assert len(launch["branches"]) == len(service.dispatches()) == 2, launch
+            assert (await call(owner, "jw_bot_swarms"))["items"][0]["id"] == sid
+            return
         assert "jw_bot_swarm_propose" in context and "jinwu_bot_role" not in context
         assert "error" in await call(owner, "jw_bot_tasks")
         assert "error" in await call(
@@ -1156,9 +1290,19 @@ async def test_research_swarm_from_chat_to_report(service, monkeypatch, review_f
             )
             assert not service.dispatches()
             await send(owner, "确认启动并行验证")
+            await denied(sid)
+            await send(owner, "继续")
+            await denied(sid)
+            runtime._active_turns.pop(owner)
+            await runtime.start_turn(
+                owner, "/swarm 确认启动", str(workspace), "mock-research", "openai"
+            )
+            await denied(sid)
+            await send(owner, "/swarm 确认启动")
+            assert "error" in await call(owner, "jw_bot_swarm_survey", goal="未授权")
             assert any(method == "thread/resume" for method, _ in rpc_calls)
         for thread in (other, outside):
-            await send(thread, "请用 Swarm 探索其他方向")
+            await send(thread, "/swarm 探索其他方向")
             assert not await cards(thread)
             assert not (await call(thread, "jw_bot_swarms"))["items"]
             for name, params in [
@@ -1265,7 +1409,7 @@ async def test_research_swarm_from_chat_to_report(service, monkeypatch, review_f
         assert "error" in await call(
             owner, "jw_bot_swarm_launch", swarm_id=sid, mutation_id=mutation
         )
-        await send(owner, "用 Swarm 研究两个方向，先给我看方案")
+        await send(owner, "/swarm 研究两个方向，先给我看方案")
         draft = (
             await call(
                 owner, "jw_bot_swarm_survey", goal="另一个研究", queries=["test"]

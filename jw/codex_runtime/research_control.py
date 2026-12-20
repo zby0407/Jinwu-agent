@@ -148,15 +148,27 @@ def stale(scope: dict, workspace: Path) -> bool:
     )
 
 
-def turn_scope(workspace: Path, thread_id: str, text: str, previous: dict) -> dict:
-    from jw.bot.research import swarm_intent
+def turn_scope(
+    workspace: Path,
+    thread_id: str,
+    text: str,
+    previous: dict,
+    *,
+    command: str | None = None,
+    user_input: bool = False,
+) -> dict:
+    from jw.bot.research import command_action, swarm_followup
     from jw.bot.service import WAKE_MARKER, bot_thread_id
     from jw.tasks.inputs import uploaded_paths
 
-    if len(workspace.parents) >= 4 and thread_id == bot_thread_id(workspace.parents[3]):
+    bot = len(workspace.parents) >= 4 and thread_id == bot_thread_id(
+        workspace.parents[3]
+    )
+    if bot:
         if text.startswith(WAKE_MARKER):
             return {"mode": "notification", "thread_id": thread_id, "research": False}
-        return {}
+        if not command:
+            return {}
     try:
         task = json.loads((workspace / "task.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -199,6 +211,7 @@ def turn_scope(workspace: Path, thread_id: str, text: str, previous: dict) -> di
         return {}
     goal = (
         binding.get("goal")
+        or command
         or previous.get("goal")
         or task.get("research_question")
         or text
@@ -207,7 +220,7 @@ def turn_scope(workspace: Path, thread_id: str, text: str, previous: dict) -> di
         previous.get("research")
         or re.search(
             r"科研|研究|预测|实验|回测|预报|耀斑|训练|消融|盲测|research|experiment|benchmark|backtest",
-            goal + "\n" + text,
+            goal + "\n" + (command or text),
             re.I,
         )
     )
@@ -223,7 +236,7 @@ def turn_scope(workspace: Path, thread_id: str, text: str, previous: dict) -> di
     ) and bool(
         re.search(
             r"(?:仅|只|离线|只读)(?:做|进行)?(?:复核|复算|审查|审计)|只读模式|暂停新的实验|仅允许读取|read.only review",
-            text,
+            command or text,
             re.I,
         )
     )
@@ -244,16 +257,20 @@ def turn_scope(workspace: Path, thread_id: str, text: str, previous: dict) -> di
         )
     )
     action = ""
-    if not (
+    if user_input and not (
         binding.get("active") or retired or review or thread_id.startswith("cronjob-")
     ):
-        action = swarm_intent(text, previous.get("swarm_action", ""))
+        action = (
+            command_action(command)
+            if command
+            else swarm_followup(text, previous.get("swarm_action", ""))
+        )
     if not (research or binding or review or retired or action):
         return {}
     mode = "execute"
     if review:
         mode = "review"
-    request = text
+    request = command or text
     if vague and previous:
         request = previous.get("request") or text
         if previous.get("mode") == "review":
@@ -275,6 +292,7 @@ def turn_scope(workspace: Path, thread_id: str, text: str, previous: dict) -> di
     return {
         "scope_id": uuid.uuid4().hex,
         **({"swarm_action": action} if action else {}),
+        **({"swarm_command": True, "bot": bot} if command and action else {}),
         "inputs": inputs,
         "thread_id": thread_id,
         "research": research,
@@ -320,15 +338,20 @@ def scope_context(scope: dict) -> str:
 
 
 def tool_denial(scope: dict, workspace: Path, tool: str) -> str:
+    from jw.bot.research import COMMAND_OPERATIONS, allowed
+
+    operation = tool.removeprefix("jw_bot_")
+    if operation in COMMAND_OPERATIONS and not allowed(scope, operation):
+        return (
+            "本轮未授权研究集群操作。请发送 /swarm <任务>，审核后发送 /swarm 确认启动。"
+        )
     if not scope:
         return ""
-    if scope.get("swarm_action"):
-        from jw.bot.research import allowed
-
+    if scope.get("swarm_action") and not scope.get("bot"):
         if tool in {"tool_search", "tool_search_tool_regex"}:
             return ""
         if (scope["mode"] == "notification" or tool.startswith("jw_bot_")) and not (
-            tool.startswith("jw_bot_") and allowed(scope, tool.removeprefix("jw_bot_"))
+            tool.startswith("jw_bot_") and allowed(scope, operation)
         ):
             return "本轮仅可在当前研究会话已授权的集群范围内操作。"
     if scope["mode"] == "notification" and tool not in {

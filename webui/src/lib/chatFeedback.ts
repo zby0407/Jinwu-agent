@@ -198,6 +198,7 @@ export function splitFeedbackQuotes(text: string): { quotes: string[]; body: str
  */
 export function buildFeedbackMessage(options: {
   userText: string;
+  userTextFirst?: boolean;
   quotes?: QuoteItem[];
   textAnnotations?: TextAnnotationItem[];
   imageFeedbacks?: ImageFeedbackDraft[];
@@ -250,7 +251,9 @@ export function buildFeedbackMessage(options: {
   }
 
   if (trimmedUserText) {
-    if (textAnnotations.length > 0 || imageFeedbacks.length > 0) {
+    if (options.userTextFirst) {
+      sections.unshift(trimmedUserText);
+    } else if (textAnnotations.length > 0 || imageFeedbacks.length > 0) {
       sections.push(`补充说明：\n${trimmedUserText}`);
     } else {
       sections.push(trimmedUserText);

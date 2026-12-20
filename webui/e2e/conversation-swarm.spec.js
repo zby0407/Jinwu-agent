@@ -20,7 +20,7 @@ async function setup(page) {
   await page.route(`**/be/api/codex/threads/${taskThreadId}`, route => route.fulfill({ json: {
     thread: { threadId: taskThreadId, title: "活动区预报误差分析" },
     items: [
-      { id: "q", type: "userMessage", turnId: "turn", content: [{ type: "text", text: "比较两批耀斑预报的误差，提出创新点并行验证。" }] },
+      { id: "q", type: "userMessage", turnId: "turn", content: [{ type: "text", text: "/swarm 比较两批耀斑预报的误差，提出创新点并行验证。" }] },
       { id: "a", type: "agentMessage", turnId: "turn", phase: "final", text: "我会先查阅文献，再用相同的数据划分和基线比较各个方案。" },
     ], messages: [], activeTurnId: null, turnStatuses: {}, pendingApprovals: [], events: [],
   } }));
@@ -54,7 +54,7 @@ test("a research conversation follows the swarm from draft to report without swi
     const row = review.getByRole("listitem").nth(index);
     for (const field of Object.values(proposal)) await expect(row).toContainText(field);
   }
-  await expect(progress).toContainText("可回复「确认启动并行验证」");
+  await expect(progress).toContainText("可回复「/swarm 确认启动」");
   await expect(progress.getByRole("button", { name: /确认启动/ })).toHaveCount(0);
   if (renders) await page.screenshot({ path: `${renders}/proposed.png` });
   const branch = taskFixture(1, "done");
@@ -67,7 +67,7 @@ test("a research conversation follows the swarm from draft to report without swi
   update({ status: "running", progress: { settled: 1, total: 2 }, branches });
   await expect(progress).toContainText("1/2 收敛");
   await expect(review).toHaveCount(0);
-  await expect(progress).not.toContainText("确认启动并行验证");
+  await expect(progress).not.toContainText("/swarm 确认启动");
   await expect(progress.getByRole("button", { name: /调整小样本权重/ })).toContainText("运行中");
   if (renders) await page.screenshot({ path: `${renders}/running.png` });
   await progress.getByRole("button", { name: "收起并行研究" }).click();

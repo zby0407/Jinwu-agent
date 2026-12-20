@@ -1,4 +1,4 @@
-"""Turn and ownership checks for Research Swarm in ordinary conversations."""
+"""Explicit Research Swarm commands and per-turn, per-conversation authorization."""
 
 from __future__ import annotations
 
@@ -11,86 +11,82 @@ from jw.workspaces import read_binding
 
 _READ = {"swarms", "swarm_status"}
 _PLAN = {"swarm_survey", "swarm_propose"}
+COMMAND_OPERATIONS = _PLAN | {"swarm_launch"}
 _ACTIONS = {
     "status": _READ,
     "plan": _READ | _PLAN,
-    "run": _READ | _PLAN | {"swarm_launch"},
+    "run": _READ | COMMAND_OPERATIONS,
     "launch": _READ | {"swarm_launch"},
     "cancel": _READ | {"swarm_cancel"},
     "synthesize": _READ | {"swarm_synthesize"},
 }
 
 
-def swarm_intent(text: str, previous: str = "") -> str:
+def swarm_command(text: str) -> str | None:
     from jw.tasks.inputs import UPLOAD_HEADER
 
-    request = text.partition(UPLOAD_HEADER)[0]
-    request = (
-        re.sub(r"(?ms)```.*?```|^\s*>[^\n]*|“[^”]*”|`[^`]*`", "", request)
-        .strip()
-        .lower()
-    )
-    swarm = r"(?:swarm|研究集群|并行研究|并行实验|并行验证)"
-    ideas = r"创新(?:点|方向|方案|思路|想法)"
-    if previous and re.fullmatch(
-        r"(?:请)?(?:确认|同意|批准)(?:按方案|按原方案)?(?:启动|执行|派发|开始验证)[！。!]*",
-        request,
-    ):
+    text = text.strip().replace("\r\n", "\n")
+    prefix = re.match(r"/[ \t]*(?ai:swarm)(?=\s|$)", text)
+    if not prefix:
+        return None
+    task = re.split(
+        r"\n\n(?:引用(?:内容|片段 \d+)：|请根据以下(?:文本|图片)批注|文件(?:引用|批注)（)",
+        text[prefix.end() :].partition(UPLOAD_HEADER)[0],
+        maxsplit=1,
+    )[0].strip()
+    if not task or task.startswith(">"):
+        raise ValueError("请在 /swarm 后填写研究任务，例如：/swarm 对比两种校准方法")
+    return task
+
+
+def command_action(task: str) -> str:
+    if re.fullmatch(r"确认启动(?:并行验证)?[！。!]*", task):
         return "launch"
-    if not re.search(f"{swarm}|{ideas}", request):
-        if previous and re.search(r"进度|进展|分支状态|实验结果", request):
-            return "status"
-        return ""
-    if re.search(
-        r"[?？]|如何|怎么|什么是|是什么|能否|是否|解释|举例|假如|示例|介绍|只读|吗[。！]?$",
-        request,
-    ):
+    if re.match(r"(?:确认启动|进度|状态|查看进度|查询进度)", task):
         return "status"
-    if re.search(r"(?:取消|停止|终止).{0,10}" + swarm, request):
-        return "status" if re.search(r"不|勿|别", request) else "cancel"
-    planning = re.search(
-        r"(?:提[出供]?|想|找|设计|构思|生成|给).{0,12}" + ideas, request
-    )
-    hold = re.search(
-        r"(?:不(?:要|用|必|能|许|得|需要)?|别|禁止|勿|无需)(?:立即|直接|自动|再|先|进行|使用|用)?\s*(?:执行|跑|启动|派发|验证|并行|开启|swarm)|"
-        r"暂缓|等我|待我|确认后|审核后|先.{0,12}(?:看看|给我看|审核|过目|确认|审阅|再决定)|"
-        r"(?:只|仅)(?:先|做|要|给|提|看|生成|讨论|调研|设计|构思|出)",
-        request,
-    )
-    if hold:
-        return "plan" if planning or re.search(r"方案|设计|调研", request) else "status"
-    if re.search(r"(?:确认|同意|批准).{0,12}" + swarm, request):
-        return "launch"
+    if re.match(r"(?:取消|停止|终止)", task):
+        return "cancel"
+    if re.match(r"(?:汇总|总结)", task):
+        return "synthesize"
     if re.search(
-        r"(?:启动|发起|开启|使用|用|运行|组织|开展|开个|开一个|来一轮)\s*(?:一次|一轮|一个)?\s*(?:research\s*)?"
-        + swarm,
-        request,
+        r"(?:先|只|仅)(?:做|要|给我?|提|提出|看|生成|讨论|调研|设计|构思|出)?(?:创新点|方案|计划|调研)|"
+        r"(?:不(?:要|用|必|能|许|得|需要)?|别|禁止|勿|无需)(?:立即|直接|自动|再|先|进行|使用|用)?\s*(?:执行|跑|启动|派发|验证|并行|开启)|"
+        r"暂缓|等我|待我|确认后|审核后|供(?:审核|审阅|确认)|先.{0,12}(?:方案|看看|给我看|审核|过目|确认|审阅|再决定)",
+        task,
     ):
-        return "run"
-    if re.search(
-        r"(?:汇总|综合报告|总结).{0,16}" + swarm + "|" + swarm + r".{0,8}(?:汇总|总结)",
-        request,
-    ):
-        return "synthesize" if not re.search(r"不要|勿|暂不", request) else "status"
-    if (planning or re.search(r"(?:将|把).{0,8}" + ideas, request)) and re.search(
-        r"(?:并行|并发|同时|分别).{0,8}(?:验证|实验|测试|跑)", request
-    ):
-        return "run"
-    if planning:
         return "plan"
-    return "status"
+    return "run"
+
+
+def swarm_followup(text: str, previous: str) -> str:
+    from jw.tasks.inputs import UPLOAD_HEADER
+
+    request = text.partition(UPLOAD_HEADER)[0].strip().lower()
+    if re.search(r"swarm|研究集群|并行研究|并行实验|并行验证", request):
+        if not re.search(r"[?？\n]|不|勿|别|吗", request):
+            if re.match(r"(?:请)?(?:取消|停止|终止)", request):
+                return "cancel"
+            if re.match(r"(?:请)?(?:汇总|综合报告|总结)", request):
+                return "synthesize"
+        if re.search(r"进度|进展|状态|结果|报告|查看|查询|列出", request):
+            return "status"
+    if previous and re.search(r"进度|进展|分支状态|实验结果", request):
+        return "status"
+    return ""
 
 
 def swarm_context(scope: dict) -> str:
     action = scope["swarm_action"]
     directions = {
-        "status": "只回答问题。需要进度时查询本会话的集群，不启动实验。",
-        "plan": "仅调研并提出创新点和对照方案供审核，等用户确认启动并行验证，不派发。",
+        "status": "只回答问题。需要进度时查询本会话的集群，不启动实验。新任务请发送 /swarm <任务>，确认已有方案请发送 /swarm 确认启动。",
+        "plan": "仅调研并提出创新点和对照方案供审核，不派发。提示用户审核后发送 /swarm 确认启动。",
         "run": "调研、提出创新点后按用户要求并行验证；若范围未明确或需要审核则先停下确认。",
         "launch": "用户确认启动并行验证，仅启动本会话已审核的方案。目标不唯一时先询问。",
         "cancel": "仅取消用户明确指定的本会话集群，目标不清时询问。",
         "synthesize": "读取全部分支的结论、产物、失败和负结果，收敛后用 jw_bot_swarm_synthesize 归档对比报告并在本对话报告路径与局限。不得重派。",
     }
+    if scope.get("bot"):
+        return directions[action]
     parts = [
         "当前为普通研究会话，可用 Research Swarm。不要切换到 bot 或使用其管理工具。",
         directions[action],
@@ -117,6 +113,7 @@ def allowed(scope: dict, operation: str) -> bool:
         return operation in _ACTIONS["synthesize"]
     return (
         scope.get("mode") == "execute"
+        and (operation not in COMMAND_OPERATIONS or scope.get("swarm_command") is True)
         and not scope.get("dispatch_id")
         and not scope.get("retired")
         and operation in _ACTIONS.get(scope.get("swarm_action"), ())
@@ -135,16 +132,20 @@ def research_actor(base: Path, thread_id: str) -> dict:
 
 
 def authorize_swarm(service, thread_id, turn, operation, arguments, wake):
+    from jw.bot.service import bot_actor, bot_thread_id
+
     if not thread_id or not turn or turn.get("thread_id") != thread_id:
         raise TaskError("workspace_mismatch", "无法确认当前研究会话", 403)
-    actor = research_actor(service.base, thread_id)
     scope = turn["scope"]
     if scope.get("thread_id") != thread_id or not allowed(scope, operation):
         raise TaskError(
             "user_confirmation_required",
-            "本轮未授权该操作，请先确认研究范围和是否启动并行验证。",
+            "本轮未授权该操作。请发送 /swarm <任务>，审核后发送 /swarm 确认启动。",
             403,
         )
+    if thread_id == bot_thread_id(service.base):
+        return bot_actor(service.base)
+    actor = research_actor(service.base, thread_id)
     swarm_id = arguments.get("swarm_id")
     if scope["mode"] == "notification" and (
         not wake

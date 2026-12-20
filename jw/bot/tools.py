@@ -74,22 +74,11 @@ def run_bot_tool(
         if operation not in OPERATIONS:
             raise TaskError("validation_error", "未知 bot 工具操作")
         root = Path(base).expanduser().resolve()
+        from jw.bot.research import COMMAND_OPERATIONS, authorize_swarm
         from jw.bot.service import bot_actor, bot_thread_id
 
         service = TaskService(root)
         actor = bot_actor(root)
-        if thread_id != bot_thread_id(root):
-            from jw.bot.research import authorize_swarm
-
-            if not operation.startswith("swarm"):
-                raise TaskError(
-                    "workspace_mismatch", "只有金乌 bot 会话可用此工具", 403
-                )
-            actor = authorize_swarm(
-                service, thread_id, turn, operation, arguments, wake
-            )
-            if operation == "swarm_survey" and not turn.get("network"):
-                arguments = {**arguments, "allow_network": False}
         if wake is not None and operation in {
             "swarm_survey",
             "swarm_propose",
@@ -101,6 +90,16 @@ def run_bot_tool(
                 "任务动态不是执行授权，请等待用户明确要求。",
                 409,
             )
+        if thread_id != bot_thread_id(root) or operation in COMMAND_OPERATIONS:
+            if not operation.startswith("swarm"):
+                raise TaskError(
+                    "workspace_mismatch", "只有金乌 bot 会话可用此工具", 403
+                )
+            actor = authorize_swarm(
+                service, thread_id, turn, operation, arguments, wake
+            )
+            if operation == "swarm_survey" and not turn.get("network"):
+                arguments = {**arguments, "allow_network": False}
         if operation.startswith("swarm") and arguments.get("swarm_id"):
             from jw.bot.swarm import _load_swarm_row
 

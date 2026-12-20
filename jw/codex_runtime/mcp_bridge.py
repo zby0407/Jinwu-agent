@@ -1915,6 +1915,7 @@ def _bot_execution(thread_id: str) -> tuple[Path, dict[str, Any] | None]:
 
 
 async def _bot_tool(operation: str, arguments: dict[str, Any], ctx: Context) -> str:
+    from jw.bot.research import COMMAND_OPERATIONS
     from jw.bot.service import bot_thread_id
     from jw.bot.tools import run_bot_tool
     from jw.tasks.service import TaskError
@@ -1924,16 +1925,17 @@ async def _bot_tool(operation: str, arguments: dict[str, Any], ctx: Context) -> 
         base = Path(WORKSPACE_ROOT).expanduser().resolve()
         bot = thread_id == bot_thread_id(base)
         turn = None
-        if not bot or operation in {"dispatch", "swarm_launch"}:
+        scoped = not bot or operation in COMMAND_OPERATIONS
+        if scoped or operation == "dispatch":
             from jw.workspaces import read_binding
             from jw.codex_runtime.research_control import session_state
 
             # Legacy text-only callers can have a verified native bot ID
             # without a run. They cannot supply a file selection.
             binding = await asyncio.to_thread(read_binding, thread_id, base)
-            if not bot and (
+            if scoped and (
                 not operation.startswith("swarm")
-                or record.get("kind", "chat") != "chat"
+                or (not bot and record.get("kind", "chat") != "chat")
                 or not binding
                 or binding.legacy
                 or not record.get("cwd")
@@ -1949,7 +1951,7 @@ async def _bot_tool(operation: str, arguments: dict[str, Any], ctx: Context) -> 
                         "未能核对本轮会话和附件，请重新发送请求。",
                         403,
                     )
-                if not bot and (
+                if scoped and (
                     not active or active in (record.get("completedTurns") or {})
                 ):
                     raise TaskError(
@@ -2209,7 +2211,7 @@ async def jw_bot_swarm_status(swarm_id: str, ctx: Context = None) -> str:
 
 
 @mcp.tool(
-    description="金乌 bot：发起或补充研究集群的文献调研（主动检索外部最新论文 + 本地知识库与规范 Wiki），固化可追溯文献编号 R1..Rn。新建集群时可传 parent_task_id 绑定已有未关闭任务卡（否则自动创建父任务卡）；传入 swarm_id 可在已有草稿上补充文献。",
+    description="仅本轮 /swarm <任务> 授权时，发起或补充本会话的文献调研，固化文献编号 R1..Rn。默认检索本地知识库与 Wiki，明确要求联网时可检索外部论文。仅 bot 可传 parent_task_id，其他情况自动创建父任务；传 swarm_id 可补充已有草稿。",
 )
 async def jw_bot_swarm_survey(
     goal: str,
@@ -2254,7 +2256,7 @@ async def jw_bot_swarm_survey(
 
 
 @mcp.tool(
-    description="金乌 bot：基于调研文献为研究集群自主生成（mode=auto，并行独立构思+交叉评议）或校验写入（mode=manual，传 proposals）2–6 个可证伪实验方案；超出数据/协议边界的想法记入 deferred_ideas。",
+    description="仅本轮 /swarm <任务> 授权时，基于文献为研究集群生成（mode=auto，并行独立构思+交叉评议）或校验写入（mode=manual，传 proposals）2–6 个可证伪方案；超出数据/协议边界的想法记入 deferred_ideas。",
 )
 async def jw_bot_swarm_propose(
     swarm_id: str,
@@ -2282,7 +2284,7 @@ async def jw_bot_swarm_propose(
 
 
 @mcp.tool(
-    description="金乌 bot：原子并行启动研究集群的全部或选定实验分支（每个分支独立建卡并派发到新会话，自动携带本轮附件与硬边界）。仅用户明确指定模型时传 model 和 model_provider。mutation_id 为新 UUID，重试复用原 id。",
+    description="仅本轮 /swarm 授权启动时派发研究集群分支（每分支独立建卡和新会话，携带本轮附件与硬边界）。先审方案时等用户发送 /swarm 确认启动。仅用户明确指定模型时传 model 和 model_provider。mutation_id 为新 UUID，重试复用原 id。",
 )
 async def jw_bot_swarm_launch(
     swarm_id: str,

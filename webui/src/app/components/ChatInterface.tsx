@@ -31,6 +31,7 @@ import {
 } from "@/app/components/ComposerCommandMenu";
 import {
   getComposerTrigger,
+  parseSwarmCommand,
   replaceComposerRange,
 } from "@/lib/composerCommands";
 import {
@@ -221,11 +222,13 @@ function ComposerSendButton({
   canSend,
   submitDisabled,
   isUploadingFiles,
+  emptySwarm,
   onSubmit,
 }: {
   canSend: boolean;
   submitDisabled: boolean;
   isUploadingFiles: boolean;
+  emptySwarm: boolean;
   onSubmit: () => void;
 }) {
   const feedback = useChatFeedback();
@@ -237,7 +240,7 @@ function ComposerSendButton({
   const sendClassName =
     "inline-flex size-9 items-center justify-center rounded-full bg-sky-700 p-0 text-white shadow-sm transition-all enabled:hover:bg-sky-800 enabled:active:scale-95 disabled:cursor-not-allowed disabled:bg-[#638ca9] dark:enabled:bg-sky-300 dark:enabled:text-slate-950 dark:enabled:hover:bg-sky-200 dark:disabled:bg-slate-600";
 
-  if (hasFeedback) {
+  if (hasFeedback || emptySwarm) {
     return (
       <button
         type="button"
@@ -336,6 +339,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     const [threadId, setThreadId] = useQueryState("threadId");
 
     const [input, setInput] = useState("");
+    const emptySwarm = parseSwarmCommand(input) === "empty";
     const composerThreadRef = useRef(threadId);
     useEffect(() => {
       const previousThreadId = composerThreadRef.current;
@@ -1104,6 +1108,11 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
           fb.textAnnotations.length > 0 ||
           fb.imageFeedbacks.length > 0;
         const rawTrimmed = rawText.trim();
+        const swarm = parseSwarmCommand(rawTrimmed);
+        if (swarm === "empty") {
+          toast.info("请在 /swarm 后填写研究任务。");
+          return { accepted: false, reason: "empty" } as const;
+        }
         if (!rawTrimmed && !hasPendingFeedback) {
           return { accepted: false, reason: "empty" } as const;
         }
@@ -1137,6 +1146,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         const messageText = hasPendingFeedback
           ? buildFeedbackMessage({
               userText: rawTrimmed,
+              userTextFirst: swarm === "task",
               quotes: fb.quotes,
               textAnnotations: fb.textAnnotations,
               imageFeedbacks: fb.imageFeedbacks,
@@ -1332,6 +1342,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         { id: "/permissions", label: "/permissions", group: "Codex 命令", description: "设置工具审批模式" },
         { id: "/compact", label: "/compact", group: "Codex 命令", description: "压缩当前会话上下文", disabled: !threadId },
         { id: "/goal", label: "/goal", group: "Codex 命令", description: "设置或管理持续目标" },
+        { id: "/swarm", label: "/swarm", group: "Codex 命令", description: "提出创新方案并行验证", hint: "/swarm <任务> 或 / swarm <任务> · 审阅后发送 /swarm 确认启动" },
         { id: "/usage", label: "/usage", group: "Codex 命令", description: "查看账户用量和速率限制" },
         { id: "/mcp", label: "/mcp", group: "Codex 命令", description: "查看 MCP 服务器状态" },
         { id: "/skills", label: "/skills", group: "Codex 命令", description: "查看当前可用技能" },
@@ -1411,9 +1422,11 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       if (!activeComposerTrigger) return [];
       const query = activeComposerTrigger.query.toLowerCase();
       if (activeComposerTrigger.trigger === "/") {
-        return slashCommandItems.filter((item) =>
-          !query || item.label.toLowerCase().includes(query) || item.description.toLowerCase().includes(query)
-        );
+        return slashCommandItems.filter((item) => {
+          if (activeComposerTrigger.swarmAlias) return item.id === "/swarm";
+          if (item.id === "/swarm" && input.slice(0, activeComposerTrigger.start).trim()) return false;
+          return !query || item.label.toLowerCase().includes(query) || item.description.toLowerCase().includes(query);
+        });
       }
       if (workspaceMentionLoading) {
         return [{
@@ -1430,7 +1443,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         group: "工作区文件",
         description: `${file.ext || "file"} · ${formatFileSize(file.size)}`,
       }));
-    }, [activeComposerTrigger, slashCommandItems, workspaceMentionFiles, workspaceMentionLoading]);
+    }, [activeComposerTrigger, input, slashCommandItems, workspaceMentionFiles, workspaceMentionLoading]);
 
     useEffect(() => {
       setCommandMenuIndex(0);
@@ -1497,6 +1510,9 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       }
 
       switch (item.id) {
+        case "/swarm":
+          replaceActiveComposerToken("/swarm ");
+          return;
         case "/usage":
         case "/mcp":
         case "/skills":
@@ -1637,7 +1653,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         if (
           e.key === "Enter" &&
           !e.shiftKey &&
-          hasPendingFeedback(feedbackRef.current)
+          (emptySwarm || hasPendingFeedback(feedbackRef.current))
         ) {
           e.preventDefault();
           submitMessageText(input);
@@ -1655,6 +1671,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         hasPendingInterrupt,
         isUploadingFiles,
         input,
+        emptySwarm,
         selectComposerCommand,
         submitMessageText,
       ]
@@ -1929,6 +1946,10 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     // same policy as a user-typed message during a busy run.
     const handleGenuiAction = useCallback(
       (message: string) => {
+        if (parseSwarmCommand(message)) {
+          toast.info("请在输入框中直接输入 /swarm 命令。");
+          return;
+        }
         if (isLoading) {
           setQueuedMessages((prev) => [
             ...prev,
@@ -2663,6 +2684,11 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                   onSelect={selectComposerCommand}
                 />
               )}
+              {emptySwarm && !activeComposerTrigger && (
+                <p role="status" className="px-4 pt-2 text-xs text-muted-foreground">
+                  请填写研究任务，例如 /swarm 比较两种耀斑预报方法。审阅方案后可发送 /swarm 确认启动。
+                </p>
+              )}
               <PendingAnnotationsBar
                 sendDisabled={!canSend || submitDisabled || isUploadingFiles}
                 composerText={input}
@@ -3046,6 +3072,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                       canSend={canSend}
                       submitDisabled={submitDisabled}
                       isUploadingFiles={isUploadingFiles}
+                      emptySwarm={emptySwarm}
                       onSubmit={() => submitMessageText(input)}
                     />
                   )}
