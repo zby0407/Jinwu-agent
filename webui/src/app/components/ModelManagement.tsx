@@ -1,7 +1,6 @@
 "use client";
 
-import { useState, type ComponentType } from "react";
-import { KeyRound, Orbit, Sliders as SlidersHorizontal } from "@/components/kubai-icons";
+import { useState } from "react";
 import { ModelSettings } from "@/app/components/ModelSettings";
 import { ResearchModeSettings } from "@/app/components/ResearchModeSettings";
 import { AutoCompactSettings } from "@/app/components/AutoCompactSettings";
@@ -15,13 +14,11 @@ const sections: Array<{
   id: SettingsSection;
   label: string;
   description: string;
-  icon: ComponentType<{ className?: string }>;
 }> = [
-  { id: "models", label: "模型与 API", description: "云端、兼容接口与本地模型", icon: Orbit },
-  { id: "interfaces", label: "识别 API", description: "PDF、图表识别与数据源发现服务", icon: KeyRound },
-  { id: "preferences", label: "会话偏好", description: "会话界面与科研模式偏好", icon: SlidersHorizontal },
+  { id: "models", label: "模型与 API", description: "" },
+  { id: "interfaces", label: "识别 API", description: "PDF、图表识别与数据源发现服务" },
+  { id: "preferences", label: "会话偏好", description: "会话界面与科研模式偏好" },
 ];
-
 
 function InterfacePreferences() {
   const { value, setValue } = useCollapseAgentActions();
@@ -52,8 +49,12 @@ export function ModelManagement() {
 
   return (
     <div className="min-h-full bg-background text-foreground">
-      <div className="mx-auto max-w-7xl px-4 py-5 sm:px-7 sm:py-7">
-        <div role="tablist" aria-label="模型管理分类" className="mb-5 flex flex-wrap gap-2">
+      <div className="mx-auto max-w-[960px] px-4 pb-10 pt-2 sm:px-8 sm:pt-4">
+        <div
+          role="tablist"
+          aria-label="模型管理分类"
+          className="mb-7 flex gap-5 border-b border-border sm:gap-8"
+        >
           {sections.map((item) => (
             <button
               key={item.id}
@@ -62,22 +63,21 @@ export function ModelManagement() {
               aria-selected={section === item.id}
               onClick={() => setSection(item.id)}
               className={cn(
-                "flex items-center gap-2 rounded-full border px-3.5 py-2 text-sm transition",
+                "-mb-px whitespace-nowrap border-b-2 py-3 text-[13px] transition sm:text-sm",
                 section === item.id
-                  ? "border-primary/40 bg-accent font-medium text-[var(--brand)] shadow-sm"
-                  : "border-border bg-card text-muted-foreground hover:border-input hover:text-foreground"
+                  ? "border-foreground font-semibold text-foreground"
+                  : "border-transparent text-muted-foreground hover:text-foreground"
               )}
             >
-              <item.icon className="size-4" aria-hidden="true" />
               {item.label}
             </button>
           ))}
         </div>
 
         {section === "models" ? (
-          <ModelSettings embedded />
+          <ModelSettings />
         ) : (
-          <section aria-label={active.label} className="rounded-2xl border border-border bg-card p-4 shadow-sm sm:p-5">
+          <section aria-label={active.label}>
             <div className="mb-4 border-b border-border pb-3">
               <h3 className="text-lg font-semibold tracking-tight">{active.label}</h3>
               <p className="mt-1 text-sm text-muted-foreground">{active.description}</p>

@@ -2172,7 +2172,8 @@ def _handle_event(payload: dict[str, Any]) -> dict[str, Any]:
 
         persist_native_reply(payload)
         _checkpoint_native_producer(payload)
-        _launch_memory_worker(payload, source_type="subagent")
+        if "--interactive-only" not in sys.argv:
+            _launch_memory_worker(payload, source_type="subagent")
         return {}
     if event == "Stop":
         _record_ledger_event(payload, "session_stopped")
@@ -2180,8 +2181,9 @@ def _handle_event(payload: dict[str, Any]) -> dict[str, Any]:
         state = session_state(workspace, _SESSION.get())
         if _bot_instructions(workspace, state.get("thread_id", "")):
             return {}
-        _launch_memory_worker(payload, source_type="turn")
-        _launch_knowledge_growth()
+        if "--interactive-only" not in sys.argv:
+            _launch_memory_worker(payload, source_type="turn")
+            _launch_knowledge_growth()
         return {}
     return {}
 

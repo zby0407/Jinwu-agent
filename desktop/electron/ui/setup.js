@@ -10,6 +10,7 @@ if (!api) {
 }
 
 const elements = {
+  chatgpt: document.getElementById("chatgpt"),
   form: document.getElementById("setup-form"),
   provider: document.getElementById("provider"),
   model: document.getElementById("model"),
@@ -61,6 +62,9 @@ async function init() {
   if (status.configured) {
     elements.cancel.textContent = '关闭';
     elements.submit.textContent = '保存并应用';
+  } else {
+    elements.chatgpt.classList.remove("hidden");
+    elements.chatgpt.addEventListener("click", () => void api.chatgpt());
   }
   if (status.pending) {
     elements.success.textContent = '已有待生效设置，任务结束后应用；也会在下次启动时应用。';
@@ -173,6 +177,7 @@ function hideMessages() {
 }
 
 function setBusy(busy) {
+  elements.chatgpt.disabled = busy;
   elements.submit.disabled = busy;
   elements.cancel.disabled = busy;
   elements.provider.disabled = busy;

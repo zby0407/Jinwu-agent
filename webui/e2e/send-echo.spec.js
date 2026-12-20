@@ -31,6 +31,7 @@ async function setup(page, history = []) {
     else await input.press("Enter");
   };
   const emit = async (...events) => {
+    await page.waitForFunction(() => typeof window.events?.onmessage === "function");
     await page.evaluate((events) => {
       for (const event of events) window.events.onmessage({ data: JSON.stringify(event) });
     }, events);

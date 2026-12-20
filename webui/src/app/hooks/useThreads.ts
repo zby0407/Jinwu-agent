@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import useSWRInfinite from "swr/infinite";
 import { getConfig } from "@/lib/config";
 import { useRuntimeStatus } from "@/providers/ClientProvider";
+import { CHATGPT, codexFetch } from "@/lib/chatgpt";
 import {
   createThreadTitleManager,
   type ThreadTitlePatch,
@@ -154,7 +155,8 @@ async function codexRuntimeBase(): Promise<string | null> {
 export async function deleteThread(id: string): Promise<void> {
   const codexBase = await codexRuntimeBase();
   if (codexBase) {
-    const response = await fetch(`${codexBase}/api/codex/threads/${encodeURIComponent(id)}/delete`, { method: "POST" });
+    const response = await codexFetch(`${codexBase}/api/codex/threads/${encodeURIComponent(id)}/delete`,
+      { method: "POST" }, ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname));
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     return;
   }
@@ -164,12 +166,12 @@ export async function deleteThread(id: string): Promise<void> {
 async function patchCodexThread(id: string, patch: Record<string, unknown>): Promise<boolean> {
   const codexBase = await codexRuntimeBase();
   if (!codexBase) return false;
-  const response = await fetch(`${codexBase}/api/codex/threads/${encodeURIComponent(id)}/metadata`, {
+  const response = await codexFetch(`${codexBase}/api/codex/threads/${encodeURIComponent(id)}/metadata`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(patch),
-  });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  }, (patch.modelOverride as { model_provider?: string } | null)?.model_provider === CHATGPT);
+  if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || `HTTP ${response.status}`);
   return true;
 }
 
@@ -304,6 +306,7 @@ const threadTitleManager = createThreadTitleManager({
     throw new Error("仅支持更新 Codex 会话元数据。");
   },
   async generate(context, runtime, modelOverride) {
+    if (modelOverride?.model_provider === CHATGPT) return context.trim().slice(0, 32);
     const response = await fetch("/be/api/thread-titles/generate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

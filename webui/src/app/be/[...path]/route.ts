@@ -26,6 +26,7 @@ const HOP_BY_HOP = new Set([
   "transfer-encoding",
   "upgrade",
   "host",
+  "x-jw-chat-bridge",
 ]);
 
 function jwConfigPath(): string {

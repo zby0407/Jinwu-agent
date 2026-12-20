@@ -326,6 +326,7 @@ test("model management hides agent collaboration and consolidates system setting
   await expect(page).toHaveURL(/view=settings/);
   await expect(page.getByRole("tab", { name: "模型与 API" })).toBeVisible();
   await expect(page.getByRole("button", { name: "连接设置" })).toHaveCount(0);
+  await page.getByRole("button", { name: "添加账号" }).click();
   await expect(page.getByText("自定义 OpenAI 兼容接口")).toBeVisible();
   await page.getByRole("button", { name: /Ollama（本机）/ }).click();
   await expect(page.getByText("连接本机或局域网内的 Ollama 服务")).toBeVisible();
@@ -348,7 +349,7 @@ test("model management hides agent collaboration and consolidates system setting
   await expect(modelInput).toHaveValue("llama3.2:3b");
   await expect(modelOptions).toBeHidden();
   await page.getByLabel(/Base URL/).fill("http://192.168.1.10:11434");
-  await page.getByRole("button", { name: "保存并应用" }).click();
+  await page.getByRole("button", { name: "保存并设为默认" }).click();
   await expect.poll(() => saves.length).toBe(1);
   expect(saves[0]).toMatchObject({
     provider: "ollama",

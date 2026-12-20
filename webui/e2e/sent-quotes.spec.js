@@ -87,6 +87,7 @@ test("selected paragraphs stay quoted in the live Codex item, history and edit r
   await page.getByRole("button", { name: "发送消息", exact: true }).click();
   const bubble = page.locator(".chat-user-message");
   await expect(bubble).toContainText(reply);
+  await expect(page.getByText("等待确认…", { exact: true })).toHaveCount(0);
   await capture(page, "sent");
   const prompt = `引用内容：\n> ${first}\n> \n> ${second}\n\n${reply}`;
   expect(sent).toEqual([prompt]);
@@ -178,6 +179,7 @@ for (const withQuote of [false, true]) {
     await page.getByRole("button", { name: "发送消息", exact: true }).click();
     const bubble = page.locator(".chat-user-message");
     await expect(bubble).toContainText(reply);
+    await expect(page.getByText("等待确认…", { exact: true })).toHaveCount(0);
     await capture(page, `${label}-sent`);
     const prompt = `${withQuote ? `引用内容：\n> ${second}\n\n` : ""}${reply}\n\nWorkspace files uploaded for this request:\n${names.map((name) => `- /inputs/${name}`).join("\n")}`;
     expect(sent).toEqual([prompt]);

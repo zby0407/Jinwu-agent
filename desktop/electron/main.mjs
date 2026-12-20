@@ -46,6 +46,7 @@ import {
 } from './lib/logs.mjs';
 import {
   APP_NAME,
+  resolveConfigDirectory,
   resolveUserDataDirectory,
   resolveWorkspaceDirectory,
 } from './lib/paths.mjs';
@@ -273,7 +274,8 @@ async function bootstrap() {
   state.setupStatus = setupStatus;
   state.setupSchema = Array.isArray(setupStatus.schema) ? setupStatus.schema : [];
   markPhase('configuration-ready');
-  if (!setupStatus.configured) {
+  const subscriptionHome = path.join(resolveConfigDirectory(paths.userDataDir), 'jw', 'codex_runtime', 'chatgpt-home');
+  if (!setupStatus.configured && !fs.existsSync(subscriptionHome)) {
     logger.info(`首次配置未完成，打开配置向导：${setupStatus.configPath}`);
     await showSetupWindow();
     return;
@@ -575,7 +577,9 @@ async function waitForServices(ports) {
       }).then(async () => {
         if (abort.signal.aborted || state.quitting) return;
         state.webuiUrl = webuiHealthUrl(ports.webuiPort);
-        await createWindow().loadURL(state.webuiUrl);
+        const url = new URL(state.webuiUrl);
+        if (!state.setupStatus?.configured) url.searchParams.set('view', 'settings');
+        await createWindow().loadURL(url.href);
         markPhase('frontend-ready');
       }),
     ]);
@@ -753,6 +757,12 @@ function registerSetupIpc() {
     return response;
   });
 
+  ipcMain.handle('setup:chatgpt', (event) => {
+    assertSetupSender(event);
+    if (state.setupStatus?.configured || state.setupSaving || state.setupTest || state.restarting || state.servicesReady) return;
+    void activateAfterSetup();
+  });
+
   ipcMain.handle('setup:cancel', (event) => {
     try {
       assertSetupSender(event);
@@ -760,7 +770,7 @@ function registerSetupIpc() {
       return { ok: false, error: error.message };
     }
     state.setupTest?.abort();
-    if (state.setupStatus?.configured) state.setupWindow?.close();
+    if (state.setupStatus?.configured || state.servicesReady) state.setupWindow?.close();
     else app.quit();
     return { ok: true };
   });
@@ -1052,8 +1062,8 @@ function hardenWebContents(_event, contents) {
 async function openExternalUrl(url) {
   try {
     await shell.openExternal(url);
-  } catch (error) {
-    logger.warn(`打开外部链接失败：${url}（${error?.message ?? error}）`);
+  } catch {
+    logger.warn('打开外部链接失败。');
   }
 }
 
