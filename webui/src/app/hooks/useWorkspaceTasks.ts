@@ -29,7 +29,7 @@ export function useWorkspaceTasks(client: TaskClient, filters: TaskFilters, sele
       const currentRevision = knownRevision ?? (await client.changes(0, signal)).revision;
       const [list, threads, selected] = await Promise.all([
         client.list(currentFilters, signal),
-        client.conversations(signal),
+        currentFilters.conversation_thread_id ? null : client.conversations(signal),
         selectedId ? Promise.all([
           client.get(selectedId, signal), client.comments(selectedId, signal),
           client.activity(selectedId, signal), client.results(selectedId, signal),
@@ -37,7 +37,7 @@ export function useWorkspaceTasks(client: TaskClient, filters: TaskFilters, sele
       ]);
       if (signal.aborted) return;
       setTasks(list.items);
-      setConversations(threads.items);
+      setConversations(threads?.items ?? []);
       setDetail(selected ? { task: selected[0].task, comments: selected[1].items, activity: selected[2].items, results: selected[3].items } : null);
       revision.current = currentRevision;
       failed = false;

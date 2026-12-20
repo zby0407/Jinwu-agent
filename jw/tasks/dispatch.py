@@ -230,6 +230,8 @@ class RuntimeAdapter:
         service = self._codex()
         if "model" in dispatch:
             model, provider = dispatch["model"], dispatch["model_provider"]
+        elif "source_model" in dispatch:
+            model, provider = dispatch["source_model"], dispatch["source_provider"]
         else:
             cfg = await asyncio.to_thread(get_effective_config)
             record = next(
@@ -360,31 +362,52 @@ class Dispatcher:
             raise TaskError("dispatch_active", "任务已有未决派发", 409)
         try:
             selection = {}
+            owner = task["created_by"]
+            if owner["kind"] == "research":
+                selection["source_project"] = owner["project_id"]
+                selection["source_thread_id"] = owner["thread_id"]
             if "model" in body or "model_provider" in body:
-                selection = await asyncio.to_thread(_dispatch_model, body)
+                selection.update(await asyncio.to_thread(_dispatch_model, body))
             if bot_turn:
                 from jw.bot.service import bot_actor
                 from jw.tasks.inputs import dispatch_inputs
 
+                research = (
+                    actor
+                    and actor.get("kind") == "research"
+                    and owner == actor
+                    and task["swarm_role"] == "branch"
+                    and body["target"] == {"kind": "new"}
+                )
                 if (
-                    actor != bot_actor(self.service.base)
+                    not (research or actor == bot_actor(self.service.base))
                     or bot_turn.get("thread_id") != actor["thread_id"]
                 ):
-                    raise TaskError("workspace_mismatch", "bot 会话身份不符", 403)
+                    raise TaskError("workspace_mismatch", "派发会话身份不符", 403)
                 selection["network"] = bool(bot_turn.get("network"))
-                if bot_turn.get("uploads"):
+                if research and "model" not in selection and bot_turn.get("model"):
+                    selection.update(
+                        source_model=bot_turn["model"],
+                        source_provider=bot_turn["model_provider"],
+                    )
+                if research or bot_turn.get("uploads"):
                     selection.update(
                         await asyncio.to_thread(
                             dispatch_inputs, self.service.base, bot_turn
                         )
                     )
-                    task = {**task, "source_project": selection["source_project"]}
+                    if research and selection["source_project"] != actor["project_id"]:
+                        raise TaskError(
+                            "workspace_mismatch", "发起会话的项目已改变", 403
+                        )
+            if selection.get("source_project"):
+                task = {**task, "source_project": selection["source_project"]}
             prepared = await self.adapter.prepare(body["target"], task)
             if (
-                selection.get("uploads")
+                selection.get("source_project")
                 and prepared["project_id"] != selection["source_project"]
             ):
-                raise TaskError("workspace_mismatch", "请在附件所属项目派发", 403)
+                raise TaskError("workspace_mismatch", "请在原项目内派发", 403)
         except Exception as exc:
             raise _unavailable(exc) from None
         return await asyncio.to_thread(

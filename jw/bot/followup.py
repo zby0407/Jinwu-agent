@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,7 @@ from typing import Any
 from jw.bot.service import (
     DELIVERED,
     FAILED,
+    QUEUED,
     WAKE_MARKER,
     bot_thread_id,
     enqueue_wake,
@@ -40,14 +42,13 @@ def _service(base: str) -> TaskService:
     return _services[base]
 
 
-def _swarm_wake_message(summary: dict[str, Any]) -> str:
-    import json
-
+def _swarm_wake_message(summary: dict[str, Any], *, research: bool = False) -> str:
     payload = {
         **summary,
         "instruction": (
             "全部并行分支已收敛。请调用 jw_bot_swarm_status 读取完整结论、指标与产物，"
-            "按需用 jw_bot_task_close 关闭有效交付的分支，调用 jw_bot_swarm_synthesize 存档对比报告，"
+            + ("" if research else "按需用 jw_bot_task_close 关闭有效交付的分支，")
+            + "调用 jw_bot_swarm_synthesize 存档对比报告，"
             "并向用户输出一份统一的综合实验报告。"
         ),
     }
@@ -71,8 +72,6 @@ def _wake_message(task: dict[str, Any], rows: list[dict[str, Any]]) -> str:
         "revision": task["revision"],
         "events": events,
     }
-    import json
-
     return f"{WAKE_MARKER}\n" + json.dumps(payload, ensure_ascii=False)
 
 
@@ -118,6 +117,77 @@ def _task_in_cooldown(service: TaskService, task_id: str) -> bool:
     except ValueError:
         return False
     return (current - last).total_seconds() < _WAKE_COOLDOWN_SECONDS
+
+
+def _queue_settled(
+    service: TaskService, swarm_id: str, recipient: str | None = None
+) -> bool:
+    from jw.bot.swarm import (
+        SWARM_WAKE_PREFIX,
+        is_swarm_settled,
+        mark_swarm_awaiting_synthesis,
+        swarm_branch_activity_bounds,
+    )
+
+    settled, summary = is_swarm_settled(service, swarm_id)
+    if not settled:
+        return False
+    start, end, _ = swarm_branch_activity_bounds(service, swarm_id)
+    if not end:
+        return False
+    enqueue_wake(
+        service,
+        f"{SWARM_WAKE_PREFIX}{swarm_id}",
+        start,
+        end,
+        _swarm_wake_message(summary, research=bool(recipient)),
+        now=now(),
+        recipient=recipient,
+    )
+    mark_swarm_awaiting_synthesis(service, swarm_id)
+    return True
+
+
+def _research_pass(service: TaskService, codex) -> dict[str, Any] | None:
+    from jw.bot.swarm import SWARM_WAKE_PREFIX
+    from jw.workspaces import read_binding
+
+    with service.store.transaction(write=False) as conn:
+        running = conn.execute(
+            "SELECT id, json_extract(document,'$.created_by.thread_id') FROM bot_swarms "
+            "WHERE status='running' AND json_extract(document,'$.created_by.kind')='research'"
+        ).fetchall()
+    for swarm_id, thread_id in running:
+        _queue_settled(service, swarm_id, thread_id)
+    with service.store.transaction(write=False) as conn:
+        rows = conn.execute(
+            "SELECT o.*, s.status, json_extract(s.document,'$.created_by.project_id') AS project_id "
+            "FROM bot_outbox o LEFT JOIN bot_swarms s ON o.task_id=? || s.id "
+            "AND o.recipient=json_extract(s.document,'$.created_by.thread_id') "
+            "WHERE o.state=? AND o.recipient IS NOT NULL ORDER BY o.created_at",
+            (SWARM_WAKE_PREFIX, QUEUED),
+        ).fetchall()
+    for row in rows:
+        thread = row["recipient"]
+        record = codex._threads.get(thread) or {}
+        binding = read_binding(thread, service.base)
+        if (
+            row["status"] != "awaiting_synthesis"
+            or not binding
+            or binding.legacy
+            or binding.project_id != row["project_id"]
+            or not record.get("cwd")
+            or record.get("kind", "chat") != "chat"
+            or Path(record["cwd"]).resolve() != Path(binding.workspace).resolve()
+        ):
+            settle_wake(service, row["batch"], turn_id=None, failed=True)
+            continue
+        if _message_delivered(codex, thread, row["message"]):
+            settle_wake(service, row["batch"], turn_id=None)
+            continue
+        if codex._thread_status(thread) == "idle":
+            return {**row, "workspace": binding.workspace}
+    return None
 
 
 def _plan_pass(service: TaskService, codex, bot_id: str) -> dict[str, Any] | None:
@@ -166,13 +236,7 @@ def _plan_pass(service: TaskService, codex, bot_id: str) -> dict[str, Any] | Non
     rows = pending_activity(service)
     if not rows:
         return None
-    from jw.bot.swarm import (
-        SWARM_WAKE_PREFIX,
-        is_swarm_settled,
-        mark_swarm_awaiting_synthesis,
-        running_swarms_by_task,
-        swarm_branch_activity_bounds,
-    )
+    from jw.bot.swarm import running_swarms_by_task
 
     order: list[str] = []
     for row in rows:
@@ -186,22 +250,8 @@ def _plan_pass(service: TaskService, codex, bot_id: str) -> dict[str, Any] | Non
             swarm_id = swarm_meta["swarm_id"]
             if swarm_id not in settled_checked:
                 settled_checked.add(swarm_id)
-                settled, summary = is_swarm_settled(service, swarm_id)
-                if settled:
-                    min_rowid, max_rowid, _branch_ids = swarm_branch_activity_bounds(
-                        service, swarm_id
-                    )
-                    if max_rowid > 0:
-                        mark_swarm_awaiting_synthesis(service, swarm_id)
-                        enqueue_wake(
-                            service,
-                            f"{SWARM_WAKE_PREFIX}{swarm_id}",
-                            min_rowid,
-                            max_rowid,
-                            _swarm_wake_message(summary),
-                            now=now(),
-                        )
-                        return queued_wake(service)
+                if _queue_settled(service, swarm_id):
+                    return queued_wake(service)
             # Swarm is still running: never suppress direct user activity on a
             # branch task, but hold agent/system progress until all branches settle.
             user_group = [
@@ -232,25 +282,35 @@ def _plan_pass(service: TaskService, codex, bot_id: str) -> dict[str, Any] | Non
     return None
 
 
-async def _start_wake_turn(base: str, codex, bot_id: str, row: dict[str, Any]) -> dict:
+async def _start_wake_turn(
+    base: str, codex, thread_id: str, row: dict[str, Any]
+) -> dict:
     from jw.config import get_effective_config
 
-    binding = await asyncio.to_thread(ensure_bot_binding, base)
-    record = codex._threads.get(bot_id) or {}
+    if row["recipient"]:
+        workspace = row["workspace"]
+        record = codex._threads[thread_id]
+    else:
+        workspace = (await asyncio.to_thread(ensure_bot_binding, base)).workspace
+        record = codex._threads.get(thread_id) or {}
     override = record.get("modelOverride") or {}
     cfg = await asyncio.to_thread(get_effective_config)
     return await codex.start_turn(
-        bot_id,
+        thread_id,
         row["message"],
-        str(binding.workspace),
-        override.get("model") or getattr(cfg, "model", None),
-        override.get("model_provider") or getattr(cfg, "provider", None),
+        str(workspace),
+        override.get("model")
+        or (row["recipient"] and record.get("model"))
+        or getattr(cfg, "model", None),
+        override.get("model_provider")
+        or (row["recipient"] and record.get("provider"))
+        or getattr(cfg, "provider", None),
         "manual",
     )
 
 
 async def deliver_pending_wake() -> None:
-    """One follow-up pass: deliver at most one wake batch to the bot thread."""
+    """Research settlement is independent of the bot's lifecycle and queue."""
 
     from jw.paths import WORKSPACE_ROOT
 
@@ -259,14 +319,20 @@ async def deliver_pending_wake() -> None:
     service = _service(base)
     bot_id = bot_thread_id(base)
     row = await asyncio.to_thread(_plan_pass, service, codex, bot_id)
-    if row is None:
-        return
+    if row:
+        await _deliver(service, codex, bot_id, row)
+    row = await asyncio.to_thread(_research_pass, service, codex)
+    if row:
+        await _deliver(service, codex, row["recipient"], row)
+
+
+async def _deliver(service: TaskService, codex, thread_id: str, row: dict) -> None:
     if not await codex.ensure_ready():
         return
     from jw.codex_runtime.service import CodexRuntimeError
 
     try:
-        started = await _start_wake_turn(base, codex, bot_id, row)
+        started = await _start_wake_turn(str(service.base), codex, thread_id, row)
     except CodexRuntimeError as exc:
         if "active turn" in str(exc):
             return
@@ -290,7 +356,8 @@ async def deliver_pending_wake() -> None:
     await asyncio.to_thread(
         settle_wake, service, row["batch"], turn_id=started.get("turnId")
     )
-    await asyncio.to_thread(_mark_bot_record, codex, bot_id)
+    if not row["recipient"]:
+        await asyncio.to_thread(_mark_bot_record, codex, thread_id)
 
 
 def _mark_bot_record(codex, bot_id: str) -> None:

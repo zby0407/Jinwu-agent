@@ -287,8 +287,11 @@ class TaskService:
             revision = self.store.revision(conn)
         return {"revision": revision, "changed": revision != since}
 
-    def list(self, filters, limit=50, cursor=None):
-        fields(filters, ("status", "priority", "assignee_thread_id", "q"))
+    def list(self, filters, limit=50, cursor=None, *, exclude_research=False):
+        fields(
+            filters,
+            ("status", "priority", "assignee_thread_id", "conversation_thread_id", "q"),
+        )
         for name, options in (("status", STATUSES), ("priority", PRIORITIES)):
             if name in filters:
                 for value in filters[name].split(","):
@@ -299,6 +302,8 @@ class TaskService:
                 _public_task(json.loads(row[0]))
                 for row in conn.execute("SELECT document FROM tasks")
             ]
+            if exclude_research:
+                items = [t for t in items if t["created_by"]["kind"] != "research"]
             for name in ("status", "priority"):
                 if name in filters:
                     items = [t for t in items if t[name] in filters[name].split(",")]
@@ -309,6 +314,32 @@ class TaskService:
                     for t in items
                     if t["assigned_thread_id"]
                     == (None if assignee == "none" else assignee)
+                ]
+            if "conversation_thread_id" in filters:
+                thread = text(
+                    filters["conversation_thread_id"],
+                    "conversation_thread_id",
+                    required=True,
+                    maximum=240,
+                )
+                binding = read_binding(thread, self.base)
+                items = [
+                    t
+                    for t in items
+                    if (
+                        t["assigned_thread_id"] == thread
+                        and t["status"] in OPEN_STATUSES
+                    )
+                    or (
+                        binding
+                        and t["swarm_role"] == "parent"
+                        and t["created_by"]
+                        == {
+                            "kind": "research",
+                            "thread_id": thread,
+                            "project_id": binding.project_id,
+                        }
+                    )
                 ]
             items = [
                 t

@@ -803,7 +803,9 @@ class CodexRuntimeService:
         except Exception:
             pass
         approval_policy = "never"
-        online = _user_requested_network_access(text)
+        online = scope.get("mode") != "notification" and _user_requested_network_access(
+            text
+        )
         # Codex retains effort across turns. Explicitly restore the configured
         # default when a conversation stops overriding it.
         effort = record.get("reasoningEffort")
@@ -847,7 +849,9 @@ class CodexRuntimeService:
             )
 
         await asyncio.to_thread(bind_turn)
-        if scope or previous:
+        if (scope or previous) and not (
+            scope.get("swarm_action") and scope.get("mode") == "notification"
+        ):
             record["researchScope"] = scope
         record["pendingTurnInput"] = display_text
         try:

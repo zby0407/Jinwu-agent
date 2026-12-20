@@ -10,6 +10,7 @@ from starlette.routing import Route
 from jw.bot.service import (
     BOT_KIND,
     BOT_TITLE,
+    bot_actor,
     bot_thread_id,
     read_bot_state,
     write_bot_state,
@@ -98,7 +99,7 @@ def _deliverables(service: TaskService, limit: int = 20) -> list[dict]:
         for row in conn.execute("SELECT document FROM tasks"):
             task = json.loads(row[0])
             result = task.get("result")
-            if not isinstance(result, dict):
+            if not isinstance(result, dict) or task["created_by"]["kind"] == "research":
                 continue
             rows.append(
                 {
@@ -127,7 +128,9 @@ async def bot_swarms(request):
         limit = int(request.query_params.get("limit") or "20")
     except ValueError:
         limit = 20
-    result = await asyncio.to_thread(list_swarms, service, status=status, limit=limit)
+    result = await asyncio.to_thread(
+        list_swarms, service, status=status, limit=limit, owner=bot_actor(service.base)
+    )
     return response(result)
 
 
@@ -139,6 +142,10 @@ async def bot_swarm_detail(request):
 
     swarm_id = request.path_params["swarm_id"]
     result = await asyncio.to_thread(swarm_status, service, swarm_id)
+    if result["swarm"]["created_by"] != bot_actor(service.base):
+        from jw.tasks.service import TaskError
+
+        raise TaskError("swarm_not_found", "研究集群不存在", 404)
     return response(result)
 
 
@@ -154,8 +161,8 @@ async def bot_overview(_request):
 
         _mark_record(codex, bot_id)
         _latch_materialized(service, codex, bot_id)
-        tasks = service.list({}, 50)
-        swarms = list_swarms(service, limit=20)["items"]
+        tasks = service.list({}, 50, exclude_research=True)
+        swarms = list_swarms(service, limit=20, owner=bot_actor(service.base))["items"]
         return tasks, read_bot_state(service)["paused"], swarms
 
     tasks, paused, swarms = await asyncio.to_thread(work)

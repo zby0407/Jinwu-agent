@@ -942,3 +942,348 @@ def test_bind_existing_task_and_bidirectional_lifecycle_sync(service, kb_store):
     )
     assert bot_swarm.swarm_status(service, swarm["id"])["swarm"]["status"] == "running"
     assert service.get(parent["id"])["task"]["status"] == "in_progress"
+
+
+@pytest.mark.parametrize(
+    ("message", "action"),
+    [
+        ("今天的实验结果怎样？", ""),
+        ("引用内容：\n> 启动 Swarm\n\n解释这句话", ""),
+        ("什么是 Swarm？", "status"),
+        ("不要启动 Swarm", "status"),
+        ("别用 Swarm", "status"),
+        ("我在想“发起 Swarm”是什么意思", ""),
+        ("仅做只读复核，不启动并行验证", "status"),
+        ("用 Swarm 提出方案，先给我看，暂不执行", "plan"),
+        ("请提出几个创新点，等我确认后再并行验证", "plan"),
+        ("确认启动并行验证", "launch"),
+        ("请用 Swarm 优化模型，对比两个方向", "run"),
+        ("请提出两个创新点并行验证", "run"),
+        ("用 Swarm 对比两种方法，禁止联网，最后汇总结果", "run"),
+        ("取消刚才的并行实验", "cancel"),
+        ("请汇总 SWARM-1", "synthesize"),
+    ],
+)
+def test_research_swarm_opt_in(message, action):
+    from jw.bot.research import swarm_intent
+
+    assert swarm_intent(message) == action
+
+
+@pytest.mark.parametrize("review_first", [False, True])
+async def test_research_swarm_from_chat_to_report(service, monkeypatch, review_first):
+    import httpx
+    from mcp.shared.memory import create_connected_server_and_client_session
+    from types import SimpleNamespace
+
+    from jw.codex_runtime import hook, isolated, mcp_bridge
+    from jw.codex_runtime.service import CodexRuntimeService
+    from jw.http_api import codex_api
+    from jw.tasks.inputs import UPLOAD_HEADER
+    from jw.workspaces import read_binding
+
+    base = service.base
+    state_dir = base / "runtime"
+    monkeypatch.setenv("JW_CODEX_RUNTIME_STATE_DIR", str(state_dir))
+    runtime = CodexRuntimeService(state_dir=state_dir)
+    dispatcher = Dispatcher(service)
+    cfg = SimpleNamespace(model=None, provider=None, reasoning_effort="high")
+    monkeypatch.setattr("jw.config.get_effective_config", lambda: cfg)
+    monkeypatch.setattr(codex_api, "get_effective_config", lambda: cfg)
+    monkeypatch.setattr(codex_api, "codex_runtime_service", lambda: runtime)
+    monkeypatch.setattr(bot_api, "codex_runtime_service", lambda: runtime)
+    monkeypatch.setattr(
+        "jw.codex_runtime.service.codex_runtime_service", lambda: runtime
+    )
+    monkeypatch.setattr(
+        "jw.codex_runtime.service.ensure_workspace_git", lambda *_: None
+    )
+    monkeypatch.setattr(hook, "_memory_context", lambda *_: "")
+    monkeypatch.setattr(hook, "_wiki_context", lambda *_: "")
+    monkeypatch.setattr(bot_swarm, "_default_store_factory", lambda: None)
+    owner, other, outside = _key(), _key(), _key()
+    for thread in (owner, other, outside):
+        ensure_thread_workspace(
+            thread,
+            base,
+            project_id="beta" if thread == outside else "alpha",
+            shared=True,
+        )
+    workspace = Path(read_binding(owner, base).workspace)
+    assert workspace == Path(read_binding(other, base).workspace)
+    assert workspace != Path(read_binding(outside, base).workspace)
+    (workspace / "inputs" / "data.csv").write_bytes(b"demo")
+    (workspace / "input_manifest.json").write_text(
+        json.dumps(
+            {
+                "inputs": [
+                    {
+                        "path": "inputs/data.csv",
+                        "sha256": hashlib.sha256(b"demo").hexdigest(),
+                    }
+                ]
+            }
+        )
+    )
+    rpc_calls = []
+
+    class FakeClient:
+        async def request(self, method, params, timeout=0):
+            rpc_calls.append((method, params))
+            if method == "turn/start":
+                return {"turn": {"id": _key()}}
+            assert method in {"thread/start", "thread/resume"}
+            assert "developerInstructions" not in params
+            return {"thread": {"id": _key()}, "modelProvider": "openai"}
+
+    async def client():
+        return FakeClient()
+
+    async def get_dispatcher():
+        return dispatcher
+
+    async def design(**kwargs):
+        assert Path(kwargs["workspace"]) == workspace
+        assert kwargs["tools"] == {}
+        assert kwargs["model"] == ("openai", "mock-research")
+        payload = json.loads(kwargs["prompt"])
+        if "target_proposal" in payload:
+            return "检查对照组"
+        proposal = _sample_proposals(["R1", "R2"])[
+            int(payload["assigned_angle"] == "校准")
+        ]
+        proposal.update(literature_refs=[], evidence_gap="本地没有文献")
+        return json.dumps(proposal)
+
+    monkeypatch.setattr(runtime, "_ensure_client", client)
+    monkeypatch.setattr(tasks_api, "get_dispatcher", get_dispatcher)
+    monkeypatch.setattr(isolated, "run_isolated", design)
+    app = Starlette(
+        routes=[*codex_api.CODEX_ROUTES, *tasks_api.TASK_ROUTES, *bot_api.BOT_ROUTES]
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        httpx.AsyncClient(transport=transport, base_url="http://test") as http,
+        create_connected_server_and_client_session(mcp_bridge.mcp) as mcp,
+    ):
+
+        async def send(thread, text):
+            runtime._active_turns.pop(thread, None)
+            cwd = str(read_binding(thread, base).workspace)
+            response = await http.post(
+                "/api/codex/turns",
+                json={
+                    "threadId": thread,
+                    "text": text,
+                    "cwd": cwd,
+                    "provider": "openai",
+                    "model": "mock-research",
+                },
+            )
+            assert response.status_code == 200, response.text
+            return hook._handle(
+                dict(
+                    hook_event_name="UserPromptSubmit",
+                    cwd=cwd,
+                    session_id=response.json()["codexThreadId"],
+                    prompt=text,
+                )
+            )["hookSpecificOutput"]["additionalContext"]
+
+        async def call(thread, name, **params):
+            native = runtime._threads[thread]["codexThreadId"]
+            reply = await mcp.call_tool(name, params, meta={"threadId": native})
+            return json.loads(reply.content[0].text)
+
+        async def cards(thread):
+            res = await http.get(
+                "/api/tasks", params={"conversation_thread_id": thread}
+            )
+            return res.json()["items"]
+
+        await followup.deliver_pending_wake()
+        if review_first:
+            assert "jw_bot_swarm" not in await send(owner, "帮我解释一下平均值")
+            assert "error" in await call(owner, "jw_bot_swarm_survey", goal="test")
+            runtime._loaded_codex_threads.clear()
+            message = "提出两个创新点，先给我审核，不要并行验证"
+        else:
+            message = (
+                "用 Swarm 提出两个创新点并行验证，只用本地数据"
+                + UPLOAD_HEADER
+                + "- /inputs/data.csv"
+            )
+        context = await send(owner, message)
+        assert "jw_bot_swarm_propose" in context and "jinwu_bot_role" not in context
+        assert "error" in await call(owner, "jw_bot_tasks")
+        assert "error" in await call(
+            owner, "jw_bot_task_create", title="test", mutation_id=_key()
+        )
+        assert "error" in await call(
+            owner, "jw_bot_swarm_survey", goal="test", parent_task_id=_key()
+        )
+        survey = await call(
+            owner,
+            "jw_bot_swarm_survey",
+            goal="模型改进",
+            queries=["test"],
+            constraints="仅本项目",
+        )
+        swarm = survey["swarm"]
+        sid = swarm["id"]
+        assert swarm["survey"]["offline_mode"]
+        assert swarm["created_by"] == {
+            "kind": "research",
+            "thread_id": owner,
+            "project_id": "alpha",
+        }
+        assert (await cards(owner))[0]["swarm"]["status"] == "surveyed"
+        proposal = await call(
+            owner, "jw_bot_swarm_propose", swarm_id=sid, angles=["稳健性", "校准"]
+        )
+        assert len(proposal["swarm"]["critiques"]) == 2, proposal
+        assert (await cards(owner))[0]["swarm"]["proposal_count"] == 2
+        detail = (await http.get(f"/api/tasks/{swarm['parent_task_id']}")).json()[
+            "task"
+        ]
+        assert (
+            detail["swarm"]["proposals"][0]["hypothesis"]
+            == proposal["swarm"]["proposals"][0]["hypothesis"]
+        )
+        if review_first:
+            assert "error" in await call(
+                owner, "jw_bot_swarm_launch", swarm_id=sid, mutation_id=_key()
+            )
+            assert not service.dispatches()
+            await send(owner, "确认启动并行验证")
+            assert any(method == "thread/resume" for method, _ in rpc_calls)
+        for thread in (other, outside):
+            await send(thread, "请用 Swarm 探索其他方向")
+            assert not await cards(thread)
+            assert not (await call(thread, "jw_bot_swarms"))["items"]
+            for name, params in [
+                ("status", {}),
+                ("launch", {"mutation_id": _key()}),
+                ("propose", {}),
+                ("survey", {"goal": "篡改"}),
+            ]:
+                assert (
+                    await call(thread, "jw_bot_swarm_" + name, swarm_id=sid, **params)
+                )["error"]["code"] == "workspace_mismatch"
+        assert (await call(owner, "jw_bot_swarms"))["items"][0]["id"] == sid
+        original = runtime._threads[owner]["cwd"]
+        runtime._threads[owner]["cwd"] = str(read_binding(outside, base).workspace)
+        runtime._save_state()
+        assert (await call(owner, "jw_bot_swarm_status", swarm_id=sid))["error"][
+            "code"
+        ] == "workspace_mismatch"
+        runtime._threads[owner]["cwd"] = original
+        runtime._save_state()
+        mutation = _key()
+        for _ in range(2):
+            launch = await call(
+                owner, "jw_bot_swarm_launch", swarm_id=sid, mutation_id=mutation
+            )
+            assert len(launch["branches"]) == 2, launch
+        assert len(service.dispatches()) == 2
+        await dispatcher.reconcile()
+        assert (await cards(owner))[0]["swarm"]["progress"]["running"] == 2
+        for index, dispatch in enumerate(service.dispatches()):
+            assert dispatch["state"] == "running", dispatch
+            assert runtime._threads[dispatch["thread_id"]]["model"] == "mock-research"
+            assert dispatch["project_id"] == "alpha"
+            assert dispatch["network"] is False
+            assert bool(dispatch.get("uploads")) != review_first
+            worker = dispatch["thread_id"]
+            assert "error" in await call(worker, "jw_bot_swarm_survey", goal="递归派发")
+            assert len(await cards(worker)) == 1
+            assert not runtime._threads[worker]["researchScope"].get("swarm_action")
+            if index:
+                service.dispatch_update(
+                    dispatch["id"], "failed", error={"code": "test"}
+                )
+            else:
+                done = await call(
+                    worker,
+                    "jw_task_complete",
+                    task_id=dispatch["task_id"],
+                    dispatch_id=dispatch["id"],
+                    workspace=dispatch["workspace"],
+                    conclusion="无提升",
+                    mutation_id=_key(),
+                )
+                assert done["task"]["status"] == "done", done
+            await followup.deliver_pending_wake()
+            assert (await cards(owner))[0]["swarm"]["progress"]["settled"] == index + 1
+            assert bot_thread_id(base) not in runtime._threads
+        assert not bot_service.pending_activity(service)
+        assert not bot_service.queued_wake(service)
+        assert (await cards(owner))[0]["swarm"]["status"] == "awaiting_synthesis"
+        bot_service.write_bot_state(service, paused=1)
+        runtime._active_turns.pop(owner)
+        await followup.deliver_pending_wake()
+        turn = runtime._active_turns[owner]
+        wake = runtime._threads[owner]["turnInputs"][turn]
+        assert wake.startswith(WAKE_MARKER) and "jw_bot_task_close" not in wake
+        assert (
+            bot_service.wake_context_for_turn(service, owner, turn)["swarm_id"] == sid
+        )
+        assert not bot_service.wake_context_for_turn(service, other, turn)
+        assert not bot_service.wake_context_for_turn(service, bot_thread_id(base), turn)
+        assert not bot_service.read_bot_state(service)["materialized"]
+        assert runtime._threads[owner].get("kind", "chat") == "chat"
+        assert "error" in await call(owner, "jw_bot_swarm_survey", goal="test")
+        assert "error" in await call(
+            owner, "jw_bot_swarm_launch", swarm_id=sid, mutation_id=_key()
+        )
+        view = (await call(owner, "jw_bot_swarm_status", swarm_id=sid))["swarm"]
+        assert view["progress"]["failed"] == 1
+        assert view["progress"]["done"] == 1
+        summary = await call(
+            owner,
+            "jw_bot_swarm_synthesize",
+            swarm_id=sid,
+            mutation_id=_key(),
+            summary="没有提升，另一分支失败",
+        )
+        assert summary["swarm"]["status"] == "completed", summary
+        parent = (await cards(owner))[0]
+        assert parent["result"]["artifacts"][0]["thread_id"] == owner
+        assert (
+            "没有提升"
+            in (workspace / summary["swarm"]["synthesis"]["report_path"]).read_text()
+        )
+        assert not await cards(other)
+        overview = (await http.get("/api/bot/overview")).json()
+        assert (
+            not overview["tasks"]
+            and not overview["deliverables"]
+            and not overview["swarms"]
+        )
+        assert (await http.get(f"/api/bot/swarms/{sid}")).status_code == 404
+        assert not read_binding(bot_thread_id(base), base)
+        await send(owner, "普通问题")
+        assert "error" in await call(
+            owner, "jw_bot_swarm_launch", swarm_id=sid, mutation_id=mutation
+        )
+        await send(owner, "用 Swarm 研究两个方向，先给我看方案")
+        draft = (
+            await call(
+                owner, "jw_bot_swarm_survey", goal="另一个研究", queries=["test"]
+            )
+        )["swarm"]
+        await send(owner, "取消刚才的并行研究")
+        result = await call(
+            owner,
+            "jw_bot_swarm_cancel",
+            swarm_id=draft["id"],
+            reason="用户取消",
+            mutation_id=_key(),
+        )
+        assert result["swarm"]["status"] == "canceled"
+        assert len(service.dispatches()) == 2
+        runtime._active_turns.pop(owner)
+        runtime._save_state()
+        assert (await call(owner, "jw_bot_swarms"))["error"][
+            "code"
+        ] == "turn_unavailable"

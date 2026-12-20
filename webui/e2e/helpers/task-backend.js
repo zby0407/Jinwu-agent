@@ -80,7 +80,12 @@ export async function mockTaskBackend(page, { seeded = false } = {}) {
         if (path === "/api/tasks") {
           if (method === "GET") {
             const filtered = tasks.filter(task => (!url.searchParams.get("status") || url.searchParams.get("status").split(",").includes(task.status)) && (!url.searchParams.get("priority") || url.searchParams.get("priority").split(",").includes(task.priority)) && (!url.searchParams.get("assignee_thread_id") || (url.searchParams.get("assignee_thread_id") === "none" ? !task.assigned_thread_id : task.assigned_thread_id === url.searchParams.get("assignee_thread_id"))) && (!url.searchParams.get("q") || `${task.code} ${task.title} ${task.description}`.toLowerCase().includes(url.searchParams.get("q").toLowerCase())));
-            return json(pageOf([...filtered].sort((a, b) => b.updated_at.localeCompare(a.updated_at) || b.id.localeCompare(a.id))));
+            const thread = url.searchParams.get("conversation_thread_id");
+            const related = thread ? filtered.filter(task =>
+              (task.assigned_thread_id === thread && !["done", "canceled"].includes(task.status)) ||
+              (task.created_by.kind === "research" && task.created_by.thread_id === thread && task.swarm?.role === "parent")
+            ).map(task => task.swarm ? { ...task, swarm: { ...task.swarm, proposals: undefined, branches: undefined, synthesis: undefined } } : task) : filtered;
+            return json(pageOf(related.sort((a, b) => b.updated_at.localeCompare(a.updated_at) || b.id.localeCompare(a.id))));
           }
           assert.deepEqual(Object.keys(body).sort(), ["description", "priority", "status", "title"]);
           const task = { ...taskFixture(sequence++), ...body }; tasks.push(task); update(task); event(task, "created"); return respond(envelope(task), 201);
@@ -120,6 +125,7 @@ export async function mockTaskBackend(page, { seeded = false } = {}) {
         }
         if (action === "cancel") {
           assert.deepEqual(Object.keys(body).sort(), ["expected_revision", "reason"]);
+          if (task.swarm?.role === "parent" && body.reason.trim()) task.swarm.status = "canceled";
           if (!body.reason.trim()) return error("cancellation_reason_required", "请填写取消原因"); task.status = "canceled"; task.cancellation_reason = body.reason; task.canceled_at = now; task.active_dispatch_id = null; update(task); event(task, "canceled", user, { reason: body.reason }); return respond(envelope(task));
         }
         if (action === "reopen") {
@@ -140,6 +146,7 @@ export async function mockTaskBackend(page, { seeded = false } = {}) {
     if (url.pathname.startsWith("/api/")) {
       if (url.pathname === "/api/jw-config") return json({ desktopManaged: false });
       if (url.pathname === "/api/model-config") return json({ ok: true, available: true, configured: false, schema: [] });
+      if (url.pathname === "/api/workspace/bind") return json({ binding: { workspace: "/workspace/runs/research" } });
       if (url.pathname === "/api/workspace") {
         const threadId = url.searchParams.get("threadId");
         const entries = threadId === taskThreadId ? [

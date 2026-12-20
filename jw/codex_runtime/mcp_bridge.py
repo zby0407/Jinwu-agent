@@ -1779,7 +1779,7 @@ def jw_subagent_status(job_id: str) -> str:
     return _dump({"status": "ok", "job_id": job_id, **job})
 
 
-def _task_caller_thread(ctx: Context) -> str:
+def _task_caller(ctx: Context) -> tuple[str, dict, str | None]:
     from jw.codex_runtime.process import default_runtime_state_dir
     from jw.tasks.service import TaskError
 
@@ -1799,7 +1799,16 @@ def _task_caller_thread(ctx: Context) -> str:
     ]
     if len(matches) != 1:
         raise TaskError("workspace_mismatch", "无法确认当前 Codex 会话", 403)
-    return matches[0]
+    thread_id = matches[0]
+    return (
+        thread_id,
+        threads[thread_id],
+        (state.get("active_turns") or {}).get(thread_id),
+    )
+
+
+def _task_caller_thread(ctx: Context) -> str:
+    return _task_caller(ctx)[0]
 
 
 def _flare_reply_size(value):
@@ -1906,29 +1915,68 @@ def _bot_execution(thread_id: str) -> tuple[Path, dict[str, Any] | None]:
 
 
 async def _bot_tool(operation: str, arguments: dict[str, Any], ctx: Context) -> str:
+    from jw.bot.service import bot_thread_id
     from jw.bot.tools import run_bot_tool
     from jw.tasks.service import TaskError
 
     try:
-        thread_id = await asyncio.to_thread(_task_caller_thread, ctx)
-        base, wake = await asyncio.to_thread(_bot_execution, thread_id)
+        thread_id, record, active = await asyncio.to_thread(_task_caller, ctx)
+        base = Path(WORKSPACE_ROOT).expanduser().resolve()
+        bot = thread_id == bot_thread_id(base)
         turn = None
-        if operation in {"dispatch", "swarm_launch"}:
+        if not bot or operation in {"dispatch", "swarm_launch"}:
             from jw.workspaces import read_binding
             from jw.codex_runtime.research_control import session_state
 
             # Legacy text-only callers can have a verified native bot ID
             # without a run. They cannot supply a file selection.
             binding = await asyncio.to_thread(read_binding, thread_id, base)
+            if not bot and (
+                not operation.startswith("swarm")
+                or record.get("kind", "chat") != "chat"
+                or not binding
+                or binding.legacy
+                or not record.get("cwd")
+                or Path(record["cwd"]).resolve() != Path(binding.workspace).resolve()
+            ):
+                raise TaskError("workspace_mismatch", "当前会话不可使用此工具", 403)
             if binding:
-                native = ctx.request_context.meta.model_dump()["threadId"]
+                native = record["codexThreadId"]
                 turn = session_state(Path(binding.workspace), native)
                 if not turn or turn.get("thread_id") != thread_id:
                     raise TaskError(
                         "workspace_mismatch",
-                        "未能核对 bot 本轮会话和附件，请重新发送请求。",
+                        "未能核对本轮会话和附件，请重新发送请求。",
                         403,
                     )
+                if not bot and (
+                    not active or active in (record.get("completedTurns") or {})
+                ):
+                    raise TaskError(
+                        "turn_unavailable",
+                        "尚未核对到活跃研究回合，若刚发起请稍后重试。",
+                        409,
+                    )
+                if not bot and record.get("provider") and record.get("model"):
+                    try:
+                        from jw.codex_runtime.service import (
+                            map_jw_model,
+                            UnsupportedCodexModelError,
+                        )
+
+                        map_jw_model(record["provider"], record["model"])
+                    except UnsupportedCodexModelError as exc:
+                        raise TaskError(
+                            "model_unavailable",
+                            "当前模型账号不支持后台并行研究，请使用支持任务派发的账号。",
+                            403,
+                        ) from exc
+                    turn.update(
+                        model=record["model"], model_provider=record["provider"]
+                    )
+        wake = None
+        if bot or (turn and turn["scope"].get("mode") == "notification"):
+            base, wake = await asyncio.to_thread(_bot_execution, thread_id)
     except TaskError as exc:
         return _dump(exc.response())
     except (OSError, ValueError, TypeError, AttributeError):

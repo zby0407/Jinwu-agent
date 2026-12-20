@@ -219,10 +219,4 @@ export function TaskWorkspace({ config, panelSize, onOpenThread, onBack }: { con
   </main></ChatSurface>;
 }
 
-export function ConversationTaskChip({ config, threadId, visible, onOpenTask }: { config: DeploymentConfig; threadId: string | null; visible: boolean; onOpenTask: (id: string) => void }) {
-  const client = useMemo(() => createTaskClient(config), [config]);
-  const workspace = useWorkspaceTasks(client, { assignee_thread_id: threadId ?? "none", status: "backlog,todo,in_progress,in_review" }, null, visible && Boolean(threadId));
-  const assigned = workspace.tasks.filter(task => task.assigned_thread_id === threadId && !isTaskClosed(task.status));
-  if (!visible || !threadId || !assigned.length) return null;
-  return <div className="task-conversation-chips" aria-label="关联任务">{assigned.map(task => <button key={task.id} type="button" onClick={() => onOpenTask(task.id)}><StatusMark status={task.status} /><span className="task-chip-code">{task.code}</span><span className="task-chip-title">{task.title}</span></button>)}</div>;
-}
+export { ConversationTaskChip } from "./ConversationTaskChip";

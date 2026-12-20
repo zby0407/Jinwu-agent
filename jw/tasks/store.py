@@ -67,8 +67,14 @@ class TaskStore:
                     batch TEXT PRIMARY KEY, task_id TEXT NOT NULL,
                     cursor_from INTEGER NOT NULL, cursor_to INTEGER NOT NULL,
                     state TEXT NOT NULL, turn_id TEXT, attempts INTEGER NOT NULL DEFAULT 0,
-                    message TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                    message TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                    recipient TEXT
                 )""")
+            if not any(
+                row["name"] == "recipient"
+                for row in conn.execute("PRAGMA table_info(bot_outbox)")
+            ):
+                conn.execute("ALTER TABLE bot_outbox ADD COLUMN recipient TEXT")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS bot_task_cursor (
                     task_id TEXT PRIMARY KEY, cursor INTEGER NOT NULL

@@ -8,7 +8,7 @@ import { ArrowUp, Check, ChevronRight, Ellipsis, ExternalLink, MessageSquare, Pa
 import { SidebarResizeHandle, type SidebarSize } from "@/app/components/SidebarResizeHandle";
 import { dispatchNames, isTaskClosed, TaskApiError, taskPriorities, taskStatuses, type TaskArtifactInput, type TaskClient, type TaskConversation, type TaskResponse, type TaskStatus, type TaskUpdate, type WorkspaceTask } from "@/lib/tasks";
 import type { TaskDetailData } from "@/app/hooks/useWorkspaceTasks";
-import { actorName, ArtifactFields, ArtifactList, CollapsibleTaskMarkdown, PriorityMark, priorityNames, relativeTime, ResultCard, StatusMark, statusNames, TaskMarkdown } from "./TaskElements";
+import { actorName, ArtifactFields, ArtifactList, CollapsibleTaskMarkdown, PriorityMark, priorityNames, relativeTime, ResultCard, StatusMark, statusNames, SwarmBranches, TaskMarkdown } from "./TaskElements";
 import type { TaskAction } from "./TaskDialogs";
 
 const activityNames: Record<string, string> = { created: "创建了任务", updated: "更新了任务", dispatched: "派发了任务", dispatch_updated: "更新了派发状态", completed: "提交了交付结果", canceled: "取消了任务", reopened: "重开了任务" };
@@ -154,7 +154,7 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
     ...data.comments.map(item => ({ id: item.id, date: item.created_at, author: item.author, comment: item, activity: null })),
     ...data.activity.filter(item => item.type !== "commented").map(item => ({ id: `activity-${item.seq}`, date: item.created_at, author: item.actor, comment: null, activity: item })),
   ].sort((left, right) => left.date.localeCompare(right.date));
-  const timeline = allItems.filter(item => filter === "all" || (filter === "comments" ? item.comment : item.author.kind === "agent" || item.author.kind === "bot"));
+  const timeline = allItems.filter(item => filter === "all" || (filter === "comments" ? item.comment : ["agent", "bot", "research"].includes(item.author.kind)));
   const conversation = conversations.find(item => item.thread_id === task.assigned_thread_id);
   const dispatch = task.latest_dispatch;
   const dispatchBlocked = dispatch && ["pending", "starting", "running", "unknown"].includes(dispatch.state);
@@ -210,17 +210,7 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
           <span>{task.swarm.progress.settled}/{task.swarm.progress.total} 收敛 · 文献 {task.swarm.paper_count}</span>
         </div>
         {task.swarm.synthesis?.recommended_branch && task.swarm.synthesis.recommended_branch !== "none" && <p>推荐分支：<strong>{task.swarm.synthesis.recommended_branch}</strong></p>}
-        {task.swarm.branches && task.swarm.branches.length > 0 && <div style={{ display: "flex", flexDirection: "column", gap: "4px", marginTop: "6px" }}>
-          {task.swarm.branches.map(branch => (
-            <button key={branch.branch_key} type="button" className="task-text-button" style={{ justifyContent: "space-between", textAlign: "left", gap: "8px" }} disabled={!branch.task_id || !onSelectTask} onClick={() => branch.task_id && onSelectTask?.(branch.task_id)}>
-              <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
-                <span style={{ whiteSpace: "nowrap", flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>{branch.task_code ?? branch.branch_key}</span>
-                {" · "}{branch.title}
-              </span>
-              <span style={{ whiteSpace: "nowrap", flexShrink: 0 }}>{branch.branch_state}</span>
-            </button>
-          ))}
-        </div>}
+        {task.swarm.branches && task.swarm.branches.length > 0 && <SwarmBranches branches={task.swarm.branches} onSelectTask={onSelectTask} />}
         {task.swarm.synthesis?.comparison_table && task.swarm.synthesis.comparison_table.length > 0 && <div style={{ overflowX: "auto", marginTop: "8px" }}>
           <table style={{ width: "100%", fontSize: "12px", borderCollapse: "collapse" }}>
             <thead><tr><th align="left">分支</th><th align="left">结果</th><th align="left">指标</th><th align="left">相对基线</th><th align="left">判定</th></tr></thead>

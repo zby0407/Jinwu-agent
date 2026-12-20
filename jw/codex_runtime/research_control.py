@@ -149,6 +149,7 @@ def stale(scope: dict, workspace: Path) -> bool:
 
 
 def turn_scope(workspace: Path, thread_id: str, text: str, previous: dict) -> dict:
+    from jw.bot.research import swarm_intent
     from jw.bot.service import WAKE_MARKER, bot_thread_id
     from jw.tasks.inputs import uploaded_paths
 
@@ -165,6 +166,19 @@ def turn_scope(workspace: Path, thread_id: str, text: str, previous: dict) -> di
     if shared_task(task):
         task = {"thread_id": thread_id}
     binding = dispatch_for(workspace, thread_id)
+    if text.startswith(WAKE_MARKER):
+        try:
+            payload = json.loads(text[len(WAKE_MARKER) :])
+        except ValueError:
+            payload = None
+        if isinstance(payload, dict) and payload.get("kind") == "swarm_settled":
+            return {
+                "mode": "notification",
+                "thread_id": thread_id,
+                "research": False,
+                "swarm_id": payload.get("swarm_id"),
+                "swarm_action": "synthesize",
+            }
     dispatch_prompt = text.startswith(
         "请处理以下任务，并把进度和最终结果写回任务卡片。"
     )
@@ -229,7 +243,12 @@ def turn_scope(workspace: Path, thread_id: str, text: str, previous: dict) -> di
             or review
         )
     )
-    if not (research or binding or review or retired):
+    action = ""
+    if not (
+        binding.get("active") or retired or review or thread_id.startswith("cronjob-")
+    ):
+        action = swarm_intent(text, previous.get("swarm_action", ""))
+    if not (research or binding or review or retired or action):
         return {}
     mode = "execute"
     if review:
@@ -251,10 +270,11 @@ def turn_scope(workspace: Path, thread_id: str, text: str, previous: dict) -> di
     only_new = inputs and re.search(
         r"(?:仅|只)(?:限|用|使用)(?:本轮|新上传|这次|当前附件)", text
     )
-    if (same_task or followup) and not retired and not only_new:
+    if (same_task or followup) and not retired and not only_new and not action:
         inputs = list(dict.fromkeys(inputs + previous.get("inputs", [])))
     return {
         "scope_id": uuid.uuid4().hex,
+        **({"swarm_action": action} if action else {}),
         "inputs": inputs,
         "thread_id": thread_id,
         "research": research,
@@ -302,6 +322,15 @@ def scope_context(scope: dict) -> str:
 def tool_denial(scope: dict, workspace: Path, tool: str) -> str:
     if not scope:
         return ""
+    if scope.get("swarm_action"):
+        from jw.bot.research import allowed
+
+        if tool in {"tool_search", "tool_search_tool_regex"}:
+            return ""
+        if (scope["mode"] == "notification" or tool.startswith("jw_bot_")) and not (
+            tool.startswith("jw_bot_") and allowed(scope, tool.removeprefix("jw_bot_"))
+        ):
+            return "本轮仅可在当前研究会话已授权的集群范围内操作。"
     if scope["mode"] == "notification" and tool not in {
         "jw_bot_task",
         "jw_bot_tasks",

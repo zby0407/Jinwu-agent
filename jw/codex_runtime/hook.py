@@ -614,6 +614,15 @@ def _build_context(payload: dict[str, Any], *, agent_type: str, prompt: str) -> 
                 + json.dumps(state.get("uploads", []), ensure_ascii=False),
             ]
         )
+    if state and scope.get("swarm_action") and not agent_type:
+        from jw.bot.research import swarm_context
+
+        turn_context += "\n" + swarm_context(scope)
+        if scope["mode"] == "notification":
+            return turn_context
+        turn_context += "\n本轮附件 " + json.dumps(
+            state.get("uploads", []), ensure_ascii=False
+        )
     live_request = False
     if prompt and not agent_type:
         from jw.flare_forecast.chat import is_live_request
@@ -626,7 +635,7 @@ def _build_context(payload: dict[str, Any], *, agent_type: str, prompt: str) -> 
             and scope.get("mode") in {"execute", "review"}
             and "solar-flare-forecasting" not in disabled_skill_names()
         ):
-            if forecast_table_request(scope):
+            if not scope.get("swarm_action") and forecast_table_request(scope):
                 network = "已允许" if state.get("network") else "未允许"
                 tables = [
                     path for path in scope["inputs"] if path.lower().endswith(".csv")

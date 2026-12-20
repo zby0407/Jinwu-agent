@@ -65,7 +65,7 @@ def run_bot_tool(
     """Run one 金乌 bot tool call and return its payload or error envelope.
 
     ``thread_id`` is the caller's JW thread resolved from the MCP
-    ``_meta.threadId``; only the bot conversation may run these tools.
+    ``_meta.threadId``; research conversations only get scoped swarm actions.
     ``wake`` is the server-resolved batch attribution for the caller's turn
     and gates autonomous decision writes against later user changes.
     """
@@ -76,10 +76,40 @@ def run_bot_tool(
         root = Path(base).expanduser().resolve()
         from jw.bot.service import bot_actor, bot_thread_id
 
-        if thread_id != bot_thread_id(root):
-            raise TaskError("workspace_mismatch", "只有金乌 bot 会话可用此工具", 403)
         service = TaskService(root)
         actor = bot_actor(root)
+        if thread_id != bot_thread_id(root):
+            from jw.bot.research import authorize_swarm
+
+            if not operation.startswith("swarm"):
+                raise TaskError(
+                    "workspace_mismatch", "只有金乌 bot 会话可用此工具", 403
+                )
+            actor = authorize_swarm(
+                service, thread_id, turn, operation, arguments, wake
+            )
+            if operation == "swarm_survey" and not turn.get("network"):
+                arguments = {**arguments, "allow_network": False}
+        if wake is not None and operation in {
+            "swarm_survey",
+            "swarm_propose",
+            "swarm_launch",
+            "swarm_cancel",
+        }:
+            raise TaskError(
+                "user_confirmation_required",
+                "任务动态不是执行授权，请等待用户明确要求。",
+                409,
+            )
+        if operation.startswith("swarm") and arguments.get("swarm_id"):
+            from jw.bot.swarm import _load_swarm_row
+
+            with service.store.transaction(write=False) as conn:
+                if (
+                    _load_swarm_row(conn, arguments["swarm_id"]).get("created_by")
+                    != actor
+                ):
+                    raise TaskError("workspace_mismatch", "集群不属于当前研究会话", 403)
         if operation == "dispatch_models":
             from jw.tasks.dispatch import dispatch_models
 
@@ -91,7 +121,9 @@ def run_bot_tool(
                 if key in arguments
             }
             return service.list(
-                filters, _integer(arguments.get("limit", 50), "limit", 1, 100)
+                filters,
+                _integer(arguments.get("limit", 50), "limit", 1, 100),
+                exclude_research=True,
             )
         if operation == "task":
             task_id = _uuid(arguments.get("task_id"), "task_id")
@@ -138,6 +170,7 @@ def run_bot_tool(
 
             return list_swarms(
                 service,
+                owner=actor,
                 status=str(arguments.get("status") or ""),
                 limit=_integer(arguments.get("limit", 20), "limit", 1, 100),
             )

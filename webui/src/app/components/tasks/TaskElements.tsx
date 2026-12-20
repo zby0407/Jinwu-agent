@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, CircleAlert, Download, Eye, FileText, Plus, ChartBar, Search, Trash } from "@/components/kubai-icons";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import type { TaskActor, TaskArtifact, TaskArtifactInput, TaskClient, TaskConversation, TaskPriority, TaskResult, TaskStatus } from "@/lib/tasks";
+import type { TaskActor, TaskArtifact, TaskArtifactInput, TaskClient, TaskConversation, TaskPriority, TaskResult, TaskStatus, TaskSwarmBranch } from "@/lib/tasks";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
 import type { WorkspaceEntry } from "@/app/api/workspace/route";
 
@@ -35,7 +35,7 @@ export function relativeTime(value: string) {
 }
 
 export function actorName(actor: TaskActor) {
-  return { user: "你", agent: "Agent", bot: "金乌 bot", system: "系统" }[actor.kind];
+  return { user: "你", agent: "Agent", bot: "金乌 bot", research: "研究会话", system: "系统" }[actor.kind];
 }
 
 export function TaskMarkdown({ content }: { content: string }) {
@@ -95,6 +95,23 @@ export function CollapsibleTaskMarkdown({
       )}
     </div>
   );
+}
+
+const branchStates: Record<string, string> = {
+  pending: "待派发", starting: "启动中", running: "运行中", done: "已完成", finished_open: "待交付",
+  failed: "失败", interrupted: "已中断", canceled: "已取消", superseded: "已失效", unknown: "状态未知",
+};
+
+export function SwarmBranches({ branches, onSelectTask }: { branches: TaskSwarmBranch[]; onSelectTask?: (id: string) => void }) {
+  return <ul className="task-swarm-branches" aria-label="验证分支">
+    {branches.map(({ branch_key, task_id, title, task_code, branch_state }) => <li key={branch_key}>
+      <button type="button" disabled={!task_id || !onSelectTask} onClick={() => task_id && onSelectTask?.(task_id)}>
+        <span className="task-code" title={branch_key}>{branch_key}</span>
+        <span>{task_code && <span className="task-code">{task_code} · </span>}{title}</span>
+        <span data-state={branch_state}>{branchStates[branch_state] ?? branch_state}</span>
+      </button>
+    </li>)}
+  </ul>;
 }
 
 export function ArtifactFields({ value, onChange, conversations, defaultThread, showAdd = true }: {
