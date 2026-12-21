@@ -339,6 +339,19 @@ test("GET previews/downloads verified bytes and PUT/DELETE cannot reach a projec
 });
 
 
+test("Markdown file detection preserves virtual roots and excludes web links", async () => {
+  const { isMarkdownFile, resolveWorkspaceLink, detectFileLink } = await loadTsModule("../src/lib/fileLink.ts");
+  for (const path of ["a.md", "b.MD", "c.MarkDown"]) assert.equal(isMarkdownFile(path), true);
+  assert.equal(isMarkdownFile("snapshot", "text/markdown; charset=utf-8"), true);
+  for (const path of ["a.mdx", "notes.md.zip", "report.txt"]) assert.equal(isMarkdownFile(path), false);
+  assert.equal(detectFileLink("notes/report.markdown").path, "notes/report.markdown");
+  assert.equal(resolveWorkspaceLink("/project/weekly%20report.md#results", "").path, "/project/weekly report.md");
+  assert.equal(resolveWorkspaceLink("more%20notes.MD", "/memories/profile/notes.md").path, "profile/more notes.MD");
+  for (const href of ["https://example.org/a.md", "//example.org/a.md", "../a.md", "a%00.md"]) {
+    assert.equal(resolveWorkspaceLink(href, ""), null);
+  }
+});
+
 test("document-relative file links resolve CSV and ZIP paths without leaving the workspace", async () => {
   const { resolveWorkspaceLink, detectFileLink } = await loadTsModule("../src/lib/fileLink.ts");
   const document = "outputs/delivery/README.md";

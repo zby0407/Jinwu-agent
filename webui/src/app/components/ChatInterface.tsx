@@ -70,8 +70,9 @@ import { FilesPopover } from "@/app/components/TasksFilesSidebar";
 import { useQueryState } from "nuqs";
 import { toast } from "sonner";
 import { WorkspaceFileDialog } from "@/app/components/WorkspaceFileDialog";
-import { MemoryFileDialog } from "@/app/components/MemoryFileDialog";
-import { FILE_LINK_EVENT, type FileLinkEventDetail } from "@/lib/fileLink";
+import { MemoryFileDialog, MemoryMarkdownPreview } from "@/app/components/MemoryFileDialog";
+import { MarkdownSidebar } from "@/app/hooks/useMarkdownSidebar";
+import { FILE_LINK_EVENT, isMarkdownFile, type FileLinkEventDetail } from "@/lib/fileLink";
 import {
   parseModelCommand,
   type ModelOverride,
@@ -479,10 +480,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       // Items leaving the queue do NOT advance the cursor here — only the head
       // draining into the thread does (manual removal is not progress).
     }, [queuedMessages.length]);
-    // Inline file paths in agent messages are rendered as click-to-open links
-    // by MarkdownContent. They dispatch a window event with the resolved
-    // workspace / memory path; we open the matching modal over the chat so
-    // workspace and memory feel uniform to the user (no view switch).
+    const openMarkdown = React.useContext(MarkdownSidebar)?.open;
     const [workspaceFilePath, setWorkspaceFilePath] = useState<string | null>(
       null
     );
@@ -491,7 +489,25 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       const onOpenFile = (e: Event) => {
         const detail = (e as CustomEvent<FileLinkEventDetail>).detail;
         if (!detail) return;
-        if (detail.kind === "memory") {
+        if (isMarkdownFile(detail.path) && openMarkdown) {
+          setWorkspaceFilePath(null);
+          setMemoryFilePath(null);
+          if (detail.kind === "memory") {
+            openMarkdown(close => <MemoryMarkdownPreview path={detail.path} onClose={close} />);
+          } else {
+            const source = detail.origin;
+            if (source && !source.threadId) {
+              toast.error("找不到此文件的来源会话。");
+              return;
+            }
+            openMarkdown(close => <WorkspaceFileDialog
+              inline linked path={detail.path} onClose={close}
+              previewThreadId={source?.threadId ?? undefined}
+              sourceRun={source?.sourceRun} sourceLabel={source?.sourceLabel}
+              readOnly={source?.readOnly || visible === false}
+            />);
+          }
+        } else if (detail.kind === "memory") {
           setMemoryFilePath(detail.path);
         } else {
           setWorkspaceFilePath(detail.path);
@@ -499,7 +515,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       };
       window.addEventListener(FILE_LINK_EVENT, onOpenFile);
       return () => window.removeEventListener(FILE_LINK_EVENT, onOpenFile);
-    }, []);
+    }, [openMarkdown, visible]);
     // Auto-approve is per-thread and persisted (see lib/autoApprove): it follows
     // the conversation across view switches (Skills/Memory unmount this), thread
     // switches, and reloads. Seed from storage for whatever thread is active on

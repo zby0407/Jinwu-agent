@@ -15,6 +15,8 @@ import { Button } from "@/components/ui/button";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { oneDark } from "react-syntax-highlighter/dist/esm/styles/prism";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
+import { FileOriginContext, MarkdownSidebar } from "@/app/hooks/useMarkdownSidebar";
+import { isMarkdownFile } from "@/lib/fileLink";
 import { SelectionActionMenu } from "@/app/components/SelectionActionMenu";
 import { useQueryState } from "nuqs";
 import { toast } from "sonner";
@@ -111,6 +113,7 @@ export const WorkspaceFileDialog = React.memo<{
   sourceLabel?: string;
   /** Render inside the current file browser instead of opening a modal. */
   inline?: boolean;
+  linked?: boolean;
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
 }>(({
@@ -123,6 +126,7 @@ export const WorkspaceFileDialog = React.memo<{
   sourceRun,
   sourceLabel,
   inline = false,
+  linked = false,
   expanded = false,
   onExpandedChange,
 }) => {
@@ -143,7 +147,7 @@ export const WorkspaceFileDialog = React.memo<{
   const [deleting, setDeleting] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [discardAction, setDiscardAction] = useState<
-    "close" | "cancel-edit" | null
+    "close" | "cancel-edit" | (() => void) | null
   >(null);
 
   // Suppress state updates after unmount — closing the inspector panel mid
@@ -172,7 +176,7 @@ export const WorkspaceFileDialog = React.memo<{
   // before it reaches the drawer's own close handler.
   useEffect(() => {
     if (!inline) return;
-    document.getElementById("workspace-file-preview")?.focus({ preventScroll: true });
+    previewRef.current?.closest("section")?.focus({ preventScroll: true });
   }, [inline, path]);
 
   useEffect(() => {
@@ -211,12 +215,19 @@ export const WorkspaceFileDialog = React.memo<{
     };
   }, [path, kind, tooBigForText, threadId, sourceRun, reloadKey]);
 
+  const dirty = showEditing && content !== null && draft !== content;
+  const confirmLeave = React.useContext(MarkdownSidebar)?.confirmLeave;
+  useEffect(() => {
+    if (!linked || !dirty || !confirmLeave) return;
+    confirmLeave.current = action => setDiscardAction(() => action);
+    return () => { confirmLeave.current = null; };
+  }, [linked, dirty, confirmLeave]);
+
   if (!path) return null;
 
-  const isMarkdown = ext === "md" || ext === "markdown";
+  const isMarkdown = isMarkdownFile(path);
   const language = LANGUAGE_MAP[ext] || "text";
 
-  const dirty = showEditing && content !== null && draft !== content;
   const runOrConfirmDiscard = (action: "close" | "cancel-edit") => {
     if (!dirty) {
       if (action === "close") onClose();
@@ -291,6 +302,7 @@ export const WorkspaceFileDialog = React.memo<{
   const confirmDiscardChanges = () => {
     const action = discardAction;
     setDiscardAction(null);
+    if (typeof action === "function") action();
     if (action === "close") onClose();
     if (action === "cancel-edit") setEditing(false);
   };
@@ -310,7 +322,7 @@ export const WorkspaceFileDialog = React.memo<{
       <PreviewSurface
         {...(inline
           ? {
-              id: "workspace-file-preview",
+              id: linked ? "linked-file-preview" : "workspace-file-preview",
               tabIndex: -1,
               "aria-label": `文件预览 ${path}`,
               onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
@@ -332,7 +344,9 @@ export const WorkspaceFileDialog = React.memo<{
             })}
         className={
           inline
-            ? "flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-border/70 bg-background/45 p-3"
+            ? linked
+              ? "flex h-full min-h-0 flex-col overflow-hidden p-3 outline-none"
+              : "flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-border/70 bg-background/45 p-3"
             : "flex h-[92vh] max-h-[92vh] w-[calc(100vw-1rem)] max-w-[calc(100vw-1rem)] flex-col p-4 sm:w-[98vw] sm:max-w-[98vw] sm:p-6"
         }
       >
@@ -350,11 +364,11 @@ export const WorkspaceFileDialog = React.memo<{
                   size="sm"
                   className="h-8 shrink-0 gap-1 px-2"
                   onClick={requestClose}
-                  aria-label="返回文件列表"
-                  title="返回文件列表"
+                  aria-label={linked ? "关闭预览" : "返回文件列表"}
+                  title={linked ? "关闭预览" : "返回文件列表"}
                 >
                   <ChevronLeft className="size-4" aria-hidden="true" />
-                  <span className="hidden sm:inline">文件</span>
+                  <span className={linked ? undefined : "hidden sm:inline"}>{linked ? "返回" : "文件"}</span>
                 </Button>
               )}
               <FileText
@@ -564,12 +578,12 @@ export const WorkspaceFileDialog = React.memo<{
           )}
 
           <div ref={previewRef} tabIndex={-1} className="relative min-h-0 flex-1 overflow-hidden outline-none">
-            {threadId && !(sourceRun && immutable) && isMarkdown && !showEditing && !loading && !error && content && (
+            {threadId && !(readOnly || (sourceRun && immutable)) && isMarkdown && !showEditing && !loading && !error && content && (
               <SelectionActionMenu
                 key={`${threadId}:${path}:${reloadKey}`}
                 containerRef={previewRef}
                 fileSource={{ threadId, path }}
-                onStaged={inline ? undefined : onClose}
+                onStaged={inline && !linked ? undefined : onClose}
               />
             )}
             {showEditing ? (
@@ -680,14 +694,16 @@ export const WorkspaceFileDialog = React.memo<{
                   {content && content.length > 0 ? (
                     isMarkdown ? (
                       <div data-jw-file-selectable="true" className="rounded-md p-2 sm:p-4">
-                        <MarkdownContent
-                          content={content}
-                          workspaceDocumentPath={path}
-                          projectFileUrl={sourceRun && immutable
-                            ? (relative) => workspaceFileUrl(relative, false, threadId, sourceRun)
-                            : undefined}
-                          allowHorizontalOverflow
-                        />
+                        <FileOriginContext.Provider value={{ threadId, sourceRun, sourceLabel, readOnly: immutable }}>
+                          <MarkdownContent
+                            content={content}
+                            workspaceDocumentPath={path}
+                            projectFileUrl={sourceRun && immutable
+                              ? (relative) => workspaceFileUrl(relative, false, threadId, sourceRun)
+                              : undefined}
+                            allowHorizontalOverflow
+                          />
+                        </FileOriginContext.Provider>
                       </div>
                     ) : (
                       <SyntaxHighlighter

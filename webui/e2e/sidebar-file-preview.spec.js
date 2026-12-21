@@ -282,7 +282,7 @@ test("project files survive a session switch and preview the chosen source only"
   });
   await page.route("**/api/workspace/file?**", (route) => {
     const query = new URL(route.request().url()).searchParams;
-    return route.fulfill({ body: `${query.get("threadId")} / ${query.get("sourceRun")}` });
+    return route.fulfill({ body: `${query.get("threadId")} / ${query.get("sourceRun")}\n\n[附录](appendix.MARKDOWN)` });
   });
   await page.goto(`/?threadId=${THREAD_ID}&inspector=1`);
   const panel = page.getByRole("tabpanel", { name: "工作区" });
@@ -292,6 +292,16 @@ test("project files survive a session switch and preview the chosen source only"
   await panel.getByText("历史记录", { exact: true }).click();
   await expect(panel.getByText(`${second} / old`)).toBeVisible();
   await expect(panel.getByRole("button", { name: "删除" })).toHaveCount(0);
+  await panel.getByRole("button", { name: "附录" }).click();
+  const appendix = drawer(page).getByRole("region", { name: "文件预览 deliverables/appendix.MARKDOWN" });
+  await expect(appendix.getByText(`${second} / old`)).toBeVisible();
+  await expect(appendix.getByRole("button", { name: "编辑文件" })).toHaveCount(0);
+  const href = await appendix.getByRole("link", { name: "下载" }).getAttribute("href");
+  expect(Object.fromEntries(new URL(href, page.url()).searchParams)).toEqual({
+    threadId: second, sourceRun: "old", path: "deliverables/appendix.MARKDOWN", download: "1",
+  });
+  await appendix.getByRole("button", { name: "关闭预览" }).click();
+  await expect(panel.getByText(`${second} / old`)).toBeVisible();
   await panel.getByRole("button", { name: "返回文件列表" }).click();
   await panel.getByRole("button", { name: "按类型" }).click();
   await panel.getByText(/项目共享 \/ deliverables/).click();
@@ -300,6 +310,81 @@ test("project files survive a session switch and preview the chosen source only"
   await expect(panel.getByText("项目文件 · beta")).toBeVisible();
   await expect(panel.getByText("工作区中暂无文件")).toBeVisible();
   await expect(panel.getByText(/report\.md|历史记录/)).toHaveCount(0);
+});
+
+test("file links switch in place, returning to the active inspector without opening external links", async ({ page }) => {
+  backend.runtime = "codex";
+  backend.items.push({
+    id: "m2", type: "agentMessage", turnId: "turn-1", phase: "final",
+    text: "[本次报告](deliverables/solar%20peak.MARKDOWN#结果) · `/memories/profile/notes.MD` · [参考资料](https://example.org/notes.md) · `./analysis.py`",
+  });
+  await page.route("**/api/workspace/file?**", route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get("path") !== "deliverables/solar peak.MARKDOWN") return route.fallback();
+    return route.fulfill({ body: "# 报告正文\n\n[下一个](report.md)" });
+  });
+  await page.route("**/api/memory?path=profile%2Fnotes.MD", route => route.fulfill({ json: { content: "# 记忆正文" } }));
+  await page.goto(`/?threadId=${THREAD_ID}&inspector=1&inspectorTab=git`);
+  const tab = drawer(page).getByRole("tab", { name: "git" });
+  await expect(tab).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("link", { name: "参考资料" })).toHaveAttribute("href", "https://example.org/notes.md");
+  await page.getByRole("button", { name: "本次报告" }).click();
+  await expect(drawer(page).getByRole("heading", { name: "报告正文" })).toBeVisible();
+  await drawer(page).getByRole("button", { name: "下一个" }).click();
+  await expect(drawer(page).getByRole("heading", { name: "太阳周期 25 峰值报告" })).toBeVisible();
+  await page.getByTitle("打开 /memories/profile/notes.MD").click();
+  await expect(drawer(page).getByRole("heading", { name: "记忆正文" })).toBeVisible();
+  await expect(drawer(page).getByRole("button", { name: "编辑文件" })).toHaveCount(0);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(page.context().pages()).toHaveLength(1);
+  await page.keyboard.press("Escape");
+  await expect(tab).toHaveAttribute("aria-selected", "true");
+  await page.getByTitle("打开 ./analysis.py").click();
+  await expect(page.getByRole("dialog")).toContainText("import numpy");
+});
+
+test("workbench banner and inbox preview the same cron run without exposing the chat workspace", async ({ page }) => {
+  await page.route("**/be/api/solar-live/overview", route => route.fulfill({ status: 503, json: {} }));
+  await page.route("**/be/api/data-sources", route => route.fulfill({ json: { sources: [] } }));
+  await page.route("**/be/api/cron/messages?**", route => route.fulfill({ json: { messages: [{
+    runId: "run-42", jobName: "观测周报", status: "completed", feedback: "完成",
+    deliverables: [{ name: "weekly/summary.MD", size: 64 }, { name: "weekly/info.txt", size: 20 }],
+  }] } }));
+  await page.route("**/be/api/cron/runs/run-42/file?**", route => route.fulfill({ body: "# 周报内容" }));
+  await page.goto("/?view=home");
+  for (const feed of ["会话记录", "定时消息"]) {
+    await page.getByRole("tab", { name: new RegExp(feed) }).click();
+    await page.getByRole("button", { name: /summary.MD/ }).click();
+    await expect(drawer(page).getByRole("heading", { name: "周报内容" })).toBeVisible();
+    await expect(drawer(page).getByRole("link", { name: "下载" })).toHaveAttribute("href", /\/be\/api\/cron\/runs\/run-42\/file\?path=weekly%2Fsummary.MD&download=1/);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page).toHaveURL(/view=home/);
+    await drawer(page).getByRole("button", { name: "关闭预览" }).click();
+    await expect(page.getByRole("tab", { name: new RegExp(feed) })).toHaveAttribute("aria-selected", "true");
+  }
+  await page.getByRole("button", { name: /info.txt/ }).click();
+  await expect(page.getByRole("dialog", { name: /info.txt/ })).toBeVisible();
+  expect(backend.files).toEqual([]);
+});
+
+test("switching links or toggling the sidebar protects an unsaved Markdown edit", async ({ page }) => {
+  backend.runtime = "codex";
+  backend.items.push({
+    id: "m2", type: "agentMessage", turnId: "turn-1", phase: "final",
+    text: "本次报告：deliverables/report.md，附录：work/broken.MD",
+  });
+  await page.goto(`/?threadId=${THREAD_ID}`);
+  await page.getByTitle("打开 deliverables/report.md").click();
+  await drawer(page).getByRole("button", { name: "编辑文件" }).click();
+  const editor = drawer(page).getByRole("textbox", { name: "文件内容" });
+  await editor.fill("未保存的报告修改");
+  await page.locator("#workspace-sidebar-toggle").click();
+  await page.getByRole("button", { name: "继续编辑" }).click();
+  await expect(editor).toHaveValue("未保存的报告修改");
+  await page.getByTitle("打开 work/broken.MD").click();
+  await page.getByRole("button", { name: "放弃更改" }).click();
+  await expect(drawer(page).getByRole("region", { name: "文件预览 work/broken.MD" })).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 });
 
 test("workspace files preview inside the sidebar and return to the list", async ({ page }) => {
@@ -765,7 +850,7 @@ test("URL history navigation clears staged file annotations before entering anot
 });
 
 for (const width of [1440, 390]) {
-  test(`chat-linked Markdown modal keeps annotation controls visible and supports Escape at ${width}px`, async ({ page }) => {
+  test(`chat-linked Markdown sidebar keeps annotation controls visible and supports Escape at ${width}px`, async ({ page }) => {
     backend.runtime = "codex";
     backend.items.push({
       id: "m2", type: "agentMessage", turnId: "turn-1", phase: "final",
@@ -773,9 +858,14 @@ for (const width of [1440, 390]) {
     });
     await page.setViewportSize({ width, height: 900 });
     await page.goto(`/?threadId=${THREAD_ID}`);
+    const composer = page.locator("textarea").first();
+    await composer.fill("这是未发送的草稿。");
     await page.getByTitle("打开 deliverables/report.md", { exact: true }).click();
-    const preview = page.getByRole("dialog").filter({ has: page.getByRole("heading", { name: "太阳周期 25 峰值报告" }) });
-    await expect(preview).toBeVisible();
+    const preview = drawer(page).getByRole("region", { name: "文件预览 deliverables/report.md" });
+    await expect(preview.getByRole("heading", { name: "太阳周期 25 峰值报告" })).toBeVisible();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(drawer(page)).toHaveAttribute("data-open", "true");
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/chat-after-${width}.png`, animations: "disabled" });
     const editor = await annotate(page, "太阳周期 25 峰值报告", "从聊天文件链接添加的批注。");
     const box = await editor.boundingBox();
     const previewBox = await preview.boundingBox();
@@ -787,9 +877,11 @@ for (const width of [1440, 390]) {
     await expect(editor).toHaveCount(0);
     await expect(preview).toBeVisible();
     const reopened = await annotate(page, "太阳周期 25 峰值报告", "从聊天文件链接添加的批注。");
-    if (SHOTS) await page.screenshot({ path: `${SHOTS}/markdown-modal-${width}.png`, animations: "disabled" });
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/markdown-sidebar-${width}.png`, animations: "disabled" });
     await reopened.getByRole("button", { name: "放入输入框" }).click();
     await expect(preview).toHaveCount(0);
+    await expect(drawer(page)).toHaveAttribute("data-open", "false");
+    await expect(composer).toHaveValue(/^这是未发送的草稿。/);
     await expect(page.locator("textarea").first()).toHaveValue(/从聊天文件链接添加的批注。/);
     await expect(page.locator("textarea").first()).toBeFocused();
     expect(backend.sentMessages).toEqual([]);

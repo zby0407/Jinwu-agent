@@ -15,6 +15,8 @@ import {
   detectFileLink,
   resolveWorkspaceLink,
   dispatchFileLink,
+  isMarkdownFile,
+  type FileLink,
   FILE_LINK_HREF_PREFIX,
   rehypePathLinks,
 } from "@/lib/fileLink";
@@ -25,6 +27,7 @@ import {
   rehypeTaskLinks,
 } from "@/lib/taskLink";
 import { resolveWorkspaceImage } from "@/lib/workspaceImage";
+import { FileOriginContext } from "@/app/hooks/useMarkdownSidebar";
 import {
   collectAssistantImagesInContainer,
   useChatFeedback,
@@ -159,6 +162,8 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
     genuiSessionId,
     genuiFenceKey,
   }) => {
+    const origin = React.useContext(FileOriginContext);
+    const openFile = (link: FileLink) => dispatchFileLink({ ...link, origin });
     return (
       <div
         className={cn(
@@ -222,15 +227,12 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
                   />
                 );
               }
-              // Inline code that names a workspace or memory file becomes a
-              // click-to-open link. ChatInterface (or any ancestor) listens
-              // for `jw:open-file` and routes to the right dialog.
               const link = !projectFileUrl && !isBlock && !isLinkLabel ? detectFileLink(code) : null;
               if (link) {
                 return (
                   <button
                     type="button"
-                    onClick={() => dispatchFileLink(link)}
+                    onClick={() => openFile(link)}
                     title={`打开 ${link.display}`}
                     className="rounded-sm bg-[var(--color-surface)] px-1 py-0.5 font-mono text-[0.9em] text-primary underline underline-offset-2 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
@@ -311,7 +313,7 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
                 return (
                   <button
                     type="button"
-                    onClick={() => dispatchFileLink(link)}
+                    onClick={() => openFile(link)}
                     title={`打开 ${link.display}`}
                     className="text-primary underline underline-offset-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
@@ -332,17 +334,15 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
                   </button>
                 );
               }
-              const relativeFile = href && workspaceDocumentPath
-                ? resolveWorkspaceLink(href, workspaceDocumentPath)
-                : null;
-              if (relativeFile) {
-                if (projectFileUrl) {
+              const relativeFile = href ? resolveWorkspaceLink(href, workspaceDocumentPath ?? "") : null;
+              if (relativeFile && (workspaceDocumentPath || isMarkdownFile(relativeFile.path))) {
+                if (projectFileUrl && (!isMarkdownFile(relativeFile.path) || relativeFile.kind !== "workspace")) {
                   return <a href={projectFileUrl(relativeFile.path)} download>{children}</a>;
                 }
                 return (
                   <button
                     type="button"
-                    onClick={() => dispatchFileLink(relativeFile)}
+                    onClick={() => openFile(relativeFile)}
                     title={`打开 ${relativeFile.display}`}
                     className="text-primary underline underline-offset-2 hover:text-foreground"
                   >
