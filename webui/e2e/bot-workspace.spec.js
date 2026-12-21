@@ -23,6 +23,9 @@ test("bot chat Markdown opens the collapsed mobile rail in the bot thread", asyn
   await page.getByTitle("打开 deliverables/review.md").click();
   await expect(rail(page).getByRole("heading", { name: botThreadId })).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
+  await rail(page).getByRole("button", { name: "全屏", exact: true }).click();
+  await expect(rail(page).getByRole("region", { name: /文件预览/ })).toHaveCSS("width", "390px");
+  await page.keyboard.press("Escape");
   await rail(page).getByRole("button", { name: "关闭预览" }).click();
   await expect(rail(page)).not.toBeVisible();
   await expect(page).toHaveURL(/view=bot/);
@@ -42,6 +45,9 @@ test("bot Markdown delivery reuses the task rail and preserves the comment draft
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await page.evaluate(() => document.documentElement.classList.add("dark"));
   await screenshot(page, "bot-preview-dark");
+  await preview.getByRole("button", { name: "全屏", exact: true }).click();
+  await expect(preview).toHaveCSS("width", `${page.viewportSize().width}px`);
+  await preview.getByRole("button", { name: "退出全屏" }).click();
   await page.keyboard.press("Escape");
   await expect(preview).toHaveCount(0);
   await expect(comment).toHaveValue("保留这条评论");

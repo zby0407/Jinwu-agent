@@ -16,6 +16,8 @@ import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { oneDark } from "react-syntax-highlighter/dist/esm/styles/prism";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
 import { FileOriginContext, MarkdownSidebar } from "@/app/hooks/useMarkdownSidebar";
+import { useMarkdownReading } from "@/app/hooks/useMarkdownReading";
+import { MarkdownReadingButton } from "./MarkdownSidebar";
 import { isMarkdownFile } from "@/lib/fileLink";
 import { SelectionActionMenu } from "@/app/components/SelectionActionMenu";
 import { useQueryState } from "nuqs";
@@ -216,7 +218,9 @@ export const WorkspaceFileDialog = React.memo<{
   }, [path, kind, tooBigForText, threadId, sourceRun, reloadKey]);
 
   const dirty = showEditing && content !== null && draft !== content;
-  const confirmLeave = React.useContext(MarkdownSidebar)?.confirmLeave;
+  const sidebar = React.useContext(MarkdownSidebar);
+  const confirmLeave = sidebar?.confirmLeave;
+  const reading = useMarkdownReading(linked || !sidebar?.preview);
   useEffect(() => {
     if (!linked || !dirty || !confirmLeave) return;
     confirmLeave.current = action => setDiscardAction(() => action);
@@ -323,14 +327,17 @@ export const WorkspaceFileDialog = React.memo<{
         {...(inline
           ? {
               id: linked ? "linked-file-preview" : "workspace-file-preview",
+              "data-markdown-fullscreen": reading.fullscreen || undefined,
               tabIndex: -1,
               "aria-label": `文件预览 ${path}`,
               onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
                 if (event.key !== "Escape" || event.defaultPrevented) return;
-                if (previewRef.current?.querySelector("[data-jw-selection-popover]")) return;
+                if (!event.currentTarget.contains(event.target as Node)) return;
                 event.preventDefault();
                 event.stopPropagation();
-                if (expanded) onExpandedChange?.(false);
+                if (previewRef.current?.querySelector("[data-jw-selection-popover]")) return;
+                if (reading.fullscreen) reading.toggle();
+                else if (expanded) onExpandedChange?.(false);
                 else requestClose();
               },
             }
@@ -357,7 +364,7 @@ export const WorkspaceFileDialog = React.memo<{
           )}
           <div className={`mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3 ${inline ? "" : "mb-4 gap-3 pb-4"}`}>
             <div className="flex min-w-0 items-center gap-2">
-              {inline && (
+              {inline && !reading.fullscreen && (
                 <Button
                   type="button"
                   variant="ghost"
@@ -379,8 +386,9 @@ export const WorkspaceFileDialog = React.memo<{
                 {sourceLabel ? `${sourceLabel} · ${path}` : path}
               </span>
             </div>
-            <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
-              {inline && onExpandedChange && (
+            <div className="flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1">
+              {inline && isMarkdown && <MarkdownReadingButton reading={reading} />}
+              {inline && !isMarkdown && onExpandedChange && (
                 <Button
                   type="button"
                   variant="ghost"
@@ -583,7 +591,7 @@ export const WorkspaceFileDialog = React.memo<{
                 key={`${threadId}:${path}:${reloadKey}`}
                 containerRef={previewRef}
                 fileSource={{ threadId, path }}
-                onStaged={inline && !linked ? undefined : onClose}
+                onStaged={inline && !linked ? (reading.fullscreen ? reading.toggle : undefined) : onClose}
               />
             )}
             {showEditing ? (

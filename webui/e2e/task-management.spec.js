@@ -36,9 +36,13 @@ test("create, dispatch, polling, results, complete, cancel and reopen", async ({
   await expect(preview.locator("script")).toHaveCount(0);
   await expect(preview).toContainText("<script>");
   expect(await page.evaluate(() => window.taskArtifactExecuted)).toBeUndefined();
+  await preview.getByRole("button", { name: "全屏", exact: true }).click();
+  await expect(preview).toHaveCSS("width", `${page.viewportSize().width}px`);
+  await expect(preview.getByRole("button", { name: "编辑文件" })).toHaveCount(0);
   const previewDownload = page.waitForEvent("download");
   await preview.getByRole("button", { name: "下载", exact: true }).click();
   expect((await previewDownload).suggestedFilename()).toBe("analysis.md");
+  await page.keyboard.press("Escape");
   await preview.getByRole("button", { name: "关闭预览" }).click();
   const download = page.waitForEvent("download");
   await detail(page).getByRole("button", { name: "下载 误差分析报告" }).click();

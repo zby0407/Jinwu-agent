@@ -90,6 +90,9 @@ test("a research conversation follows the swarm from draft to report without swi
   await expect(preview).toContainText("分析完成");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   if (renders) await page.screenshot({ path: `${renders}/swarm-after.png`, animations: "disabled" });
+  await preview.getByRole("button", { name: "全屏", exact: true }).click();
+  await expect(preview).toHaveCSS("width", `${page.viewportSize().width}px`);
+  await preview.getByRole("button", { name: "退出全屏" }).click();
   await preview.getByRole("button", { name: "关闭预览" }).click();
   await expect(preview).toHaveCount(0);
   await expect(progress).toBeVisible();

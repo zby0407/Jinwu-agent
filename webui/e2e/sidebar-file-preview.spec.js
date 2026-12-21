@@ -249,6 +249,18 @@ async function mockBackend(page) {
 }
 
 const drawer = (page) => page.locator(".chat-workspace-dock");
+const readingShots = process.env.MARKDOWN_READING_SHOTS;
+
+async function toggleReading(page, preview) {
+  await preview.getByRole("button", { name: "全屏", exact: true }).click();
+  await expect(preview.getByRole("button", { name: "退出全屏" })).toBeVisible();
+  const { width, height } = page.viewportSize();
+  expect(await preview.boundingBox()).toEqual({ x: 0, y: 0, width, height });
+  expect(await preview.evaluate(el => [4, innerWidth - 4].every(x =>
+    [4, innerHeight - 4].every(y => el.contains(document.elementFromPoint(x, y)))))).toBe(true);
+  expect(await page.evaluate(() => document.fullscreenElement)).toBeNull();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+}
 let backend;
 
 test.beforeEach(async ({ page }) => {
@@ -296,10 +308,13 @@ test("project files survive a session switch and preview the chosen source only"
   const appendix = drawer(page).getByRole("region", { name: "文件预览 deliverables/appendix.MARKDOWN" });
   await expect(appendix.getByText(`${second} / old`)).toBeVisible();
   await expect(appendix.getByRole("button", { name: "编辑文件" })).toHaveCount(0);
+  await toggleReading(page, appendix);
+  await expect(appendix.getByRole("button", { name: "编辑文件" })).toHaveCount(0);
   const href = await appendix.getByRole("link", { name: "下载" }).getAttribute("href");
   expect(Object.fromEntries(new URL(href, page.url()).searchParams)).toEqual({
     threadId: second, sourceRun: "old", path: "deliverables/appendix.MARKDOWN", download: "1",
   });
+  await page.keyboard.press("Escape");
   await appendix.getByRole("button", { name: "关闭预览" }).click();
   await expect(panel.getByText(`${second} / old`)).toBeVisible();
   await panel.getByRole("button", { name: "返回文件列表" }).click();
@@ -334,6 +349,9 @@ test("file links switch in place, returning to the active inspector without open
   await expect(drawer(page).getByRole("heading", { name: "太阳周期 25 峰值报告" })).toBeVisible();
   await page.getByTitle("打开 /memories/profile/notes.MD").click();
   await expect(drawer(page).getByRole("heading", { name: "记忆正文" })).toBeVisible();
+  const memory = drawer(page).getByRole("region", { name: /文件预览 .*notes.MD/ });
+  await toggleReading(page, memory);
+  await memory.getByRole("button", { name: "退出全屏" }).click();
   await expect(drawer(page).getByRole("button", { name: "编辑文件" })).toHaveCount(0);
   await expect(page.getByRole("dialog")).toHaveCount(0);
   expect(page.context().pages()).toHaveLength(1);
@@ -356,6 +374,8 @@ test("workbench banner and inbox preview the same cron run without exposing the 
     await page.getByRole("tab", { name: new RegExp(feed) }).click();
     await page.getByRole("button", { name: /summary.MD/ }).click();
     await expect(drawer(page).getByRole("heading", { name: "周报内容" })).toBeVisible();
+    await toggleReading(page, drawer(page).getByRole("region", { name: /文件预览 .*summary.MD/ }));
+    await page.keyboard.press("Escape");
     await expect(drawer(page).getByRole("link", { name: "下载" })).toHaveAttribute("href", /\/be\/api\/cron\/runs\/run-42\/file\?path=weekly%2Fsummary.MD&download=1/);
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(page).toHaveURL(/view=home/);
@@ -364,6 +384,7 @@ test("workbench banner and inbox preview the same cron run without exposing the 
   }
   await page.getByRole("button", { name: /info.txt/ }).click();
   await expect(page.getByRole("dialog", { name: /info.txt/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: "全屏", exact: true })).toHaveCount(0);
   expect(backend.files).toEqual([]);
 });
 
@@ -378,6 +399,17 @@ test("switching links or toggling the sidebar protects an unsaved Markdown edit"
   await drawer(page).getByRole("button", { name: "编辑文件" }).click();
   const editor = drawer(page).getByRole("textbox", { name: "文件内容" });
   await editor.fill("未保存的报告修改");
+  const preview = drawer(page).getByRole("region", { name: "文件预览 deliverables/report.md" });
+  await toggleReading(page, preview);
+  await expect(editor).toHaveValue("未保存的报告修改");
+  await preview.getByRole("button", { name: "取消" }).click();
+  await expect(page.getByRole("dialog", { name: "放弃未保存的更改？" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(preview.getByRole("button", { name: "退出全屏" })).toBeVisible();
+  await editor.press("Escape");
+  await expect(editor).toHaveValue("未保存的报告修改");
+  await expect(preview.getByRole("button", { name: "全屏", exact: true })).toBeVisible();
   await page.locator("#workspace-sidebar-toggle").click();
   await page.getByRole("button", { name: "继续编辑" }).click();
   await expect(editor).toHaveValue("未保存的报告修改");
@@ -385,6 +417,106 @@ test("switching links or toggling the sidebar protects an unsaved Markdown edit"
   await page.getByRole("button", { name: "放弃更改" }).click();
   await expect(drawer(page).getByRole("region", { name: "文件预览 work/broken.MD" })).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+for (const width of [1440, 390]) {
+  test(`Markdown reading preserves the current passage, draft and sidebar at ${width}px`, async ({ page }) => {
+    const segments = Array.from({ length: 18 }, (_, i) => [
+      `## ${i + 1}. 分段观测与复核`,
+      "在相同的观测时段内，先对齐日均值与平滑月均值，再比较两组模型的峰值时间。不同窗口的边界会改变局部趋势，不能仅凭单月的异常值判断活动峰值。",
+      "复核时保留原始观测日期，并单独标注缺测区间。空白值不视为零，避免低估短时间内的活动水平。",
+      "- 基线：固定时间窗的移动平均\n- 对照：按活动区分层的残差校正\n- 指标：峰值时间偏差和峰值幅度偏差",
+    ].join("\n\n"));
+    const longReport = [
+      "# 太阳周期 25 · 观测与预测",
+      "本报告使用模拟数据，示范如何对比不同时间窗口的预测结果。",
+      ...segments.slice(0, 8),
+      "## 9. 低样本区的误差",
+      "当可用观测集中在月初时，月均值主要反映前几天的活动。即使两种模型给出了接近的峰值，也需要先检查它们是否使用了同一批有效观测。",
+      "**复核办法**：分别移除月初和月末的观测，重新计算两个窗口的预测差。若差异明显扩大，在图中标明该月的样本覆盖率。",
+      "## 10. 交叉验证",
+      "按时间顺序划分训练集和验证集。每轮只使用预测起点之前的资料，避免把未来的平滑值带入模型。",
+      "- 逐月移动预测起点，记录下一季度的预测结果。\n- 在相同日期上比较基线模型与校正模型。\n- 分别汇总上升期和下降期的绝对误差。",
+      "## 11. 结论与后续观测",
+      "下一轮优先补齐时间覆盖不足的观测区间，再判断偏差是否来自模型。",
+      ...segments.slice(11),
+    ].join("\n\n");
+    let reads = 0;
+    await page.route("**/api/workspace/file?**", route => {
+      reads++;
+      return route.fulfill({ contentType: "text/markdown", body: longReport });
+    });
+    backend.runtime = "codex";
+    backend.items.push({ id: "m2", type: "agentMessage", turnId: "t", phase: "final", text: "报告已整理：`deliverables/report.md`。" });
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(`/?threadId=${THREAD_ID}`);
+    const composer = page.getByRole("textbox", { name: "消息" });
+    await composer.fill("请对比第八段与第九段的结论。");
+    if (width === 390) await page.evaluate(() => document.documentElement.classList.add("dark"));
+    if (width === 1440) await page.getByTitle("打开 deliverables/report.md").click();
+    else await openMarkdown(page);
+    const preview = drawer(page).getByRole("region", { name: "文件预览 deliverables/report.md" });
+    let passage = preview.getByRole("heading", { name: "8. 分段观测与复核", exact: true });
+    await passage.evaluate(el => el.scrollIntoView({ block: "start" }));
+    const position = () => passage.evaluate(el => el.getBoundingClientRect().top - el.closest("[data-slot=scroll-area-viewport]").getBoundingClientRect().top);
+    await expect.poll(position).toBeLessThan(2);
+    const original = await preview.boundingBox();
+    const initialReads = reads;
+    expect(initialReads).toBeGreaterThan(0);
+    if (readingShots) {
+      await page.mouse.move(0, 0);
+      await page.screenshot({ path: `${readingShots}/reading-sidebar-${width}.png`, animations: "disabled" });
+    }
+    await toggleReading(page, preview);
+    await expect.poll(async () => Math.abs(await position())).toBeLessThan(3);
+    expect((await passage.boundingBox()).width).toBeLessThanOrEqual(832);
+    if (readingShots) {
+      await page.mouse.move(0, 0);
+      await page.screenshot({ path: `${readingShots}/reading-full-${width}.png`, animations: "disabled" });
+    }
+    await page.keyboard.press("Escape");
+    await expect(preview.getByRole("button", { name: "全屏", exact: true })).toBeVisible();
+    await expect.poll(async () => Math.abs(await position())).toBeLessThan(3);
+    expect((await preview.boundingBox()).width).toBeCloseTo(original.width, 0);
+    await toggleReading(page, preview);
+    passage = preview.getByRole("heading", { name: "12. 分段观测与复核", exact: true });
+    await passage.evaluate(el => el.scrollIntoView({ block: "start" }));
+    await preview.getByRole("button", { name: "退出全屏" }).click();
+    await expect.poll(async () => Math.abs(await position())).toBeLessThan(3);
+    await expect(composer).toHaveValue("请对比第八段与第九段的结论。");
+    expect(reads).toBe(initialReads);
+    expect(page.context().pages()).toHaveLength(1);
+  });
+}
+
+test("Markdown reading keeps an in-progress annotation and Escape dismisses the inner action first", async ({ page }) => {
+  backend.runtime = "codex";
+  await page.goto(`/?threadId=${THREAD_ID}`);
+  const preview = await openMarkdown(page);
+  const editor = await annotate(page, "太阳周期 25 峰值报告", "保留正在编辑的批注");
+  await preview.getByRole("button", { name: "全屏", exact: true }).click();
+  await expect(editor.getByRole("textbox")).toHaveValue("保留正在编辑的批注");
+  await preview.getByRole("button", { name: "退出全屏" }).click();
+  await expect(editor.getByRole("textbox")).toBeInViewport();
+  await expect(editor.getByRole("textbox")).toHaveValue("保留正在编辑的批注");
+  await preview.getByRole("button", { name: "全屏", exact: true }).click();
+  await editor.getByRole("textbox").press("Escape");
+  await expect(editor).toHaveCount(0);
+  await expect(preview.getByRole("button", { name: "退出全屏" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(preview.getByRole("button", { name: "全屏", exact: true })).toBeVisible();
+  await toggleReading(page, preview);
+  const note = await annotate(page, "太阳周期 25 峰值报告", "全屏批注回填");
+  await note.getByRole("button", { name: "放入输入框" }).click();
+  const composer = page.getByRole("textbox", { name: "消息" });
+  await expect(composer).toBeFocused();
+  await expect(composer).toHaveValue(/全屏批注回填/);
+  expect(backend.sentMessages).toEqual([]);
+  await toggleReading(page, preview);
+  await preview.getByRole("button", { name: "编辑文件" }).click();
+  await page.keyboard.press("Escape");
+  await expect(preview.getByRole("button", { name: "全屏", exact: true })).toBeVisible();
+  await expect(preview.getByRole("textbox", { name: "文件内容" })).toBeVisible();
 });
 
 test("workspace files preview inside the sidebar and return to the list", async ({ page }) => {
