@@ -31,6 +31,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from . import service
+from .inquiries import discover_inquiries
 from .revisit import revisit_evidence
 from .seed import ensure_builtin_wiki
 from .store import KnowledgeStore, utc_now
@@ -353,6 +354,7 @@ def run_growth_cycle(
     return {
         "status": "ok",
         "revisited": revisit_evidence(store, limit=distill_limit),
+        "new_inquiries": discover_inquiries(store),
         "bucket": key,
         "created_at": utc_now(),
         "jobs": outcomes,

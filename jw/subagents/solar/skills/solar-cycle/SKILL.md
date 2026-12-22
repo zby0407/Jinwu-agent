@@ -67,6 +67,10 @@ force every specialist to run:
   discriminating check. Treat `pending_evidence` as limits, not findings. Only
   an authorized parent records impacts or binds a new candidate focus; never
   bypass quote grounding with a generic proposal.
+  If a gap, disagreement or counterexample changes the current decision,
+  return the question to the parent. The parent can use `jw_lit_inquire` then
+  `jw_lit_compare` for one in-scope check, local first, public academic terms
+  only with this turn's network permission. No background follow-on task.
 
 Parent agents accept honest draft, partial, checkpointed, published, and blocked
 results. They must not describe a draft as published, repackage prose as an

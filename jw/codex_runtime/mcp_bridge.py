@@ -9,12 +9,13 @@ import signal
 import sys
 import uuid
 from pathlib import Path
-from typing import Any, Union, get_args, get_origin
+from typing import Any, Literal, Union, get_args, get_origin
 from types import UnionType
 
 import yaml
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ToolAnnotations
+from pydantic import BaseModel
 
 from jw import paths as jw_paths
 from jw.memory import (
@@ -621,6 +622,119 @@ def jw_kb_caliber_change(
             "changed_by": "codex",
         },
         config=_workspace_config(workspace),
+    )
+
+
+def _inquiry_call(ctx: Context, operation: str, **arguments) -> str:
+    import hashlib
+
+    from jw.bot.service import bot_thread_id
+    from jw.codex_runtime.research_control import session_state, tool_denial
+    from jw.tools.knowledge_base import _get_store
+    from knowledge_base import inquiries
+
+    try:
+        thread_id, record, active = _task_caller(ctx)
+        workspace = Path(record["cwd"]).resolve()
+        state = session_state(workspace, record["codexThreadId"])
+        scope = state.get("scope") or {}
+        if (
+            not active
+            or active in (record.get("completedTurns") or {})
+            or state.get("thread_id") != thread_id
+            or thread_id == bot_thread_id(WORKSPACE_ROOT)
+            or scope.get("mode", "execute") != "execute"
+            or scope.get("swarm_action")
+            or scope.get("retired")
+            or tool_denial(scope, workspace, operation)
+        ):
+            return _dump({"status": "blocked", "error": "缺少有效的主会话执行授权。"})
+        turn_key = hashlib.sha256(f"{thread_id}\0{active}".encode()).hexdigest()
+    except Exception:
+        return _dump({"status": "blocked", "error": "无法核对当前回合。"})
+    try:
+        if operation == "jw_lit_compare":
+            result = inquiries.compare(_get_store(), turn_key=turn_key, **arguments)
+        else:
+            result = inquiries.inquire(
+                _get_store(),
+                turn_key=turn_key,
+                network=state.get("network") is True,
+                **arguments,
+            )
+            if "sources" in result and _flare_reply_size(result) > 11500:
+                result["previous"] = {
+                    k: v for k, v in result["previous"].items() if k != "readings"
+                }
+                for source in result["sources"]:
+                    source["abstract"] = (
+                        source["abstract"].encode()[:700].decode(errors="ignore")
+                    )
+                result["truncated"] = True
+        return _dump_compact_json(result)
+    except ValueError as exc:
+        return _dump({"status": "blocked", "error": str(exc)[:300]})
+
+
+@mcp.tool(
+    description="主会话就当前阅读、研究缺口或反例核查一次。传 inquiry_id，或脱敏 question、prior、focus（保留问题核心词并可附英文）。先查本地；仅用户允许联网时可传 public_terms（2–6 个独立、公共英文学术词，须与 focus 有交集，禁止私有信息）。本地已有两族时须说明 missing 才补查。返回版本化摘要，随后 jw_lit_compare；失败停止。"
+)
+async def jw_lit_inquire(
+    ctx: Context,
+    inquiry_id: int = 0,
+    question: str = "",
+    prior: str = "",
+    focus: str = "",
+    public_terms: list[str] | None = None,
+    missing: str = "",
+) -> str:
+    return await asyncio.to_thread(
+        _inquiry_call,
+        ctx,
+        "jw_lit_inquire",
+        inquiry_id=inquiry_id,
+        question=question,
+        prior=prior,
+        focus=focus,
+        public_terms=public_terms,
+        missing=missing,
+    )
+
+
+class InquiryReading(BaseModel):
+    source_id: str
+    revision: str
+    quote: str
+    relation: Literal["supports", "opposes", "limits", "unclear"]
+    scope: str
+    quality: str
+    interpretation: str
+
+
+@mcp.tool(
+    description="仅主会话：逐篇填本轮摘要原引（≤40 词）、范围、证据质量与解释；comparison 对照版本和分歧，judgment 说明原判断如何改变，next_check 给区分检验。无解可传空 readings；未决必填 follow_up。仅多族一致且能说明关闭依据才填 resolution（关闭核查，不晋升）。"
+)
+async def jw_lit_compare(
+    ctx: Context,
+    round_id: int,
+    readings: list[InquiryReading],
+    comparison: str,
+    judgment: str,
+    next_check: str,
+    follow_up: str = "",
+    resolution: str = "",
+) -> str:
+    return await asyncio.to_thread(
+        _inquiry_call,
+        ctx,
+        "jw_lit_compare",
+        round_id=round_id,
+        readings=[r.model_dump() for r in readings],
+        comparison=comparison,
+        judgment=judgment,
+        next_check=next_check,
+        follow_up=follow_up,
+        resolution=resolution,
     )
 
 

@@ -17,3 +17,8 @@
 `jw/subagents/solar/skills/solar-cycle/references/llm_wiki/_meta/review_questions.json`
 维护，不由运行时猜测本文含义。另回看任务中登记的待核短语和同族旧引文。
 这不是抓取清单，也不授权自动开展实验、改变当前任务或写个人记忆。
+
+上述两组只限定自动短语观察，不限定研究问题。可追溯的零结果、带不确定性的发现和待核影响
+可在成长周期转成问题。主 Agent 也可直接从当前阅读和研究提出问题，在本轮授权内先查本地、
+按需匿名补查公开摘要，逐版对照后把限制和区分检验带到下次相关研究。未决留追问，有据关闭
+的是核查而非知识审核；语义解释不是自动验证。操作边界见 `knowledge-base-agent/references/distillation.md`。

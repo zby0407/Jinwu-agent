@@ -34,6 +34,8 @@ solar-knowledge 子 Agent 的四条流程；条目写作、蒸馏、冲突、晋
    读取即溯源，purpose 写清用途（grounding / review / conflict-check）。
 3. 回答时给出条目 id + 置信度 + valid_range；candidate 条目必须标注"未晋升"。
 4. 检索无结果时如实说"知识缺口"，不要凭印象补写；缺口本身就是可回喂规划的研究问题。
+   回报会影响判断的具体问题和区分检验，不必预先登记观察词。父任务在本轮授权内按
+   `references/distillation.md` 使用 `jw_lit_inquire` → `jw_lit_compare`。只读角色不调用。
 
 ## 流程 2：摄取
 

@@ -28,8 +28,10 @@ Pure standard library; network access uses urllib only.
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import html
+import io
 import json
 import os
 import re
@@ -334,8 +336,16 @@ def validate_distill_relevance(
     }
 
 
-def _http_get(url: str, *, accept: str, headers: dict[str, str] | None = None) -> bytes:
+def _http_get(
+    url: str,
+    *,
+    accept: str,
+    headers: dict[str, str] | None = None,
+    single_attempt: bool = False,
+) -> bytes:
     request_headers = {"Accept": accept, "User-Agent": USER_AGENT}
+    if single_attempt:
+        request_headers["Accept-Encoding"] = "gzip"
     request_headers.update(headers or {})
     last_error: Exception | None = None
     for attempt in range(3):
@@ -345,8 +355,17 @@ def _http_get(url: str, *, accept: str, headers: dict[str, str] | None = None) -
             method="GET",
         )
         try:
-            with urllib.request.urlopen(request, timeout=20) as response:
+            with urllib.request.urlopen(
+                request, timeout=10 if single_attempt else 20
+            ) as response:
                 raw = response.read(MAX_REMOTE_BYTES + 1)
+                if (
+                    single_attempt
+                    and response.headers.get("Content-Encoding") == "gzip"
+                    and len(raw) <= MAX_REMOTE_BYTES
+                ):
+                    with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:
+                        raw = stream.read(MAX_REMOTE_BYTES + 1)
             if len(raw) > MAX_REMOTE_BYTES:
                 raise ContractError(
                     f"remote response exceeded {MAX_REMOTE_BYTES} bytes"
@@ -354,7 +373,11 @@ def _http_get(url: str, *, accept: str, headers: dict[str, str] | None = None) -
             return raw
         except urllib.error.HTTPError as exc:
             last_error = exc
-            if exc.code not in {429, 500, 502, 503, 504} or attempt >= 2:
+            if (
+                single_attempt
+                or exc.code not in {429, 500, 502, 503, 504}
+                or attempt >= 2
+            ):
                 raise
             retry_after = (exc.headers or {}).get("Retry-After", "")
             try:
@@ -518,6 +541,8 @@ def _search_openalex(
     from_year: int | None,
     to_year: int | None,
     sort: str,
+    *,
+    anonymous: bool = False,
 ) -> list[dict[str, Any]]:
     params: dict[str, str | int] = {
         "search": query,
@@ -527,12 +552,13 @@ def _search_openalex(
             "abstract_inverted_index,is_retracted,publication_date"
         ),
     }
-    api_key = credential_value("openalex")
-    if api_key:
-        params["api_key"] = api_key
-    mailto = credential_value("openalex_mailto") or contact_email()
-    if mailto:
-        params["mailto"] = mailto
+    if not anonymous:
+        api_key = credential_value("openalex")
+        if api_key:
+            params["api_key"] = api_key
+        mailto = credential_value("openalex_mailto") or contact_email()
+        if mailto:
+            params["mailto"] = mailto
     if sort == "recent":
         params["sort"] = "publication_date:desc"
     filters: list[str] = []
@@ -543,7 +569,10 @@ def _search_openalex(
     if filters:
         params["filter"] = ",".join(filters)
     url = OPENALEX_WORKS_URL + "?" + urllib.parse.urlencode(params)
-    payload = json.loads(_http_get(url, accept="application/json").decode("utf-8"))
+    options = {"single_attempt": True} if anonymous else {}
+    payload = json.loads(
+        _http_get(url, accept="application/json", **options).decode("utf-8")
+    )
     rows = payload.get("results") if isinstance(payload, dict) else None
     if not isinstance(rows, list):
         raise ContractError("OpenAlex returned an invalid result collection")
