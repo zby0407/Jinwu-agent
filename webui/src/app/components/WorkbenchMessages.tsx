@@ -103,7 +103,29 @@ export function DeliverablePreview({
   );
 }
 
-function MessageRow({
+function MessageRow(props: React.ComponentProps<typeof ScheduledMessageRow>) {
+  const { message } = props;
+  if (message.trigger !== "daily-papers") return <ScheduledMessageRow {...props} />;
+  const ok = message.status === "completed";
+  const record = message.runId.slice("daily-papers:".length);
+  return (
+    <li className="inbox-message" data-status={ok ? "ok" : "error"}>
+      <div className="inbox-message-head">
+        <span className="inbox-message-name">{message.jobName}</span>
+        {!ok && <span className="research-status" data-state="error">异常</span>}
+        <time className="inbox-message-time font-mono">
+          {message.completedAt && formatCompactTime(new Date(message.completedAt))}
+        </time>
+        <a className="workbench-inbox-strip-all" href={`/?view=papers&paperRecord=${encodeURIComponent(record)}`}>
+          查看推送 <ArrowRight className="size-3" aria-hidden="true" />
+        </a>
+      </div>
+      {message.feedback && <p className="inbox-message-feedback">{message.feedback}</p>}
+    </li>
+  );
+}
+
+function ScheduledMessageRow({
   message,
   onPreview,
 }: {
