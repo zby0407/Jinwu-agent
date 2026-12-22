@@ -8,11 +8,9 @@ agent freely rewriting knowledge:
                        orphans, unresolved conflicts, undistilled sources and
                        pending review patches. Reports only; a human or the
                        main agent decides the next action.
-* ``distill_queue``  — refresh the ordered list of cached sources that still
-                       lack a Wiki entry. The queue is the input for the
-                       task-bound ``lit_distill`` workflow; this job never
-                       distills by itself because distillation requires
-                       verbatim quote grounding by an agent.
+* ``distill_queue``  — refresh the list of source revisions for task-bound
+                       candidates. A separate bounded local pass compares
+                       fresh evidence with existing questions on every cycle.
 * ``feed_sync``      — incremental literature feed refresh (network; only run
                        when explicitly requested).
 * ``compile_runs``   — replay the post-run claim compiler over finalized
@@ -33,6 +31,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from . import service
+from .revisit import revisit_evidence
 from .seed import ensure_builtin_wiki
 from .store import KnowledgeStore, utc_now
 
@@ -353,6 +352,7 @@ def run_growth_cycle(
         )
     return {
         "status": "ok",
+        "revisited": revisit_evidence(store, limit=distill_limit),
         "bucket": key,
         "created_at": utc_now(),
         "jobs": outcomes,

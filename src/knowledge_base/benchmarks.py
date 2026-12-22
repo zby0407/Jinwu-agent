@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .seed import builtin_wiki_dir
+from .store import KnowledgeStore
 
 SCHEMA_VERSION = "benchmark-registry-v1"
 
@@ -129,6 +130,7 @@ def lookup_benchmarks(
     domain: str = "",
     limit: int = 6,
     benchmarks_dir: str | Path | None = None,
+    store: KnowledgeStore | None = None,
 ) -> dict[str, Any]:
     """Deterministically look up registered datasets, Tier-1/Tier-2 baselines, and pitfalls."""
 
@@ -195,6 +197,19 @@ def lookup_benchmarks(
         {k: v for k, v in rec.items() if not k.startswith("_")}
         for _, rec in scored[:limit]
     ]
+    if store is not None:
+        from .revisit import review_constraints
+
+        for item in matches:
+            checks = review_constraints(
+                store, item["dataset"], [{"id": i} for i in item.get("wiki_ids", [])]
+            )
+            if checks:
+                item["pending_evidence"] = checks
+                item["tier2_strong_baselines"] = [
+                    {"name": b["name"], "aliases": b.get("aliases", []), "metrics": {}}
+                    for b in item.get("tier2_strong_baselines", [])
+                ]
     return {
         "schema_version": SCHEMA_VERSION,
         "status": "ok" if matches else "empty",
@@ -225,6 +240,7 @@ def audit_claim_against_benchmarks(
     input_modality: str = "",
     claim_text: str = "",
     benchmarks_dir: str | Path | None = None,
+    store: KnowledgeStore | None = None,
 ) -> dict[str, Any]:
     """Audit an experiment's baselines, protocol, and wording against the SOTA registry.
 
@@ -239,6 +255,7 @@ def audit_claim_against_benchmarks(
         task=task,
         limit=3,
         benchmarks_dir=benchmarks_dir,
+        store=store,
     )
     if not lookup["benchmarks"]:
         return {
@@ -354,7 +371,8 @@ def audit_claim_against_benchmarks(
     has_overclaim = bool(_OVERCLAIM_RE.search(claim_text or ""))
     no_tier2_tested = bool(tier2) and not matched_tier2
     if (
-        no_tier2_tested
+        ref.get("pending_evidence")
+        or no_tier2_tested
         or (weak_flags and not matched_tier2)
         or (trailing_strong_sota and has_overclaim)
     ):
@@ -392,8 +410,12 @@ def audit_claim_against_benchmarks(
         )
     )
 
+    if ref.get("pending_evidence"):
+        wording_cap = "基准有未决证据，禁止移用成绩或据此宣称领先。"
+        actions[:0] = [c["text"] for c in ref["pending_evidence"]]
     return {
         "schema_version": SCHEMA_VERSION,
+        "pending_evidence": ref.get("pending_evidence", []),
         "verdict": verdict,
         "benchmark_id": ref["benchmark_id"],
         "dataset": ref["dataset"],

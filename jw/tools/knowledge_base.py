@@ -299,16 +299,21 @@ def kb_read(
         JSON string with the full entry including content and provenance.
     """
     try:
+        from knowledge_base.revisit import review_constraints
+
         ctx_agent, ctx_run_id = _run_context(config)
-        return _ok(
-            service.read(
-                _get_store(),
-                entry_id,
-                agent=agent or ctx_agent,
-                run_id=run_id or ctx_run_id,
-                purpose=purpose,
-            )
+        store = _get_store()
+        result = service.read(
+            store,
+            entry_id,
+            agent=agent or ctx_agent,
+            run_id=run_id or ctx_run_id,
+            purpose=purpose,
         )
+        result["pending_evidence"] = review_constraints(
+            store, entry_id, [result["entry"]]
+        )
+        return _ok(result)
     except Exception as exc:  # noqa: BLE001
         return _err(str(exc))
 
@@ -1135,7 +1140,7 @@ def lit_impact_record(
     Args:
         source_id: Cached literature source id.
         entry_id: Existing Wiki entry id.
-        relation: supports, contradicts, qualifies, or extends.
+        relation: supports, contradicts, qualifies, extends, needs_check or no_change.
         affected_fields: Existing content fields, optionally valid_range.
         quote: Verbatim abstract quote of at most 40 words.
         rationale: Why the quote bears on the named fields.
@@ -1357,15 +1362,13 @@ def lit_fetch(source_id: str, config: RunnableConfig = None) -> str:
         if directory is None:
             return _ok(literature.fetch_literature(store, source_id))
         _assert_literature_cache_path(directory, directory.parent)
-        source = store.resolve_lit_source(source_id)
-        if source is not None:
-            filename = literature._source_filename(str(source["source_id"]))
-            _assert_literature_cache_path(directory / filename, directory.parent)
-            _assert_literature_cache_path(
-                store.export_dir / "raw/sources" / filename, store.export_dir
-            )
         return _ok(
-            literature.fetch_literature(store, source_id, literature_dir=directory)
+            literature.fetch_literature(
+                store,
+                source_id,
+                literature_dir=directory,
+                check_path=_assert_literature_cache_path,
+            )
         )
     except Exception as exc:
         return _err(str(exc))
@@ -1613,7 +1616,7 @@ def lit_distill(
     verbatim passage (<=40 words) that hits the cached source text; fields
     without textual support must be ``"evidence_gap"``. Quotes that do not
     hit are rejected (``quote_not_grounded``). A prior ``lit_bind_task`` call
-    is mandatory; idempotency is enforced per literature family and normalized
+    is mandatory; idempotency is enforced per family, evidence revision and normalized
     focus. Single-source abstract distillation defaults to low confidence and
     cannot exceed medium. ``source_ref`` is auto-filled from DOI/URL.
 
@@ -1688,6 +1691,7 @@ def kb_benchmark_lookup(
     try:
         return _ok(
             benchmarks.lookup_benchmarks(
+                store=_get_store(),
                 query=query,
                 dataset=dataset,
                 task=task,
@@ -1731,6 +1735,7 @@ def kb_benchmark_audit(
     try:
         return _ok(
             benchmarks.audit_claim_against_benchmarks(
+                store=_get_store(),
                 dataset=dataset,
                 task=task,
                 reported_metrics=reported_metrics,

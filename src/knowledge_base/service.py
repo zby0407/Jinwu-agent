@@ -812,7 +812,9 @@ def propose_literature_patch(
             field_path="impact_id",
             suggestion="目标 Wiki 条目已不存在，请放弃该影响记录。",
         )
-    if not isinstance(field_updates, dict) or not field_updates:
+    if not isinstance(field_updates, dict) or (
+        not field_updates and not valid_range.strip()
+    ):
         raise ContractError(
             "field_updates must be a non-empty mapping",
             error_code="wiki_patch_empty",

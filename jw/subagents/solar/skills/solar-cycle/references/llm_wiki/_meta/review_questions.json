@@ -1,0 +1,30 @@
+[
+  {
+    "entry_id": "kb_data_source_jw_fd_v2_001",
+    "field": "collection_method",
+    "aliases": ["JW-FD", "JW_FD", "JW FD", "JinWu-Flare Dataset", "10.3390/universe12090281", "10.57760/sciencedb.019mg", "2608.19195"],
+    "question": "这些发布记录中的样本总体是否相同？",
+    "observation": "(?<![\\d,])(?P<count>\\d{1,3}(?:,\\d{3})+|\\d+)\\s*(?:个独立\\s*)?(?:distinct |unique |independent )?(?:NOAA\\s*)?(?:solar )?(?:active regions\\b|ARs\\b|个?活动区|个?区)",
+    "restriction": "不能跨版本移用成绩或把记录合并成同一统计口径。",
+    "next_check": "对照期刊原表和各版发布记录：样本区号清单、事件与标签定义、训练/验证/测试划分和评估脚本是否逐项一致？"
+  },
+  {
+    "entry_id": "kb_experiment_paradigm_flare_sota_benchmark_protocol_001",
+    "field": "design",
+    "aliases": ["JW-FD", "JW_FD", "JW FD", "JinWu-Flare Dataset", "10.57760/sciencedb.019mg", "2608.19195"],
+    "question": "该版切分还能支持原先的基线比较吗？",
+    "observation": "(?:rebuilt|changed|revised|updated|reconstructed|new)\\s+(?:(?:the|data|training|train|test|validation|and|event|events|labels?|region|set|AR)[ ,/–-]+){0,10}(?:splits?|partitions?|labels?)\\b|(?:重建|更新|修订|更改)[^。；]{0,20}(?:标签|切分|划分|分区)",
+    "restriction": "不能跨版本移用成绩，按区隔离也不证明时间外推能力。",
+    "next_check": "核对原表版本、样本、标签和训练/验证/测试划分；若不同，在共同切分上独立复现强基线。"
+  },
+  {
+    "entry_id": "kb_mechanism_polar_precursor_001",
+    "field": "claim",
+    "aliases": ["polar field", "polar-field", "polar precursor", "极区磁场", "极区场", "极区前兆", "极场前兆", "极场预测"],
+    "question": "极区场前兆在预报签发时是否仍优于历史均值？",
+    "requires": "precursor|polar[ -]field|cycle|forecast|minimum|historical mean|hindcast|极区|极场|活动周|历史均值|极小期|预报",
+    "observation": "(?:did not|does not|failed to|no longer|could not)\\s+(?:beat|outperform|improve|predict|exceed)|no (?:predictive )?(?:skill|advantage|improvement|gain)|(?:only after|only near|only at) (?:the )?(?:solar |cycle )?minimum|(?:未能|无法|不能|没有|并不|不再|未|不)(?:优于|超过|胜过|改善|预测|显著优于)|仅在[^。；]{0,12}极小期",
+    "restriction": "不能把事后极小期关系直接当作提前预报增益，也不能据此否定所有时段的前兆。",
+    "next_check": "冻结签发日可用的极区场和当时已知的历史均值，按活动周向前留出，在相同提前量逐周比较峰值误差；去掉事后平滑后增益是否仍在？"
+  }
+]

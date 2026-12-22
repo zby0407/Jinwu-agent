@@ -719,7 +719,41 @@ def jw_lit_bundle_read(bundle_id: str) -> str:
 
 
 @mcp.tool(
-    description="Distill one cached literature source into a candidate Wiki entry with verbatim quote grounding."
+    description="Compare an abstract quote (<=40 words) to an existing Wiki judgment. Record no_change/supports/qualifies/contradicts/needs_check/extends and the next discriminating check. Does not edit the page."
+)
+def jw_lit_impact_record(
+    source_id: str,
+    entry_id: str,
+    relation: str,
+    affected_fields: list[str],
+    quote: str,
+    rationale: str,
+    question: str,
+    next_check: str,
+    watch_phrase: str = "",
+) -> str:
+    from jw.tools.knowledge_base import lit_impact_record
+
+    return _invoke_tool(
+        lit_impact_record,
+        {
+            "source_id": source_id,
+            "entry_id": entry_id,
+            "relation": relation,
+            "affected_fields": affected_fields,
+            "quote": quote,
+            "rationale": rationale,
+            "scope": {
+                "question": question,
+                "next_check": next_check,
+                "watch_phrase": watch_phrase,
+            },
+        },
+    )
+
+
+@mcp.tool(
+    description="Only for a genuinely new page: distill a bound focus into a candidate Wiki entry with verbatim quotes. For existing judgments use jw_lit_impact_record."
 )
 def jw_lit_distill(
     source_id: str,
