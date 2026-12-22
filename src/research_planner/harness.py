@@ -492,7 +492,9 @@ def _kb_brief_context(request: dict[str, Any]) -> dict[str, Any]:
         store = KnowledgeStore()
         try:
             hits = kb_service.search(store, query, limit=5)["results"]
-            pending = review_constraints(store, query, hits)
+            pending = review_constraints(
+                store, query, hits, research_question=str(request.get("research_question") or "")
+            )
             open_conflicts = kb_service.conflicts(store)["conflicts"]
         finally:
             store.close()

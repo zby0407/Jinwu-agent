@@ -373,3 +373,121 @@ def test_compressed_public_transport_enforces_expanded_byte_limit(monkeypatch):
             accept="application/json",
             single_attempt=True,
         )
+
+
+def test_private_host_request_reaches_all_contexts(runtime, monkeypatch, tmp_path):
+    store, turn, ask, assess, workspace = runtime
+    turn("bound", network=True)
+    original = "Could cadence bias alter the polarization of radio bursts? Check PrivateObservationLabel."
+    alternate = "Is radio polarization subject to cadence bias in short bursts?"
+    neighbor = "Can cadence bias alter the duration of radio bursts?"
+    derived = "Can sample selection change measured radio polarization in bursts at low cadence?"
+    focus = "radio polarization bursts cadence bias sample selection frequency uncertainty verification missing intervals"
+    save_scope(
+        tmp_path,
+        workspace,
+        dict(
+            thread_id="main",
+            mode="execute",
+            goal=QUESTION,
+            request=original,
+            research=True,
+            inputs=[],
+        ),
+        session_id="native",
+        network=True,
+        question=QUESTION,
+    )
+    assert not review_constraints(store, original, [])
+    sent = []
+
+    def provider(url, **kwargs):
+        sent.append(parse_qs(urlsplit(url).query))
+        return b'{"results":[]}'
+
+    monkeypatch.setattr(literature, "_http_get", provider)
+    result = ask(
+        question=derived,
+        prior="Assume sampling does not matter.",
+        focus=focus,
+        public_terms=["radio", "polarization", "cadence"],
+    )
+    assert sent[0]["search"] == ["cadence polarization radio"]
+    assert "PrivateObservationLabel" not in str(sent) + str(result)
+    assert "PrivateObservationLabel" not in "\n".join(store._conn.iterdump())
+    assert assess(result["round_id"], [], **NOTES)["status"] == "insufficient"
+    for query, expected in (
+        (original, True),
+        (alternate, True),
+        (derived, True),
+        (neighbor, False),
+        (QUESTION, False),
+    ):
+        main = hook._context({"cwd": str(workspace)}, prompt=query)
+        packet = hook._wiki_context(workspace, "solar-planner", query)
+        brief = build_planning_brief(build_natural_planner_request(query))
+        for output in (main, packet, json.dumps(brief["pending_evidence"])):
+            assert (NEXT in output) is expected
+
+
+def test_abstract_budget_exposes_late_evidence_and_rejects_invisible_quotes(runtime):
+    store, turn, ask, assess, _ = runtime
+    late = "In the second cohort the ratio decreased."
+    long = store.upsert_lit_source(
+        {**SOURCE, "abstract": "A control measurement. " * 75 + late}
+    )
+    packet = ask(**GAP)
+    [source] = packet["sources"]
+    assert not source["abstract_truncated"]
+    assert source["abstract_chars"] == len(long["abstract"]) > 1000
+    assert late in source["abstract"]
+    a = reading(long, "limits", "different cohort", "survey", "not constant")
+    a["quote"] = late
+    assert assess(packet["round_id"], [a], **NOTES)["status"] == "insufficient"
+    turn("new")
+    other = store.upsert_lit_source(
+        {
+            **OTHER,
+            "abstract": "A separate survey. "
+            + "另一次对照观察。" * 1600
+            + "Hidden phrase.",
+        }
+    )
+    packet = ask(**GAP)
+    assert packet["truncated"] and bridge._flare_reply_size(packet) <= 11500
+    clipped = next(s for s in packet["sources"] if s["source_id"] == other["source_id"])
+    assert (
+        clipped["abstract_truncated"]
+        and len(clipped["abstract"]) < clipped["abstract_chars"]
+    )
+    b = reading(other, "supports", "survey", "abstract only", "similar behavior")
+    b["quote"] = "Hidden phrase."
+    assert assess(packet["round_id"], [a, b], **NOTES)["status"] == "blocked"
+    b["quote"] = "A separate survey."
+    assert (
+        assess(
+            packet["round_id"],
+            [a, b],
+            **{**NOTES, "resolution": "consistent", "follow_up": ""},
+        )["status"]
+        == "blocked"
+    )
+    assert assess(packet["round_id"], [a, b], **NOTES)["status"] == "provisional"
+    assert "截断摘要" in review_constraints(store, QUESTION, [])[0]["text"]
+
+
+def test_focus_limit_is_exposed_and_checked_before_reserving(runtime):
+    store, turn, ask, _, _ = runtime
+    tool = next(
+        t for t in asyncio.run(bridge.mcp.list_tools()) if t.name == "jw_lit_inquire"
+    )
+    assert tool.inputSchema["properties"]["focus"]["maxLength"] == 200
+    assert "research_question" not in tool.inputSchema["properties"]
+    assert "200" in ask(**{**GAP, "focus": "x" * 201})["error"]
+    packet = ask(**GAP)
+    turn("again")
+    assert "200" in ask(inquiry_id=packet["inquiry_id"], focus="x" * 201)["error"]
+    assert (
+        store._conn.execute("SELECT COUNT(*) FROM lit_inquiry_rounds").fetchone()[0]
+        == 1
+    )

@@ -9,13 +9,13 @@ import signal
 import sys
 import uuid
 from pathlib import Path
-from typing import Any, Literal, Union, get_args, get_origin
+from typing import Annotated, Any, Literal, Union, get_args, get_origin
 from types import UnionType
 
 import yaml
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ToolAnnotations
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from jw import paths as jw_paths
 from jw.memory import (
@@ -656,35 +656,32 @@ def _inquiry_call(ctx: Context, operation: str, **arguments) -> str:
         if operation == "jw_lit_compare":
             result = inquiries.compare(_get_store(), turn_key=turn_key, **arguments)
         else:
+            request = scope.get("request") or state.get("question", "")
+            if scope.get("dispatch_id") and request.startswith(
+                "请处理以下任务，并把进度和最终结果写回任务卡片。"
+            ):
+                request = state.get("question", "")
             result = inquiries.inquire(
                 _get_store(),
                 turn_key=turn_key,
                 network=state.get("network") is True,
+                research_question=request,
                 **arguments,
             )
-            if "sources" in result and _flare_reply_size(result) > 11500:
-                result["previous"] = {
-                    k: v for k, v in result["previous"].items() if k != "readings"
-                }
-                for source in result["sources"]:
-                    source["abstract"] = (
-                        source["abstract"].encode()[:700].decode(errors="ignore")
-                    )
-                result["truncated"] = True
         return _dump_compact_json(result)
     except ValueError as exc:
         return _dump({"status": "blocked", "error": str(exc)[:300]})
 
 
 @mcp.tool(
-    description="主会话就当前阅读、研究缺口或反例核查一次。传 inquiry_id，或脱敏 question、prior、focus（保留问题核心词并可附英文）。先查本地；仅用户允许联网时可传 public_terms（2–6 个独立、公共英文学术词，须与 focus 有交集，禁止私有信息）。本地已有两族时须说明 missing 才补查。返回版本化摘要，随后 jw_lit_compare；失败停止。"
+    description="主会话就当前阅读、研究缺口或反例核查一次。传 inquiry_id，或脱敏 question、prior（各≤400 字符）、focus（≤200 字符，保留问题核心词并可附英文）。先查本地；仅用户允许联网时可传 public_terms（2–6 个独立、公共英文学术词，须与 focus 有交集，禁止私有信息）。本地已有两族时须说明 missing 才补查。返回版本化摘要，随后 jw_lit_compare；失败停止。"
 )
 async def jw_lit_inquire(
     ctx: Context,
     inquiry_id: int = 0,
     question: str = "",
     prior: str = "",
-    focus: str = "",
+    focus: Annotated[str, Field(max_length=200)] = "",
     public_terms: list[str] | None = None,
     missing: str = "",
 ) -> str:

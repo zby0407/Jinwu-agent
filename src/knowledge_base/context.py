@@ -563,6 +563,7 @@ def build_knowledge_context(
     """
 
     stage = normalize_stage(stage)
+    research_question = str(query or "")[:4200]
     query = " ".join(str(query or "").split())[:_MAX_QUERY_CHARS]
     limit = max(1, min(int(limit), 10))
     search_limit = max(8, limit * 3)
@@ -661,7 +662,7 @@ def build_knowledge_context(
     if entries and counts["canonical"] == 0 and status == "ok":
         gaps.append("No canonical entry matched the stage query.")
 
-    pending = review_constraints(store, query, entries)
+    pending = review_constraints(store, query, entries, research_question=research_question)
     constraints = list(pending)
     for entry in entries:
         if any(c["entry_id"] == entry["id"] for c in pending):

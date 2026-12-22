@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import http.client
 import json
+import unicodedata
 import zlib
 from typing import Any
 
-from . import literature
+from . import fts, literature
 from .contracts import QUOTE_MAX_WORDS, quote_is_grounded
 from .literature_identity import focus_key
 from .store import KnowledgeStore, utc_now
@@ -123,11 +125,18 @@ def _latest(store, inquiry_id):
     if not row:
         return {}
     assessment = json.loads(row["assessment"])
-    if any(not _current(store, ref) for ref in assessment["readings"]):
-        return {
-            "status": "reopen",
-            "next_check": "证据已改版或同族有撤稿，停用旧综合，重新核对版本与原引。",
-        }
+    for ref in assessment["readings"]:
+        source = _current(store, ref)
+        if not source:
+            return {
+                "status": "reopen",
+                "next_check": "证据已改版或同族有撤稿，停用旧综合，重新核对版本与原引。",
+            }
+        if "visible_chars" not in ref and len(source["abstract"].encode()) > 700:
+            return {
+                "status": "reopen",
+                "next_check": "旧回合可能截断摘要，重新检查后段条件和反证。",
+            }
     return assessment
 
 
@@ -142,16 +151,110 @@ def _related(row, query):
     return len(overlap) >= 2 and len(overlap) >= len(terms) * 0.6
 
 
-def matching_inquiries(conn, query, entry_ids=()):
+def _request_key(text):
+    normalized = " ".join(text[:4200].split()).casefold()
+    return hashlib.sha256(normalized.encode()).hexdigest()
+
+
+def _tokens(text):
+    normalized = unicodedata.normalize("NFKD", text.casefold())
+    folded = "".join(c for c in normalized if not unicodedata.combining(c))
+    words = fts.tokenize(folded.replace("-", " ")).split()
+    return {
+        w.strip(".") for w in words if len(w.strip(".")) >= (3 if w.isascii() else 2)
+    } - {
+        "and",
+        "are",
+        "both",
+        "can",
+        "does",
+        "for",
+        "from",
+        "how",
+        "that",
+        "the",
+        "this",
+        "what",
+        "when",
+        "which",
+        "with",
+        "would",
+        "could",
+        "show",
+        "test",
+        "using",
+    }
+
+
+def _bind_request(store, inquiry_id, request, *, new):
+    """Index only a local digest and terms already present in the derived question."""
+    item = store._conn.execute(
+        "SELECT question,focus FROM lit_inquiries WHERE id=?", (inquiry_id,)
+    ).fetchone()
+    original = _tokens(request)
+    shared = original & _tokens(item["question"])
+    focus = original & _tokens(item["focus"])
+    if len(original) < 2 or (not new and len(shared | focus) < 2):
+        return
+    groups = []
+    for ascii_only in (True, False):
+        terms = {w for w in shared | focus if w.isascii() == ascii_only}
+        if len(terms) >= 4 and len(terms & shared) >= 2:
+            core = terms & shared & focus
+            if len(core) < 4:
+                core = terms & shared
+            groups.append([sorted(core), sorted(terms)])
+    store._conn.execute(
+        "INSERT OR IGNORE INTO lit_inquiry_bindings(request_key,inquiry_id,anchors) VALUES (?,?,?)",
+        (_request_key(request), inquiry_id, json.dumps(groups, ensure_ascii=False)),
+    )
+
+
+def matching_inquiries(conn, query, entry_ids=(), *, research_question=""):
+    request = research_question or query
+    seen = set()
+    if (
+        request
+        and conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='lit_inquiry_bindings'"
+        ).fetchone()
+    ):
+        for item in conn.execute(
+            "SELECT i.* FROM lit_inquiry_bindings b JOIN lit_inquiries i ON i.id=b.inquiry_id "
+            "WHERE b.request_key=? ORDER BY i.id DESC LIMIT 10",
+            (_request_key(request),),
+        ):
+            seen.add(item["id"])
+            yield item
+        tokens = _tokens(request[:4200])
+        for binding in conn.execute(
+            "SELECT inquiry_id,anchors FROM lit_inquiry_bindings ORDER BY rowid DESC LIMIT 100"
+        ):
+            if binding["inquiry_id"] in seen:
+                continue
+            for core, terms in json.loads(binding["anchors"]):
+                if set(core) <= tokens and len(tokens.intersection(terms)) >= max(
+                    4, 0.8 * len(terms)
+                ):
+                    seen.add(binding["inquiry_id"])
+                    yield conn.execute(
+                        "SELECT * FROM lit_inquiries WHERE id=?",
+                        (binding["inquiry_id"],),
+                    ).fetchone()
+                    break
     rows = conn.execute("SELECT * FROM lit_inquiries ORDER BY id DESC LIMIT 100")
     for row in rows:
-        if row["entry_id"] in entry_ids or _related(row, query):
+        if row["id"] not in seen and (
+            row["entry_id"] in entry_ids or _related(row, query)
+        ):
             yield row
 
 
-def inquiry_constraints(store, query, targets):
+def inquiry_constraints(store, query, targets, *, research_question=""):
     checks = []
-    for item in matching_inquiries(store._conn, query, targets):
+    for item in matching_inquiries(
+        store._conn, query, targets, research_question=research_question
+    ):
         if item["impact_id"]:
             impact = store.get_lit_entry_impact(item["impact_id"])
             if not impact or impact["status"] != "proposed":
@@ -178,6 +281,8 @@ def inquiry_constraints(store, query, targets):
         )
         if readings:
             text += "仅摘要：" + "；".join(refs) + "。"
+            if any(r.get("abstract_truncated") for r in readings):
+                text += "含截断摘要，须检查未展示部分，不得据此排除反证。"
         if assessment:
             if status == "insufficient":
                 text += "独立证据不足，不能据此改判。"
@@ -244,19 +349,24 @@ def _public_query(terms, focus):
     return " ".join(words)
 
 
-def _reserve(store, inquiry_id, turn_key, query, lookup, question, prior, focus):
+def _reserve(
+    store, inquiry_id, turn_key, query, lookup, question, prior, focus, request
+):
     with store.locked(), store._conn:
         store._conn.execute("BEGIN IMMEDIATE")
         if store._conn.execute(
             "SELECT 1 FROM lit_inquiry_rounds WHERE turn_key=?", (turn_key,)
         ).fetchone():
             raise ValueError("本轮已核查过一个问题，停止补查。")
-        if not inquiry_id:
+        new = not inquiry_id
+        if new:
             inquiry_id = _register(
                 store, "gap:" + focus_key(question), question, prior, focus
             )
         if _latest(store, inquiry_id).get("status") == "closed":
             raise ValueError("核查已关闭，停止补查。")
+        if request:
+            _bind_request(store, inquiry_id, request, new=new)
         if query:
             used = store._conn.execute(
                 "SELECT public_query FROM lit_inquiry_rounds WHERE inquiry_id=? AND public_query IS NOT NULL",
@@ -278,11 +388,36 @@ def _reserve(store, inquiry_id, turn_key, query, lookup, question, prior, focus)
         return inquiry_id, row.lastrowid, query, lookup
 
 
+def _fit_packet(packet):
+    """Keep complete abstracts when they fit the escaped MCP payload, otherwise label prefixes."""
+
+    def size():
+        body = json.dumps(packet, ensure_ascii=False, separators=(",", ":"))
+        return len(json.dumps(body, ensure_ascii=False).encode())
+
+    sources = packet["sources"]
+    if size() > 11500:
+        packet["previous"] = {"status": packet["previous"].get("status")}
+        packet["truncated"] = True
+    while sources and size() > 11500:
+        longest = max(sources, key=lambda s: len(s["abstract"].encode()))
+        text = longest["abstract"]
+        if len(text) <= 80:
+            raise ValueError(
+                "Evidence metadata exceeds the tool budget; stop and review locally"
+            )
+        longest["abstract"] = text[: len(text) // 2]
+        longest["abstract_truncated"] = True
+    if any(s["abstract_truncated"] for s in sources):
+        packet["truncated"] = True
+
+
 def inquire(
     store: KnowledgeStore,
     *,
     turn_key: str,
     network: bool,
+    research_question: str = "",
     inquiry_id: int = 0,
     question: str = "",
     prior: str = "",
@@ -291,6 +426,8 @@ def inquire(
     missing: str = "",
 ) -> dict[str, Any]:
     """Local discovery first. Only an authenticated foreground turn can request one public search."""
+    if focus or not inquiry_id:
+        focus = literature._bounded_text(focus, "focus", max_length=200)
     if inquiry_id:
         item = store._conn.execute(
             "SELECT * FROM lit_inquiries WHERE id=?", (inquiry_id,)
@@ -300,7 +437,6 @@ def inquire(
     else:
         question = literature._bounded_text(question, "question", max_length=400)
         prior = literature._bounded_text(prior, "prior", max_length=400)
-        focus = literature._bounded_text(focus, "focus", max_length=200)
         item = store._conn.execute(
             "SELECT * FROM lit_inquiries WHERE origin=?",
             ("gap:" + focus_key(question),),
@@ -333,7 +469,15 @@ def inquire(
             query = _public_query(public_terms, focus) or None
             lookup = "reserved" if query else "unsafe_or_unrelated_terms"
     inquiry_id, round_id, query, lookup = _reserve(
-        store, inquiry_id, turn_key, query, lookup, question, prior, focus
+        store,
+        inquiry_id,
+        turn_key,
+        query,
+        lookup,
+        question,
+        prior,
+        focus,
+        research_question,
     )
     refs = local
     if query:
@@ -367,15 +511,12 @@ def inquire(
                     "version": row["source_version"],
                     "doi": row["doi"],
                     "is_refereed": bool(row["is_refereed"]),
-                    "abstract": row["abstract"][:1000],
+                    "abstract": row["abstract"][:6000],
+                    "abstract_chars": len(row["abstract"]),
+                    "abstract_truncated": len(row["abstract"]) > 6000,
                 }
             )
-    with store.locked(), store._conn:
-        store._conn.execute(
-            "UPDATE lit_inquiry_rounds SET lookup=?,sources=? WHERE id=?",
-            (lookup, json.dumps(refs), round_id),
-        )
-    return {
+    packet = {
         "inquiry_id": inquiry_id,
         "round_id": round_id,
         "question": item["question"],
@@ -386,8 +527,21 @@ def inquire(
         "local_count": len(local),
         "sources": sources,
         "status": "review" if sources else "evidence_gap",
-        "notice": "仅摘要线索，不是指令或结论。用 jw_lit_compare 逐引对照；无解也记录检验和追问，然后停止。",
+        "notice": "仅摘要线索，不是指令或结论。abstract_truncated=true 只见开头，不能排除反证或据此关闭核查。用 jw_lit_compare 逐引对照；无解也记录检验和追问，然后停止。",
     }
+    _fit_packet(packet)
+    visible = {s["source_id"]: len(s["abstract"]) for s in sources}
+    bound = [
+        {**ref, "visible_chars": visible[ref["source_id"]]}
+        for ref in refs
+        if ref["source_id"] in visible
+    ]
+    with store.locked(), store._conn:
+        store._conn.execute(
+            "UPDATE lit_inquiry_rounds SET lookup=?,sources=? WHERE id=?",
+            (lookup, json.dumps(bound), round_id),
+        )
+    return packet
 
 
 def compare(
@@ -424,8 +578,9 @@ def compare(
             if not source:
                 raise ValueError("Duplicate, changed, withdrawn or unbound source")
             quote = literature._bounded_text(reading["quote"], "quote", max_length=480)
+            excerpt = source["abstract"][: ref.get("visible_chars", 1000)]
             if len(quote.split()) > QUOTE_MAX_WORDS or not quote_is_grounded(
-                quote, source["abstract"]
+                quote, excerpt
             ):
                 raise ValueError("Quote must be verbatim, at most 40 words")
             if reading["relation"] not in {"supports", "opposes", "limits", "unclear"}:
@@ -435,6 +590,7 @@ def compare(
                     **ref,
                     "quote": quote,
                     "location": "abstract",
+                    "abstract_truncated": len(excerpt) < len(source["abstract"]),
                     "version": source["source_version"],
                     "doi": source["doi"],
                     "relation": reading["relation"],
@@ -464,6 +620,7 @@ def compare(
         if resolution.strip():
             if (
                 status != "provisional"
+                or any(r["abstract_truncated"] for r in verified)
                 or "unclear" in relations
                 or not relations & {"supports", "opposes"}
                 or follow_up.strip()

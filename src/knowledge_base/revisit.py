@@ -303,7 +303,11 @@ def revisit_evidence(store: KnowledgeStore, *, limit: int = 5) -> list[dict[str,
 
 
 def review_constraints(
-    store: KnowledgeStore, query: str, entries: list[dict[str, Any]]
+    store: KnowledgeStore,
+    query: str,
+    entries: list[dict[str, Any]],
+    *,
+    research_question: str = "",
 ) -> list[dict[str, str]]:
     """Use precise subject aliases for curated questions, not incidental FTS hits."""
     questions = [
@@ -312,7 +316,9 @@ def review_constraints(
     ]
     targets = {q["entry_id"] for q in questions if _matches(q, query)}
     controlled = {q["entry_id"] for q in questions}
-    constraints = inquiry_constraints(store, query, targets | {query})
+    constraints = inquiry_constraints(
+        store, query, targets | {query}, research_question=research_question
+    )
     targets.update(
         e["id"] for e in entries if e["id"] not in controlled or e["id"] == query
     )

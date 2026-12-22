@@ -192,6 +192,12 @@ CREATE TABLE IF NOT EXISTS lit_inquiries (
   question TEXT NOT NULL, prior TEXT NOT NULL, focus TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS lit_inquiry_bindings (
+  request_key TEXT NOT NULL,
+  inquiry_id INTEGER NOT NULL REFERENCES lit_inquiries(id),
+  anchors TEXT NOT NULL,
+  PRIMARY KEY(request_key, inquiry_id)
+);
 CREATE TABLE IF NOT EXISTS lit_inquiry_rounds (
   id INTEGER PRIMARY KEY,
   inquiry_id INTEGER NOT NULL REFERENCES lit_inquiries(id),
