@@ -22,6 +22,10 @@ encyclopedia. JSONbook is an offline reference collection used to write and
 review compact canonical entries. Raw book chunks do not belong in this
 directory.
 
+The [solar research evidence map](_meta/sources/solar_research_evidence.md)
+links supporting chapters, papers and product versions to the entries they
+constrain. It is a review aid, not a runtime seed or an independent replication.
+
 ## Runtime reading contract
 
 1. Always read the files listed under `always_load` in

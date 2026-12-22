@@ -309,7 +309,7 @@ entries:
 - id: kb_data_source_polar_field_001
   type: data_source
   module: data_sources
-  title_zh: 极区磁场观测数据（WSO/MWO/MDI/HMI与怀柔SMFT）
+  title_zh: 极区磁场观测数据：怀柔 SMFT 标定与 WSO、SDO/HMI 对照
   state: seeded
   priority: P0
   path: data_source_polar_field.md
@@ -344,7 +344,7 @@ entries:
 - id: kb_data_source_hmi_sharp_001
   type: data_source
   module: data_sources
-  title_zh: SDO/HMI Space-weather Active Region Patches
+  title_zh: SDO/HMI 视向磁图与 SHARP 矢量活动区：选型、掩膜和延迟
   state: seeded
   priority: P0
   path: data_source_hmi_sharp.md
@@ -379,7 +379,7 @@ entries:
 - id: kb_experiment_paradigm_backtest_001
   type: experiment_paradigm
   module: experiment_paradigms
-  title_zh: 跨活动周留一回测
+  title_zh: 跨活动周向前回测与留一敏感性
   state: seeded
   priority: P0
   path: experiment_paradigm_backtest.md
@@ -407,7 +407,7 @@ entries:
 - id: kb_experiment_paradigm_polar_precursor_001
   type: experiment_paradigm
   module: experiment_paradigms
-  title_zh: 极区前兆历史验证
+  title_zh: 极区前兆历史验证：怀柔磁场与活动周峰值预测
   state: seeded
   priority: P0
   path: experiment_paradigm_polar_precursor.md

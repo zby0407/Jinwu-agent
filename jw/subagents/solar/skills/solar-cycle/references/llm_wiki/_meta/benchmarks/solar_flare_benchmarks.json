@@ -16,7 +16,7 @@
       "split_protocol": "AR-disjoint stratified rejection sampling 8:1:1 (seed 3970); 2,469 train / 307 val / 307 test ARs",
       "input_modality": "SDO/HMI LoS magnetograms (FITS/PNG B_th=800 G compromise; 10 clips 200-2000 G), 29 magnetic features (CSV), MP4 evolution videos",
       "label_caliber": "NOAA GOES XRA pre-eruption window Begin - h <= t < Begin; test positive rate ~5.64% (11,113 / 197,043)",
-      "source_ref": "Shao et al. 2026, Universe 12(9), 281, doi:10.3390/universe12090281, arXiv:2608.19195",
+      "source_ref": "Shao et al. 2026, arXiv:2608.19195v3 Tables 6–9 (not the 3,064-AR journal edition); ScienceDB doi:10.57760/sciencedb.019mg (800 G only)",
       "wiki_ids": [
         "kb_data_source_jw_fd_v2_001",
         "kb_experiment_paradigm_flare_sota_benchmark_protocol_001",
@@ -33,36 +33,36 @@
           "aliases": ["svm", "rbf svm", "svm_29"],
           "modality": "CSV 29 magnetic features",
           "metrics": {"tss": 0.6125, "roc_auc": 0.8757, "pr_auc": 0.2981, "f1": 0.2834, "mcc": 0.3140},
-          "source_ref": "arXiv:2608.19195 Table 9"
+          "source_ref": "arXiv:2608.19195v3 Table 9"
         },
         {
           "name": "ResNet-152",
           "aliases": ["resnet-152", "resnet152"],
           "modality": "PNG B_th=800 G",
           "metrics": {"tss": 0.6611, "roc_auc": 0.9127, "pr_auc": 0.3923, "f1": 0.3357, "mcc": 0.3653},
-          "source_ref": "arXiv:2608.19195 Table 9"
+          "source_ref": "arXiv:2608.19195v3 Table 9"
         },
         {
           "name": "ViT-B/16",
           "aliases": ["vit-b/16", "vit_b_16", "vit-b"],
           "modality": "PNG B_th=800 G",
           "metrics": {"tss": 0.6801, "roc_auc": 0.9159, "pr_auc": 0.3428, "f1": 0.2924, "mcc": 0.3383},
-          "source_ref": "arXiv:2608.19195 Table 9"
+          "source_ref": "arXiv:2608.19195v3 Table 9"
         },
         {
           "name": "Swin-B",
           "aliases": ["swin-b", "swin_b", "swin"],
           "modality": "PNG B_th=800 G",
           "metrics": {"tss": 0.6960, "roc_auc": 0.9178, "pr_auc": 0.3758, "f1": 0.3113, "mcc": 0.3562},
-          "notes": "At B_th=1600-2000 G (Table 8), Swin-B achieves ROC-AUC 0.9248-0.9256 and PR-AUC 0.4250",
-          "source_ref": "arXiv:2608.19195 Table 8 & Table 9"
+          "notes": "arXiv v3 Table 8 uses a fixed threshold of 0.5 (PR-AUC 0.4250 at 1600 G); Table 9 tunes the decision threshold on validation.",
+          "source_ref": "arXiv:2608.19195v3 Table 8 & Table 9"
         }
       ],
       "weak_baseline_patterns": ["deit_feature_logreg", "deit-tiny", "deit+feature", "frozen_deit", "feature_logreg"],
       "known_pitfalls": [
         "AR-disjoint seed 3970 tests unseen active-region generalization across 2011-2025 and is NOT equivalent to chronological year-forward (e.g. <=2022 -> 2024-2025) generalization.",
         "MP4-decoded low-resolution JPEG caches degrade visual fidelity relative to 600x600 PNG/FITS and must be disclosed.",
-        "LoS magnetograms only (no SHARP vector field or AIA EUV); |longitude| <= 60 deg filter excludes limb ARs.",
+        "LoS magnetograms only (no SHARP vector field or AIA EUV); |longitude| <= 60 deg filter excludes limb ARs. ScienceDB distributes the 800 G variant, not raw FITS or all clips. Recount positives: v3 Table 7 totals 103,393 vs 103,626 in Data Availability.",
         "Beating only a frozen tiny backbone linear probe (e.g., DeiT-Tiny + logreg) does not establish SOTA."
       ]
     },
@@ -79,7 +79,7 @@
       "split_protocol": "AR-disjoint 8:1:1 (seed 3970)",
       "input_modality": "PNG B_th=800 G / 29 magnetic features",
       "label_caliber": "NOAA GOES XRA pre-eruption window",
-      "source_ref": "Shao et al. 2026, arXiv:2608.19195 Table 9",
+      "source_ref": "Shao et al. 2026, arXiv:2608.19195v3 Table 9",
       "wiki_ids": ["kb_data_source_jw_fd_v2_001"],
       "tier1_baselines": [
         {"name": "Climatology"},
@@ -109,7 +109,7 @@
       "split_protocol": "AR-disjoint 8:1:1 (seed 3970)",
       "input_modality": "PNG B_th=800 G / 29 magnetic features",
       "label_caliber": "NOAA GOES XRA pre-eruption window (1,946 test positives)",
-      "source_ref": "Shao et al. 2026, arXiv:2608.19195 Table 9",
+      "source_ref": "Shao et al. 2026, arXiv:2608.19195v3 Table 9",
       "wiki_ids": ["kb_data_source_jw_fd_v2_001"],
       "tier1_baselines": [{"name": "Climatology"}, {"name": "Persistence"}],
       "tier2_strong_baselines": [
@@ -136,7 +136,7 @@
       "split_protocol": "AR-disjoint 8:1:1 (seed 3970)",
       "input_modality": "PNG B_th=800 G / 29 magnetic features",
       "label_caliber": "NOAA GOES XRA pre-eruption window (850 test positives)",
-      "source_ref": "Shao et al. 2026, arXiv:2608.19195 Table 9",
+      "source_ref": "Shao et al. 2026, arXiv:2608.19195v3 Table 9",
       "wiki_ids": ["kb_data_source_jw_fd_v2_001"],
       "tier1_baselines": [{"name": "Climatology"}, {"name": "Persistence"}],
       "tier2_strong_baselines": [

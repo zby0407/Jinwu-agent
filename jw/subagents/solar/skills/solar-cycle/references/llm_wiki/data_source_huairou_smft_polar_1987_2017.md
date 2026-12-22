@@ -3,14 +3,22 @@ id: kb_data_source_huairou_smft_polar_1987_2017
 type: data_source
 title: 怀柔太阳观测站 SMFT 极区纵向磁场（1987–2017）
 source_type: dataset_doc
-source_ref: "Huairou Solar Observing Station; 35 cm Solar Magnetic Field Telescope"
+source_ref: "项目分期工程记录与 load_polar_huairou.py；NADC https://nadc.china-vo.org/res/r100776/ 报告 pp.1–5；IAU FITS 4.0 https://fits.gsfc.nasa.gov/fits_standard.html §§4.4,5.3,8,9；Su et al. 2024 10.3390/universe10080314 §2.1"
 confidence: medium
 status: candidate
-valid_range: 1987-12-29 to 2017; 2010 has no accepted polar frames locally
+valid_range: 1987–2017 特定历史归档的格式与诊断，不是新用户本机库存，不保证完整覆盖或通过标定
 related_ids: [kb_data_source_huairou_smft_polar_1987_2001]
 ---
 
-## 当前状态
+## 从怀柔 FITS 头到可比较的磁场数据
+
+先按观测模式、相机、分量、单位和标定状态分期，不能仅按年份把 .dat、单层和双层 FITS 连成太阳活动周序列。下文工程统计来自既有归档记录，不代表当前用户有同一批文件或台站在缺口期没有观测。
+
+- NADC《太阳物理数据标准化规范化报告》pp.1–5 描述 UT 文件名。示例 ar88065 为 1988 年第 065 个活动区，不是 NOAA 区号。核 WAVELNTH、DATE_OBS/TIME_OBS 或 DATE-OBS；DATE 可为头创建时刻。报告是规范建议，不保证旧帧已实施。
+- FITS 4.0 §§4.4、5.3：查 HDU、BITPIX、NAXISn、字节序。整型先判 BLANK，浮点排 NaN，再按 BZERO + BSCALE × 存储值取物理量、核 BUNIT；若库已缩放勿重复。§§8–9：核 CTYPE、CRPIX、CRVAL、CDELT、旋转与投影、TIMESYS；未知指向或时标不能靠文件名补全。
+- 双层图先查配准、偏振顺序和线位；在已确认互补圆偏振且校正串扰的条件下，才把归一化差分解释为 V/I。按同日同视场 HMI 检查符号、截距和斜率，按季节、半球、场强分层留出，不能用同一批匹配像素自证。无可靠 WCS 时先恢复盘心、尺度、B₀、P 角和相机滚转，固定纬带前不做跨期定量预测。
+
+## 历史工程记录（非生产结论）
 
 1987–2001 年 `.dat` 数据已经形成日表和月表。2002–2017 本地 FITS 工程产品已于 2026-08-03 生成：
 
@@ -65,7 +73,7 @@ related_ids: [kb_data_source_huairou_smft_polar_1987_2001]
 - 默认跳过 `S*` 小视场或 `CONTENT='S'` 文件。
 - 仅接受 `npl`/`spl` 极区标识以及已知的 NAXIS、BITPIX、shape、camera 组合。
 - 本地 2010 年共 15 个 FITS，全部为 `wpl`，因此正式极区序列保留 2010 缺口。
-- 本地处理范围为 2002–2010、2015–2017；2011–2014 和 2018–2026 待服务器处理。
+- 本地处理范围为 2002–2010、2015–2017；本记录不覆盖其余年代，2020–2023 另有诊断。
 - 2002–2008 有 4 个 `CONTENT=Q/R/T/U` 非纵场文件被排除。
 - 2015-08-15 有 19 个文件的 FITS 头为全零、缺少 `SIMPLE` 卡，作为损坏文件排除。
 - 2002–2008 的 `detector_count_proxy` 与后期 `header_calibrated_proxy` 不是同一单位；合并产品只用于带分代元数据的档案和探索，禁止直接拟合跨年代绝对幅度。
@@ -90,4 +98,4 @@ python jw\subagents\solar\skills\solar-cycle\scripts\load_polar_huairou.py `
   --errors-output "artifacts/huairou_<YEAR>_errors.jsonl"
 ```
 
-服务器待处理年份分块为 2011–2014 和 2018–2026。参数确认前不得批量执行该模板。
+参数确认前不得批量执行该模板。
