@@ -586,3 +586,129 @@ entries:
   state: seeded
   priority: P0
   path: concept_solar_atmosphere_sdo_channels.md
+- id: kb_concept_cme_impact_001
+  type: concept
+  module: sun_earth
+  title_zh: 日冕物质抛射的地球命中、激波与 ICME 边界
+  state: seeded
+  priority: P0
+  path: concept_cme_impact.md
+- id: kb_mechanism_cme_eruption_001
+  type: mechanism
+  module: sun_earth
+  title_zh: CME 起爆：上覆约束、环面失稳与失败喷发
+  state: seeded
+  priority: P0
+  path: mechanism_cme_eruption.md
+- id: kb_mechanism_cme_propagation_001
+  type: mechanism
+  module: sun_earth
+  title_zh: CME 三维重建、侧翼几何与阻力传播
+  state: seeded
+  priority: P0
+  path: mechanism_cme_propagation.md
+- id: kb_data_source_cme_catalogs_001
+  type: data_source
+  module: sun_earth
+  title_zh: LASCO、DONKI、近地 ICME 表与 Earth CME Scoreboard 的配对
+  state: seeded
+  priority: P0
+  path: data_source_cme_catalogs.md
+- id: kb_experiment_paradigm_cme_arrival_001
+  type: experiment_paradigm
+  module: sun_earth
+  title_zh: CME 到达检验：先判地球命中与未命中，再评激波到时
+  state: seeded
+  priority: P0
+  path: experiment_paradigm_cme_arrival.md
+- id: kb_concept_solar_wind_targets_001
+  type: concept
+  module: sun_earth
+  title_zh: 背景太阳风、高速流和行星际磁场是不同预报目标
+  state: seeded
+  priority: P0
+  path: concept_solar_wind_targets.md
+- id: kb_mechanism_coronal_hole_wind_001
+  type: mechanism
+  module: sun_earth
+  title_zh: 冕洞开放磁通、太阳风加速与高速流复现
+  state: seeded
+  priority: P0
+  path: mechanism_coronal_hole_wind.md
+- id: kb_data_source_solar_wind_omni_001
+  type: data_source
+  module: sun_earth
+  title_zh: L1 实时太阳风与高分辨率 OMNI 的时移、坐标和质量
+  state: seeded
+  priority: P0
+  path: data_source_solar_wind_omni.md
+- id: kb_experiment_paradigm_solar_wind_recurrence_001
+  type: experiment_paradigm
+  module: sun_earth
+  title_zh: 太阳风速度和高速流相位：27 天复现基线与 Bz 反证
+  state: seeded
+  priority: P0
+  path: experiment_paradigm_solar_wind_recurrence.md
+- id: kb_concept_sep_thresholds_001
+  type: concept
+  module: sun_earth
+  title_zh: 太阳高能粒子、质子事件和辐射风暴阈值
+  state: seeded
+  priority: P0
+  path: concept_sep_thresholds.md
+- id: kb_mechanism_sep_transport_001
+  type: mechanism
+  module: sun_earth
+  title_zh: SEP 加速、磁连接与质子起始时间
+  state: seeded
+  priority: P0
+  path: mechanism_sep_transport.md
+- id: kb_data_source_goes_protons_001
+  type: data_source
+  module: sun_earth
+  title_zh: GOES 质子通量、SEISS/SGPS 能道与消息记录
+  state: seeded
+  priority: P0
+  path: data_source_goes_protons.md
+- id: kb_experiment_paradigm_sep_warning_001
+  type: experiment_paradigm
+  module: sun_earth
+  title_zh: SEP 预警提前量：质子首次越阈与全天候对照
+  state: seeded
+  priority: P0
+  path: experiment_paradigm_sep_warning.md
+- id: kb_concept_geomagnetic_indices_001
+  type: concept
+  module: sun_earth
+  title_zh: 地磁响应的两只钟：三小时 Kp 与小时 Dst
+  state: seeded
+  priority: P0
+  path: concept_geomagnetic_indices.md
+- id: kb_mechanism_magnetosphere_coupling_001
+  type: mechanism
+  module: sun_earth
+  title_zh: 从 L1 南向磁场到磁层耦合与环电流响应
+  state: seeded
+  priority: P0
+  path: mechanism_magnetosphere_coupling.md
+- id: kb_data_source_kp_dst_001
+  type: data_source
+  module: sun_earth
+  title_zh: GFZ Kp 与京都 Dst：窗口、缺测和终值修订
+  state: seeded
+  priority: P0
+  path: data_source_kp_dst.md
+- id: kb_experiment_paradigm_geomagnetic_response_001
+  type: experiment_paradigm
+  module: sun_earth
+  title_zh: L1 到近地预警：分开评估 Kp 分级与 Dst 负峰
+  state: seeded
+  priority: P0
+  path: experiment_paradigm_geomagnetic_response.md
+- id: kb_concept_sun_earth_events_001
+  type: concept
+  module: sun_earth
+  title_zh: 日地事件链的分支、反例和跨任务配对
+  state: seeded
+  priority: P0
+  path: concept_sun_earth_events.md

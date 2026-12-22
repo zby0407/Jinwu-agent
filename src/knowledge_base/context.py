@@ -169,7 +169,32 @@ _MAX_RENDER_CHARS = 16_000
 _CANDIDATE_RELEVANCE_RATIO = 0.35
 _MISMATCHED_CANDIDATE_RATIO = 0.55
 
+_SPACE_WEATHER_PATTERNS = {
+    "cme_arrival": re.compile(
+        r"(?i)日冕物质抛射|日冕仪|全晕|磁云|行星际激波|近地激波|"
+        r"coronal mass ejection|shock arrival|magnetic cloud|coronagraph|"
+        r"(?<![a-z])(?:icmes?|cmes?|lasco|enlil)(?![a-z])"
+    ),
+    "solar_wind": re.compile(
+        r"(?i)太阳风|高速流|冕洞|行星际磁场|背景风速|solar[- ]wind|"
+        r"coronal hole|(?:high[- ]speed|fast) stream|interplanetary magnetic field|"
+        r"(?<![a-z])(?:imf|omni|rtsw)(?![a-z])|gsm\s*bz|bz\s*gsm"
+    ),
+    "sep_warning": re.compile(
+        r"(?i)质子(?:事件|通量|预[警报]|暴)|太阳高能粒子|太阳质子|辐射风暴|"
+        r"solar (?:radiation storm|energetic (?:particle|proton))|"
+        r"proton (?:event|flux|storm|warning|alert|onset)|"
+        r"(?<![a-z])(?:seps?(?!\.?\s+(?:19|20)\d{2})|pfu|seiss)(?![a-z])"
+    ),
+    "geomagnetic_response": re.compile(
+        r"(?i)地磁(?:扰动|响应|活动|预报)|磁暴|环电流|日地耦合|磁层(?:的?耦合|顶|响应)|"
+        r"geomagnetic|magnetic storm|ring current|magnetospher|"
+        r"(?<![a-z])(?:kp|dst)(?![a-z])"
+    ),
+}
+
 _DOMAIN_PATTERNS: dict[str, re.Pattern[str]] = {
+    **_SPACE_WEATHER_PATTERNS,
     "flare_forecast": re.compile(
         r"(?i)(耀斑|flare|jw-?fd|swan-?sf|surya(?:bench)?|sharp\b|goes|xrs|swpc|"
         r"m1\.0|m5\.0|x1\.0|c1\.0|\btss\b|\bhss\b|pauc|pr-auc|活动区|磁图|"
@@ -265,10 +290,26 @@ def _load_bundle_entry_ids(wiki_root_str: str) -> dict[str, frozenset[str]]:
 
 
 def _detect_domain_bundles(query: str) -> set[str]:
-    text = str(query or "")
-    return {
+    text = re.sub(
+        r"(?i)(?:不考虑|不研究|不讨论|不涉及|excluding |ignore )[^，,。；;?!？]*",
+        "",
+        str(query or ""),
+    )
+    detected = {
         bundle for bundle, pattern in _DOMAIN_PATTERNS.items() if pattern.search(text)
     }
+    if "cme_arrival" in detected and re.search(r"(?i)耀斑|flare", text):
+        if re.search(r"(?i)伴[随发]|关联|associat|accompan", text) and not re.search(
+            r"(?i)地球|近地|激波|传播|三维|起爆|抵达|到达时间|earth|shock|propagat|arrival",
+            text,
+        ):
+            detected.discard("cme_arrival")
+    if detected.intersection(_SPACE_WEATHER_PATTERNS) and not re.search(
+        r"(?i)耀斑(?:概率|预报)|预测耀斑|flare (?:probabilit|forecast)|jw-?fd|swan-?sf",
+        text,
+    ):
+        detected.discard("flare_forecast")
+    return detected
 
 
 def _fts_strength(entry: dict[str, Any]) -> float:
@@ -449,11 +490,12 @@ def _select_entries(
     stage: str,
     conflict_index: dict[str, list[str]],
     limit: int,
-    query: str = "",
+    detected_bundles: set[str],
+    store: KnowledgeStore,
+    valid_range: str,
 ) -> list[dict[str, Any]]:
     """Select canonical-first using FTS5 relevance, domain routing, and candidate gating."""
 
-    detected_bundles = _detect_domain_bundles(query)
     wiki_root = builtin_wiki_dir()
     bundle_map = _load_bundle_entry_ids(str(wiki_root) if wiki_root is not None else "")
     matched_bundle_ids: set[str] = set()
@@ -465,6 +507,42 @@ def _select_entries(
             else:
                 mismatched_bundle_ids.update(ids)
         mismatched_bundle_ids -= matched_bundle_ids
+
+    task_groups = [
+        bundle_map[name]
+        for name in detected_bundles.intersection(_SPACE_WEATHER_PATTERNS)
+        if name in bundle_map
+    ]
+    if task_groups:
+        task_ids = frozenset().union(*task_groups)
+        task_entries = store.search(
+            entry_ids=task_ids,
+            status="canonical",
+            valid_range=valid_range,
+            limit=len(task_ids),
+        )
+
+        def on_topic(entry: dict[str, Any]) -> bool:
+            return (
+                entry["id"] in matched_bundle_ids
+                or entry["id"] in conflict_index
+                or not entry["provenance"].get("seed_path")
+            )
+
+        canonical = [e for e in canonical if on_topic(e)]
+        candidates = [e for e in candidates if on_topic(e)]
+        seen = {e["id"] for e in canonical}
+        canonical.extend(e for e in task_entries if e["id"] not in seen)
+    elif detected_bundles:
+        unrelated = (
+            set().union(*(bundle_map.get(name, ()) for name in _SPACE_WEATHER_PATTERNS))
+            - matched_bundle_ids
+        )
+        canonical = [
+            e
+            for e in canonical
+            if e["id"] not in unrelated or e["id"] in conflict_index
+        ]
 
     all_entries = [*canonical, *candidates]
     max_strength = max((_fts_strength(e) for e in all_entries), default=0.0)
@@ -516,6 +594,16 @@ def _select_entries(
         return sorted(rows, key=lambda item: (item[0], str(item[1].get("id") or "")))
 
     canonical_rows = ranked(canonical)
+    if task_groups and stage in {"planning", "experiment_design"}:
+        reserved = {
+            entry["id"]
+            for entry in task_entries
+            if entry["type"] == "experiment_paradigm"
+        }
+        if len(task_groups) > 1:
+            reserved.update(frozenset.intersection(*task_groups))
+        reserved.difference_update(conflict_index)
+        canonical_rows.sort(key=lambda row: row[1]["id"] not in reserved)
     candidate_rows = ranked(filtered_candidates)
     has_conflict_candidate = any(
         str(entry.get("id") or "") in conflicted_candidate_ids
@@ -570,6 +658,8 @@ def build_knowledge_context(
     if conflict_error:
         warnings.append(conflict_error)
 
+    detected_bundles = _detect_domain_bundles(query)
+    weather_domains = detected_bundles.intersection(_SPACE_WEATHER_PATTERNS)
     canonical = store.search(
         query,
         status="canonical",
@@ -588,7 +678,9 @@ def build_knowledge_context(
         stage=stage,
         conflict_index=conflict_index,
         limit=limit,
-        query=query,
+        detected_bundles=detected_bundles,
+        store=store,
+        valid_range=valid_range,
     )
 
     entries: list[dict[str, Any]] = []
@@ -692,6 +784,8 @@ def build_knowledge_context(
         try:
             bm = benchmarks.lookup_benchmarks(query=query, limit=2)
             for rec in bm.get("benchmarks") or []:
+                if weather_domains and rec.get("domain") not in detected_bundles:
+                    continue
                 benchmark_anchors.append(
                     {
                         "benchmark_id": rec.get("benchmark_id", ""),

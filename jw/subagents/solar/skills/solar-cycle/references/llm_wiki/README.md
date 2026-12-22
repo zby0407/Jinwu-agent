@@ -16,6 +16,10 @@ research tasks:
 6. Leakage-controlled full-disk or active-region solar-flare probability
    forecast design and verification.
 7. Secondary active-region and flare context needed by solar-cycle tasks.
+8. CME eruption, propagation, Earth impact and arrival verification.
+9. Background solar wind, high-speed streams and IMF recurrence tests.
+10. Solar energetic particle onset and proton warning verification.
+11. L1 coupling and independent Kp and Dst verification.
 
 It is not a dump of the JSONbook corpus and it is not a general astronomy
 encyclopedia. JSONbook is an offline reference collection used to write and
@@ -25,13 +29,16 @@ directory.
 The [solar research evidence map](_meta/sources/solar_research_evidence.md)
 links supporting chapters, papers and product versions to the entries they
 constrain. It is a review aid, not a runtime seed or an independent replication.
+The [Sun–Earth evidence map](_meta/sources/sun_earth_evidence.md) records the
+second selection, including excluded sources and limits on each use.
 
 ## Runtime reading contract
 
 1. Always read the files listed under `always_load` in
    `_meta/manifest.yaml`.
-2. Select one task bundle from `_meta/manifest.yaml`.
-3. Read that bundle's module indexes and available entry files.
+2. Select the relevant task bundle from `_meta/manifest.yaml`; for linked
+   [Sun–Earth tasks](45_sun_earth/index.md) select each target separately.
+3. Read the selected module indexes and available entry files.
 4. Cite material Wiki entry ids in downstream structured artifacts.
 5. Preserve every entry's `valid_range`, uncertainty, proxy limitation, and
    correlation-versus-mechanism boundary.
@@ -91,6 +98,7 @@ blocks affected grounding until fresh task-bound evidence is ingested.
 20_dynamo_and_polar_field/       dynamo mechanisms and polar precursor physics
 30_indicators_and_features/      observables, proxies, features, drift semantics
 40_active_regions_and_flares/    active-region and flare context
+45_sun_earth/                    eruption, heliospheric transport and response
 50_data_sources/                 source, calibration, coverage, and bias knowledge
 60_experiment_paradigms/         standard tests, backtests, ablations, diagnostics
 70_hypothesis_templates/         reusable falsifiable hypothesis structures

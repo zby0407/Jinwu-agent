@@ -1,6 +1,6 @@
 ---
 name: solar-cycle
-description: 当 JW 研究太阳活动周预测、solar dynamo 机制、F10.7 或极区磁场 proxy、活动周特征、跨周回测、指数漂移或结构化太阳物理假设时使用。
+description: 当 JW 研究太阳活动周、solar dynamo、F10.7 或极区磁场 proxy、跨周回测、指数漂移、CME 到达、太阳风与 IMF、SEP 质子预警、地磁响应或结构化太阳物理假设时使用。
 ---
 
 # JW 太阳活动周研究工具箱
@@ -23,6 +23,10 @@ description: 当 JW 研究太阳活动周预测、solar dynamo 机制、F10.7 �
 For an explicit GOES-threshold flare target with an issue time and prediction
 window, also load the `solar-flare-forecasting` skill. Keep long-term
 solar-cycle prediction and short-horizon flare probability contracts separate.
+
+For Sun–Earth studies use [the event and clock guide](references/llm_wiki/45_sun_earth/index.md)
+and the matching Wiki tasks. GOES proton flux is not a flare target. Do not
+apply the cycle scripts below or issue an operational warning for these tasks.
 
 ## When to use
 

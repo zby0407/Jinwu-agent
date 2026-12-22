@@ -993,6 +993,7 @@ class KnowledgeStore:
         self,
         query: str = "",
         *,
+        entry_ids: frozenset[str] | None = None,
         entry_type: str = "",
         status: str = "",
         confidence: str = "",
@@ -1010,6 +1011,11 @@ class KnowledgeStore:
         filters.append(
             "COALESCE(json_extract(e.provenance, '$.grounding_blocked'), 0) != 1"
         )
+        if entry_ids is not None:
+            if not entry_ids:
+                return []
+            filters.append(f"e.id IN ({','.join('?' for _ in entry_ids)})")
+            params.extend(sorted(entry_ids))
         if status:
             filters.append("e.status = ?")
             params.append(status)

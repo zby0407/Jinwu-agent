@@ -13,6 +13,9 @@ The built-in Wiki supports a bounded AI Scientist workflow centered on:
   forecasts with explicit issue times and prediction windows.
 - Active-region and flare context where it informs solar-cycle tasks or
   prevents misuse of short-duration event data.
+- Retrospective design and verification of CME arrival, solar wind, proton
+  warnings and geomagnetic response. A flare is neither a required trigger nor
+  a sufficient label. No task here authorizes live operational alerts.
 
 The Wiki does not authorize fabricated or retrospectively issued forecasts,
 creation of unobserved numerical values, or a claim that one statistical

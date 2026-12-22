@@ -64,6 +64,11 @@ flare occurrence and GOES class
 Each branch requires observational evidence, an experiment, a countercondition,
 and a next discriminating test. None is an unconditional forecasting rule.
 
+For [Sun–Earth branches](../45_sun_earth/index.md), distinguish magnetic
+confinement from escape, particle transport from bulk propagation, and an
+impact from sustained magnetospheric driving. Recurrent wind can produce a
+response without a corresponding eruption. Test every link independently.
+
 ## Review path
 
 ```text
