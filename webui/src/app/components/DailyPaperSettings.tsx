@@ -4,11 +4,10 @@ import type { DailyPaperPreferences } from "@/lib/dailyPapers";
 
 const listFields = {
   journals: { label: "指定期刊", placeholder: "完整刊名、ISSN 或 OpenAlex S 编号", max: 10 },
-  topics: { label: "研究主题", placeholder: "输入关键词，回车添加", max: 20 },
   exclude: { label: "排除词", placeholder: "标题或摘要中包含即排除", max: 20 },
 };
 type ListKey = keyof typeof listFields;
-const emptyInputs = { journals: "", topics: "", exclude: "" };
+const emptyInputs = { journals: "", exclude: "" };
 
 function withInput(values: string[], input: string) {
   const value = input.trim();
@@ -28,9 +27,8 @@ export function DailyPaperSettings({
   const [inputs, setInputs] = useState(emptyInputs);
   const value = { ...preferences, ...draft };
   const journals = withInput(value.journals, inputs.journals);
-  const topics = withInput(value.topics, inputs.topics);
   const exclude = withInput(value.exclude, inputs.exclude);
-  const missingFilter = !topics.length && !journals.length && !value.query.trim();
+  const missingFilter = !value.topics.length && !journals.length && !value.query.trim();
   const dirty = Object.keys(draft).length > 0 || Object.values(inputs).some(Boolean);
 
   function reset() {
@@ -122,7 +120,7 @@ export function DailyPaperSettings({
         e.preventDefault();
         if (disabled || missingFilter) return;
         const refresh = (e.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "refresh";
-        if (await onSave({ ...value, journals, topics, exclude, query: value.query.trim() }, refresh)) reset();
+        if (await onSave({ ...value, journals, exclude, query: value.query.trim() }, refresh)) reset();
       }}
     >
       <fieldset className="dp-scroll" disabled={disabled}>
@@ -147,9 +145,8 @@ export function DailyPaperSettings({
             />
           </label>
         </div>
-        {!value.enabled && <p className="dp-secondary">自动推送已暂停，仍可手动拉取。</p>}
+        <p className="dp-secondary">沿用研究主题：{value.topics.join("、") || "不限"} · 每次 {value.limit} 篇</p>
         {listField("journals")}
-        {listField("topics")}
         <label className="dp-field">
           arXiv 高级查询
           <input
@@ -171,15 +168,6 @@ export function DailyPaperSettings({
             <select value={value.days} onChange={e => setDraft({ ...draft, days: Number(e.target.value) })}>
               {[0, 7, 30, 90, 365].map(days => <option key={days} value={days}>{days ? `近 ${days} 天` : "不限"}</option>)}
             </select>
-          </label>
-          <label className="dp-field">
-            每次上限（篇）
-            <input
-              type="number"
-              required min={1} max={30}
-              value={value.limit || ""}
-              onChange={e => setDraft({ ...draft, limit: Number(e.target.value) })}
-            />
           </label>
         </div>
         <label className="dp-line dp-dedup">
