@@ -476,6 +476,79 @@ def test_abstract_budget_exposes_late_evidence_and_rejects_invisible_quotes(runt
     assert "截断摘要" in review_constraints(store, QUESTION, [])[0]["text"]
 
 
+def test_intent_requires_the_object_quantity_and_scope_not_just_overlap(
+    runtime, tmp_path
+):
+    store, _, ask, _, workspace = runtime
+    original = "Can calibration bias in longitudinal magnetograms change magnetic flux estimates?"
+    save_scope(
+        tmp_path,
+        workspace,
+        dict(thread_id="main", mode="execute", goal=original, request=original),
+        session_id="native",
+        question=original,
+    )
+    packet = ask(
+        question="How do instrument calibration errors affect flux measured in longitudinal magnetograms?",
+        prior="Assume stable calibration.",
+        focus="longitudinal magnetograms calibration bias flux comparison across instrument versions",
+    )
+
+    def hits(query):
+        return [c.get("inquiry_id") for c in review_constraints(store, query, [])]
+
+    assert hits("纵向磁图的标定偏差会影响磁通量吗？") == [packet["inquiry_id"]]
+    assert hits(
+        "How sensitive is magnetic flux to biases in calibrating longitudinal magnetograms?"
+    ) == [packet["inquiry_id"]]
+    assert not hits("只研究纵向磁图的噪声，不讨论磁通量标定偏差。")
+    assert not hits(
+        "Study longitudinal magnetograms and flux, not a calibration bias estimate."
+    )
+    assert not hits(
+        "Do calibration biases distort magnetic flux in vector magnetograms?"
+    )
+    assert not hits(original + " I only need noise measurements.")
+
+
+def test_answer_context_keeps_the_locator_conditions_and_results_together(runtime):
+    store, _, ask, assess, workspace = runtime
+    quote = "The ratio fell only after the disturbance exceeded the threshold."
+    source = store.upsert_lit_source(
+        {**OTHER, "source_id": "openalex:W1357", "abstract": quote}
+    )
+    packet = ask(**GAP)
+    assert packet["sources"][0]["review_status"] == "unknown"
+    assert packet["sources"][0]["is_refereed"] is None
+    scope = "The two cohorts used the same geometric cuts, identical instrumentation and calibration; displacement differed."
+    interpretation = "Below threshold the ratio was stable. In the second cohort, with the same geometry but larger displacement, it fell."
+    a = reading(source, "limits", scope, "条目标为未审稿。来自模拟。", interpretation)
+    assert assess(packet["round_id"], [a], **NOTES)["status"] == "insufficient"
+    main = hook._context({"cwd": str(workspace)}, prompt=QUESTION)
+    packet = json.loads(
+        hook._wiki_context(workspace, "solar-planner", QUESTION).splitlines()[1]
+    )
+    brief = build_planning_brief(build_natural_planner_request(QUESTION))
+    assert "两侧" in main and "DOI" in main
+    assert "BOTH conditions" in packet["instruction"] and "DOI" in packet["instruction"]
+    assert any("contrasting conditions" in rule for rule in brief["hard_boundaries"])
+    for text in (
+        main,
+        packet["constraints"][0]["text"],
+        brief["pending_evidence"][0]["text"],
+    ):
+        for term in (
+            "https://openalex.org/W1357",
+            quote,
+            scope,
+            interpretation,
+            "同行评议状态未知",
+            "来自模拟",
+        ):
+            assert term in text
+        assert "条目标为未审稿" not in text
+
+
 def test_focus_limit_is_exposed_and_checked_before_reserving(runtime):
     store, turn, ask, _, _ = runtime
     tool = next(

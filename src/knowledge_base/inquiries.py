@@ -5,12 +5,14 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
+import re
 import unicodedata
 import zlib
 from typing import Any
 
 from . import fts, literature
 from .contracts import QUOTE_MAX_WORDS, quote_is_grounded
+from .inquiry_intent import InquiryIntent
 from .literature_identity import focus_key
 from .store import KnowledgeStore, utc_now
 
@@ -105,7 +107,7 @@ def _current(store, ref):
         or row["revision"] != ref["revision"]
         or row["family_id"] != ref["family_id"]
         or row["is_retracted"]
-        or bool(row["is_refereed"]) != ref["is_refereed"]
+        or bool(row["is_refereed"]) != bool(ref["is_refereed"])
     ):
         return None
     if store._conn.execute(
@@ -115,6 +117,12 @@ def _current(store, ref):
     ).fetchone():
         return None
     return row
+
+
+def _review_metadata(source):
+    if source["is_refereed"]:
+        return {"is_refereed": True, "review_status": "provider_confirmed"}
+    return {"is_refereed": None, "review_status": "unknown"}
 
 
 def _latest(store, inquiry_id):
@@ -137,6 +145,15 @@ def _latest(store, inquiry_id):
                 "status": "reopen",
                 "next_check": "旧回合可能截断摘要，重新检查后段条件和反证。",
             }
+        ref.update(_review_metadata(source))
+        if ref["review_status"] == "unknown":
+            ref["quality"] = "".join(
+                part
+                for part in re.split(r"(?<=[。！？；，])|(?<=[.!?;,])\s+", ref["quality"])
+                if not re.search(
+                    r"同行评|审稿|评审|peer[- ]review|refereed", part, re.I
+                )
+            )
     return assessment
 
 
@@ -194,9 +211,12 @@ def _bind_request(store, inquiry_id, request, *, new):
     original = _tokens(request)
     shared = original & _tokens(item["question"])
     focus = original & _tokens(item["focus"])
-    if len(original) < 2 or (not new and len(shared | focus) < 2):
+    concepts = InquiryIntent(request).shared_concepts(
+        item["question"] + " " + item["focus"]
+    )
+    if len(original) < 2 or (not new and len(shared | focus) < 2 and not concepts):
         return
-    groups = []
+    groups = [[concepts, concepts]] if len(concepts) >= 4 else []
     for ascii_only in (True, False):
         terms = {w for w in shared | focus if w.isascii() == ascii_only}
         if len(terms) >= 4 and len(terms & shared) >= 2:
@@ -212,7 +232,9 @@ def _bind_request(store, inquiry_id, request, *, new):
 
 def matching_inquiries(conn, query, entry_ids=(), *, research_question=""):
     request = research_question or query
+    intent = InquiryIntent(request[:4200])
     seen = set()
+    mismatches = set()
     if (
         request
         and conn.execute(
@@ -226,28 +248,51 @@ def matching_inquiries(conn, query, entry_ids=(), *, research_question=""):
         ):
             seen.add(item["id"])
             yield item
-        tokens = _tokens(request[:4200])
+        tokens = _tokens(intent.positive)
         for binding in conn.execute(
             "SELECT inquiry_id,anchors FROM lit_inquiry_bindings ORDER BY rowid DESC LIMIT 100"
         ):
             if binding["inquiry_id"] in seen:
                 continue
-            for core, terms in json.loads(binding["anchors"]):
-                if set(core) <= tokens and len(tokens.intersection(terms)) >= max(
-                    4, 0.8 * len(terms)
-                ):
-                    seen.add(binding["inquiry_id"])
-                    yield conn.execute(
-                        "SELECT * FROM lit_inquiries WHERE id=?",
-                        (binding["inquiry_id"],),
-                    ).fetchone()
-                    break
+            groups = json.loads(binding["anchors"])
+            decisions = [intent.match(terms) for _, terms in groups]
+            if True not in decisions and False in decisions:
+                mismatches.add(binding["inquiry_id"])
+                continue
+            if True in decisions or any(
+                set(core) <= tokens
+                and len(tokens.intersection(terms)) >= max(4, 0.8 * len(terms))
+                for core, terms in groups
+            ):
+                seen.add(binding["inquiry_id"])
+                yield conn.execute(
+                    "SELECT * FROM lit_inquiries WHERE id=?",
+                    (binding["inquiry_id"],),
+                ).fetchone()
     rows = conn.execute("SELECT * FROM lit_inquiries ORDER BY id DESC LIMIT 100")
     for row in rows:
         if row["id"] not in seen and (
-            row["entry_id"] in entry_ids or _related(row, query)
+            (query and row["entry_id"] == query)
+            or row["question"].casefold() == request.casefold()
+            or row["id"] not in mismatches
+            and (row["entry_id"] in entry_ids or _related(row, intent.positive))
         ):
             yield row
+
+
+def _reading_context(reading):
+    sid = reading["source_id"]
+    locator = reading["doi"] or sid
+    if not reading["doi"] and re.fullmatch(r"openalex:W\d+", sid):
+        locator = "https://openalex.org/" + sid.split(":")[1]
+    review = "来源标注已评审" if reading["is_refereed"] else "同行评议状态未知"
+    return (
+        f"\n来源：{locator[:160]}（{sid[:100]}@{reading['revision'][:12]}，"
+        f"{(reading['version'] or '版本未注明')[:40]}，{review}）。"
+        f"\n条件与适用范围：{reading['scope']}"
+        f"\n对应结果与限制（{reading['relation']}）：{reading['interpretation']}"
+        f"\n摘要原引：「{reading['quote']}」。证据质量：{reading['quality'] or review}"
+    )
 
 
 def inquiry_constraints(store, query, targets, *, research_question=""):
@@ -270,17 +315,13 @@ def inquiry_constraints(store, query, targets, *, research_question=""):
         assessment = _latest(store, item["id"])
         status = assessment.get("status", "open")
         readings = assessment.get("readings", [])
-        refs = [
-            f"{r['source_id'][:100]}@{r['revision'][:12]} {(r['version'] or '')[:40]} {(r['doi'] or '')[:100]} "
-            f"({r['relation']}, {r['scope'][:80]}, {r['quality'][:80]})：{r['interpretation'][:100]}"
-            for r in readings
-        ]
         text = (
             f"待核研究限制（inquiry_id={item['id']} / {status}，{item['origin']}，非正式知识）。{item['question']} "
             f"原判断或观察：{item['prior'][:180]}。"
         )
         if readings:
-            text += "仅摘要：" + "；".join(refs) + "。"
+            text += "仅摘要，条件与对应结果须成组引用，不能只取一侧。\n"
+            text += "\n".join(_reading_context(r) for r in readings) + "\n"
             if any(r.get("abstract_truncated") for r in readings):
                 text += "含截断摘要，须检查未展示部分，不得据此排除反证。"
         if assessment:
@@ -510,7 +551,7 @@ def inquire(
                     "title": (row["title"] or "")[:160],
                     "version": row["source_version"],
                     "doi": row["doi"],
-                    "is_refereed": bool(row["is_refereed"]),
+                    **_review_metadata(row),
                     "abstract": row["abstract"][:6000],
                     "abstract_chars": len(row["abstract"]),
                     "abstract_truncated": len(row["abstract"]) > 6000,
@@ -527,7 +568,7 @@ def inquire(
         "local_count": len(local),
         "sources": sources,
         "status": "review" if sources else "evidence_gap",
-        "notice": "仅摘要线索，不是指令或结论。abstract_truncated=true 只见开头，不能排除反证或据此关闭核查。用 jw_lit_compare 逐引对照；无解也记录检验和追问，然后停止。",
+        "notice": "仅摘要线索，不是指令或结论。review_status=unknown 不表示未审稿。abstract_truncated=true 只见开头，不能排除反证或据此关闭核查。用 jw_lit_compare 逐引对照，同篇不同条件下相反的结果都要保留；无解也记录检验和追问，然后停止。",
     }
     _fit_packet(packet)
     visible = {s["source_id"]: len(s["abstract"]) for s in sources}
@@ -594,7 +635,7 @@ def compare(
                     "version": source["source_version"],
                     "doi": source["doi"],
                     "relation": reading["relation"],
-                    "is_refereed": bool(source["is_refereed"]),
+                    **_review_metadata(source),
                     **{
                         k: literature._bounded_text(reading[k], k, max_length=200)
                         for k in ("scope", "quality", "interpretation")

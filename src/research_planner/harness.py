@@ -591,6 +591,10 @@ def build_planning_brief(request_payload: dict[str, Any]) -> dict[str, Any]:
         ),
     }
     brief.update(_kb_brief_context(request))
+    if any(check.get("inquiry_id") for check in brief.get("pending_evidence", [])):
+        brief["hard_boundaries"].append(
+            "If relying on a pending abstract, cite its DOI, URL or source ID beside the claim. Report contrasting conditions and their respective outcomes together. Unknown peer review status does not mean unreviewed."
+        )
     return brief
 
 
