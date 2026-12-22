@@ -9,8 +9,10 @@ the frontend migration stays inside the data-access hook.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -184,8 +186,6 @@ async def list_all_cron_runs(request: Request) -> JSONResponse:
 # deliverable straight from the home page.
 # ---------------------------------------------------------------------------
 
-_METADATA_FILES = {"task.json", "input_manifest.json", "context_snapshot.json"}
-
 
 def _run_workspace(run: dict[str, Any]) -> Path | None:
     """Resolve the run's workspace root through its thread binding."""
@@ -230,25 +230,9 @@ def _deliverable_files(workspace: Path) -> list[dict[str, Any]]:
             .replace("+00:00", "Z"),
         }
 
-    deliverables = workspace / "deliverables"
-    if deliverables.is_dir():
-        files = [
-            path
-            for path in sorted(deliverables.rglob("*"))
-            if path.is_file() and not path.name.startswith(".")
-        ]
-        if files:
-            return [describe(path) for path in files[:50]]
-    if workspace.is_dir():
-        root_files = [
-            path
-            for path in sorted(workspace.iterdir())
-            if path.is_file()
-            and not path.name.startswith(".")
-            and path.name not in _METADATA_FILES
-        ]
-        return [describe(path) for path in root_files[:50]]
-    return []
+    return [
+        describe(path) for path in cron_scheduler.workspace_deliverables(workspace)[:50]
+    ]
 
 
 def _archived_deliverables(run_id: str) -> list[dict[str, Any]] | None:
@@ -345,23 +329,31 @@ def _load_workbench_notifications() -> list[dict[str, Any]]:
         return []
 
 
-async def list_cron_messages(request: Request) -> JSONResponse:
-    """Aggregate recent finished runs and system notifications into the workbench feed."""
+def _message_time(message):
+    stamp = message.get("completedAt") or message.get("startedAt")
     try:
-        limit = min(int(request.query_params.get("limit", "20")), 50)
-    except ValueError:
-        limit = 20
+        return datetime.fromisoformat(stamp).timestamp()
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def _collect_messages(base, snapshot, pending, tasks, limit):
+    from jw.codex_runtime.inbox import agent_messages
+    from jw.codex_runtime.reminders import list_reminder_messages
+
     jobs = {job["jobId"]: job for job in cron_scheduler.list_jobs()}
-    records = cron_scheduler.list_runs(None, offset=0, limit=limit)["records"]
-    messages = []
+    records = cron_scheduler.list_runs(None, offset=0, limit=500)["records"]
+    messages = _load_workbench_notifications()
+    messages.extend(list_reminder_messages(limit))
+    messages.extend(agent_messages(base, snapshot, pending))
+    if tasks:
+        messages.extend(tasks.inbox_messages(limit))
+    runs = {}
     for run in records:
         if run.get("status") == "running":
             continue
         job = jobs.get(str(run.get("jobId") or "")) or {}
-        files = _archived_deliverables(str(run["runId"]))
-        if files is None:
-            workspace = _run_workspace(run)
-            files = _deliverable_files(workspace) if workspace else []
+        runs[run["runId"]] = run
         messages.append(
             {
                 "runId": run["runId"],
@@ -373,17 +365,43 @@ async def list_cron_messages(request: Request) -> JSONResponse:
                 "startedAt": run.get("startedAt"),
                 "completedAt": run.get("completedAt"),
                 "feedback": run.get("feedback") or "",
-                "deliverables": files,
+                "deliverables": [],
             }
         )
-    messages.extend(_load_workbench_notifications())
-    messages.sort(
-        key=lambda m: str(m.get("completedAt") or m.get("startedAt") or ""),
-        reverse=True,
+    messages.sort(key=_message_time, reverse=True)
+    page = messages[:limit]
+    for message in page:
+        run = runs.get(message["runId"])
+        if run:
+            files = _archived_deliverables(run["runId"])
+            if files is None:
+                workspace = _run_workspace(run)
+                files = _deliverable_files(workspace) if workspace else []
+            message["deliverables"] = files
+    return page
+
+
+async def list_cron_messages(request: Request) -> JSONResponse:
+    """Aggregate durable task, thread, reminder and scheduled run outcomes."""
+    from jw.codex_runtime.service import codex_runtime_service
+    from jw.http_api.tasks_api import get_dispatcher
+    from jw.paths import WORKSPACE_ROOT
+
+    try:
+        limit = max(1, min(int(request.query_params.get("limit", "20")), 50))
+    except ValueError:
+        limit = 20
+    base = Path(WORKSPACE_ROOT).expanduser().resolve()
+    tasks = (
+        (await get_dispatcher()).service
+        if (base / ".jw-tasks/tasks.sqlite3").is_file()
+        else None
     )
-    return JSONResponse(
-        {"messages": messages[:limit]}, headers={"Cache-Control": "no-store"}
+    snapshot, pending = codex_runtime_service().inbox_snapshot()
+    messages = await asyncio.to_thread(
+        _collect_messages, base, snapshot, pending, tasks, limit
     )
+    return JSONResponse({"messages": messages}, headers={"Cache-Control": "no-store"})
 
 
 _CONTENT_TYPES = {

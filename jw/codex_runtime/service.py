@@ -35,6 +35,7 @@ from .process import (
     default_runtime_state_dir,
     migrate_legacy_sessions,
 )
+from .inbox import record_event
 from .research_control import save_scope, turn_scope
 
 
@@ -257,6 +258,7 @@ class CodexRuntimeService:
         self._lock = asyncio.Lock()
         self._threads: dict[str, dict[str, Any]] = {}
         self._events: dict[str, list[dict[str, Any]]] = {}
+        self._inbox: dict[str, list[dict[str, Any]]] = {}
         self._messages: dict[str, list[dict[str, Any]]] = {}
         self._items: dict[str, list[dict[str, Any]]] = {}
         self._subscribers: dict[str, set[asyncio.Queue[dict[str, Any]]]] = {}
@@ -285,7 +287,7 @@ class CodexRuntimeService:
             raw = json.loads(self.state_path.read_text(encoding="utf-8"))
         except Exception:
             return
-        for key in ("threads", "events", "messages", "items", "token_usage"):
+        for key in ("threads", "events", "messages", "items", "token_usage", "inbox"):
             value = raw.get(key)
             if isinstance(value, dict):
                 setattr(self, f"_{key}", value)
@@ -311,6 +313,7 @@ class CodexRuntimeService:
         return {
             "threads": dict(self._threads),
             "events": {k: list(v[-300:]) for k, v in self._events.items()},
+            "inbox": {k: list(v) for k, v in self._inbox.items()},
             "messages": {k: list(v) for k, v in self._messages.items()},
             "items": {k: list(v) for k, v in self._items.items()},
             "token_usage": dict(self._token_usage),
@@ -533,6 +536,13 @@ class CodexRuntimeService:
                 return jw_id
         return None
 
+    def inbox_snapshot(self):
+        return [
+            (thread, self._threads[thread].get("cwd"), list(history))
+            for thread, history in self._inbox.items()
+            if thread in self._threads and self._threads[thread].get("kind") != "cron"
+        ], set(self._pending_approvals)
+
     def _append_event(self, jw_thread_id: str, event: dict[str, Any]) -> None:
         self._seq += 1
         event = {
@@ -545,6 +555,19 @@ class CodexRuntimeService:
         self._events[jw_thread_id] = self._events[jw_thread_id][-300:]
         if jw_thread_id in self._threads:
             self._threads[jw_thread_id]["updatedAt"] = event["time"]
+            if event.get("type") in {
+                "turn.completed",
+                "goal.updated",
+                "goal.cleared",
+                "approval.requested",
+            }:
+                record_event(
+                    self._inbox,
+                    self._threads[jw_thread_id],
+                    event,
+                    self._items.get(jw_thread_id, []),
+                    self._active_turns.get(jw_thread_id),
+                )
         for queue in list(self._subscribers.get(jw_thread_id, set())):
             try:
                 queue.put_nowait(event)
@@ -891,7 +914,7 @@ class CodexRuntimeService:
             "effort": effort,
             "approvalPolicy": approval_policy,
         }
-        if scope.get("mode") in {"review", "clarify"}:
+        if scope.get("mode") in {"review", "clarify", "schedule"}:
             params["sandboxPolicy"] = {"type": "readOnly", "networkAccess": False}
         elif "config" in _workspace_permissions(cwd):
             params["permissions"] = "jw-online" if online else "jw-local"
@@ -982,6 +1005,10 @@ class CodexRuntimeService:
         record.pop("pendingTurnInput", None)
         self._append_event(thread_id, {"type": "turn.started", "turnId": turn_id})
         self._save_state()
+        if scope.get("mode") == "schedule" and self._save_dirty:
+            await asyncio.to_thread(
+                self._write_state_payload, self._build_state_payload()
+            )
         return {
             "threadId": thread_id,
             "turnId": turn_id,
@@ -1058,7 +1085,10 @@ class CodexRuntimeService:
                     or f"任务 {thread_id[:8]}",
                     "description": str((first_ai or {}).get("content") or "")[:160],
                     "pinned": record.get("pinned") is True,
-                    "needsUserInput": False,
+                    "needsUserInput": any(
+                        request.get("jwThreadId") == thread_id
+                        for request in self._pending_approvals.values()
+                    ),
                     "titleSource": record.get("titleSource"),
                     "titleGenerationStatus": record.get("titleGenerationStatus"),
                     "modelOverride": record.get("modelOverride"),
@@ -1877,6 +1907,7 @@ class CodexRuntimeService:
             ) from exc
 
         self._threads.pop(thread_id, None)
+        self._inbox.pop(thread_id, None)
         self._messages.pop(thread_id, None)
         self._items.pop(thread_id, None)
         self._events.pop(thread_id, None)
@@ -2174,6 +2205,7 @@ class CodexRuntimeService:
         if subscription:
             require_local_chat()
         record = self._threads.pop(thread_id, None)
+        self._inbox.pop(thread_id, None)
         self._messages.pop(thread_id, None)
         self._items.pop(thread_id, None)
         self._events.pop(thread_id, None)

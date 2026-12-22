@@ -1106,6 +1106,7 @@ button {
   box-shadow: var(--wb-shadow);
 }
 .workbench-main-card { flex: 1 1 auto; }
+.workbench-card-head { flex-wrap: wrap; }
 
 /* Unified 50px card headers on both columns */
 .workbench-card-head,
@@ -1341,7 +1342,6 @@ button {
 .workbench-list-status [role="status"] { color: var(--wb-ink); font-weight: 620; }
 .workbench-empty-help { max-width: 30ch; font-size: 12px; line-height: 1.55; color: var(--wb-muted); }
 
-/* Single-line featured scheduled delivery banner at bottom of threads card */
 .workbench-inbox-strip {
   display: flex;
   flex: none;
@@ -1671,6 +1671,7 @@ button {
 
 @container (max-width: 720px) {
   .workbench-columns { grid-template-columns: minmax(0, 1fr); overflow-y: auto; }
+  .workbench-workpanel { min-height: 440px; }
   .workbench-image-link { width: min(100%, 240px); }
   .workbench-topline-meta { border-left: 0; padding-left: 0; }
   .workbench-env-strip { display: none; }
@@ -2414,7 +2415,6 @@ button {
   .solar-source-card:last-child { border-bottom: 0; }
 }
 
-/* ---------- workbench inbox (cron delivery messages) ---------- */
 .workbench-inbox-panel {
   display: flex;
   flex: 1 1 auto;
@@ -2481,13 +2481,21 @@ button {
 .inbox-message:hover { background: var(--wb-hover); }
 .inbox-message-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .inbox-message-icon { display: inline-flex; flex: none; align-items: center; }
+.inbox-message-label {
+  color: var(--wb-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.inbox-message[data-status="error"] .inbox-message-label {
+  color: light-dark(#a53b30, #fca5a5);
+}
 .inbox-message-name {
-  overflow: hidden;
+  margin: 3px 0 0 22px;
   color: var(--wb-ink);
   font-size: 13.5px;
   font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .inbox-message-time {
   margin-inline-start: auto;
@@ -2498,13 +2506,22 @@ button {
   white-space: nowrap;
 }
 .inbox-message-feedback {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   overflow: hidden;
   margin: 4px 0 0 22px;
   color: var(--wb-muted);
   font-size: 12px;
   line-height: 1.45;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+}
+@container (max-width: 520px) {
+  .workbench-inbox-strip-text { display: none; }
+  .workbench-inbox-strip-main .inbox-file-chip { max-width: 35%; }
+  .inbox-message-head { gap: 5px; }
+  .inbox-message-name, .inbox-message-feedback { margin-left: 19px; }
+  .inbox-filter-pill { padding: 0 6px; }
 }
 .inbox-message-files {
   display: flex;

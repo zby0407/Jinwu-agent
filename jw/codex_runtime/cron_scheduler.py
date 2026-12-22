@@ -17,9 +17,12 @@ import os
 import time
 import uuid
 from datetime import UTC, datetime
+from functools import wraps
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from filelock import FileLock
 
 from jw.cron_expression import CronExpression, CronExpressionError
 
@@ -62,17 +65,27 @@ def _parse_iso(value: str | None) -> datetime | None:
         return None
 
 
-def _load_store() -> dict[str, Any]:
+def _load_store(*, strict: bool = False) -> dict[str, Any]:
     path = store_path()
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except FileNotFoundError:
         return {"jobs": [], "runs": []}
+    except (OSError, json.JSONDecodeError):
+        if strict:
+            raise
+        return {"jobs": [], "runs": []}
+    if strict and (
+        not isinstance(raw, dict)
+        or not isinstance(raw.get("jobs"), list)
+        or not isinstance(raw.get("runs"), list)
+    ):
+        raise ValueError("定时任务存储格式异常，未创建。")
     if not isinstance(raw, dict):
         return {"jobs": [], "runs": []}
     jobs = raw.get("jobs") if isinstance(raw.get("jobs"), list) else []
     runs = raw.get("runs") if isinstance(raw.get("runs"), list) else []
-    return {"jobs": jobs, "runs": runs}
+    return {**raw, "jobs": jobs, "runs": runs}
 
 
 def _save_store(store: dict[str, Any]) -> None:
@@ -81,6 +94,17 @@ def _save_store(store: dict[str, Any]) -> None:
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(store, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(path)
+
+
+def _locked_write(fn):
+    """Serialize read-modify-write across the MCP bridge and runtime process."""
+
+    @wraps(fn)
+    def write(*args, **kwargs):
+        with FileLock(str(store_path()) + ".lock", timeout=2):
+            return fn(*args, **kwargs)
+
+    return write
 
 
 def _job_zone(job: dict[str, Any]) -> ZoneInfo:
@@ -144,22 +168,42 @@ def _public_run(run: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def list_jobs() -> list[dict[str, Any]]:
+def _visible(row: dict) -> bool:
+    from jw.bot.service import bot_thread_id
+    from jw.paths import WORKSPACE_ROOT
+
+    return not row.get("botOwner") or row["botOwner"] == bot_thread_id(WORKSPACE_ROOT)
+
+
+def list_jobs(*, bot_owner: str | None = None) -> list[dict[str, Any]]:
     store = _load_store()
-    jobs = [job for job in store["jobs"] if isinstance(job, dict) and job.get("jobId")]
+    jobs = [
+        job
+        for job in store["jobs"]
+        if isinstance(job, dict) and job.get("jobId") and _visible(job)
+    ]
+    if bot_owner is not None:
+        jobs = [job for job in jobs if job.get("botOwner") == bot_owner]
     jobs.sort(key=lambda job: str(job.get("createdAt") or ""))
     return [_public_job(job) for job in jobs]
 
 
 def get_job(job_id: str) -> dict[str, Any] | None:
     for job in _load_store()["jobs"]:
-        if isinstance(job, dict) and job.get("jobId") == job_id:
+        if isinstance(job, dict) and job.get("jobId") == job_id and _visible(job):
             return job
     return None
 
 
+@_locked_write
 def create_job(
-    *, name: str, prompt: str, schedule: str, timezone: str = ""
+    *,
+    name: str,
+    prompt: str,
+    schedule: str,
+    timezone: str = "",
+    bot_owner: str | None = None,
+    request_id: str | None = None,
 ) -> dict[str, Any]:
     name = name.strip()
     prompt = prompt.strip()
@@ -192,17 +236,43 @@ def create_job(
         "updatedAt": now,
     }
     job["nextRunAt"] = compute_next_run_at(job)
-    store = _load_store()
+    store = _load_store(strict=bool(bot_owner))
+    if bot_owner:
+        if not request_id or not job["nextRunAt"]:
+            raise ValueError("无法确认本轮授权或下次运行时间。")
+        if request_id in store.get("deletedBotRequests", ()):
+            raise ValueError("该任务已被用户删除，不能重试创建。")
+        for current in store["jobs"]:
+            if not isinstance(current, dict) or current.get("botOwner") != bot_owner:
+                continue
+            if (
+                current.get("enabled")
+                and not current.get("archived")
+                and all(
+                    current.get(k) == job[k] for k in ("schedule", "timezone", "prompt")
+                )
+            ):
+                return _public_job(current)
+            if current.get("botRequestId") == request_id:
+                raise ValueError("用户已修改或停止该任务，不能重试覆盖。")
+        job.update(botOwner=bot_owner, botRequestId=request_id)
     store["jobs"].append(job)
     _save_store(store)
     return _public_job(job)
 
 
-def update_job(job_id: str, patch: dict[str, Any]) -> dict[str, Any]:
+@_locked_write
+def update_job(
+    job_id: str, patch: dict[str, Any], *, bot_owner: str | None = None
+) -> dict[str, Any]:
     store = _load_store()
     for job in store["jobs"]:
         if not isinstance(job, dict) or job.get("jobId") != job_id:
             continue
+        if not _visible(job) or (
+            bot_owner is not None and job.get("botOwner") != bot_owner
+        ):
+            raise KeyError(job_id)
         if "name" in patch:
             name = str(patch["name"] or "").strip()
             if not name:
@@ -239,15 +309,25 @@ def update_job(job_id: str, patch: dict[str, Any]) -> dict[str, Any]:
     raise KeyError(job_id)
 
 
+@_locked_write
 def delete_job(job_id: str) -> None:
     store = _load_store()
     remaining = [
         job
         for job in store["jobs"]
-        if isinstance(job, dict) and job.get("jobId") != job_id
+        if not isinstance(job, dict) or job.get("jobId") != job_id or not _visible(job)
     ]
     if len(remaining) == len(store["jobs"]):
         raise KeyError(job_id)
+    for job in store["jobs"]:
+        if (
+            isinstance(job, dict)
+            and job.get("jobId") == job_id
+            and job.get("botRequestId")
+        ):
+            deleted = store.setdefault("deletedBotRequests", [])
+            deleted.append(job["botRequestId"])
+            del deleted[:-_MAX_RUNS]
     store["jobs"] = remaining
     # Runs stay behind on purpose: the panel surfaces them as unassigned
     # records so users keep access to past output after deleting a task.
@@ -258,7 +338,11 @@ def list_runs(
     job_id: str | None = None, *, offset: int = 0, limit: int = 20
 ) -> dict[str, Any]:
     store = _load_store()
-    runs = [run for run in store["runs"] if isinstance(run, dict) and run.get("runId")]
+    runs = [
+        run
+        for run in store["runs"]
+        if isinstance(run, dict) and run.get("runId") and _visible(run)
+    ]
     if job_id is not None:
         runs = [run for run in runs if run.get("jobId") == job_id]
     runs.sort(key=lambda run: str(run.get("startedAt") or ""), reverse=True)
@@ -269,6 +353,7 @@ def list_runs(
     }
 
 
+@_locked_write
 def _append_run(run: dict[str, Any]) -> None:
     store = _load_store()
     store["runs"].append(run)
@@ -276,6 +361,7 @@ def _append_run(run: dict[str, Any]) -> None:
     _save_store(store)
 
 
+@_locked_write
 def _update_run(run_id: str, patch: dict[str, Any]) -> None:
     store = _load_store()
     for run in store["runs"]:
@@ -285,7 +371,14 @@ def _update_run(run_id: str, patch: dict[str, Any]) -> None:
             return
 
 
-def _final_feedback(snapshot: dict[str, Any]) -> str:
+def _final_feedback(snapshot: dict[str, Any], turn_id: str | None = None) -> str:
+    if turn_id and snapshot.get("items"):
+        for item in reversed(snapshot["items"]):
+            if item.get("turnId") == turn_id and item.get("type") == "agentMessage":
+                content = str(item.get("text") or "").strip()
+                if content:
+                    return content[:2000]
+        return ""
     for message in reversed(snapshot.get("messages") or []):
         if not isinstance(message, dict) or message.get("type") != "ai":
             continue
@@ -312,9 +405,9 @@ def _turn_terminal_status(
             detail = str(error.get("message") or "")
         elif isinstance(error, str):
             detail = error
-        if error:
+        if error or event.get("status") == "failed":
             return "error", detail
-        if event.get("status") == "interrupted":
+        if event.get("status") in {"interrupted", "cancelled", "canceled"}:
             return "interrupted", detail
         return "completed", detail
     return None
@@ -338,14 +431,16 @@ def deliverables_archive_dir(run_id: str) -> Path:
     return store_path().parent / "deliverables" / run_id
 
 
-def _scan_workspace_deliverables(workspace: Path) -> list[Path]:
+def workspace_deliverables(workspace: Path) -> list[Path]:
     """User-facing files a run produced, mirroring the inbox scan rules."""
     deliverables = workspace / "deliverables"
-    if deliverables.is_dir():
+    if deliverables.is_dir() and not deliverables.is_symlink():
         files = [
             path
             for path in sorted(deliverables.rglob("*"))
-            if path.is_file() and not path.name.startswith(".")
+            if not path.is_symlink()
+            and path.is_file()
+            and not path.name.startswith(".")
         ]
         if files:
             return files
@@ -353,7 +448,8 @@ def _scan_workspace_deliverables(workspace: Path) -> list[Path]:
         return [
             path
             for path in sorted(workspace.iterdir())
-            if path.is_file()
+            if not path.is_symlink()
+            and path.is_file()
             and not path.name.startswith(".")
             and path.name not in _METADATA_FILES
         ]
@@ -377,7 +473,7 @@ def archive_run_deliverables(thread_id: str, run_id: str) -> None:
             return
         if not workspace.is_dir():
             return
-        files = _scan_workspace_deliverables(workspace)
+        files = workspace_deliverables(workspace)
         if not files:
             return
         target = deliverables_archive_dir(run_id)
@@ -423,7 +519,7 @@ async def _watch_run(
         )
         if finished:
             status, detail = terminal
-            feedback = _final_feedback(snapshot)
+            feedback = _final_feedback(snapshot, turn_id)
             if status == "completed":
                 final = "success" if feedback else "error"
                 if not feedback:
@@ -471,6 +567,7 @@ async def execute_run(job: dict[str, Any], *, trigger: str) -> dict[str, Any]:
     run = {
         "runId": run_id,
         "jobId": job["jobId"],
+        "botOwner": job.get("botOwner"),
         "taskKey": job["taskKey"],
         "trigger": trigger,
         "threadId": thread_id,
@@ -497,7 +594,7 @@ async def execute_run(job: dict[str, Any], *, trigger: str) -> dict[str, Any]:
                 project_id="default",
                 first_request=str(job["prompt"]),
             )
-            cwd = str(Path(binding.workspace_path).expanduser().resolve())
+            cwd = str(Path(binding.workspace).expanduser().resolve())
             service = codex_runtime_service()
             # Unattended runs have no client to supply the model: fall back to
             # the same user configuration the chat API uses, otherwise Codex
@@ -551,41 +648,61 @@ async def run_job_now(job_id: str) -> dict[str, Any]:
 _inflight: set[asyncio.Task] = set()
 
 
-async def _tick() -> None:
-    now = _utcnow()
+@_locked_write
+def _claim_due(now: datetime) -> list[dict[str, Any]]:
     store = _load_store()
+    claimed = []
+    changed = False
     for job in list(store["jobs"]):
         if not isinstance(job, dict) or not job.get("jobId"):
             continue
         if not job.get("enabled", True) or job.get("archived"):
             continue
+        if not _visible(job):
+            continue
         due = _parse_iso(job.get("nextRunAt"))
         if due is None:
             # Never computed (e.g. created while disabled) — arm it.
-            nxt = compute_next_run_at(job)
+            nxt = compute_next_run_at(job, after=now)
             if nxt:
-                update_job(job["jobId"], {})
+                job["nextRunAt"] = nxt
+                changed = True
             continue
         if due > now:
             continue
         # Advance the schedule BEFORE firing so a crash or slow turn can
         # never double-fire the same instant.
         job["nextRunAt"] = compute_next_run_at(job, after=now)
-        _save_store(store)
+        changed = True
         busy = any(
             isinstance(run, dict)
             and run.get("jobId") == job["jobId"]
             and run.get("status") == "running"
             for run in store.get("runs", [])
         )
-        if busy:
-            continue
+        if not busy:
+            claimed.append(job)
+    if changed:
+        _save_store(store)
+    return claimed
+
+
+async def _tick() -> None:
+    from jw.codex_runtime.reminders import deliver_due
+
+    now = _utcnow()
+    try:
+        await asyncio.to_thread(deliver_due, now)
+    except Exception:
+        _log.exception("Failed to deliver reminders")
+    for job in _claim_due(now):
         try:
             await execute_run(job, trigger="scheduled")
         except Exception:
             pass
 
 
+@_locked_write
 def reconcile_orphaned_runs() -> None:
     """Settle run records left in 'running' by a previous backend process.
 
@@ -597,7 +714,7 @@ def reconcile_orphaned_runs() -> None:
     orphans = [
         run
         for run in store.get("runs", [])
-        if isinstance(run, dict) and run.get("status") == "running"
+        if isinstance(run, dict) and run.get("status") == "running" and _visible(run)
     ]
     if not orphans:
         return

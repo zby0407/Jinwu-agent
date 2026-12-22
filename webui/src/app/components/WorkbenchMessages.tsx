@@ -3,18 +3,38 @@
 import React, { useMemo } from "react";
 import { createPortal } from "react-dom";
 import useSWR from "swr";
-import { ArrowRight, CircleAlert, CircleCheck as CheckCircle2, Download, FileText, Inbox, X } from "@/components/kubai-icons";
+import { ArrowRight, Bell, CircleAlert, CircleCheck as CheckCircle2, Download, FileText, Inbox, X } from "@/components/kubai-icons";
 import {
   cronRunFileUrl,
   fetchCronMessages,
   fetchCronRunFileText,
+  needsAttention,
   type CronMessage,
 } from "@/lib/cronMessages";
-import { formatCompactTime } from "@/lib/time";
+import { formatCompactTime, formatFullTime } from "@/lib/time";
 
 const TEXT_PREVIEWABLE = /\.(md|markdown|txt|json|csv|log|py|ts|tsx|js|html?)$/i;
 
 export type MessageFilter = "all" | "deliverables" | "error";
+
+function messageLabel(message: CronMessage) {
+  if (message.status === "resolved") return "已结束";
+  if (message.status === "blocked") return "待处理";
+  if (message.trigger === "reminder") return "提醒";
+  if (message.trigger === "task") return "任务完成";
+  if (message.trigger === "goal") return "目标完成";
+  if (message.trigger === "agent") return needsAttention(message) ? "运行失败" : "本轮完成";
+  if (["upload", "kb_upload"].includes(message.trigger)) return needsAttention(message) ? "入库异常" : "已入库";
+  return needsAttention(message) ? "定时异常" : "定时完成";
+}
+
+function sourceLabel(message: CronMessage) {
+  if (message.taskId) return "查看任务";
+  if (message.threadId) return "打开会话";
+  if (message.trigger === "reminder") return "前往 bot";
+  if (["upload", "kb_upload"].includes(message.trigger)) return "知识库";
+  return "定时任务";
+}
 
 function formatBytes(size: number): string {
   if (size < 1024) return `${size} B`;
@@ -36,9 +56,9 @@ function hasInformativeFeedback(message: CronMessage): boolean {
 
 export function useWorkbenchMessages(enabled: boolean) {
   return useSWR(enabled ? "/api/cron/messages" : null, fetchCronMessages, {
-    revalidateOnFocus: false,
-    shouldRetryOnError: false,
-    refreshInterval: 60000,
+    revalidateOnFocus: true,
+    errorRetryInterval: 5000,
+    refreshInterval: 5000,
   });
 }
 
@@ -105,32 +125,41 @@ export function DeliverablePreview({
 
 function MessageRow({
   message,
+  onOpenSource,
   onPreview,
 }: {
   message: CronMessage;
+  onOpenSource: (message: CronMessage) => void;
   onPreview: (runId: string, name: string) => void;
 }) {
-  const ok = message.status === "completed";
-  const showFeedback = hasInformativeFeedback(message);
+  const ok = !needsAttention(message);
+  const reminder = message.trigger === "reminder";
+  const time = message.completedAt ? new Date(message.completedAt) : null;
+  const name = reminder ? message.feedback : message.jobName;
 
   return (
     <li className="inbox-message" data-status={ok ? "ok" : "error"}>
       <div className="inbox-message-head">
         <span className="inbox-message-icon" aria-hidden="true">
-          {ok ? (
+          {reminder ? (
+            <Bell className="size-3.5 text-[var(--wb-teal)]" />
+          ) : ok ? (
             <CheckCircle2 className="size-3.5 text-[var(--color-success,#15803d)]" />
           ) : (
             <CircleAlert className="size-3.5 text-[var(--color-error,#b91c1c)]" />
           )}
         </span>
-        <span className="inbox-message-name" title={message.jobName}>{message.jobName}</span>
-        {!ok && <span className="research-status" data-state="error">异常</span>}
-        <time className="inbox-message-time font-mono">
-          {message.completedAt ? formatCompactTime(new Date(message.completedAt)) : ""}
-        </time>
+        <span className="inbox-message-label">{messageLabel(message)}</span>
+        {time && <time className="inbox-message-time font-mono" dateTime={message.completedAt ?? undefined} title={formatFullTime(time)}>
+          {formatCompactTime(time)}
+        </time>}
+        <button type="button" className="workbench-inbox-strip-all" onClick={() => onOpenSource(message)}>
+          {sourceLabel(message)} <ArrowRight className="size-3" aria-hidden="true" />
+        </button>
       </div>
-      {showFeedback && (
-        <p className="inbox-message-feedback" title={message.feedback}>{firstLine(message.feedback)}</p>
+      <p className="inbox-message-name">{name}</p>
+      {!reminder && hasInformativeFeedback(message) && (
+        <p className="inbox-message-feedback" title={message.feedback}>{message.feedback}</p>
       )}
       {message.deliverables.length > 0 && (
         <div className="inbox-message-files">
@@ -164,22 +193,21 @@ export function WorkbenchMessageBanner({
   onOpenAll: () => void;
   onPreview: (runId: string, name: string) => void;
 }) {
-  const featured = useMemo(
-    () => messages.find(item => item.deliverables.length > 0) ?? messages[0],
-    [messages],
-  );
+  const featured = messages[0];
   if (!featured) return null;
 
-  const ok = featured.status === "completed";
+  const ok = !needsAttention(featured);
+  const reminder = featured.trigger === "reminder";
+  const name = reminder ? featured.feedback : featured.jobName;
   const firstFile = featured.deliverables[0];
   const time = featured.completedAt ? formatCompactTime(new Date(featured.completedAt)) : "";
 
   return (
-    <div className="workbench-inbox-strip" aria-label="最新定时任务消息">
-      <div className="workbench-inbox-strip-main">
+    <div className="workbench-inbox-strip" aria-label="最新消息">
+      <div className="workbench-inbox-strip-main" aria-live="polite">
         <span className="workbench-inbox-dot" data-status={ok ? "ok" : "error"} aria-hidden="true" />
-        <span className="workbench-inbox-strip-label">定时交付</span>
-        <span className="workbench-inbox-strip-name" title={featured.jobName}>{featured.jobName}</span>
+        <span className="workbench-inbox-strip-label">{messageLabel(featured)}</span>
+        <span className="workbench-inbox-strip-name" title={name}>{name}</span>
         {firstFile ? (
           <button
             type="button"
@@ -190,7 +218,7 @@ export function WorkbenchMessageBanner({
             <FileText className="size-3 shrink-0" aria-hidden="true" />
             <span className="truncate">{firstFile.name.split("/").pop()}</span>
           </button>
-        ) : hasInformativeFeedback(featured) ? (
+        ) : !reminder && hasInformativeFeedback(featured) ? (
           <span className="workbench-inbox-strip-text" title={featured.feedback}>
             {firstLine(featured.feedback)}
           </span>
@@ -198,7 +226,7 @@ export function WorkbenchMessageBanner({
         {time && <span className="workbench-inbox-strip-time font-mono">{time}</span>}
       </div>
       <button type="button" className="workbench-inbox-strip-all" onClick={onOpenAll}>
-        全部 {messages.length} 条 <ArrowRight className="size-3" aria-hidden="true" />
+        全部消息 <ArrowRight className="size-3" aria-hidden="true" />
       </button>
     </div>
   );
@@ -206,12 +234,14 @@ export function WorkbenchMessageBanner({
 
 export function WorkbenchMessages({
   enabled,
+  onOpenSource,
   messages,
   error,
   filter = "all",
   onPreview,
 }: {
   enabled: boolean;
+  onOpenSource: (message: CronMessage) => void;
   messages?: CronMessage[];
   error?: unknown;
   filter?: MessageFilter;
@@ -220,21 +250,21 @@ export function WorkbenchMessages({
   const filtered = useMemo(() => {
     const list = messages ?? [];
     if (filter === "deliverables") return list.filter(item => item.deliverables.length > 0);
-    if (filter === "error") return list.filter(item => item.status !== "completed");
+    if (filter === "error") return list.filter(needsAttention);
     return list;
   }, [filter, messages]);
 
   let status = "正在加载消息…";
   if (!enabled) status = "后端未连接";
   else if (error) status = "无法加载消息";
-  else if (messages) status = filter === "all" ? "暂无定时任务消息" : "该筛选下暂无消息";
+  else if (messages) status = filter === "all" ? "暂无消息" : "该筛选下暂无消息";
 
   return (
     <div className="workbench-inbox-panel">
       {filtered.length > 0 ? (
         <ul className="inbox-message-list">
           {filtered.map(message => (
-            <MessageRow key={message.runId} message={message} onPreview={onPreview} />
+            <MessageRow key={message.runId} message={message} onOpenSource={onOpenSource} onPreview={onPreview} />
           ))}
         </ul>
       ) : (

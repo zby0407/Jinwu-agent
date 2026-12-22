@@ -12,6 +12,7 @@ from jw.tasks.service import TaskError, TaskService, choice, fields, text
 logger = logging.getLogger(__name__)
 
 OPERATIONS = (
+    "schedule",
     "tasks",
     "task",
     "conversations",
@@ -100,6 +101,11 @@ def run_bot_tool(
             )
             if operation == "swarm_survey" and not turn.get("network"):
                 arguments = {**arguments, "allow_network": False}
+        if operation == "schedule":
+            from jw.bot.schedule import handle_schedule
+
+            fields(arguments, ())
+            return handle_schedule(thread_id, turn, wake)
         if operation.startswith("swarm") and arguments.get("swarm_id"):
             from jw.bot.swarm import _load_swarm_row
 
