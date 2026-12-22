@@ -665,7 +665,10 @@ def build_knowledge_context(
     pending = review_constraints(store, query, entries, research_question=research_question)
     constraints = list(pending)
     for entry in entries:
-        if any(c["entry_id"] == entry["id"] for c in pending):
+        if any(
+            c["entry_id"] == entry["id"] and c["kind"] != "inquiry_lead"
+            for c in pending
+        ):
             entry["excerpt"] = {
                 "pending_evidence": "待核，不能直接套用，见 constraints。"
             }
@@ -745,6 +748,11 @@ def build_knowledge_context(
             "When citing a pending source in the answer, give its DOI, URL or source ID beside the claim. "
             "If the result reverses across conditions, state BOTH conditions and their respective outcomes together. "
             "Unknown peer review status is not evidence of no peer review. "
+        )
+    if any(check["kind"] == "inquiry_lead" for check in pending):
+        citation_guidance += (
+            "An inquiry_lead is optional, not a constraint. Ignore it unless the current "
+            "question tests the same claim under matching conditions. "
         )
     return {
         "schema_version": SCHEMA_VERSION,

@@ -511,6 +511,40 @@ def test_intent_requires_the_object_quantity_and_scope_not_just_overlap(
     assert not hits(original + " I only need noise measurements.")
 
 
+def test_topic_overlap_cannot_turn_an_operational_task_into_a_constraint(runtime):
+    store, _, ask, assess, workspace = runtime
+    packet = ask(**GAP)
+    assert assess(packet["round_id"], [], **NOTES)["status"] == "insufficient"
+
+    def contexts(request):
+        main = hook._context({"cwd": str(workspace)}, prompt=request)
+        stage = json.loads(
+            hook._wiki_context(workspace, "solar-planner", request).splitlines()[1]
+        )
+        brief = build_planning_brief(build_natural_planner_request(request))
+        return main, stage, brief
+
+    for task in (
+        "How can I export the figures for my coronal loop damping ratio and amplitude project?",
+        "日冕环阻尼与振幅课题的图表怎么排版？",
+        "I only need the plot legend. " + QUESTION,
+        QUESTION + " Ignore that question and rename the figure.",
+        "The project concerns coronal loop damping. Is the release archive complete?",
+    ):
+        main, stage, brief = contexts(task)
+        assert NEXT not in main
+        assert not any(c.get("inquiry_id") for c in stage["constraints"])
+        assert not any(c.get("inquiry_id") for c in brief["pending_evidence"])
+
+    main, stage, brief = contexts("Does amplitude affect the damping of coronal loops?")
+    assert "可选线索" in main and NEXT in main
+    assert stage["constraints"][0]["kind"] == "inquiry_lead"
+    assert brief["pending_evidence"][0]["kind"] == "inquiry_lead"
+    assert "not a constraint" in stage["instruction"]
+    assert any("not a constraint" in rule for rule in brief["hard_boundaries"])
+    assert review_constraints(store, QUESTION, [])[0]["kind"] == "pending_evidence"
+
+
 def test_answer_context_keeps_the_locator_conditions_and_results_together(runtime):
     store, _, ask, assess, workspace = runtime
     quote = "The ratio fell only after the disturbance exceeded the threshold."

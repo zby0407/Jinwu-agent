@@ -149,23 +149,14 @@ def _latest(store, inquiry_id):
         if ref["review_status"] == "unknown":
             ref["quality"] = "".join(
                 part
-                for part in re.split(r"(?<=[。！？；，])|(?<=[.!?;,])\s+", ref["quality"])
+                for part in re.split(
+                    r"(?<=[。！？；，])|(?<=[.!?;,])\s+", ref["quality"]
+                )
                 if not re.search(
                     r"同行评|审稿|评审|peer[- ]review|refereed", part, re.I
                 )
             )
     return assessment
-
-
-def _related(row, query):
-    if (
-        row["question"].casefold() in query.casefold()
-        or row["focus"].casefold() in query.casefold()
-    ):
-        return True
-    terms = literature._significant_terms(row["focus"])
-    overlap = terms & literature._significant_terms(query)
-    return len(overlap) >= 2 and len(overlap) >= len(terms) * 0.6
 
 
 def _request_key(text):
@@ -204,7 +195,7 @@ def _tokens(text):
 
 
 def _bind_request(store, inquiry_id, request, *, new):
-    """Index only a local digest and terms already present in the derived question."""
+    """Keep a local digest and shared concepts, not the words of a private request."""
     item = store._conn.execute(
         "SELECT question,focus FROM lit_inquiries WHERE id=?", (inquiry_id,)
     ).fetchone()
@@ -216,68 +207,52 @@ def _bind_request(store, inquiry_id, request, *, new):
     )
     if len(original) < 2 or (not new and len(shared | focus) < 2 and not concepts):
         return
-    groups = [[concepts, concepts]] if len(concepts) >= 4 else []
-    for ascii_only in (True, False):
-        terms = {w for w in shared | focus if w.isascii() == ascii_only}
-        if len(terms) >= 4 and len(terms & shared) >= 2:
-            core = terms & shared & focus
-            if len(core) < 4:
-                core = terms & shared
-            groups.append([sorted(core), sorted(terms)])
+    groups = [[concepts, concepts]] if concepts else []
     store._conn.execute(
         "INSERT OR IGNORE INTO lit_inquiry_bindings(request_key,inquiry_id,anchors) VALUES (?,?,?)",
         (_request_key(request), inquiry_id, json.dumps(groups, ensure_ascii=False)),
     )
 
 
-def matching_inquiries(conn, query, entry_ids=(), *, research_question=""):
-    request = research_question or query
-    intent = InquiryIntent(request[:4200])
+def matching_inquiries(conn, query, *, research_question=""):
+    """Yield direct bindings before possible paraphrases; never infer from page hits."""
+    request = (research_question or query).strip()
+    if not request:
+        return
     seen = set()
-    mismatches = set()
-    if (
-        request
-        and conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE name='lit_inquiry_bindings'"
-        ).fetchone()
-    ):
+    bindings = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='lit_inquiry_bindings'"
+    ).fetchone()
+    if bindings:
         for item in conn.execute(
             "SELECT i.* FROM lit_inquiry_bindings b JOIN lit_inquiries i ON i.id=b.inquiry_id "
             "WHERE b.request_key=? ORDER BY i.id DESC LIMIT 10",
             (_request_key(request),),
         ):
             seen.add(item["id"])
-            yield item
-        tokens = _tokens(intent.positive)
-        for binding in conn.execute(
-            "SELECT inquiry_id,anchors FROM lit_inquiry_bindings ORDER BY rowid DESC LIMIT 100"
-        ):
-            if binding["inquiry_id"] in seen:
-                continue
-            groups = json.loads(binding["anchors"])
-            decisions = [intent.match(terms) for _, terms in groups]
-            if True not in decisions and False in decisions:
-                mismatches.add(binding["inquiry_id"])
-                continue
-            if True in decisions or any(
-                set(core) <= tokens
-                and len(tokens.intersection(terms)) >= max(4, 0.8 * len(terms))
-                for core, terms in groups
-            ):
-                seen.add(binding["inquiry_id"])
-                yield conn.execute(
-                    "SELECT * FROM lit_inquiries WHERE id=?",
-                    (binding["inquiry_id"],),
-                ).fetchone()
-    rows = conn.execute("SELECT * FROM lit_inquiries ORDER BY id DESC LIMIT 100")
-    for row in rows:
+            yield item, False
+    for row in conn.execute("SELECT * FROM lit_inquiries ORDER BY id DESC LIMIT 100"):
         if row["id"] not in seen and (
-            (query and row["entry_id"] == query)
+            row["entry_id"] == request
             or row["question"].casefold() == request.casefold()
-            or row["id"] not in mismatches
-            and (row["entry_id"] in entry_ids or _related(row, intent.positive))
         ):
-            yield row
+            seen.add(row["id"])
+            yield row, False
+    if seen or not bindings:
+        return
+    intent = InquiryIntent.research_goal(request[:4200])
+    if not intent:
+        return
+    for item in conn.execute(
+        "SELECT i.*, b.anchors FROM lit_inquiry_bindings b JOIN lit_inquiries i "
+        "ON i.id=b.inquiry_id ORDER BY b.rowid DESC LIMIT 100"
+    ):
+        if item["id"] in seen:
+            continue
+        groups = json.loads(item["anchors"])
+        if any(intent.match(terms) for _, terms in groups):
+            seen.add(item["id"])
+            yield item, True
 
 
 def _reading_context(reading):
@@ -295,10 +270,10 @@ def _reading_context(reading):
     )
 
 
-def inquiry_constraints(store, query, targets, *, research_question=""):
+def inquiry_constraints(store, query, *, research_question=""):
     checks = []
-    for item in matching_inquiries(
-        store._conn, query, targets, research_question=research_question
+    for item, optional in matching_inquiries(
+        store._conn, query, research_question=research_question
     ):
         if item["impact_id"]:
             impact = store.get_lit_entry_impact(item["impact_id"])
@@ -315,8 +290,13 @@ def inquiry_constraints(store, query, targets, *, research_question=""):
         assessment = _latest(store, item["id"])
         status = assessment.get("status", "open")
         readings = assessment.get("readings", [])
+        label = (
+            "可选线索，非本题限制。先核对本轮是否在判断同一问题、同一目标量和条件；不确定或已排除就忽略"
+            if optional
+            else "待核研究限制"
+        )
         text = (
-            f"待核研究限制（inquiry_id={item['id']} / {status}，{item['origin']}，非正式知识）。{item['question']} "
+            f"{label}（inquiry_id={item['id']} / {status}，{item['origin']}，非正式知识）。{item['question']} "
             f"原判断或观察：{item['prior'][:180]}。"
         )
         if readings:
@@ -336,7 +316,7 @@ def inquiry_constraints(store, query, targets, *, research_question=""):
             text += "不要外推；先核对独立来源、适用条件与区分检验。"
         checks.append(
             {
-                "kind": "pending_evidence",
+                "kind": "inquiry_lead" if optional else "pending_evidence",
                 "entry_id": item["entry_id"] or "",
                 "inquiry_id": item["id"],
                 "inquiry_status": status,

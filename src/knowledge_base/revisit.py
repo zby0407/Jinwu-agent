@@ -316,9 +316,7 @@ def review_constraints(
     ]
     targets = {q["entry_id"] for q in questions if _matches(q, query)}
     controlled = {q["entry_id"] for q in questions}
-    constraints = inquiry_constraints(
-        store, query, targets | {query}, research_question=research_question
-    )
+    constraints = inquiry_constraints(store, query, research_question=research_question)
     targets.update(
         e["id"] for e in entries if e["id"] not in controlled or e["id"] == query
     )

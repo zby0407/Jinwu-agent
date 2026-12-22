@@ -71,12 +71,14 @@ _EXCLUDED = re.compile(
     r"[^,;.!?，；。！？\n]*",
     re.IGNORECASE,
 )
-_ONLY = re.compile(
-    r"(?:\b(?:i (?:only|just) (?:want|need)|focus (?:only|solely) on|"
-    r"only (?:assess|estimate|measure|calculate|discuss))\b|只(?:需|求|看|查|讨论|研究|关注|估计|估算|计算|测量))"
-    r"([^.;!?。；！？\n]+)",
+_RESTRICTED = re.compile(r"\b(?:only|solely|just)\b|只|仅", re.IGNORECASE)
+_PROPOSITION = re.compile(
+    r"(?:^|,\s*)(?:(?:can|could|do|does|did|is|are|would|will|has|have)\s+"
+    r"(?!i\b|we\b|you\b)|how\s+(?:much|many|\w+\s+(?:is|are))\b)"
+    r"|\bwhether\b|能否|是否|可否|吗|多少",
     re.IGNORECASE,
 )
+_REVISIT = re.compile(r"^(?:revisit\b|复核|重新检验)", re.IGNORECASE)
 
 
 def _vocabulary(text):
@@ -107,12 +109,21 @@ def _stored(terms: tuple[str, ...]):
 
 class InquiryIntent:
     def __init__(self, request: str):
-        self.positive = _EXCLUDED.sub(" ", request)
-        self.facets = _concepts(self.positive)
-        self.excluded = _concepts(
-            " ".join(m.group() for m in _EXCLUDED.finditer(request))
-        )
-        self.only = _concepts(" ".join(m[1] for m in _ONLY.finditer(self.positive)))[1]
+        self.facets = _concepts(_EXCLUDED.sub(" ", request))
+
+    @classmethod
+    def research_goal(cls, request: str) -> InquiryIntent | None:
+        """A topic mention is not evidence that the user is asking about its claim."""
+        if _EXCLUDED.search(request) or _RESTRICTED.search(request):
+            return None
+        first, *rest = re.split(r"[?？]", request.strip())
+        if not rest and not _REVISIT.match(first):
+            return None
+        if rest and (rest[-1].strip() or not _PROPOSITION.search(first)):
+            return None
+        if re.search(r"[。！!;\n；]|[.]\s", first):
+            return None
+        return cls(first)
 
     def shared_concepts(self, derived: str) -> list[str]:
         """Retain common concepts even when the two texts use different languages."""
@@ -121,19 +132,9 @@ class InquiryIntent:
             return []
         return sorted(objects | goals | scope)
 
-    def match(self, terms: list[str]) -> bool | None:
-        """Return None for unclassified questions, retaining their lexical fallback."""
+    def match(self, terms: list[str]) -> bool:
         objects, goals, qualifiers = _stored(tuple(terms))
         subjects, wanted, scope = self.facets
-        if any(
-            original & (ignored - active)
-            for original, ignored, active in zip(
-                (objects, goals, qualifiers), self.excluded, self.facets
-            )
-        ):
-            return False
-        if self.only and goals and not goals & self.only:
-            return False
         if len(objects) < 2 or not goals:
-            return None
+            return False
         return objects <= subjects and qualifiers <= scope and goals <= wanted
