@@ -10,11 +10,13 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from .benchmarks import named_benchmark_dependencies, page_benchmark_dependencies
 from .contracts import quote_is_grounded
 from .inquiries import inquiry_constraints, matching_inquiries
+from .inquiry_intent import _EXCLUDED
 from .literature import record_literature_entry_impact
 from .seed import builtin_wiki_dir
-from .store import KnowledgeStore, default_db_path
+from .store import KnowledgeStore, default_db_path, readonly_connection
 
 
 @lru_cache(maxsize=4)
@@ -46,23 +48,26 @@ def matching_questions(
 
 def tracked_query(query: str) -> bool:
     """Do not open a writable Wiki for ordinary, unrelated conversation."""
-    if any(_matches(q, query) for q in _questions()):
+    subject = _EXCLUDED.sub(" ", query)
+    if any(_matches(q, subject) for q in _questions()):
         return True
     db = default_db_path()
     if not db.is_file():
         return False
-    with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+    with closing(readonly_connection(db)) as conn:
         conn.row_factory = sqlite3.Row
         if conn.execute(
             "SELECT 1 FROM sqlite_master WHERE name='lit_inquiries'"
         ).fetchone():
             if next(matching_inquiries(conn, query), None):
                 return True
+        if named_benchmark_dependencies(subject):
+            return True
         phrases = conn.execute(
             "SELECT json_extract(scope,'$.watch_phrase') AS phrase FROM lit_entry_impacts "
             "WHERE status='proposed' AND phrase<>'' ORDER BY id DESC LIMIT 8"
         )
-        return any(phrase.casefold() in query.casefold() for (phrase,) in phrases)
+        return any(phrase.casefold() in subject.casefold() for (phrase,) in phrases)
 
 
 def _followups(impacts: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -120,6 +125,92 @@ def observation_quote(source: dict[str, Any], question: dict[str, Any]) -> str:
     return ""
 
 
+def _editions(question: dict[str, Any], text: str) -> set[str]:
+    labels = {
+        name
+        for name, pattern in question["editions"].items()
+        if re.search(pattern, text, re.I)
+    }
+    labels.update(
+        f"v{version}"
+        for version in re.findall(
+            r"(?<![a-z0-9])v(?:ersion\s*)?(\d+(?:\.\d+)*)(?![a-z0-9])", text, re.I
+        )
+    )
+    return labels
+
+
+def _population_counts(
+    question: dict[str, Any], text: str, *, require_alias: bool = False
+):
+    pattern = re.compile(question["observation"], re.I)
+    for clause in re.split(r"(?<=[.!?])\s+|[。！？；;\n]|[,，](?=\s*[^\d\s])", text):
+        if require_alias and not _matches(question, clause):
+            continue
+        for match in pattern.finditer(clause):
+            prefix = clause[: match.start()]
+            if re.search(question["non_total"], prefix, re.I):
+                continue
+            yield (
+                _editions(question, prefix) or _editions(question, clause),
+                match["count"].replace(",", ""),
+                _passage(clause, match),
+            )
+
+
+def _compare_population(
+    question: dict[str, Any], source: dict[str, Any], prior: str, title: str
+) -> dict[str, str]:
+    """Align total populations by publication and edition before comparing counts."""
+    identity = " ".join(str(source.get(key) or "") for key in ("doi", "title", "url"))
+    if _matches(question, str(source.get("source_id") or "")):
+        identity += f" {source['source_id']}"
+    version = str(source.get("source_version") or "")
+    identity += " " + (f"v{version}" if version.isdigit() else version)
+    wanted = _editions(question, identity)
+    abstract = " ".join(str(source.get("abstract") or "").split())
+    observations = list(
+        _population_counts(
+            question, abstract, require_alias=not _matches(question, identity)
+        )
+    )
+    if not observations:
+        return {"outcome": "insufficient_evidence"}
+    candidates = [
+        row for row in observations if not wanted or not row[0] or row[0] == wanted
+    ]
+    labels, count, quote = (candidates or observations)[0]
+    if len(quote.split()) > 40 or len(quote) > 480:
+        return {"outcome": "insufficient_evidence"}
+    pending = {"quote": quote, "outcome": "pending_scope"}
+    observations_by_edition = {
+        (frozenset(edition or wanted), value) for edition, value, _ in candidates
+    }
+    if len(wanted | labels) > 1 or len(observations_by_edition) != 1:
+        return pending
+    wanted |= labels
+    totals = list(_population_counts(question, prior))
+    matches = [row for row in totals if wanted and row[0] == wanted]
+    if not matches and len(totals) == 1 and not totals[0][0]:
+        if wanted != _editions(question, title) and (
+            not wanted
+            or totals[0][1] == count
+            or not wanted.issubset(question["editions"])
+        ):
+            return pending
+        matches = totals
+    if len({value for _, value, _ in matches}) != 1:
+        if totals:
+            pending["prior"] = "；".join(passage[:75] for _, _, passage in totals[:2])
+        return pending
+    _, baseline, passage = matches[0]
+    return {
+        "quote": quote,
+        "prior": passage,
+        "outcome": "same_observation" if baseline == count else "pending_difference",
+    }
+
+
 def _compare(
     store: KnowledgeStore, source: dict[str, Any], question: dict[str, Any]
 ) -> dict[str, Any]:
@@ -127,13 +218,12 @@ def _compare(
     field = question["field"]
     if not target or target["status"] != "canonical":
         return {"question": question["question"], "outcome": "missing_target"}
-    prior = " ".join(
-        str(
-            target.get("valid_range")
-            if field == "valid_range"
-            else target["content"].get(field) or ""
-        ).split()
+    raw_prior = str(
+        target.get("valid_range")
+        if field == "valid_range"
+        else target["content"].get(field) or ""
     )
+    prior = " ".join(raw_prior.split())
     if not prior:
         return {"question": question["question"], "outcome": "missing_field"}
     review = {
@@ -144,23 +234,17 @@ def _compare(
         "prior": prior[:160],
         "next_check": question["next_check"],
     }
-    quote = observation_quote(source, question)
-    pattern = re.compile(question["observation"], re.IGNORECASE)
-    hit = pattern.search(quote)
-    if not hit:
-        return {**review, "outcome": "insufficient_evidence"}
-    review["quote"] = quote
-    baseline = pattern.search(prior)
-    if "count" in pattern.groupindex and baseline:
-        review["prior"] = _passage(prior, baseline)
-        if baseline["count"].replace(",", "") == hit["count"].replace(",", ""):
-            review["outcome"] = "same_observation"
-        else:
-            review["outcome"] = "pending_difference"
+    if question.get("editions"):
+        review.update(_compare_population(question, source, raw_prior, target["title"]))
+        if "quote" not in review:
+            return review
+        quote = review["quote"]
     else:
-        review["outcome"] = "pending_scope"
-    if quote in prior and review["outcome"] != "pending_difference":
-        review["outcome"] = "same_observation"
+        quote = observation_quote(source, question)
+        if not quote:
+            return {**review, "outcome": "insufficient_evidence"}
+        review["quote"] = quote
+        review["outcome"] = "same_observation" if quote in prior else "pending_scope"
     previous = store.list_lit_entry_impacts(
         entry_id=target["id"], status="proposed", limit=8
     )
@@ -173,7 +257,10 @@ def _compare(
         return review
     if any(
         i["source_id"] == source["source_id"]
-        and (i["quote"] == quote or i["scope"].get("revision") == source["revision"])
+        and (
+            i["scope"].get("revision") == source["revision"]
+            or (not question.get("editions") and i["quote"] == quote)
+        )
         for i in related
     ):
         return {**review, "outcome": "no_change"}
@@ -310,22 +397,42 @@ def review_constraints(
     research_question: str = "",
 ) -> list[dict[str, str]]:
     """Use precise subject aliases for curated questions, not incidental FTS hits."""
+    constraints = inquiry_constraints(store, query, research_question=research_question)
+    for entry in entries:
+        if entry["id"] == query:
+            return constraints + dependency_constraints(
+                store, {query} | page_benchmark_dependencies(entry)
+            )
+    subject = _EXCLUDED.sub(" ", query)
+    dependencies = named_benchmark_dependencies(subject)
     questions = [
         *_followups(store.list_lit_entry_impacts(status="proposed")),
         *_questions(),
     ]
-    targets = {q["entry_id"] for q in questions if _matches(q, query)}
+    targets = {q["entry_id"] for q in questions if _matches(q, subject)}
     controlled = {q["entry_id"] for q in questions}
-    constraints = inquiry_constraints(store, query, research_question=research_question)
-    targets.update(
-        e["id"] for e in entries if e["id"] not in controlled or e["id"] == query
+    targets.update(e["id"] for e in entries if e["id"] not in controlled)
+    return (
+        dependency_constraints(store, dependencies)
+        + (
+            constraints
+            + dependency_constraints(store, targets - dependencies, display=True)
+        )[:6]
     )
+
+
+def dependency_constraints(
+    store: KnowledgeStore, targets: set[str], *, display: bool = False
+) -> list[dict[str, str]]:
+    """Explicit dependencies must not compete for ordinary search display slots."""
+    constraints = []
     for entry_id in sorted(targets):
         impacts = store.list_lit_entry_impacts(
-            entry_id=entry_id, status="proposed", limit=12, pending_only=True
+            entry_id=entry_id, status="proposed", pending_only=True,
+            limit=12 if display else None,
         )
         impacts.sort(key=lambda i: i["scope"].get("outcome") == "same_observation")
-        for impact in impacts[:2]:
+        for impact in impacts[:2] if display else impacts:
             scope = impact["scope"]
             source_id = impact["source_id"]
             check = (
@@ -352,4 +459,4 @@ def review_constraints(
                     "text": text,
                 }
             )
-    return constraints[:6]
+    return constraints

@@ -554,8 +554,11 @@ Project memory id: {project_id}
 
 def _pending_wiki_checks(prompt: str, *, research: bool) -> str:
     try:
+        from knowledge_base.scope import read_only, workspace
         from knowledge_base.revisit import review_constraints, tracked_query
 
+        if read_only() and not workspace():
+            return ""
         if not research and not tracked_query(prompt):
             return ""
         from jw.tools.knowledge_base import _get_store
@@ -621,9 +624,33 @@ def _wiki_context(workspace: Path | None, agent_type: str, prompt: str = "") -> 
 def _context(payload: dict[str, Any], *, agent_type: str = "", prompt: str = "") -> str:
     token = _SESSION.set(str(payload.get("session_id") or ""))
     try:
-        return _build_context(payload, agent_type=agent_type, prompt=prompt)
+        with _wiki_scope(payload):
+            return _build_context(payload, agent_type=agent_type, prompt=prompt)
     finally:
         _SESSION.reset(token)
+
+
+def _wiki_scope(payload: dict[str, Any]):
+    from jw.domain import ensure_domain_source_path
+    from jw.codex_runtime.research_control import stale
+
+    ensure_domain_source_path()
+    from knowledge_base.scope import project_scope
+
+    workspace = _workspace(payload)
+    state = session_state(workspace, _SESSION.get())
+    scope = state.get("scope") or {}
+    if state and not scope.get("retired") and not stale(scope, workspace):
+        return project_scope(
+            workspace, readonly=scope.get("mode", "execute") != "execute"
+        )
+    if not os.environ.get("JW_CODEX_RUNTIME_STATE_DIR") and payload.get(
+        "hook_event_name"
+    ):
+        return project_scope(workspace)
+    if _SESSION.get() or payload.get("hook_event_name"):
+        return project_scope(None, readonly=True)
+    return project_scope(None)
 
 
 def _build_context(payload: dict[str, Any], *, agent_type: str, prompt: str) -> str:
@@ -1449,6 +1476,7 @@ def _flare_forecast_reuse_reason(payload: dict[str, Any]) -> str:
 
 
 def _pretool_result(payload: dict[str, Any]) -> dict[str, Any]:
+    from jw.codex_runtime.network import literature_denial, literature_network_tool
     from jw.codex_runtime.research_control import hook_scope, tool_denial
 
     payload_agent_type = str(
@@ -1465,9 +1493,22 @@ def _pretool_result(payload: dict[str, Any]) -> dict[str, Any]:
         return _deny_pretool("子角色只回报核查问题，由主 Agent 在当前授权内处理。")
 
     workspace = _workspace(payload)
+    if canonical == "jw_specialist_tool_call":
+        target = str(tool_input.get("tool_name", ""))
+        arguments = tool_input.get("arguments") or {}
+    else:
+        target = canonical.removeprefix("jw_")
+        arguments = tool_input
+    needs_network = literature_network_tool(target, arguments)
+    if needs_network and workspace is None:
+        return _deny_pretool("无法核对本轮联网许可。")
     if workspace is not None:
         try:
             state = session_state(workspace, str(payload.get("session_id") or ""))
+            if needs_network and (
+                denied := literature_denial(state, target, arguments)
+            ):
+                return _deny_pretool(denied)
             if (
                 state
                 and _bot_instructions(workspace, state["thread_id"])
@@ -2016,6 +2057,10 @@ def _launch_memory_worker(payload: dict[str, Any], *, source_type: str) -> None:
 
 
 def _launch_knowledge_growth() -> None:
+    from knowledge_base.scope import project_path, read_only, workspace
+
+    if read_only() or not workspace():
+        return
     if os.getenv("JW_KB_AUTO_GROWTH", "1").strip().lower() in {
         "0",
         "false",
@@ -2027,7 +2072,7 @@ def _launch_knowledge_growth() -> None:
         interval = max(0.0, float(os.getenv("JW_KB_AUTO_GROWTH_INTERVAL", "3600")))
     except ValueError:
         interval = 3600.0
-    state_dir = _HOOK_LOG.parent
+    state_dir = project_path(_HOOK_LOG.parent)
     marker = state_dir / "knowledge-growth-last-started"
     import time
 
@@ -2046,7 +2091,7 @@ def _launch_knowledge_growth() -> None:
         log_handle = log_path.open("ab")
         try:
             subprocess.Popen(
-                [sys.executable, str(runner)],
+                [sys.executable, str(runner), str(workspace())],
                 stdout=log_handle,
                 stderr=log_handle,
                 stdin=subprocess.DEVNULL,
@@ -2195,7 +2240,8 @@ def _research_mode_hook(payload: dict[str, Any]) -> dict[str, Any]:
 def _handle(payload: dict[str, Any]) -> dict[str, Any]:
     token = _SESSION.set(str(payload.get("session_id") or ""))
     try:
-        return _handle_event(payload)
+        with _wiki_scope(payload):
+            return _handle_event(payload)
     finally:
         _SESSION.reset(token)
 

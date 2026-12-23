@@ -4,7 +4,13 @@
     "field": "collection_method",
     "aliases": ["JW-FD", "JW_FD", "JW FD", "JinWu-Flare Dataset", "10.3390/universe12090281", "10.57760/sciencedb.019mg", "2608.19195"],
     "question": "这些发布记录中的样本总体是否相同？",
-    "observation": "(?<![\\d,])(?P<count>\\d{1,3}(?:,\\d{3})+|\\d+)\\s*(?:个独立\\s*)?(?:distinct |unique |independent )?(?:NOAA\\s*)?(?:solar )?(?:active regions\\b|ARs\\b|个?活动区|个?区)",
+    "observation": "(?<![\\d,/])(?P<count>\\d{1,3}(?:,\\d{3})+|\\d+)\\s*(?:个\\s*)?(?:独立\\s*)?(?:total |distinct |unique |independent )?(?:NOAA\\s*)?(?:solar )?(?:active regions\\b|ARs\\b|活动区|区)(?!演化视频|\\s+(?:in|for|to) (?:the )?(?:train|test|validation))",
+    "editions": {
+      "journal": "10\\.3390/universe12090281|\\b(?:Universe|journal)\\b|期刊",
+      "v2": "10\\.57760/sciencedb\\.019mg|ScienceDB|第二版",
+      "preprint": "2608\\.19195|arXiv|预印本"
+    },
+    "non_total": "(?:新增|增加|补回|增|(?:训练|验证|测试)(?:集|分区)?(?:包含|含|共)?|added|additional|(?:train(?:ing)?|test|validation)(?: (?:set|split|partition))?(?: (?:has|contains|covers|includes))?|[+/])\\s*[:：]?\\s*$",
     "restriction": "不能跨版本移用成绩或把记录合并成同一统计口径。",
     "next_check": "对照期刊原表和各版发布记录：样本区号清单、事件与标签定义、训练/验证/测试划分和评估脚本是否逐项一致？"
   },

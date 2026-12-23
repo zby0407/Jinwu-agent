@@ -477,7 +477,7 @@ def _kb_brief_context(request: dict[str, Any]) -> dict[str, Any]:
     try:
         from knowledge_base import service as kb_service
         from knowledge_base.revisit import review_constraints
-        from knowledge_base.store import KnowledgeStore
+        from knowledge_base.store import planning_store
     except Exception:  # noqa: BLE001
         return {}
     try:
@@ -489,15 +489,12 @@ def _kb_brief_context(request: dict[str, Any]) -> dict[str, Any]:
             )
             if part.strip()
         )
-        store = KnowledgeStore()
-        try:
+        with planning_store() as store:
             hits = kb_service.search(store, query, limit=5)["results"]
             pending = review_constraints(
                 store, query, hits, research_question=str(request.get("research_question") or "")
             )
             open_conflicts = kb_service.conflicts(store)["conflicts"]
-        finally:
-            store.close()
         return {
             "pending_evidence": pending,
             "related_candidates": [

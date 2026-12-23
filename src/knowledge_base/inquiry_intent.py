@@ -44,6 +44,7 @@ density densities 密度
 velocity velocities 速度 流速
 polarization polarisation 偏振
 calibration calibrate calibrating 标定 校准
+inversion 反演
 saturation saturated 饱和
 bias biases 偏差 偏倚
 uncertainty uncertainties 不确定性
@@ -67,7 +68,7 @@ _EXCLUDED = re.compile(
     r"(?:\b(?:rather than|except for|excluding|not (?:a|an|the|estimating|assessing|testing)|"
     r"without (?:estimating|assessing|testing)|(?:do not|don't) (?:estimate|assess|test|discuss|consider|include|need|want))\b"
     r"|[,;]\s*not\s+(?!only\b|whether\b|enough\b|sufficient\b)"
-    r"|(?:而非|不涉及|不讨论|不考虑|不研究|不关心|不关注|不要|无需|不必|不做|不估算|不评估|不分析))"
+    r"|(?:而非|不涉及|不讨论|不考虑|不研究|不关心|不关注|不要|无需|不必|不做|不估算|不评估|不分析|别用|不用|排除))"
     r"[^,;.!?，；。！？\n]*",
     re.IGNORECASE,
 )
@@ -109,7 +110,8 @@ def _stored(terms: tuple[str, ...]):
 
 class InquiryIntent:
     def __init__(self, request: str):
-        self.facets = _concepts(_EXCLUDED.sub(" ", request))
+        self.included = _EXCLUDED.sub(" ", request)
+        self.facets = _concepts(self.included)
 
     @classmethod
     def research_goal(cls, request: str) -> InquiryIntent | None:
@@ -131,6 +133,17 @@ class InquiryIntent:
         if len(objects) < 2 or not goals:
             return []
         return sorted(objects | goals | scope)
+
+    def conflicts_with(self, derived: str) -> bool:
+        """Shared words must not override incompatible known subjects or goals."""
+        return any(
+            a and b and a.isdisjoint(b) for a, b in zip(self.facets, _concepts(derived))
+        )
+
+    def names_subject(self, derived: str) -> bool:
+        objects, goals, _ = self.facets
+        subjects, quantities, _ = _concepts(derived)
+        return bool(subjects and subjects <= objects and goals <= quantities)
 
     def match(self, terms: list[str]) -> bool:
         objects, goals, qualifiers = _stored(tuple(terms))

@@ -30,7 +30,54 @@ from jw.memory import (
 from jw.memory.project import resolve_project_id
 from jw.paths import MEMORIES_DIR, WORKSPACE_ROOT
 
-mcp = FastMCP(
+
+def _wiki_caller(ctx: Context, operation: str) -> tuple[Path, dict, str]:
+    from jw.codex_runtime.research_control import session_state, tool_denial
+
+    thread, record, active = _task_caller(ctx)
+    root = Path(record["cwd"]).resolve()
+    state = session_state(root, record["codexThreadId"])
+    scope = state.get("scope") or {}
+    if (
+        not active
+        or active in (record.get("completedTurns") or {})
+        or state.get("thread_id") != thread
+        or scope.get("retired")
+        or tool_denial(scope, root, operation)
+    ):
+        raise PermissionError("缺少有效的项目会话授权。")
+    return root, state, active
+
+
+class _ProjectMCP(FastMCP):
+    async def call_tool(self, name: str, arguments: dict[str, Any]):
+        if not name.startswith(("jw_kb_", "jw_lit_")) and name not in {
+            "jw_agent_context",
+            "jw_specialist_tool_call",
+        }:
+            return await super().call_tool(name, arguments)
+        from inspect import signature
+        from mcp.types import TextContent
+        from jw.domain import ensure_domain_source_path
+
+        ensure_domain_source_path()
+        from knowledge_base.scope import project_scope
+
+        try:
+            root, _, _ = _wiki_caller(self.get_context(), name)
+            provided = arguments.get("workspace")
+            if provided and Path(provided).expanduser().resolve() != root:
+                raise PermissionError
+        except Exception:
+            refusal = _dump({"status": "blocked", "error": "无法核对当前项目与回合。"})
+            return [TextContent(type="text", text=refusal)], {"result": refusal}
+        if "workspace" in signature(globals()[name]).parameters:
+            arguments = {**arguments, "workspace": str(root)}
+        with project_scope(root):
+            return await super().call_tool(name, arguments)
+
+
+mcp = _ProjectMCP(
     "jw",
     instructions=(
         "JW integration bridge for the embedded Codex runtime. Use these tools "
@@ -103,7 +150,9 @@ def _invoke_tool(
             )
 
             executor = ThreadPoolExecutor(max_workers=1)
-            future = executor.submit(_run)
+            from contextvars import copy_context
+
+            future = executor.submit(copy_context().run, _run)
             try:
                 result = future.result(timeout=timeout_seconds)
             except FutureTimeout:
@@ -629,32 +678,28 @@ def _inquiry_call(ctx: Context, operation: str, **arguments) -> str:
     import hashlib
 
     from jw.bot.service import bot_thread_id
-    from jw.codex_runtime.research_control import session_state, tool_denial
     from jw.tools.knowledge_base import _get_store
     from knowledge_base import inquiries
+    from knowledge_base.scope import project_scope
 
     try:
-        thread_id, record, active = _task_caller(ctx)
-        workspace = Path(record["cwd"]).resolve()
-        state = session_state(workspace, record["codexThreadId"])
+        workspace, state, active = _wiki_caller(ctx, operation)
+        thread_id = state["thread_id"]
         scope = state.get("scope") or {}
         if (
-            not active
-            or active in (record.get("completedTurns") or {})
-            or state.get("thread_id") != thread_id
-            or thread_id == bot_thread_id(WORKSPACE_ROOT)
+            thread_id == bot_thread_id(WORKSPACE_ROOT)
             or scope.get("mode", "execute") != "execute"
             or scope.get("swarm_action")
-            or scope.get("retired")
-            or tool_denial(scope, workspace, operation)
         ):
             return _dump({"status": "blocked", "error": "缺少有效的主会话执行授权。"})
         turn_key = hashlib.sha256(f"{thread_id}\0{active}".encode()).hexdigest()
     except Exception:
         return _dump({"status": "blocked", "error": "无法核对当前回合。"})
     try:
+        with project_scope(workspace):
+            store = _get_store()
         if operation == "jw_lit_compare":
-            result = inquiries.compare(_get_store(), turn_key=turn_key, **arguments)
+            result = inquiries.compare(store, turn_key=turn_key, **arguments)
         else:
             request = scope.get("request") or state.get("question", "")
             if scope.get("dispatch_id") and request.startswith(
@@ -662,7 +707,7 @@ def _inquiry_call(ctx: Context, operation: str, **arguments) -> str:
             ):
                 request = state.get("question", "")
             result = inquiries.inquire(
-                _get_store(),
+                store,
                 turn_key=turn_key,
                 network=state.get("network") is True,
                 research_question=request,
@@ -735,8 +780,24 @@ async def jw_lit_compare(
     )
 
 
+def _literature_network_denial(ctx: Context, tool: str, arguments: dict) -> str:
+    from jw.bot.service import bot_thread_id
+    from jw.codex_runtime.network import literature_denial
+
+    try:
+        _, state, _ = _wiki_caller(ctx, "jw_" + tool)
+        scope = state.get("scope") or {}
+        if state["thread_id"] != bot_thread_id(WORKSPACE_ROOT) and not scope.get(
+            "swarm_action"
+        ):
+            return literature_denial(state, tool, arguments)
+    except Exception:
+        return "无法核对本轮联网许可。"
+    return "缺少有效的主会话执行授权。"
+
+
 @mcp.tool(
-    description="Search external literature through Jinwu's cached multi-provider literature library."
+    description="Search external literature only with this turn's network consent. Use 2–6 task-related public English scientific terms; no private text, filenames or paths."
 )
 def jw_lit_search(
     query: str,
@@ -745,9 +806,12 @@ def jw_lit_search(
     from_year: int = 0,
     to_year: int = 0,
     sort: str = "relevance",
+    ctx: Context = None,
 ) -> str:
     from jw.tools.knowledge_base import lit_search
 
+    if reason := _literature_network_denial(ctx, "lit_search", {"query": query}):
+        return _dump({"status": "blocked", "error": reason})
     return _invoke_tool(
         lit_search,
         {
@@ -1811,7 +1875,16 @@ async def jw_specialist_tool_call(
     tool_name: str,
     arguments: dict[str, Any] | None = None,
     workspace: str = "",
+    ctx: Context = None,
 ) -> str:
+    from jw.codex_runtime.network import literature_network_tool
+
+    if literature_network_tool(tool_name, arguments or {}):
+        reason = await asyncio.to_thread(
+            _literature_network_denial, ctx, tool_name, arguments or {}
+        )
+        if reason:
+            return _dump({"status": "blocked", "error": reason})
     if agent not in _SUBAGENT_NAMES:
         return _dump(
             {
@@ -2071,7 +2144,7 @@ async def _bot_tool(operation: str, arguments: dict[str, Any], ctx: Context) -> 
         bot = thread_id == bot_thread_id(base)
         turn = None
         scoped = not bot or operation in COMMAND_OPERATIONS
-        if scoped or operation == "dispatch":
+        if scoped or operation in {"dispatch", "lit_search"}:
             from jw.workspaces import read_binding
             from jw.codex_runtime.research_control import session_state
 
@@ -2096,7 +2169,7 @@ async def _bot_tool(operation: str, arguments: dict[str, Any], ctx: Context) -> 
                         "未能核对本轮会话和附件，请重新发送请求。",
                         403,
                     )
-                if scoped and (
+                if (scoped or operation == "lit_search") and (
                     not active or active in (record.get("completedTurns") or {})
                 ):
                     raise TaskError(
@@ -2130,17 +2203,23 @@ async def _bot_tool(operation: str, arguments: dict[str, Any], ctx: Context) -> 
         return _dump(
             TaskError("workspace_mismatch", "无法确认当前 Codex 会话", 403).response()
         )
-    return _dump(
-        await asyncio.to_thread(
-            run_bot_tool,
-            operation,
-            arguments,
-            thread_id=thread_id,
-            base=base,
-            wake=wake,
-            turn=turn,
+    from jw.domain import ensure_domain_source_path
+
+    ensure_domain_source_path()
+    from knowledge_base.scope import project_scope
+
+    with project_scope(record.get("cwd") or base):
+        return _dump(
+            await asyncio.to_thread(
+                run_bot_tool,
+                operation,
+                arguments,
+                thread_id=thread_id,
+                base=base,
+                wake=wake,
+                turn=turn,
+            )
         )
-    )
 
 
 @mcp.tool(

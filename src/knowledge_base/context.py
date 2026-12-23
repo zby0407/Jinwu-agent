@@ -26,7 +26,7 @@ from functools import lru_cache
 from typing import Any
 
 from . import benchmarks, service
-from .revisit import review_constraints
+from .revisit import dependency_constraints, review_constraints
 from .seed import builtin_wiki_dir
 from .store import KnowledgeStore
 
@@ -664,13 +664,18 @@ def build_knowledge_context(
 
     pending = review_constraints(store, query, entries, research_question=research_question)
     constraints = list(pending)
+    dependencies = {e["id"]: benchmarks.page_benchmark_dependencies(e) for e in entries}
+    blocked = {
+        c["entry_id"]
+        for c in dependency_constraints(store, set().union(*dependencies.values()))
+    }
     for entry in entries:
         if any(
             c["entry_id"] == entry["id"] and c["kind"] != "inquiry_lead"
             for c in pending
-        ):
+        ) or dependencies[entry["id"]] & blocked:
             entry["excerpt"] = {
-                "pending_evidence": "待核，不能直接套用，见 constraints。"
+                "pending_evidence": "待核，不能直接套用。引用前请核对相关页及其基准依赖。"
             }
         if entry["valid_range"]:
             constraints.append(

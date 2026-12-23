@@ -122,6 +122,52 @@ def _record_blob(rec: dict[str, Any]) -> str:
     return " ".join(parts).lower()
 
 
+def _names_dataset(record: dict[str, Any], text: str) -> bool:
+    return any(
+        re.search(rf"(?<![a-z0-9]){re.escape(name)}(?![a-z0-9])", text, re.I)
+        for name in [record["dataset"], *record.get("dataset_aliases", [])]
+        if name
+    )
+
+
+def named_benchmark_dependencies(query: str) -> set[str]:
+    return {
+        entry_id
+        for record in load_benchmark_registry()
+        if _names_dataset(record, query)
+        for entry_id in record.get("wiki_ids", [])
+    }
+
+
+def page_benchmark_dependencies(entry: dict[str, Any]) -> set[str]:
+    """Resolve direct registry links and pages quoting a registered score."""
+    content = entry.get("content") or entry.get("excerpt") or {}
+    scores = [
+        (line, {float(n) for n in values})
+        for line in "\n".join(map(str, content.values())).casefold().splitlines()
+        if (values := re.findall(r"(?<![\d.])\d+\.\d+(?!\d)", line))
+    ]
+    dependencies = set()
+    for record in load_benchmark_registry():
+        ids = record.get("wiki_ids", [])
+        if entry["id"] in ids or any(
+            not numbers.isdisjoint(baseline.get("metrics", {}).values())
+            and (
+                _names_dataset(record, line)
+                or any(
+                    name.casefold() in line
+                    for name in [baseline["name"], *baseline.get("aliases", [])]
+                    if name
+                )
+            )
+            for line, numbers in scores
+            for tier in ("tier1_baselines", "tier2_strong_baselines")
+            for baseline in record.get(tier, [])
+        ):
+            dependencies.update(ids)
+    return dependencies
+
+
 def lookup_benchmarks(
     query: str = "",
     *,
@@ -198,18 +244,26 @@ def lookup_benchmarks(
         for _, rec in scored[:limit]
     ]
     if store is not None:
-        from .revisit import review_constraints
+        from .revisit import dependency_constraints
 
         for item in matches:
-            checks = review_constraints(
-                store, item["dataset"], [{"id": i} for i in item.get("wiki_ids", [])]
-            )
+            checks = dependency_constraints(store, set(item.get("wiki_ids", [])))
             if checks:
                 item["pending_evidence"] = checks
-                item["tier2_strong_baselines"] = [
-                    {"name": b["name"], "aliases": b.get("aliases", []), "metrics": {}}
-                    for b in item.get("tier2_strong_baselines", [])
+                item["known_pitfalls"] = [
+                    note
+                    for note in item.get("known_pitfalls", [])
+                    if not re.search(r"\b(?:TSS|AUC|HSS|F1|MCC)\b.*\d\.\d", note, re.I)
                 ]
+                for tier in ("tier1_baselines", "tier2_strong_baselines"):
+                    item[tier] = [
+                        {
+                            "name": b["name"],
+                            "aliases": b.get("aliases", []),
+                            "metrics": {},
+                        }
+                        for b in item.get(tier, [])
+                    ]
     return {
         "schema_version": SCHEMA_VERSION,
         "status": "ok" if matches else "empty",

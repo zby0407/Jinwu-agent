@@ -1044,7 +1044,10 @@ def research_planner_get_brief(
         input_request_sha256 = canonical_json_sha256(input_requested or requested)
         draft_state = _load_or_initialize_draft(requested, config)
         request = draft_state["request"]
-        brief = build_planning_brief(request)
+        from knowledge_base.scope import project_scope
+
+        with project_scope(workspace_root_from_config(config)):
+            brief = build_planning_brief(request)
         brief["empirical_plan_authoring_contract"] = empirical_plan_authoring_contract()
         sha = _bind_request(request, config)
         brief["instruction"] = (

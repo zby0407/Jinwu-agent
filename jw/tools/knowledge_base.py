@@ -14,6 +14,7 @@ import logging
 import os
 import threading
 import uuid
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -26,15 +27,21 @@ _PROJECT_ROOT = PROJECT_ROOT
 
 from langchain_core.runnables import RunnableConfig  # noqa: E402
 from langchain_core.tools import tool  # noqa: E402
+from langgraph.config import get_config  # noqa: E402
 
 from jw.tools.registry import register_tool_bundle  # noqa: E402
-from jw.workspaces import scope_thread_id, workspace_root_from_config  # noqa: E402
+from jw.workspaces import (
+    binding_from_config,
+    scope_thread_id,
+    workspace_root_from_config,
+)  # noqa: E402
 from knowledge_base import benchmarks  # noqa: E402
 from knowledge_base import context as knowledge_context  # noqa: E402
 from knowledge_base import growth, literature, probes, service  # noqa: E402
 from knowledge_base.contracts import ContractError  # noqa: E402
 from knowledge_base.seed import ensure_builtin_wiki  # noqa: E402
-from knowledge_base.store import KnowledgeStore  # noqa: E402
+from knowledge_base.scope import project_key, project_scope, read_only, workspace  # noqa: E402
+from knowledge_base.store import KnowledgeStore, default_db_path, default_export_dir  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -53,29 +60,42 @@ def _auto_seed_enabled() -> bool:
     }
 
 
-def _get_store() -> KnowledgeStore:
-    """Shared store; seed missing built-in Wiki pages exactly once."""
+def _bound_workspace() -> Path | None:
+    if workspace() or read_only():
+        return workspace()
+    try:
+        config = get_config()
+    except RuntimeError:
+        return None
+    binding = binding_from_config(config)
+    if binding:
+        return Path(binding.workspace)
+    if scope_thread_id(config) and os.getenv("JW_CODEX_RUNTIME_STATE_DIR"):
+        raise PermissionError("Missing Wiki project binding")
+    return None
 
-    global _STORE
-    if _STORE is None:
-        with _STORE_LOCK:
-            if _STORE is None:
-                store = KnowledgeStore()
-                if _auto_seed_enabled():
-                    try:
-                        stats = ensure_builtin_wiki(store)
-                        if stats["inserted"] or stats["errors"]:
-                            logger.info(
-                                "Built-in Wiki seed: inserted=%s skipped=%s errors=%s",
-                                stats["inserted"],
-                                stats["skipped"],
-                                stats["errors"],
-                            )
-                    except Exception:
-                        # Seeding must never prevent knowledge retrieval.
-                        logger.warning("Built-in Wiki seed failed", exc_info=True)
-                _STORE = store
-    return _STORE
+
+def _get_store() -> KnowledgeStore:
+    """Share writable connections only inside one project's storage roots."""
+    if read_only():
+        if workspace() is None:
+            raise PermissionError("Missing Wiki project binding")
+        return KnowledgeStore()
+    if _STORE is not None:
+        return _STORE
+    with project_scope(_bound_workspace()), _STORE_LOCK:
+        return _project_store(default_db_path(), default_export_dir())
+
+
+@lru_cache(maxsize=16)
+def _project_store(database: Path, exports: Path) -> KnowledgeStore:
+    store = KnowledgeStore(db_path=database, export_dir=exports)
+    if _auto_seed_enabled():
+        try:
+            ensure_builtin_wiki(store)
+        except Exception:
+            logger.warning("Built-in Wiki seed failed", exc_info=True)
+    return store
 
 
 def _ok(result: dict[str, Any]) -> str:
@@ -128,7 +148,13 @@ def _run_context(config: RunnableConfig | None) -> tuple[str, str]:
 
 def _binding_context_key(config: RunnableConfig | None) -> str:
     agent, run_id = _run_context(config)
-    return run_id or agent or "__default__"
+    return _binding_key(run_id or agent or "__default__")
+
+
+def _binding_key(value: str) -> str:
+    with project_scope(_bound_workspace()):
+        key = project_key()
+    return f"{key}:{value}" if key else value
 
 
 def _query_knowledge_base(
@@ -622,6 +648,10 @@ def kb_import(path: str = "") -> str:
     try:
         store = _get_store()
         target = path or str(store.export_dir)
+        if _bound_workspace() and not Path(target).resolve().is_relative_to(
+            store.export_dir.resolve()
+        ):
+            return _err("只能从当前项目的 Wiki 导出目录导入。")
         return _ok(service.import_markdown(store, target))
     except Exception as exc:  # noqa: BLE001
         return _err(str(exc))
@@ -1023,7 +1053,7 @@ def lit_bind_task(
             run_id=run_id or ctx_run_id,
         )
         binding_id = str(binding["binding_id"])
-        _DISTILL_BINDINGS[binding_id] = binding
+        _DISTILL_BINDINGS[_binding_key(binding_id)] = binding
         _ACTIVE_DISTILL_BINDINGS[_binding_context_key(config)] = binding_id
         return _ok({"status": "ok", **binding})
     except Exception as exc:  # noqa: BLE001
@@ -1417,7 +1447,7 @@ def lit_fetch_full_text(
         selected_id = binding_id or _ACTIVE_DISTILL_BINDINGS.get(
             _binding_context_key(config), ""
         )
-        binding = _DISTILL_BINDINGS.get(selected_id)
+        binding = _DISTILL_BINDINGS.get(_binding_key(selected_id))
         _, run_id = _run_context(config)
         if not binding or str(binding.get("run_id") or "") != run_id:
             raise PermissionError(
@@ -1521,7 +1551,7 @@ def lit_read_full_text(
         expected = hashlib.sha256(path.read_bytes()).hexdigest()
         receipt = json.loads(path.read_text(encoding="utf-8"))
         selected_id = _ACTIVE_DISTILL_BINDINGS.get(_binding_context_key(config), "")
-        binding = _DISTILL_BINDINGS.get(selected_id)
+        binding = _DISTILL_BINDINGS.get(_binding_key(selected_id))
         _, run_id = _run_context(config)
         if (
             not binding
@@ -1639,7 +1669,7 @@ def lit_distill(
         selected_id = binding_id or _ACTIVE_DISTILL_BINDINGS.get(
             _binding_context_key(config), ""
         )
-        binding = _DISTILL_BINDINGS.get(selected_id)
+        binding = _DISTILL_BINDINGS.get(_binding_key(selected_id))
         if not binding:
             raise ValueError(
                 "No bound literature task. Call lit_bind_task first and pass its binding_id."

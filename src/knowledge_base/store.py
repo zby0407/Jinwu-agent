@@ -23,13 +23,16 @@ import re
 import sqlite3
 import threading
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from research_layout import knowledge_export_root
 
 from .fts import query_to_match, tokenize
+from .scope import project_path, read_only as scope_read_only, workspace
 from .literature_identity import (
     first_author_key,
     focus_key,
@@ -386,7 +389,7 @@ def default_db_path() -> Path:
 
     override = os.getenv("JW_DATA_DIR")
     base = Path(override).expanduser() if override else Path.home() / ".jw"
-    return base / "knowledge.db"
+    return project_path(base) / "knowledge.db"
 
 
 def default_export_dir() -> Path:
@@ -397,9 +400,16 @@ def default_export_dir() -> Path:
     """
 
     override = os.getenv("JW_KB_EXPORT_DIR")
-    if override:
-        return Path(override).expanduser()
-    return knowledge_export_root()
+    return project_path(Path(override).expanduser() if override else knowledge_export_root())
+
+
+def readonly_connection(db: Path) -> sqlite3.Connection:
+    uri = db.resolve().as_uri() + "?mode=ro"
+    if not Path(f"{db}-wal").exists():
+        uri += "&immutable=1"
+    elif not Path(f"{db}-shm").exists():
+        raise sqlite3.OperationalError("Cannot review an unrecovered WAL")
+    return sqlite3.connect(uri, uri=True, check_same_thread=False)
 
 
 def _content_text(entry: dict[str, Any]) -> str:
@@ -517,6 +527,29 @@ def usage_raw_counts(conn: sqlite3.Connection) -> dict[str, Any]:
     }
 
 
+_opened: ContextVar[KnowledgeStore | None] = ContextVar("opened_wiki", default=None)
+
+
+@contextmanager
+def planning_store(*, read_only: bool = False):
+    """Unbound briefs may use built-ins, never the operator's historical DB."""
+    opened = _opened.get()
+    read_only = read_only or scope_read_only()
+    standalone = os.getenv("JW_DATA_DIR") and not os.getenv("JW_CODEX_RUNTIME_STATE_DIR")
+    if workspace() is not None or standalone:
+        with KnowledgeStore(read_only=read_only) as store:
+            yield store
+    elif opened is not None and not read_only:
+        yield opened
+    elif not read_only:
+        with TemporaryDirectory() as exports, KnowledgeStore(
+            db_path=":memory:", export_dir=exports
+        ) as store:
+            yield store
+    else:
+        raise PermissionError("Missing read-only project binding")
+
+
 class KnowledgeStore:
     """Thin SQLite wrapper; all business logic lives in ``service.py``."""
 
@@ -525,11 +558,17 @@ class KnowledgeStore:
         db_path: str | Path | None = None,
         *,
         export_dir: str | Path | None = None,
+        read_only: bool = False,
     ) -> None:
         self.db_path = Path(db_path) if db_path else default_db_path()
         self.export_dir = Path(export_dir) if export_dir else default_export_dir()
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self.read_only = read_only or scope_read_only()
+        if self.read_only:
+            self._conn = readonly_connection(self.db_path)
+            self._conn.row_factory = sqlite3.Row
+            return
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
         # check_same_thread=False: the store is shared across async-subagent
         # worker threads; statement serialization is left to the driver and
         # multi-statement writes to ``_locked`` (see above).
@@ -545,9 +584,11 @@ class KnowledgeStore:
         self._conn.close()
 
     def __enter__(self) -> "KnowledgeStore":
+        self._opened_token = _opened.set(self)
         return self
 
     def __exit__(self, *exc: object) -> None:
+        _opened.reset(self._opened_token)
         self.close()
 
     @contextmanager
@@ -1149,6 +1190,8 @@ class KnowledgeStore:
     def log_provenance(
         self, *, run_id: str, agent: str, entry_id: str, purpose: str
     ) -> None:
+        if self.read_only:
+            return
         self._conn.execute(
             "INSERT INTO provenance_log (run_id, agent, entry_id, purpose, ts) "
             "VALUES (?, ?, ?, ?, ?)",
@@ -2351,7 +2394,7 @@ class KnowledgeStore:
         entry_id: str = "",
         source_id: str = "",
         status: str = "",
-        limit: int = 100,
+        limit: int | None = 100,
         pending_only: bool = False,
     ) -> list[dict[str, Any]]:
         sql = "SELECT * FROM lit_entry_impacts WHERE 1 = 1"
@@ -2368,7 +2411,7 @@ class KnowledgeStore:
             sql += " AND status = ?"
             params.append(status)
         sql += " ORDER BY id DESC LIMIT ?"
-        params.append(max(1, min(int(limit), 1000)))
+        params.append(-1 if limit is None else max(1, min(int(limit), 1000)))
         return [
             self._decode_lit_entry_impact(row) or {}
             for row in self._conn.execute(sql, params).fetchall()
