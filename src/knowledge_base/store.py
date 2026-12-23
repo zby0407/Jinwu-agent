@@ -19,16 +19,19 @@ import functools
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import threading
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from research_layout import knowledge_export_root
 
 from .fts import query_to_match, tokenize
+from .scope import project_path, read_only as scope_read_only, workspace
 from .literature_identity import (
     first_author_key,
     focus_key,
@@ -59,7 +62,55 @@ def _locked(fn):
     return wrapper
 
 
-_SCHEMA = """
+_DISTILLATIONS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS lit_distillations (
+  source_id TEXT NOT NULL REFERENCES lit_sources(source_id),
+  family_id TEXT NOT NULL,
+  focus_key TEXT NOT NULL,
+  focus TEXT NOT NULL,
+  research_question TEXT NOT NULL,
+  research_request_sha256 TEXT,
+  entry_id TEXT NOT NULL UNIQUE,
+  relevance TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  revision TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (family_id, revision, focus_key)
+);
+"""
+
+_IMPACTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS lit_entry_impacts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_id TEXT NOT NULL REFERENCES lit_sources(source_id),
+  family_id TEXT NOT NULL,
+  entry_id TEXT NOT NULL REFERENCES entries(id),
+  relation TEXT NOT NULL,
+  affected_fields TEXT NOT NULL DEFAULT '[]',
+  scope TEXT NOT NULL DEFAULT '{}',
+  quote TEXT NOT NULL,
+  location TEXT,
+  rationale TEXT NOT NULL,
+  confidence TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'proposed',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  review_key TEXT NOT NULL DEFAULT '',
+  UNIQUE(source_id, review_key, entry_id, relation, quote)
+);
+"""
+
+UNDISTILLED = """
+is_retracted = 0 AND COALESCE(distilled_entry_id,'') = ''
+AND NOT EXISTS (
+    SELECT 1 FROM lit_distillations d
+    WHERE d.family_id=lit_sources.family_id AND d.revision=lit_sources.revision
+)
+"""
+
+_SCHEMA = (
+    _DISTILLATIONS_SCHEMA
+    + _IMPACTS_SCHEMA
+    + """
 CREATE TABLE IF NOT EXISTS entries (
   id TEXT PRIMARY KEY,
   type TEXT NOT NULL,
@@ -123,23 +174,43 @@ CREATE TABLE IF NOT EXISTS lit_sources (
   first_author_key TEXT, is_preferred INTEGER DEFAULT 1,
   last_seen_at TEXT, publication_date TEXT,
   is_refereed INTEGER DEFAULT 0, is_retracted INTEGER DEFAULT 0,
-  content_fingerprint TEXT, first_seen_at TEXT
+  content_fingerprint TEXT, first_seen_at TEXT, revision TEXT
 );
-CREATE TABLE IF NOT EXISTS lit_distillations (
-  source_id TEXT NOT NULL,
+CREATE TABLE IF NOT EXISTS lit_revisions (
+  id INTEGER PRIMARY KEY,
+  source_id TEXT NOT NULL REFERENCES lit_sources(source_id),
   family_id TEXT NOT NULL,
-  focus_key TEXT NOT NULL,
-  focus TEXT NOT NULL,
-  research_question TEXT NOT NULL,
-  research_request_sha256 TEXT,
-  entry_id TEXT NOT NULL,
-  relevance TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  PRIMARY KEY (source_id, focus_key),
-  UNIQUE (family_id, focus_key),
-  UNIQUE (entry_id),
-  FOREIGN KEY (source_id) REFERENCES lit_sources(source_id)
+  revision TEXT NOT NULL,
+  snapshot TEXT NOT NULL,
+  reviews TEXT,
+  UNIQUE(source_id, revision)
 );
+CREATE INDEX IF NOT EXISTS idx_lit_pending ON lit_revisions(id) WHERE reviews IS NULL;
+CREATE TABLE IF NOT EXISTS lit_inquiries (
+  id INTEGER PRIMARY KEY,
+  origin TEXT NOT NULL UNIQUE,
+  entry_id TEXT REFERENCES entries(id),
+  impact_id INTEGER REFERENCES lit_entry_impacts(id),
+  question TEXT NOT NULL, prior TEXT NOT NULL, focus TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS lit_inquiry_bindings (
+  request_key TEXT NOT NULL,
+  inquiry_id INTEGER NOT NULL REFERENCES lit_inquiries(id),
+  anchors TEXT NOT NULL,
+  PRIMARY KEY(request_key, inquiry_id)
+);
+CREATE TABLE IF NOT EXISTS lit_inquiry_rounds (
+  id INTEGER PRIMARY KEY,
+  inquiry_id INTEGER NOT NULL REFERENCES lit_inquiries(id),
+  turn_key TEXT NOT NULL UNIQUE,
+  public_query TEXT, lookup TEXT NOT NULL,
+  sources TEXT NOT NULL DEFAULT '[]',
+  assessment TEXT, created_at TEXT NOT NULL,
+  UNIQUE(inquiry_id, public_query)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_inquiry_search_day
+  ON lit_inquiry_rounds(public_query, substr(created_at,1,10));
 CREATE TABLE IF NOT EXISTS lit_feed_families (
   feed_id TEXT NOT NULL,
   family_id TEXT NOT NULL,
@@ -174,6 +245,8 @@ CREATE TABLE IF NOT EXISTS lit_delta_events (
   payload TEXT NOT NULL DEFAULT '{}',
   detected_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_inquiry_retracted_family
+  ON lit_delta_events(family_id) WHERE event_type='source_retracted';
 CREATE TABLE IF NOT EXISTS lit_task_bundles (
   bundle_id TEXT PRIMARY KEY,
   binding_id TEXT NOT NULL,
@@ -183,25 +256,6 @@ CREATE TABLE IF NOT EXISTS lit_task_bundles (
   source_snapshots TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'frozen',
   created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS lit_entry_impacts (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  source_id TEXT NOT NULL,
-  family_id TEXT NOT NULL,
-  entry_id TEXT NOT NULL,
-  relation TEXT NOT NULL,
-  affected_fields TEXT NOT NULL DEFAULT '[]',
-  scope TEXT NOT NULL DEFAULT '{}',
-  quote TEXT NOT NULL,
-  location TEXT,
-  rationale TEXT NOT NULL,
-  confidence TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'proposed',
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL,
-  UNIQUE(family_id, entry_id, relation, quote),
-  FOREIGN KEY (source_id) REFERENCES lit_sources(source_id),
-  FOREIGN KEY (entry_id) REFERENCES entries(id)
 );
 CREATE TABLE IF NOT EXISTS wiki_candidate_patches (
   patch_id TEXT PRIMARY KEY,
@@ -255,6 +309,7 @@ CREATE INDEX IF NOT EXISTS idx_caliber_changes_entry
   ON entry_caliber_changes(entry_id, changed_at);
 CREATE VIRTUAL TABLE IF NOT EXISTS entries_fts USING fts5(id UNINDEXED, title, content);
 """
+)
 
 _ENTRY_COLUMNS = (
     "id",
@@ -293,6 +348,12 @@ def _iso_add_seconds(iso_ts: str, seconds: int) -> str:
     return (moment + timedelta(seconds=int(seconds))).isoformat(timespec="seconds")
 
 
+def evidence_revision(record: dict[str, Any]) -> str:
+    version = str(record.get("source_version") or "").strip()
+    text = " ".join(str(record.get("abstract") or "").split())
+    return hashlib.sha256(f"{version}\0{text}".encode()).hexdigest()
+
+
 def literature_content_fingerprint(record: dict[str, Any]) -> str:
     """Hash only source content/identity fields, excluding observation times."""
 
@@ -327,7 +388,7 @@ def default_db_path() -> Path:
 
     override = os.getenv("JW_DATA_DIR")
     base = Path(override).expanduser() if override else Path.home() / ".jw"
-    return base / "knowledge.db"
+    return project_path(base) / "knowledge.db"
 
 
 def default_export_dir() -> Path:
@@ -338,9 +399,16 @@ def default_export_dir() -> Path:
     """
 
     override = os.getenv("JW_KB_EXPORT_DIR")
-    if override:
-        return Path(override).expanduser()
-    return knowledge_export_root()
+    return project_path(Path(override).expanduser() if override else knowledge_export_root())
+
+
+def readonly_connection(db: Path) -> sqlite3.Connection:
+    uri = db.resolve().as_uri() + "?mode=ro"
+    if not Path(f"{db}-wal").exists():
+        uri += "&immutable=1"
+    elif not Path(f"{db}-shm").exists():
+        raise sqlite3.OperationalError("Cannot review an unrecovered WAL")
+    return sqlite3.connect(uri, uri=True, check_same_thread=False)
 
 
 def _content_text(entry: dict[str, Any]) -> str:
@@ -458,6 +526,46 @@ def usage_raw_counts(conn: sqlite3.Connection) -> dict[str, Any]:
     }
 
 
+def _published_seeds(store: KnowledgeStore) -> None:
+    from .seed import _seed_entries, builtin_wiki_dir
+
+    root = builtin_wiki_dir()
+    db = default_db_path()
+    if root and db.is_file():
+        with closing(readonly_connection(db)) as conn:
+            published = dict(conn.execute(
+                "SELECT id, json_extract(provenance, '$.seed_sha256') FROM entries "
+                "WHERE status='canonical' AND created_by='builtin_seed' "
+                "AND json_extract(provenance, '$.imported_by')='builtin_seed' "
+                "AND NOT coalesce(json_extract(provenance, '$.grounding_blocked'), 0) "
+                "AND NOT EXISTS (SELECT 1 FROM entry_versions v WHERE v.entry_id=entries.id "
+                "AND v.changed_by NOT IN ('builtin_seed', 'builtin_seed_sync'))"
+            ))
+        for entry in _seed_entries(root):
+            if published.get(entry["id"]) == entry["provenance"]["seed_sha256"]:
+                store.create_entry(entry, changed_by="builtin_seed", reason="public review")
+    store._conn.execute("PRAGMA query_only=ON")
+    store.read_only = True
+
+
+@contextmanager
+def planning_store(*, read_only: bool = False):
+    """Unbound briefs may use built-ins, never the operator's historical DB."""
+    read_only = read_only or scope_read_only()
+    if workspace() is not None:
+        with KnowledgeStore(read_only=read_only) as store:
+            yield store
+    elif not read_only:
+        with TemporaryDirectory() as exports, KnowledgeStore(
+            db_path=":memory:", export_dir=exports
+        ) as store:
+            yield store
+    else:
+        with KnowledgeStore(db_path=":memory:") as store:
+            _published_seeds(store)
+            yield store
+
+
 class KnowledgeStore:
     """Thin SQLite wrapper; all business logic lives in ``service.py``."""
 
@@ -471,13 +579,9 @@ class KnowledgeStore:
         self.db_path = Path(db_path) if db_path else default_db_path()
         self.export_dir = Path(export_dir) if export_dir else default_export_dir()
         self._lock = threading.RLock()
-        if read_only:
-            uri = self.db_path.resolve().as_uri() + "?mode=ro"
-            if not Path(f"{self.db_path}-wal").exists():
-                uri += "&immutable=1"
-            elif not Path(f"{self.db_path}-shm").exists():
-                raise sqlite3.OperationalError("WAL requires recovery before review")
-            self._conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
+        self.read_only = read_only or (scope_read_only() and str(self.db_path) != ":memory:")
+        if self.read_only:
+            self._conn = readonly_connection(self.db_path)
             self._conn.row_factory = sqlite3.Row
             return
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -517,6 +621,31 @@ class KnowledgeStore:
     def _migrate_literature_schema(self) -> None:
         """Upgrade pre-focus/family databases in place without losing rows."""
 
+        if "review_key" not in self._column_names("lit_entry_impacts"):
+            self._conn.execute("PRAGMA foreign_keys=OFF")
+            try:
+                with self._conn:
+                    self._conn.execute("BEGIN IMMEDIATE")
+                    if "review_key" not in self._column_names("lit_entry_impacts"):
+                        self._conn.execute(
+                            _IMPACTS_SCHEMA.replace("lit_entry_impacts", "new_impacts")
+                        )
+                        self._conn.execute(
+                            "INSERT INTO new_impacts SELECT *, '' FROM lit_entry_impacts"
+                        )
+                        self._conn.execute("DROP TABLE lit_entry_impacts")
+                        self._conn.execute(
+                            "ALTER TABLE new_impacts RENAME TO lit_entry_impacts"
+                        )
+                        if self._conn.execute(
+                            "PRAGMA foreign_key_check(wiki_candidate_patches)"
+                        ).fetchone():
+                            raise sqlite3.IntegrityError(
+                                "Patch lost its literature impact"
+                            )
+            finally:
+                self._conn.execute("PRAGMA foreign_keys=ON")
+
         columns = self._column_names("lit_sources")
         additions = {
             "family_id": "TEXT",
@@ -533,6 +662,7 @@ class KnowledgeStore:
             "is_retracted": "INTEGER DEFAULT 0",
             "content_fingerprint": "TEXT",
             "first_seen_at": "TEXT",
+            "revision": "TEXT",
         }
         for name, ddl in additions.items():
             if name not in columns:
@@ -540,29 +670,12 @@ class KnowledgeStore:
 
         self._conn.executescript(
             """
-            CREATE TABLE IF NOT EXISTS lit_distillations (
-              source_id TEXT NOT NULL,
-              family_id TEXT NOT NULL,
-              focus_key TEXT NOT NULL,
-              focus TEXT NOT NULL,
-              research_question TEXT NOT NULL,
-              research_request_sha256 TEXT,
-              entry_id TEXT NOT NULL,
-              relevance TEXT NOT NULL,
-              created_at TEXT NOT NULL,
-              PRIMARY KEY (source_id, focus_key),
-              UNIQUE (family_id, focus_key),
-              UNIQUE (entry_id),
-              FOREIGN KEY (source_id) REFERENCES lit_sources(source_id)
-            );
             CREATE INDEX IF NOT EXISTS idx_lit_sources_family
               ON lit_sources(family_id);
             CREATE INDEX IF NOT EXISTS idx_lit_sources_normalized_doi
               ON lit_sources(normalized_doi);
             CREATE INDEX IF NOT EXISTS idx_lit_sources_title_author
               ON lit_sources(title_key, first_author_key);
-            CREATE INDEX IF NOT EXISTS idx_lit_distillations_family_focus
-              ON lit_distillations(family_id, focus_key);
             CREATE TABLE IF NOT EXISTS lit_feed_families (
               feed_id TEXT NOT NULL,
               family_id TEXT NOT NULL,
@@ -619,25 +732,6 @@ class KnowledgeStore:
             );
             CREATE INDEX IF NOT EXISTS idx_lit_task_bundles_binding
               ON lit_task_bundles(binding_id, created_at DESC);
-            CREATE TABLE IF NOT EXISTS lit_entry_impacts (
-              id INTEGER PRIMARY KEY AUTOINCREMENT,
-              source_id TEXT NOT NULL,
-              family_id TEXT NOT NULL,
-              entry_id TEXT NOT NULL,
-              relation TEXT NOT NULL,
-              affected_fields TEXT NOT NULL DEFAULT '[]',
-              scope TEXT NOT NULL DEFAULT '{}',
-              quote TEXT NOT NULL,
-              location TEXT,
-              rationale TEXT NOT NULL,
-              confidence TEXT NOT NULL,
-              status TEXT NOT NULL DEFAULT 'proposed',
-              created_at TEXT NOT NULL,
-              updated_at TEXT NOT NULL,
-              UNIQUE(family_id, entry_id, relation, quote),
-              FOREIGN KEY (source_id) REFERENCES lit_sources(source_id),
-              FOREIGN KEY (entry_id) REFERENCES entries(id)
-            );
             CREATE INDEX IF NOT EXISTS idx_lit_entry_impacts_entry
               ON lit_entry_impacts(entry_id, id DESC);
             CREATE INDEX IF NOT EXISTS idx_lit_entry_impacts_source
@@ -669,6 +763,20 @@ class KnowledgeStore:
             "WHERE status = 'pending'"
         )
 
+        upgrade = "revision" not in self._column_names("lit_distillations")
+        if upgrade:
+            self._conn.execute(
+                "ALTER TABLE lit_distillations RENAME TO old_distillations"
+            )
+            self._conn.execute(_DISTILLATIONS_SCHEMA)
+            self._conn.execute(
+                "INSERT INTO lit_distillations "
+                "(source_id,family_id,focus_key,focus,research_question,"
+                "research_request_sha256,entry_id,relevance,created_at) "
+                "SELECT source_id,family_id,focus_key,focus,research_question,"
+                "research_request_sha256,entry_id,relevance,created_at FROM old_distillations"
+            )
+            self._conn.execute("DROP TABLE old_distillations")
         rows = self._conn.execute(
             "SELECT * FROM lit_sources ORDER BY source_id"
         ).fetchall()
@@ -697,6 +805,13 @@ class KnowledgeStore:
                 doi_families[doi_key] = family_id
             if title_identity:
                 title_families[title_identity] = family_id
+            if not row.get("revision"):
+                row["family_id"] = family_id
+                revision = self._save_revision(row)
+                self._conn.execute(
+                    "UPDATE lit_sources SET revision = ? WHERE source_id = ?",
+                    (revision, row["source_id"]),
+                )
             fingerprint = str(row.get("content_fingerprint") or "")
             if not fingerprint:
                 fingerprint = literature_content_fingerprint(
@@ -736,7 +851,7 @@ class KnowledgeStore:
             self._refresh_preferred_source(family_id)
 
         legacy_rows = self._conn.execute(
-            "SELECT source_id, family_id, distilled_entry_id FROM lit_sources "
+            "SELECT source_id, family_id, distilled_entry_id, revision FROM lit_sources "
             "WHERE distilled_entry_id IS NOT NULL AND distilled_entry_id <> ''"
         ).fetchall()
         for legacy in legacy_rows:
@@ -748,8 +863,8 @@ class KnowledgeStore:
             self._conn.execute(
                 "INSERT OR IGNORE INTO lit_distillations "
                 "(source_id, family_id, focus_key, focus, research_question, "
-                "research_request_sha256, entry_id, relevance, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "research_request_sha256, entry_id, relevance, created_at, revision) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     legacy["source_id"],
                     legacy["family_id"],
@@ -760,7 +875,20 @@ class KnowledgeStore:
                     legacy["distilled_entry_id"],
                     "legacy_unverified",
                     str(provenance.get("distilled_at") or utc_now()),
+                    legacy["revision"] if focus.startswith("legacy-unbound:") else "",
                 ),
+            )
+        if upgrade:
+            self._conn.execute(
+                "UPDATE lit_distillations AS d SET revision = "
+                "(SELECT revision FROM lit_sources WHERE source_id=d.source_id) "
+                "WHERE relevance <> 'legacy_unverified' AND NOT EXISTS "
+                "(SELECT 1 FROM lit_delta_events ev WHERE ev.source_id=d.source_id "
+                "AND ev.detected_at >= d.created_at AND ev.event_type IN ('new_version','metadata_updated'))"
+            )
+            self._conn.execute(
+                "UPDATE lit_sources SET distilled_entry_id=NULL WHERE distilled_entry_id "
+                "IN (SELECT entry_id FROM lit_distillations WHERE revision='')"
             )
         self._repair_legacy_literature_entries()
 
@@ -1094,6 +1222,8 @@ class KnowledgeStore:
     def log_provenance(
         self, *, run_id: str, agent: str, entry_id: str, purpose: str
     ) -> None:
+        if self.read_only:
+            return
         self._conn.execute(
             "INSERT INTO provenance_log (run_id, agent, entry_id, purpose, ts) "
             "VALUES (?, ?, ?, ?, ?)",
@@ -1484,20 +1614,16 @@ class KnowledgeStore:
 
     def count_undistilled_lit_sources(self) -> int:
         row = self._conn.execute(
-            "SELECT COUNT(*) AS n FROM lit_sources "
-            "WHERE is_preferred = 1 AND is_retracted = 0 "
-            "AND (distilled_entry_id IS NULL OR distilled_entry_id = '')"
+            f"SELECT COUNT(*) AS n FROM lit_sources WHERE {UNDISTILLED}"
         ).fetchone()
         return int(row["n"]) if row else 0
 
     def list_distill_queue(self, *, limit: int = 10) -> list[dict[str, Any]]:
-        """Preferred, non-retracted cached sources that still lack a Wiki entry."""
+        """Non-retracted source revisions that still lack a Wiki entry."""
 
         rows = self._conn.execute(
-            "SELECT source_id, title, year, provider, publication_date, url, doi "
-            "FROM lit_sources "
-            "WHERE is_preferred = 1 AND is_retracted = 0 "
-            "AND (distilled_entry_id IS NULL OR distilled_entry_id = '') "
+            "SELECT source_id, title, year, provider, publication_date, url, doi, source_version, revision "
+            f"FROM lit_sources WHERE {UNDISTILLED} "
             "ORDER BY COALESCE(publication_date, '') DESC, "
             "COALESCE(year, 0) DESC, source_id LIMIT ?",
             (max(1, min(int(limit), 100)),),
@@ -1600,7 +1726,26 @@ class KnowledgeStore:
         "is_retracted",
         "content_fingerprint",
         "first_seen_at",
+        "revision",
     )
+
+    def _save_revision(self, source: dict[str, Any]) -> str:
+        revision = evidence_revision(source)
+        snapshot = {
+            k: source.get(k)
+            for k in ("source_id", "source_version", "title", "abstract", "doi", "url")
+        }
+        self._conn.execute(
+            "INSERT OR IGNORE INTO lit_revisions(source_id,family_id,revision,snapshot) "
+            "VALUES (?,?,?,?)",
+            (
+                source["source_id"],
+                source["family_id"],
+                revision,
+                json.dumps(snapshot, ensure_ascii=False),
+            ),
+        )
+        return revision
 
     def get_lit_source(self, source_id: str) -> dict[str, Any] | None:
         row = self._conn.execute(
@@ -1798,6 +1943,8 @@ class KnowledgeStore:
                 "updated_at = ? WHERE id = ?",
                 (utc_now(), int(impact["id"])),
             )
+            if impact["relation"] in {"needs_check", "no_change"}:
+                continue
             entry = self.get_entry(entry_id)
             if entry is None or entry.get("status") in {"deprecated", "superseded"}:
                 continue
@@ -1889,6 +2036,23 @@ class KnowledgeStore:
         normalized = dict(record)
         source_id = str(normalized.get("source_id") or "").strip()
         existing = self.get_lit_source(source_id) if source_id else None
+        if existing and not normalized.get("is_retracted"):
+            old = str(existing.get("source_version") or "")
+            new = str(normalized.get("source_version") or "")
+            lower_version = (
+                re.fullmatch(r"[vV]?\d+", old)
+                and re.fullmatch(r"[vV]?\d+", new)
+                and int(new.lstrip("vV")) < int(old.lstrip("vV"))
+            )
+            revision = evidence_revision(normalized)
+            if lower_version or (
+                revision != existing["revision"]
+                and self._conn.execute(
+                    "SELECT 1 FROM lit_revisions WHERE source_id=? AND revision=?",
+                    (source_id, revision),
+                ).fetchone()
+            ):
+                return {**existing, "delta_types": [], "ignored_replay": True}
         observed_at = utc_now()
         normalized["family_id"] = self._family_for_record(normalized)
         normalized["provider"] = normalized.get("provider") or infer_provider(
@@ -1907,6 +2071,7 @@ class KnowledgeStore:
         normalized["is_refereed"] = int(bool(normalized.get("is_refereed", False)))
         normalized["is_retracted"] = int(bool(normalized.get("is_retracted", False)))
         normalized["content_fingerprint"] = literature_content_fingerprint(normalized)
+        normalized["revision"] = evidence_revision(normalized)
         values = {key: normalized.get(key) for key in self._LIT_COLUMNS}
         authors = values["authors"]
         if not isinstance(authors, str):
@@ -1927,11 +2092,14 @@ class KnowledgeStore:
             "content_fingerprint = excluded.content_fingerprint, "
             "first_seen_at = COALESCE(lit_sources.first_seen_at, excluded.first_seen_at), "
             "last_seen_at = excluded.last_seen_at, "
-            "fetched_at = COALESCE(excluded.fetched_at, lit_sources.fetched_at), "
-            "distilled_entry_id = COALESCE("
-            "excluded.distilled_entry_id, lit_sources.distilled_entry_id)",
+            "revision = excluded.revision, "
+            "fetched_at = CASE WHEN excluded.revision = lit_sources.revision THEN "
+            "COALESCE(excluded.fetched_at, lit_sources.fetched_at) END, "
+            "distilled_entry_id = CASE WHEN excluded.revision = lit_sources.revision THEN "
+            "COALESCE(excluded.distilled_entry_id, lit_sources.distilled_entry_id) END",
             tuple(values[key] for key in self._LIT_COLUMNS),
         )
+        self._save_revision(normalized)
         self._refresh_preferred_source(str(normalized["family_id"]))
         event_types: list[str] = []
         prior_fingerprint = (
@@ -1961,6 +2129,7 @@ class KnowledgeStore:
                 prior_fingerprint=prior_fingerprint,
                 source_fingerprint=source_fingerprint,
                 payload={
+                    "revision": normalized["revision"],
                     "title": str(normalized.get("title") or ""),
                     "provider": str(normalized.get("provider") or ""),
                     "is_retracted": bool(normalized.get("is_retracted")),
@@ -2208,13 +2377,16 @@ class KnowledgeStore:
         confidence: str,
     ) -> dict[str, Any]:
         now = utc_now()
+        review_key = focus_key(
+            f"{scope.get('revision', '')}:{scope.get('question', '')}"
+        )
         self._conn.execute(
             "INSERT INTO lit_entry_impacts "
             "(source_id, family_id, entry_id, relation, affected_fields, scope, "
-            "quote, location, rationale, confidence, status, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?) "
-            "ON CONFLICT(family_id, entry_id, relation, quote) DO UPDATE SET "
-            "source_id = excluded.source_id, affected_fields = excluded.affected_fields, "
+            "quote, location, rationale, confidence, status, created_at, updated_at, review_key) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?) "
+            "ON CONFLICT(source_id, review_key, entry_id, relation, quote) DO UPDATE SET "
+            "affected_fields = excluded.affected_fields, "
             "scope = excluded.scope, location = excluded.location, "
             "rationale = excluded.rationale, confidence = excluded.confidence, "
             "updated_at = excluded.updated_at",
@@ -2231,12 +2403,13 @@ class KnowledgeStore:
                 confidence,
                 now,
                 now,
+                review_key,
             ),
         )
         row = self._conn.execute(
-            "SELECT * FROM lit_entry_impacts WHERE family_id = ? AND entry_id = ? "
+            "SELECT * FROM lit_entry_impacts WHERE source_id = ? AND review_key = ? AND entry_id = ? "
             "AND relation = ? AND quote = ?",
-            (family_id, entry_id, relation, quote),
+            (source_id, review_key, entry_id, relation, quote),
         ).fetchone()
         self._conn.commit()
         return self._decode_lit_entry_impact(row) or {}
@@ -2253,9 +2426,12 @@ class KnowledgeStore:
         entry_id: str = "",
         source_id: str = "",
         status: str = "",
-        limit: int = 100,
+        limit: int | None = 100,
+        pending_only: bool = False,
     ) -> list[dict[str, Any]]:
         sql = "SELECT * FROM lit_entry_impacts WHERE 1 = 1"
+        if pending_only:
+            sql += " AND relation IN ('needs_check', 'contradicts', 'qualifies', 'extends')"
         params: list[Any] = []
         if entry_id:
             sql += " AND entry_id = ?"
@@ -2267,7 +2443,7 @@ class KnowledgeStore:
             sql += " AND status = ?"
             params.append(status)
         sql += " ORDER BY id DESC LIMIT ?"
-        params.append(max(1, min(int(limit), 1000)))
+        params.append(-1 if limit is None else max(1, min(int(limit), 1000)))
         return [
             self._decode_lit_entry_impact(row) or {}
             for row in self._conn.execute(sql, params).fetchall()
@@ -2414,8 +2590,8 @@ class KnowledgeStore:
         if row is None:
             return None
         result = self._conn.execute(
-            "SELECT * FROM lit_distillations WHERE family_id = ? AND focus_key = ?",
-            (row.get("family_id"), focus_key(focus)),
+            "SELECT * FROM lit_distillations WHERE family_id = ? AND revision = ? AND focus_key = ?",
+            (row.get("family_id"), row["revision"], focus_key(focus)),
         ).fetchone()
         return dict(result) if result else None
 
@@ -2437,8 +2613,8 @@ class KnowledgeStore:
         self._conn.execute(
             "INSERT INTO lit_distillations "
             "(source_id, family_id, focus_key, focus, research_question, "
-            "research_request_sha256, entry_id, relevance, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "research_request_sha256, entry_id, relevance, created_at, revision) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 source_id,
                 source.get("family_id"),
@@ -2449,6 +2625,7 @@ class KnowledgeStore:
                 entry_id,
                 relevance,
                 utc_now(),
+                source["revision"],
             ),
         )
         self._conn.execute(

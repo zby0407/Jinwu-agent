@@ -18,10 +18,18 @@ def _state_path() -> Path:
     return base / "codex_runtime" / "knowledge-growth-last-result.json"
 
 
-_STATE = _state_path()
+def main(workspace: str) -> None:
+    from jw.domain import ensure_domain_source_path
+
+    ensure_domain_source_path()
+    from knowledge_base.scope import project_path, project_scope
+
+    with project_scope(workspace):
+        path = _state_path()
+        _run(project_path(path.parent) / path.name)
 
 
-def main() -> None:
+def _run(path: Path) -> None:
     try:
         from jw.tools.knowledge_base import _get_store
         from knowledge_base.growth import run_growth_cycle
@@ -30,8 +38,8 @@ def main() -> None:
     except Exception as exc:
         result = {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
     try:
-        _STATE.parent.mkdir(parents=True, exist_ok=True)
-        _STATE.write_text(
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
             json.dumps(result, ensure_ascii=False, indent=2, default=str),
             encoding="utf-8",
         )
@@ -41,4 +49,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1])

@@ -21,15 +21,17 @@ source text (the anti-hallucination contract in ``contracts.py``: every
 evidence-bearing field needs a <=40-word verbatim quote that hits the cached
 text) and stores it as a candidate entry via ``service.propose`` (R2). A
 task-bound question/focus and direct relevance are mandatory; idempotency is
-per literature family and normalized focus.
+per literature family, evidence revision and normalized focus.
 
 Pure standard library; network access uses urllib only.
 """
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import html
+import io
 import json
 import os
 import re
@@ -39,7 +41,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from jw.literature_credentials import (
     contact_email,
@@ -334,8 +336,16 @@ def validate_distill_relevance(
     }
 
 
-def _http_get(url: str, *, accept: str, headers: dict[str, str] | None = None) -> bytes:
+def _http_get(
+    url: str,
+    *,
+    accept: str,
+    headers: dict[str, str] | None = None,
+    single_attempt: bool = False,
+) -> bytes:
     request_headers = {"Accept": accept, "User-Agent": USER_AGENT}
+    if single_attempt:
+        request_headers["Accept-Encoding"] = "gzip"
     request_headers.update(headers or {})
     last_error: Exception | None = None
     for attempt in range(3):
@@ -345,8 +355,17 @@ def _http_get(url: str, *, accept: str, headers: dict[str, str] | None = None) -
             method="GET",
         )
         try:
-            with urllib.request.urlopen(request, timeout=20) as response:
+            with urllib.request.urlopen(
+                request, timeout=10 if single_attempt else 20
+            ) as response:
                 raw = response.read(MAX_REMOTE_BYTES + 1)
+                if (
+                    single_attempt
+                    and response.headers.get("Content-Encoding") == "gzip"
+                    and len(raw) <= MAX_REMOTE_BYTES
+                ):
+                    with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:
+                        raw = stream.read(MAX_REMOTE_BYTES + 1)
             if len(raw) > MAX_REMOTE_BYTES:
                 raise ContractError(
                     f"remote response exceeded {MAX_REMOTE_BYTES} bytes"
@@ -354,7 +373,11 @@ def _http_get(url: str, *, accept: str, headers: dict[str, str] | None = None) -
             return raw
         except urllib.error.HTTPError as exc:
             last_error = exc
-            if exc.code not in {429, 500, 502, 503, 504} or attempt >= 2:
+            if (
+                single_attempt
+                or exc.code not in {429, 500, 502, 503, 504}
+                or attempt >= 2
+            ):
                 raise
             retry_after = (exc.headers or {}).get("Retry-After", "")
             try:
@@ -518,6 +541,8 @@ def _search_openalex(
     from_year: int | None,
     to_year: int | None,
     sort: str,
+    *,
+    anonymous: bool = False,
 ) -> list[dict[str, Any]]:
     params: dict[str, str | int] = {
         "search": query,
@@ -527,12 +552,13 @@ def _search_openalex(
             "abstract_inverted_index,is_retracted,publication_date"
         ),
     }
-    api_key = credential_value("openalex")
-    if api_key:
-        params["api_key"] = api_key
-    mailto = credential_value("openalex_mailto") or contact_email()
-    if mailto:
-        params["mailto"] = mailto
+    if not anonymous:
+        api_key = credential_value("openalex")
+        if api_key:
+            params["api_key"] = api_key
+        mailto = credential_value("openalex_mailto") or contact_email()
+        if mailto:
+            params["mailto"] = mailto
     if sort == "recent":
         params["sort"] = "publication_date:desc"
     filters: list[str] = []
@@ -543,7 +569,10 @@ def _search_openalex(
     if filters:
         params["filter"] = ",".join(filters)
     url = OPENALEX_WORKS_URL + "?" + urllib.parse.urlencode(params)
-    payload = json.loads(_http_get(url, accept="application/json").decode("utf-8"))
+    options = {"single_attempt": True} if anonymous else {}
+    payload = json.loads(
+        _http_get(url, accept="application/json", **options).decode("utf-8")
+    )
     rows = payload.get("results") if isinstance(payload, dict) else None
     if not isinstance(rows, list):
         raise ContractError("OpenAlex returned an invalid result collection")
@@ -1433,6 +1462,8 @@ def _render_source_text(row: dict[str, Any]) -> str:
         f"# {row.get('title') or row['source_id']}",
         "",
         f"- source_id: {row['source_id']}",
+        f"- version: {row.get('source_version') or ''}",
+        f"- revision: {row['revision']}",
         f"- authors: {', '.join(str(name) for name in authors)}",
         f"- year: {row.get('year') or ''}",
         f"- doi: {row.get('doi') or ''}",
@@ -1451,11 +1482,12 @@ def fetch_literature(
     source_id: str,
     *,
     literature_dir: str | Path | None = None,
+    check_path: Callable[[Path, Path], None] | None = None,
 ) -> dict[str, Any]:
     """Write the cached abstract only; this never retrieves article full text."""
 
     requested_source_id = source_id
-    row = store.resolve_lit_source(source_id)
+    row = store.get_lit_source(source_id)
     if row is None:
         _fail(
             f"literature source not cached: {source_id!r}",
@@ -1465,16 +1497,19 @@ def fetch_literature(
         )
     directory = Path(literature_dir) if literature_dir else default_literature_dir()
     source_id = str(row["source_id"])
-    filename = _source_filename(source_id)
+    filename = _source_filename(f"{source_id}-{row['revision'][:16]}")
     path = directory / filename
     archive_path = store.export_dir / "raw" / "sources" / filename
+    if check_path is not None:
+        check_path(path, directory.parent)
+        check_path(archive_path, store.export_dir)
     has_abstract = bool(str(row.get("abstract") or "").strip())
     evidence_scope = "abstract_only" if has_abstract else "metadata_only"
     reading_level = (
         "cached_metadata_and_abstract" if has_abstract else "cached_metadata_only"
     )
-    if row.get("fetched_at") and path.is_file():
-        text = path.read_text(encoding="utf-8")
+    text = _render_source_text(row)
+    if row.get("fetched_at") and path.is_file() and path.read_text(encoding="utf-8") == text:
         if not archive_path.is_file():
             archive_path.parent.mkdir(parents=True, exist_ok=True)
             archive_path.write_text(text, encoding="utf-8")
@@ -1497,7 +1532,6 @@ def fetch_literature(
                 "from title/DOI and do not claim to have read it"
             )
         return result
-    text = _render_source_text(row)
     directory.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     archive_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1704,16 +1738,24 @@ def record_literature_entry_impact(
     location: str,
     rationale: str,
     confidence: str = "low",
+    revision: str = "",
 ) -> dict[str, Any]:
     """Record a quote-grounded source-to-Wiki impact without editing the Wiki."""
 
     normalized_relation = str(relation or "").strip().lower()
-    if normalized_relation not in {"supports", "contradicts", "qualifies", "extends"}:
+    if normalized_relation not in {
+        "supports",
+        "contradicts",
+        "qualifies",
+        "extends",
+        "needs_check",
+        "no_change",
+    }:
         _fail(
             f"unknown literature impact relation: {relation!r}",
             error_code="lit_impact_relation_invalid",
             field_path="relation",
-            suggestion="relation 使用 supports/contradicts/qualifies/extends。",
+            suggestion="relation 使用 supports/contradicts/qualifies/extends/needs_check/no_change。",
         )
     normalized_confidence = str(confidence or "").strip().lower()
     if normalized_confidence not in {"low", "medium"}:
@@ -1723,7 +1765,7 @@ def record_literature_entry_impact(
             field_path="confidence",
             suggestion="单篇摘要影响默认为 low，最高 medium。",
         )
-    source = store.resolve_lit_source(str(source_id or "").strip())
+    source = store.get_lit_source(str(source_id or "").strip())
     if source is None:
         _fail(
             f"literature source not found: {source_id}",
@@ -1738,6 +1780,14 @@ def record_literature_entry_impact(
             field_path="source_id",
             suggestion="记录撤稿复核，不要用该来源提出新补丁。",
         )
+    if revision and revision != source["revision"]:
+        saved = store._conn.execute(
+            "SELECT snapshot FROM lit_revisions WHERE source_id=? AND revision=?",
+            (source_id, revision),
+        ).fetchone()
+        if not saved:
+            raise ValueError("Unknown evidence revision")
+        source.update(json.loads(saved["snapshot"]), revision=revision)
     entry = store.get_entry(str(entry_id or "").strip())
     if entry is None:
         _fail(
@@ -1764,6 +1814,14 @@ def record_literature_entry_impact(
     normalized_fields = sorted(
         {str(field).strip() for field in affected_fields if str(field).strip()}
     )
+    phrase = str((scope or {}).get("watch_phrase") or "").strip()
+    if phrase and (
+        not 6 <= len(phrase) <= 80
+        or phrase.casefold() not in normalized_quote.casefold()
+    ):
+        raise ValueError(
+            "watch_phrase must be a distinctive literal (6–80 characters) from the quote"
+        )
     allowed_fields = set(entry.get("content", {})) | {"valid_range"}
     invalid_fields = [
         field for field in normalized_fields if field not in allowed_fields
@@ -1789,7 +1847,20 @@ def record_literature_entry_impact(
         entry_id=entry["id"],
         relation=normalized_relation,
         affected_fields=normalized_fields,
-        scope=dict(scope or {}),
+        scope={
+            **(scope or {}),
+            "watch_phrase": phrase,
+            "prior": str(
+                (scope or {}).get("prior")
+                or entry["content"].get(normalized_fields[0])
+                or entry["title"]
+            )[:160],
+            "revision": source["revision"],
+            "source_version": source.get("source_version") or "",
+            "source_ref": source.get("doi") or source.get("url") or source_id,
+            "base_version": entry["version"],
+            "valid_range": entry.get("valid_range") or "",
+        },
         quote=normalized_quote,
         location=" ".join(str(location or "abstract").split()),
         rationale=normalized_rationale,
@@ -1820,7 +1891,7 @@ def distill_literature(
     The task must bind a non-empty research question and focus first. This
     function verifies question/focus/source/output relevance, quote grounding,
     and the abstract-only confidence cap before proposing a candidate. The
-    idempotency key is the resolved literature family plus normalized focus.
+    idempotency key is family, evidence revision and normalized focus.
     """
 
     bound = bind_distill_task(research_question, focus, run_id=run_id)
@@ -1832,7 +1903,7 @@ def distill_literature(
             suggestion="原样使用 lit_bind_task 返回的 binding_id、研究问题和 focus。",
         )
     requested_source_id = source_id
-    row = store.resolve_lit_source(source_id)
+    row = store.get_lit_source(source_id)
     if row is None:
         _fail(
             f"literature source not cached: {source_id!r}",
@@ -1841,6 +1912,13 @@ def distill_literature(
             suggestion="先用 lit_search 检索并缓存该 source_id。",
         )
     source_id = str(row["source_id"])
+    if row.get("is_retracted"):
+        _fail(
+            "retracted literature cannot be distilled",
+            error_code="lit_source_retracted",
+            field_path="source_id",
+            suggestion="改用未撤稿的来源并重新核查引文。",
+        )
     existing = store.get_lit_distillation(source_id, bound["distill_focus"])
     if existing:
         existing_id = str(existing["entry_id"])
@@ -1853,7 +1931,7 @@ def distill_literature(
             "entry_id": existing_id,
             "idempotent": True,
             "entry": store.get_entry(existing_id),
-            "notice": "该文献族已针对同一 focus 蒸馏过；返回已有条目。",
+            "notice": "该文献族同版证据已针对同一 focus 蒸馏过；返回已有条目。",
         }
     if confidence == "high":
         _fail(
@@ -1881,6 +1959,15 @@ def distill_literature(
     )
     source_ref = str(row.get("doi") or row.get("url") or source_id)
     with store.locked():
+        current = store.get_lit_source(source_id)
+        if (
+            not current
+            or current["revision"] != row["revision"]
+            or current["is_retracted"]
+        ):
+            raise ValueError(
+                "Source changed during distillation; reread the cached version"
+            )
         existing = store.get_lit_distillation(source_id, bound["distill_focus"])
         if existing:
             existing_id = str(existing["entry_id"])
@@ -1909,6 +1996,8 @@ def distill_literature(
             provenance_extra={
                 "lit_source_id": source_id,
                 "lit_family_id": row.get("family_id"),
+                "lit_revision": row["revision"],
+                "source_version": row.get("source_version") or "",
                 "distill_focus": bound["distill_focus"],
                 "research_question": bound["research_question"],
                 "research_request_sha256": bound["binding_id"],

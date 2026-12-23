@@ -27,6 +27,7 @@ import re
 import threading
 import time
 from collections import OrderedDict
+from contextvars import copy_context
 from pathlib import Path
 from typing import Any
 
@@ -225,8 +226,16 @@ def trigger_growth(*, force: bool = False) -> dict[str, Any]:
             return {"status": "throttled", "interval_seconds": interval}
         _GROWTH_LAST_STARTED = now
         _GROWTH_INFLIGHT = True
+    from jw.domain import ensure_domain_source_path
+
+    ensure_domain_source_path()
+    from knowledge_base.scope import project_scope
+
+    with project_scope(_task_workspace()):
+        context = copy_context()
     thread = threading.Thread(
-        target=_run_growth_cycle_once,
+        target=context.run,
+        args=(_run_growth_cycle_once,),
         name="kb-growth-cycle",
         daemon=True,
     )
@@ -264,7 +273,17 @@ class KnowledgeContextMiddleware(AgentMiddleware):
         self._growth = growth
 
     def _packet(self, request: ModelRequest, stage: str) -> str:
-        key = _cache_key(request, stage)
+        from jw.domain import ensure_domain_source_path
+
+        ensure_domain_source_path()
+        from knowledge_base.scope import project_scope, project_key
+
+        with project_scope(_task_workspace()):
+            return self._scoped_packet(
+                request, stage, project_key() + ":" + _cache_key(request, stage)
+            )
+
+    def _scoped_packet(self, request: ModelRequest, stage: str, key: str) -> str:
         cached = self._cache.get(key)
         if cached is not None:
             self._cache.move_to_end(key)
