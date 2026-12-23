@@ -46,7 +46,7 @@ def _swarm_wake_message(summary: dict[str, Any], *, research: bool = False) -> s
     payload = {
         **summary,
         "instruction": (
-            "全部并行分支已收敛。请调用 jw_bot_swarm_status 读取完整结论、指标与产物，"
+            "全部并行分支已收敛。请调用 jw_bot_swarms（传 swarm_id）读取完整结论、指标与产物，"
             + ("" if research else "按需用 jw_bot_task_close 关闭有效交付的分支，")
             + "调用 jw_bot_swarm_synthesize 存档对比报告，"
             "并向用户输出一份统一的综合实验报告。"

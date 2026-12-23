@@ -22,7 +22,7 @@ research-agent:
     Converge by information gain: continue until new sources stop changing the decision-relevant claims. Stop when all three perspectives are covered and the latest retrievals add no new decision-relevant evidence, not at a fixed search count. If the evidence remains thin, state what is missing and how it limits the recommendation.
 
     ## Tools
-    - `think_tool`: reflect after a retrieval and choose the next information gap.
+    - After a retrieval, assess the next information gap without making a separate tool call.
     - `kb_query`, `kb_read`: local canonical knowledge and LLM Wiki.
     - `read_file`: read a skill's SKILL.md when the task matches it.
     - Exposed web-search tools: fill gaps that remain after the local Wiki.

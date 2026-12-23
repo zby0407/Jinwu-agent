@@ -28,6 +28,7 @@ from jw.workspace_git import checkpoint_workspace_git, ensure_workspace_git
 from .chatgpt import CHATGPT, ChatGPTSession, require_local_chat
 from .client import CodexAppServerClient, CodexRpcError
 from .hook import _bot_instructions, _update_research_question
+from .tool_menu import progressive_enabled, thread_tools
 from .process import (
     MIN_CODEX_VERSION,
     CodexAppServerError,
@@ -697,7 +698,21 @@ class CodexRuntimeService:
         role = await asyncio.to_thread(
             _bot_instructions, Path(cwd).resolve(), thread_id
         )
-        role_params = {"developerInstructions": role} if role else {}
+        permissions = _workspace_permissions(cwd)
+        can_refresh = callable(getattr(client, "refresh_tool_menu", None))
+        role_params: dict[str, Any] = {
+            "config": {
+                **permissions.get("config", {}),
+                **thread_tools(
+                    bot=bool(role),
+                    subscription=provider == CHATGPT,
+                    thread_id=thread_id if can_refresh else "",
+                    workspace=cwd,
+                ),
+            },
+        }
+        if role:
+            role_params["developerInstructions"] = role
         missing = False
         if record and not switching:
             codex_thread_id = str(record["codexThreadId"])
@@ -709,7 +724,6 @@ class CodexRuntimeService:
                             "threadId": codex_thread_id,
                             "cwd": cwd,
                             **_model_params(mapped),
-                            **_workspace_permissions(cwd),
                             **role_params,
                         },
                         timeout=20,
@@ -738,11 +752,9 @@ class CodexRuntimeService:
         if resume_only:
             raise CodexRuntimeError("无法恢复原会话，已取消压缩。")
         method = "thread/start"
-        permissions = _workspace_permissions(cwd)
         params: dict[str, Any] = {
             "cwd": cwd,
             **_model_params(mapped),
-            **permissions,
             **role_params,
         }
         if switching:
@@ -944,6 +956,15 @@ class CodexRuntimeService:
                 uploads=scope.get("inputs") or uploaded_paths(text),
             )
 
+        async def start_bound_turn():
+            refresh = getattr(client, "refresh_tool_menu", None)
+            if cwd and progressive_enabled() and callable(refresh):
+                try:
+                    await refresh(params["threadId"])
+                except TimeoutError as exc:
+                    raise CodexRuntimeError("加载本轮工具目录超时，请重试。") from exc
+            return await client.request("turn/start", params, timeout=30)
+
         await asyncio.to_thread(bind_turn)
         if (scope or previous) and not (
             scope.get("swarm_action") and scope.get("mode") == "notification"
@@ -952,7 +973,7 @@ class CodexRuntimeService:
         record["pendingTurnInput"] = display_text
         try:
             try:
-                response = await client.request("turn/start", params, timeout=30)
+                response = await start_bound_turn()
             except CodexRpcError as exc:
                 if not _is_missing_codex_thread_error(exc):
                     raise
@@ -966,7 +987,7 @@ class CodexRuntimeService:
                     review["session_id"] = params["threadId"]
                     write_review(cwd, review)
                     await asyncio.to_thread(bind_turn)
-                response = await client.request("turn/start", params, timeout=30)
+                response = await start_bound_turn()
         except (CodexRpcError, CodexRuntimeError) as exc:
             record.pop("pendingTurnInput", None)
             write_review(
@@ -1559,6 +1580,17 @@ class CodexRuntimeService:
             await self.ensure_thread(source_thread_id, cwd, model, provider)
             # A fork without an explicit provider uses the app-server default.
             mapped = _chat_model(source, provider, model)
+            permissions = _workspace_permissions(cwd)
+            can_refresh = callable(getattr(client, "refresh_tool_menu", None))
+            if permissions or can_refresh:
+                permissions.setdefault("config", {}).update(
+                    thread_tools(
+                        bot=False,
+                        subscription=provider == CHATGPT,
+                        thread_id=child_thread_id if can_refresh else "",
+                        workspace=cwd,
+                    )
+                )
             try:
                 response = await client.request(
                     "thread/fork",
@@ -1566,7 +1598,7 @@ class CodexRuntimeService:
                         "threadId": str(source["codexThreadId"]),
                         "lastTurnId": last_turn_id,
                         **_model_params(mapped),
-                        **_workspace_permissions(cwd),
+                        **permissions,
                     },
                     timeout=30,
                 )

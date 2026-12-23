@@ -164,22 +164,32 @@ def turn_scope(
     bot = len(workspace.parents) >= 4 and thread_id == bot_thread_id(
         workspace.parents[3]
     )
-    if bot:
-        if text.startswith(WAKE_MARKER):
-            return {"mode": "notification", "thread_id": thread_id, "research": False}
-        if not command:
-            from jw.bot.schedule import schedule_intent
-            from jw.codex_runtime.cron_scheduler import _utcnow
+    if text.startswith(WAKE_MARKER):
+        try:
+            payload = json.loads(text[len(WAKE_MARKER) :])
+        except ValueError:
+            payload = None
+        notice = {"mode": "notification", "thread_id": thread_id, "research": False}
+        if isinstance(payload, dict) and payload.get("kind") == "swarm_settled":
+            notice["swarm_id"] = payload.get("swarm_id")
+            if not bot:
+                notice["swarm_action"] = "synthesize"
+            return notice
+        if bot:
+            return notice
+    if bot and not command:
+        from jw.bot.schedule import schedule_intent
+        from jw.codex_runtime.cron_scheduler import _utcnow
 
-            if user_input and schedule_intent(text):
-                return {
-                    "mode": "schedule",
-                    "thread_id": thread_id,
-                    "scope_id": uuid.uuid4().hex,
-                    "request": text,
-                    "requested_at": _utcnow().isoformat(),
-                }
-            return {}
+        if user_input and schedule_intent(text):
+            return {
+                "mode": "schedule",
+                "thread_id": thread_id,
+                "scope_id": uuid.uuid4().hex,
+                "request": text,
+                "requested_at": _utcnow().isoformat(),
+            }
+        return {}
     try:
         task = json.loads((workspace / "task.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -189,19 +199,6 @@ def turn_scope(
     if shared_task(task):
         task = {"thread_id": thread_id}
     binding = dispatch_for(workspace, thread_id)
-    if text.startswith(WAKE_MARKER):
-        try:
-            payload = json.loads(text[len(WAKE_MARKER) :])
-        except ValueError:
-            payload = None
-        if isinstance(payload, dict) and payload.get("kind") == "swarm_settled":
-            return {
-                "mode": "notification",
-                "thread_id": thread_id,
-                "research": False,
-                "swarm_id": payload.get("swarm_id"),
-                "swarm_action": "synthesize",
-            }
     dispatch_prompt = text.startswith(
         "请处理以下任务，并把进度和最终结果写回任务卡片。"
     )

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import os
 import signal
@@ -28,8 +29,105 @@ from jw.memory import (
 )
 from jw.memory.project import resolve_project_id
 from jw.paths import MEMORIES_DIR, WORKSPACE_ROOT
+from jw.tools import knowledge_base as _kb
+from jw.tools.solar_acquisition import list_curated_solar_sources
+from jw.codex_runtime.specialist_menu import (
+    native_prompt,
+    native_tools,
+    resolve_tool,
+    specialist_groups,
+)
+from jw.codex_runtime.tool_menu import SPECIALIST, turn_menu
 
-mcp = FastMCP(
+
+class SessionBridge(FastMCP):
+    """A stdio server has one Codex thread. Never route a call through discovery."""
+
+    visible: set[str] | None = None
+
+    def bind_menu(
+        self, thread_id: str, workspace: str, bot: bool, subscription: bool
+    ) -> None:
+        self.thread_id = thread_id
+        self.workspace = Path(workspace).resolve()
+        self.bot = bot
+        self.subscription = subscription
+        self.visible, self.groups = turn_menu({}, bot=bot, subscription=subscription)
+        self.add_tool(
+            self.load_tools,
+            name="jw_load_tools",
+            description=(
+                "只加载工具，不执行。group 传工具名或分组："
+                + ", ".join(self.groups)
+                + "。current 恢复本轮菜单。加载后直接调用原工具，不改变授权。"
+            ),
+            annotations=ToolAnnotations(readOnlyHint=True),
+        )
+
+    async def list_tools(self):
+        tools = await super().list_tools()
+        if self.visible is None:
+            return tools
+        return [tool for tool in tools if tool.name in self.visible]
+
+    async def call_tool(self, name: str, arguments: dict[str, Any]):
+        if self.visible is not None and name not in self.visible:
+            raise ValueError(f"{name} 未在当前菜单中，先用 jw_load_tools 查询。")
+        return await super().call_tool(name, arguments)
+
+    async def update_menu(self, names: set[str], ctx: Context) -> None:
+        if self.visible == names:
+            return
+        self.visible = names
+        await ctx.session.send_tool_list_changed()
+
+    def current_menu(self, ctx: Context):
+        from jw.codex_runtime.research_control import session_state
+        from jw.flare_forecast.chat import is_live_request
+
+        meta = ctx.request_context.meta
+        native = meta.model_dump().get("threadId") if meta is not None else None
+        state = session_state(self.workspace, native)
+        if state.get("thread_id") != self.thread_id:
+            raise ValueError("本轮工具目录尚未绑定")
+        scope = state["scope"]
+        prompt = scope.get("request") or state.get("question", "")
+        return turn_menu(
+            scope,
+            bot=self.bot,
+            subscription=self.subscription,
+            prompt=prompt,
+            live=not self.bot and is_live_request(prompt),
+        )
+
+    async def load_tools(self, ctx: Context, group: str = "current") -> str:
+        if group == "current":
+            names, self.groups = await asyncio.to_thread(self.current_menu, ctx)
+        else:
+            extra = self.groups.get(group)
+            if not extra and any(group in values for values in self.groups.values()):
+                extra = (group,)
+            if not extra and group not in self.visible:
+                return _dump({"status": "unavailable", "groups": list(self.groups)})
+            names = self.visible.union(extra or ())
+        await self.update_menu(names, ctx)
+        return _dump({"status": "ok", "tools": sorted(names)})
+
+    async def run_stdio_async(self) -> None:
+        from mcp.server.lowlevel import NotificationOptions
+        from mcp.server.stdio import stdio_server
+
+        async with stdio_server() as (reader, writer):
+            server = self._mcp_server
+            options = server.create_initialization_options(
+                notification_options=NotificationOptions(
+                    tools_changed=self.visible is not None
+                )
+            )
+            await server.run(reader, writer, options)
+
+
+mcp = SessionBridge(
     "jw",
     instructions=(
         "JW integration bridge for the embedded Codex runtime. Use these tools "
@@ -335,65 +433,70 @@ def jw_memory_record(
     return _dump({"status": "ok", "result": result})
 
 
-@mcp.tool(
-    annotations=_READ_ONLY,
-    description="Query Jinwu LLM-Wiki knowledge-entry metadata. Results are discovery records, not full evidence.",
+def _direct_tool(
+    tool: Any,
+    fields: str = "",
+    *,
+    name: str = "",
+    read_only: bool = True,
+    timeout: float | None = None,
+    defaults: dict[str, Any] | None = None,
+):
+    """Expose only the public parameters, never a specialist's identity or config."""
+    source = inspect.signature(tool.func, eval_str=True)
+    parameters = []
+    for field in fields.split():
+        if field == "workspace":
+            param = inspect.Parameter(
+                field,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                annotation=str,
+                default="",
+            )
+        else:
+            param = source.parameters[field]
+        if defaults and field in defaults:
+            param = param.replace(default=defaults[field])
+        parameters.append(param)
+    signature = source.replace(parameters=parameters)
+
+    def invoke(*args, **kwargs):
+        bound = signature.bind(*args, **kwargs)
+        bound.apply_defaults()
+        values = bound.arguments
+        config = (
+            _workspace_config(values.pop("workspace"))
+            if "workspace" in values
+            else None
+        )
+        if "agent" in source.parameters:
+            values["agent"] = "codex"
+        for key in (
+            "argv",
+            "input_paths",
+            "feed_ids",
+            "declared_baselines",
+            "reported_metrics",
+        ):
+            if key in values and values[key] is None:
+                values[key] = {} if key == "reported_metrics" else []
+        return _invoke_tool(tool, values, config=config, timeout_seconds=timeout)
+
+    invoke.__name__ = name or f"jw_{tool.name}"
+    invoke.__signature__ = signature
+    return mcp.tool(
+        annotations=_READ_ONLY if read_only else None,
+        description=tool.description.partition(". ")[0].rstrip(".") + ".",
+    )(invoke)
+
+
+jw_kb_query = _direct_tool(
+    _kb.kb_query, "query type status confidence valid_range limit"
 )
-def jw_kb_query(
-    query: str,
-    type: str = "",
-    status: str = "",
-    confidence: str = "",
-    valid_range: str = "",
-    limit: int = 8,
-) -> str:
-    from jw.tools.knowledge_base import kb_query
-
-    return _invoke_tool(
-        kb_query,
-        {
-            "query": query,
-            "type": type,
-            "status": status,
-            "confidence": confidence,
-            "valid_range": valid_range,
-            "limit": limit,
-        },
-    )
-
-
-@mcp.tool(
-    annotations=_READ_ONLY,
-    description="Read one Jinwu LLM-Wiki knowledge entry in full, including provenance and evidence fields.",
+jw_kb_read = _direct_tool(_kb.kb_read, "entry_id workspace")
+jw_kb_context = _direct_tool(
+    _kb.kb_context, "stage query valid_range limit workspace", defaults={"limit": 8}
 )
-def jw_kb_read(entry_id: str, workspace: str = "") -> str:
-    from jw.tools.knowledge_base import kb_read
-
-    return _invoke_tool(
-        kb_read,
-        {"entry_id": entry_id, "agent": "codex"},
-        config=_workspace_config(workspace),
-    )
-
-
-@mcp.tool(
-    annotations=_READ_ONLY,
-    description="Build compact stage-relevant context from the Jinwu LLM-Wiki for the current research task.",
-)
-def jw_kb_context(
-    stage: str,
-    query: str = "",
-    valid_range: str = "",
-    limit: int = 8,
-    workspace: str = "",
-) -> str:
-    from jw.tools.knowledge_base import kb_context
-
-    return _invoke_tool(
-        kb_context,
-        {"stage": stage, "query": query, "valid_range": valid_range, "limit": limit},
-        config=_workspace_config(workspace),
-    )
 
 
 @mcp.tool(
@@ -429,172 +532,30 @@ def jw_kb_propose(
     )
 
 
-@mcp.tool(
-    annotations=_READ_ONLY,
-    description="Run a stored Jinwu verifier_probe entry in an isolated sandbox against optional task-workspace inputs. Execution is usage, never reproduction evidence.",
+jw_kb_probe_run = _direct_tool(
+    _kb.kb_probe_run,
+    "entry_id argv stdin input_paths timeout_seconds workspace",
+    timeout=630,
 )
-def jw_kb_probe_run(
-    entry_id: str,
-    argv: list[str] | None = None,
-    stdin: str = "",
-    input_paths: list[str] | None = None,
-    timeout_seconds: int = 120,
-    workspace: str = "",
-) -> str:
-    from jw.tools.knowledge_base import kb_probe_run
-
-    return _invoke_tool(
-        kb_probe_run,
-        {
-            "entry_id": entry_id,
-            "argv": argv or [],
-            "stdin": stdin,
-            "input_paths": input_paths or [],
-            "timeout_seconds": timeout_seconds,
-            "agent": "codex",
-        },
-        config=_workspace_config(workspace),
-        timeout_seconds=630.0,
-    )
-
-
-@mcp.tool(
-    annotations=_READ_ONLY,
-    description="Run a stored verifier_probe's minimal self-test sample and report pass/fail against the stored expectations.",
+jw_kb_probe_self_test = _direct_tool(
+    _kb.kb_probe_self_test, "entry_id timeout_seconds workspace", timeout=630
 )
-def jw_kb_probe_self_test(
-    entry_id: str,
-    timeout_seconds: int = 60,
-    workspace: str = "",
-) -> str:
-    from jw.tools.knowledge_base import kb_probe_self_test
-
-    return _invoke_tool(
-        kb_probe_self_test,
-        {
-            "entry_id": entry_id,
-            "timeout_seconds": timeout_seconds,
-            "agent": "codex",
-        },
-        config=_workspace_config(workspace),
-        timeout_seconds=630.0,
-    )
-
-
-@mcp.tool(
-    annotations=_READ_ONLY,
-    description="Execute a Jinwu benchmark_suite entry under its frozen 口径; the SHA-256 suite fingerprint is recomputed before the run and a mismatch refuses to start.",
+jw_kb_benchmark_run = _direct_tool(
+    _kb.kb_benchmark_run,
+    "entry_id argv stdin input_paths timeout_seconds workspace",
+    timeout=630,
 )
-def jw_kb_benchmark_run(
-    entry_id: str,
-    argv: list[str] | None = None,
-    stdin: str = "",
-    input_paths: list[str] | None = None,
-    timeout_seconds: int = 180,
-    workspace: str = "",
-) -> str:
-    from jw.tools.knowledge_base import kb_benchmark_run
-
-    return _invoke_tool(
-        kb_benchmark_run,
-        {
-            "entry_id": entry_id,
-            "argv": argv or [],
-            "stdin": stdin,
-            "input_paths": input_paths or [],
-            "timeout_seconds": timeout_seconds,
-            "agent": "codex",
-        },
-        config=_workspace_config(workspace),
-        timeout_seconds=630.0,
-    )
-
-
-@mcp.tool(
-    annotations=_READ_ONLY,
-    description="Quick-check a Jinwu counterexample's minimal reproduction script and data slice; reports whether the failure still reproduces in a disposable sandbox.",
+jw_kb_repro_check = _direct_tool(
+    _kb.kb_repro_check, "entry_id timeout_seconds workspace", timeout=630
 )
-def jw_kb_repro_check(
-    entry_id: str,
-    timeout_seconds: int = 60,
-    workspace: str = "",
-) -> str:
-    from jw.tools.knowledge_base import kb_repro_check
-
-    return _invoke_tool(
-        kb_repro_check,
-        {
-            "entry_id": entry_id,
-            "timeout_seconds": timeout_seconds,
-            "agent": "codex",
-        },
-        config=_workspace_config(workspace),
-        timeout_seconds=630.0,
-    )
-
-
-@mcp.tool(
-    annotations=_READ_ONLY,
-    description="Look up registered published benchmarks, Tier-1/Tier-2 strong SOTA baselines, split rules, and pitfalls (e.g. JW-FD_V2, SWAN-SF, SuryaBench, SILSO).",
+jw_kb_benchmark_lookup = _direct_tool(
+    _kb.kb_benchmark_lookup, "query dataset task domain limit"
 )
-def jw_kb_benchmark_lookup(
-    query: str = "",
-    dataset: str = "",
-    task: str = "",
-    domain: str = "",
-    limit: int = 6,
-) -> str:
-    from jw.tools.knowledge_base import kb_benchmark_lookup
-
-    return _invoke_tool(
-        kb_benchmark_lookup,
-        {
-            "query": query,
-            "dataset": dataset,
-            "task": task,
-            "domain": domain,
-            "limit": limit,
-        },
-    )
-
-
-@mcp.tool(
-    annotations=_READ_ONLY,
-    description="Audit an experiment's reported metrics, declared baselines, split protocol, and headline claim against the registered SOTA benchmark table to detect weak-baseline traps or protocol mismatches.",
+jw_kb_benchmark_audit = _direct_tool(
+    _kb.kb_benchmark_audit,
+    "dataset task reported_metrics declared_baselines split_protocol input_modality claim_text",
 )
-def jw_kb_benchmark_audit(
-    dataset: str,
-    task: str = "",
-    reported_metrics: dict[str, float] | None = None,
-    declared_baselines: list[str] | None = None,
-    split_protocol: str = "",
-    input_modality: str = "",
-    claim_text: str = "",
-) -> str:
-    from jw.tools.knowledge_base import kb_benchmark_audit
-
-    return _invoke_tool(
-        kb_benchmark_audit,
-        {
-            "dataset": dataset,
-            "task": task,
-            "reported_metrics": reported_metrics or {},
-            "declared_baselines": declared_baselines or [],
-            "split_protocol": split_protocol,
-            "input_modality": input_modality,
-            "claim_text": claim_text,
-        },
-    )
-
-
-@mcp.tool(
-    annotations=_READ_ONLY,
-    description="Read one Jinwu benchmark_suite entry's full 口径变更记录: old and new suite definitions, old and new SHA-256 fingerprints, method-vs-measure kind, and reasons.",
-)
-def jw_kb_caliber_log(entry_id: str) -> str:
-    from jw.tools.knowledge_base import kb_caliber_log
-
-    return _invoke_tool(kb_caliber_log, {"entry_id": entry_id})
+jw_kb_caliber_log = _direct_tool(_kb.kb_caliber_log, "entry_id")
 
 
 @mcp.tool(
@@ -624,98 +585,26 @@ def jw_kb_caliber_change(
     )
 
 
-@mcp.tool(
-    description="Search external literature through Jinwu's cached multi-provider literature library."
+jw_lit_search = _direct_tool(
+    _kb.lit_search,
+    "query source limit from_year to_year sort",
+    read_only=False,
+    timeout=25,
 )
-def jw_lit_search(
-    query: str,
-    source: str = "all",
-    limit: int = 5,
-    from_year: int = 0,
-    to_year: int = 0,
-    sort: str = "relevance",
-) -> str:
-    from jw.tools.knowledge_base import lit_search
-
-    return _invoke_tool(
-        lit_search,
-        {
-            "query": query,
-            "source": source,
-            "limit": limit,
-            "from_year": from_year,
-            "to_year": to_year,
-            "sort": sort,
-        },
-        timeout_seconds=25.0,
-    )
-
-
-@mcp.tool(
-    description="Fetch/cache metadata and abstract/full-text availability for one literature source id returned by jw_lit_search."
+jw_lit_fetch = _direct_tool(
+    _kb.lit_fetch, "source_id workspace", read_only=False, timeout=25
 )
-def jw_lit_fetch(source_id: str, workspace: str = "") -> str:
-    from jw.tools.knowledge_base import lit_fetch
-
-    return _invoke_tool(
-        lit_fetch,
-        {"source_id": source_id},
-        config=_workspace_config(workspace),
-        timeout_seconds=25.0,
-    )
-
-
-@mcp.tool(
-    description="Bind a literature distillation task before turning literature into Wiki knowledge; returns a binding id."
+jw_lit_bind_task = _direct_tool(
+    _kb.lit_bind_task,
+    "research_question distill_focus run_id workspace",
+    read_only=False,
 )
-def jw_lit_bind_task(
-    research_question: str, distill_focus: str, run_id: str = "", workspace: str = ""
-) -> str:
-    from jw.tools.knowledge_base import lit_bind_task
-
-    return _invoke_tool(
-        lit_bind_task,
-        {
-            "research_question": research_question,
-            "distill_focus": distill_focus,
-            "run_id": run_id,
-        },
-        config=_workspace_config(workspace),
-    )
-
-
-@mcp.tool(
-    description="Build a frozen small bundle of cached literature metadata/abstracts for a bound research question."
+jw_lit_bundle_build = _direct_tool(
+    _kb.lit_bundle_build,
+    "research_question focus feed_ids limit workspace",
+    read_only=False,
 )
-def jw_lit_bundle_build(
-    research_question: str,
-    focus: str,
-    feed_ids: list[str] | None = None,
-    limit: int = 3,
-    workspace: str = "",
-) -> str:
-    from jw.tools.knowledge_base import lit_bundle_build
-
-    return _invoke_tool(
-        lit_bundle_build,
-        {
-            "research_question": research_question,
-            "focus": focus,
-            "feed_ids": feed_ids or [],
-            "limit": limit,
-        },
-        config=_workspace_config(workspace),
-    )
-
-
-@mcp.tool(
-    annotations=_READ_ONLY,
-    description="Read a frozen literature bundle by bundle id. Never use this as proof of full-paper reproduction.",
-)
-def jw_lit_bundle_read(bundle_id: str) -> str:
-    from jw.tools.knowledge_base import lit_bundle_read
-
-    return _invoke_tool(lit_bundle_read, {"bundle_id": bundle_id})
+jw_lit_bundle_read = _direct_tool(_kb.lit_bundle_read, "bundle_id")
 
 
 @mcp.tool(
@@ -907,14 +796,9 @@ def jw_research_release_get_accepted(workspace: str = "") -> str:
         return _dump({"status": "error", "error": f"{type(exc).__name__}: {exc}"})
 
 
-@mcp.tool(
-    annotations=_READ_ONLY,
-    description="List the exact curated public solar dataset ids supported by Jinwu's bounded downloader.",
+jw_curated_solar_sources = _direct_tool(
+    list_curated_solar_sources, name="jw_curated_solar_sources"
 )
-def jw_curated_solar_sources() -> str:
-    from jw.tools.solar_acquisition import list_curated_solar_sources
-
-    return _invoke_tool(list_curated_solar_sources, {})
 
 
 @mcp.tool(
@@ -1234,14 +1118,18 @@ def jw_solar_list_bookmarks(
     description=(
         "List user-curated solar research datasets built from bookmarked "
         "observations, including dataset_dir, materialized files, date_range, "
-        "regions, and record/annotation counts."
+        "regions, and record/annotation counts. Pass dataset_id instead of "
+        "list filters to read one full dataset with records and annotations."
     ),
 )
 def jw_solar_list_user_datasets(
     tag: str = "",
     q: str = "",
     limit: int = 50,
+    dataset_id: str | None = None,
 ) -> str:
+    if dataset_id is not None:
+        return jw_solar_get_user_dataset(dataset_id)
     try:
         from jw.solar_collections import list_datasets
 
@@ -1293,17 +1181,6 @@ def _load_native_subagent_spec(agent: str) -> dict[str, Any] | None:
         if isinstance(name, str):
             _SUBAGENT_SPEC_CACHE[name] = spec
     return _SUBAGENT_SPEC_CACHE.get(agent)
-
-
-def _native_tool_spec(tool: Any) -> dict[str, Any]:
-    args = getattr(tool, "args", None)
-    if not isinstance(args, dict):
-        args = {}
-    return {
-        "name": str(getattr(tool, "name", "tool")),
-        "description": str(getattr(tool, "description", "") or ""),
-        "args": args,
-    }
 
 
 def _task_execution_context(
@@ -1623,10 +1500,20 @@ def jw_agent_context(agent_type: str, workspace: str, prompt: str = "") -> str:
 
 
 @mcp.tool(
+    name="jw_subagent_spec",
     annotations=_READ_ONLY,
-    description="Read the exact Jinwu specialist role definition, skills, model-call limit, and server-enforced specialist tool whitelist for a native Codex sub-agent.",
+    description="Read a specialist's starting schemas and load its native caller. Use group for another stage, an exact tool name or 'all' for the complete role and schemas.",
 )
-def jw_subagent_spec(agent: str) -> str:
+async def _specialist_menu(agent: str, ctx: Context, group: str = "") -> str:
+    server = ctx.fastmcp
+    if server.visible is not None and agent in _SUBAGENT_NAMES and not server.bot:
+        await server.update_menu(server.visible.union(SPECIALIST), ctx)
+    return jw_subagent_spec(
+        agent, group or ("start" if server.visible is not None else "all")
+    )
+
+
+def jw_subagent_spec(agent: str, group: str = "all") -> str:
     if agent not in _SUBAGENT_NAMES:
         return _dump(
             {
@@ -1643,17 +1530,41 @@ def jw_subagent_spec(agent: str) -> str:
         return _dump(
             {"status": "error", "error": f"specialist spec not found: {agent}"}
         )
-    tools = spec.get("tools") if isinstance(spec.get("tools"), list) else []
+    if group != "all":
+        groups = specialist_groups(spec)
+        names = groups.get(group)
+        if names is None and any(group in entries for entries in groups.values()):
+            names = [group]
+        index = {key: len(entries) for key, entries in groups.items()}
+        if names is None:
+            return _dump(
+                {
+                    "status": "error",
+                    "error": "unknown specialist group or tool",
+                    "groups": index,
+                }
+            )
+        return _dump(
+            {
+                "status": "ok",
+                "agent": agent,
+                "group": group,
+                "groups": index,
+                "restrict_tools": bool(spec.get("_restrict_tools")),
+                "model_call_limit": spec.get("_model_call_limit"),
+                "tools": native_tools(spec, selected=names),
+            }
+        )
     return _dump(
         {
             "status": "ok",
             "agent": agent,
             "description": spec.get("description") or "",
-            "system_prompt": spec.get("system_prompt") or "",
+            "system_prompt": native_prompt(spec.get("system_prompt") or ""),
             "skills": spec.get("skills") or [],
             "restrict_tools": bool(spec.get("_restrict_tools")),
             "model_call_limit": spec.get("_model_call_limit"),
-            "tools": [_native_tool_spec(tool) for tool in tools],
+            "tools": native_tools(spec),
         }
     )
 
@@ -1684,6 +1595,10 @@ async def jw_specialist_tool_call(
             {"status": "error", "error": f"specialist spec not found: {agent}"}
         )
     tools = spec.get("tools") if isinstance(spec.get("tools"), list) else []
+    try:
+        tool_name, arguments = resolve_tool(tool_name, arguments or {})
+    except ValueError as exc:
+        return _dump({"status": "error", "error": str(exc)})
     tool = next(
         (entry for entry in tools if getattr(entry, "name", None) == tool_name), None
     )
@@ -2028,7 +1943,7 @@ async def jw_bot_schedule(ctx: Context = None) -> str:
 
 @mcp.tool(
     annotations=_READ_ONLY,
-    description="金乌 bot：列出任务看板（可选 status/priority/assignee_thread_id/q 过滤，limit 1..100）。",
+    description="金乌 bot：传 task_id 读取任务详情、最近评论和派发状态；不传则列出任务看板（可选 status/priority/assignee_thread_id/q 过滤，limit 1..100）。",
 )
 async def jw_bot_tasks(
     status: str = "",
@@ -2037,7 +1952,10 @@ async def jw_bot_tasks(
     q: str = "",
     limit: int = 50,
     ctx: Context = None,
+    task_id: str | None = None,
 ) -> str:
+    if task_id is not None:
+        return await jw_bot_task(task_id, ctx)
     arguments: dict[str, Any] = {"limit": limit}
     for key, value in (
         ("status", status),
@@ -2224,9 +2142,13 @@ async def jw_bot_lit_search(
 
 @mcp.tool(
     annotations=_READ_ONLY,
-    description="金乌 bot：列出研究集群（Research Swarm）及其分支进度与推荐结果。",
+    description="金乌 bot：传 swarm_id 读取完整文献、方案、评议、分支结论、产物及综合报告；不传则列出研究集群及进度。",
 )
-async def jw_bot_swarms(status: str = "", limit: int = 20, ctx: Context = None) -> str:
+async def jw_bot_swarms(
+    status: str = "", limit: int = 20, ctx: Context = None, swarm_id: str | None = None
+) -> str:
+    if swarm_id is not None:
+        return await jw_bot_swarm_status(swarm_id, ctx)
     return await _bot_tool("swarms", {"status": status, "limit": limit}, ctx)
 
 
@@ -2456,4 +2378,6 @@ async def jw_task_complete(
 
 
 if __name__ == "__main__":
+    if menu := os.getenv("JW_MCP_MENU"):
+        mcp.bind_menu(*json.loads(menu))
     mcp.run(transport="stdio")

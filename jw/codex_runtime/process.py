@@ -27,6 +27,7 @@ from jw.codex_runtime.jw_integrations import (
     sync_jw_skills,
     sync_user_mcp_servers,
 )
+from jw.codex_runtime.tool_menu import menu_mode
 
 
 class CodexAppServerError(RuntimeError):
@@ -502,9 +503,11 @@ class CodexAppServerProcess:
                     and metadata.get("codexHome") == str(self.codex_home)
                     and metadata.get("binarySignature")
                     == codex_binary_signature(self.binary)
+                    and metadata.get("toolMenuMode") == menu_mode()
                 ):
                     self.account_revision = str(metadata.get("accountRevision") or "")
                     return self.ws_url, token, False
+                await self.confirm_idle()
                 stopped = await asyncio.to_thread(self._stop_legacy_processes)
                 if not stopped or await self.healthy():
                     raise CodexAppServerError(
@@ -582,6 +585,7 @@ class CodexAppServerProcess:
             "pid": self._process.pid,
             "binary": self.binary,
             "binarySignature": codex_binary_signature(self.binary),
+            "toolMenuMode": menu_mode(),
             "codexHome": str(self.codex_home),
             "wsUrl": self.ws_url,
             "version": self.version_output,

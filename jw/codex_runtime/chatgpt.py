@@ -97,9 +97,7 @@ class SubscriptionClient(CodexAppServerClient):
             'model_provider="openai"',
             "-c",
             "allow_login_shell=false",
-            *jw_mcp_config_overrides(state_dir=self.state),
-            "-c",
-            'mcp_servers.jw.disabled_tools=["jw_subagent_start","jw_bot_task_dispatch","jw_bot_swarm_launch"]',
+            *jw_mcp_config_overrides(state_dir=self.state, subscription=True),
             *jw_custom_agent_config_overrides(self.home),
             *jw_developer_instruction_overrides(),
         ]

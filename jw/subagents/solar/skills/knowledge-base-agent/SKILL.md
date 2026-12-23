@@ -26,9 +26,9 @@ solar-knowledge 子 Agent 的四条流程；条目写作、蒸馏、冲突、晋
 0. 科研阶段（规划/数据/实验/假设/审查）由宿主自动注入 `knowledge-context-v1`，无需你
    再为这些阶段代查；宿主按阶段、状态、冲突与 valid_range 选择条目并写使用回执。
    若需要主动构造同结构上下文，用 `kb_context(stage, query, valid_range?, limit?)`，
-   不要自己拼 `kb_search` 结果。它返回 canonical 优先的冻结包，candidate 只作 provisional lead，
+   不要自己拼 `kb_query` 结果。它返回 canonical 优先的冻结包，candidate 只作 provisional lead，
    contested canonical 必须按未决冲突处理。
-1. `kb_search(query, type?, status?, confidence?)` 检索；默认只回 canonical+candidate。
+1. `kb_query(query, type?, status?, confidence?)` 检索；默认只回 canonical+candidate。
 2. 对要引用的条目 `kb_read(entry_id, agent="solar-knowledge", run_id, purpose)` 取全文——
    读取即溯源，purpose 写清用途（grounding / review / conflict-check）。
 3. 回答时给出条目 id + 置信度 + valid_range；candidate 条目必须标注"未晋升"。
@@ -84,7 +84,7 @@ solar-knowledge 子 Agent 的四条流程；条目写作、蒸馏、冲突、晋
 
 运行产出路径：实验 finalize 会自动把可解释结果写回为 finding、零结果写回为
 counterexample、技术失败写回为 lesson（均为 candidate，source_type=historical_run）。
-你的职责是用 `kb_search(status="candidate")` 定期盘点这些候选；只有主 Agent 通过
+你的职责是用 `kb_query(status="candidate")` 定期盘点这些候选；只有主 Agent 通过
 `kb_record_reproduction` 登记至少两个带可定位证据的独立 run 后，确定性晋升门才会考虑晋升。
 存在未解决冲突时晋升必须被阻断。
 

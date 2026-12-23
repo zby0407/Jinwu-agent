@@ -853,7 +853,7 @@ export function buildDatasetResearchPrompt(
       : ["（暂无已展开记录，请读取本地数据集文件获取完整列表）"]),
     ``,
     `## 分析要求与工具调用指引`,
-    `1. 请优先检查本地数据集目录 \`${dataset.dataset_dir}\` 下的 \`${dataset.files.manifest}\`（dataset.json）、\`${dataset.files.records_csv}\`、\`${dataset.files.records_jsonl}\`、\`${dataset.files.annotations}\` 与 \`${dataset.files.readme}\`，或调用 \`jw_solar_get_user_dataset\`（\`dataset_id="${dataset.id}"\`）获取结构化全量数据。`,
+    `1. 请优先检查本地数据集目录 \`${dataset.dataset_dir}\` 下的 \`${dataset.files.manifest}\`（dataset.json）、\`${dataset.files.records_csv}\`、\`${dataset.files.records_jsonl}\`、\`${dataset.files.annotations}\` 与 \`${dataset.files.readme}\`，或调用 \`jw_solar_list_user_datasets\`（\`dataset_id="${dataset.id}"\`）获取结构化全量数据。`,
     `2. 针对上述时间范围与 NOAA 活动区，按需调用 \`jw_solarmonitor_build_bundle\`、\`jw_solarmonitor_analyze_bundle\` 或 \`jw_solarmonitor_snapshot\` 补充拉取多波段极紫外/磁场图像、Hale/McIntosh 分类演化、SWPC 耀斑/CME 事件列表及 GOES/ACE 遥测数据以做交叉验证。`,
     `3. 逐条回应我在样本中记录的“观测现象 / 物理假设 / 异常特征 / 定量测量 / 待跟进验证”批注，给出基于观测证据的严谨分析结论、物理机制解释及下一步定量验证建议。`,
   ];

@@ -232,41 +232,7 @@ def kb_context(
         return _err(str(exc))
 
 
-@tool(parse_docstring=True)
-def kb_search(
-    query: str,
-    type: str = "",
-    status: str = "",
-    confidence: str = "",
-    valid_range: str = "",
-    limit: int = 8,
-) -> str:
-    """Search the knowledge base with FTS5 keywords plus structured filters.
-
-    By default only canonical and candidate entries are returned;
-    deprecated/superseded entries are excluded unless ``status`` explicitly
-    asks for them.
-
-    Args:
-        query: Keyword query (Chinese and English supported); empty lists all.
-        type: Optional entry type filter (concept/mechanism/data_source/
-            experiment_paradigm/hypothesis_template/finding/counterexample/lesson).
-        status: Optional status filter (candidate/canonical/deprecated/superseded).
-        confidence: Optional confidence filter (high/medium/low).
-        valid_range: Optional substring filter on the entry's valid range.
-        limit: Maximum number of results (1-50, default 8).
-
-    Returns:
-        JSON string with ranked matching entries and their provenance fields.
-    """
-    return _query_knowledge_base(
-        query,
-        type=type,
-        status=status,
-        confidence=confidence,
-        valid_range=valid_range,
-        limit=limit,
-    )
+kb_search = kb_query.model_copy(update={"name": "kb_search"})
 
 
 @tool(parse_docstring=True)
@@ -1735,7 +1701,7 @@ def kb_benchmark_audit(
 
 
 KB_TOOLS = [
-    kb_search,
+    kb_query,
     kb_context,
     kb_read,
     kb_propose,
@@ -1805,6 +1771,7 @@ KB_EXEC_TOOLS = [
 ]
 
 register_tool_bundle("knowledge-base", KB_TOOLS)
+register_tool_bundle("knowledge-base-compat", [kb_search], include_in_main=False)
 register_tool_bundle(
     "knowledge-exec",
     KB_EXEC_TOOLS,
@@ -1831,6 +1798,7 @@ register_tool_bundle(
 )
 
 __all__ = [
+    "kb_search",
     "KB_CONTEXT_TOOLS",
     "KB_EXEC_TOOLS",
     "KB_INSPECTION_TOOLS",
