@@ -53,6 +53,9 @@ class TaskStore:
                     document TEXT NOT NULL CHECK(json_valid(document)), PRIMARY KEY(task_id, kind, id)
                 )""")
             conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_records_inbox
+                ON records(kind) WHERE kind='inbox'""")
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS dispatches (
                     id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id),
                     document TEXT NOT NULL CHECK(json_valid(document))
