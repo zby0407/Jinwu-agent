@@ -27,6 +27,7 @@ from .contracts import (
 )
 from .export import export_entry, import_entry_file
 from .store import KnowledgeStore, utc_now
+from .topics import discover
 
 _SLUG_STRIP = re.compile(r"[^a-z0-9_-]+")
 
@@ -64,7 +65,8 @@ def search(
     """FTS5 + structured-filter search; deprecated hidden unless requested."""
 
     limit = max(1, min(int(limit), 50))
-    results = store.search(
+    results = discover(
+        store,
         query,
         entry_type=entry_type,
         status=status,

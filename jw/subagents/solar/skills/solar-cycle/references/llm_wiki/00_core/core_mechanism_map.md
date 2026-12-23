@@ -4,6 +4,16 @@ This map gives the shared causal vocabulary for the project. An arrow means a
 mechanism or research dependency that must be checked against its own entry; it
 does not imply that every link has equal evidential strength.
 
+## From observable to interpretation
+
+For [non-forecast studies](../05_research/index.md), start with the measured
+quantity. A mode frequency is not a local sound speed, a magnetogram is not a
+flux budget, and line intensity is not a heating rate. Identify the forward
+operator, how spatial and temporal sampling enter it, and which alternatives
+survive after applying the same instrument response to synthetic data.
+Convergence tests address discretization; independent diagnostics test the
+interpretation. Neither replaces the other.
+
 ## Solar-cycle mechanism backbone
 
 ```text

@@ -26,8 +26,10 @@ from functools import lru_cache
 from typing import Any
 
 from . import benchmarks, service
+from .fts import tokenize
 from .seed import builtin_wiki_dir
 from .store import KnowledgeStore
+from .topics import included_text, match_topics, retrieval_text, topic_names
 
 SCHEMA_VERSION = "knowledge-context-v1"
 CONTEXT_STAGES = {
@@ -290,11 +292,8 @@ def _load_bundle_entry_ids(wiki_root_str: str) -> dict[str, frozenset[str]]:
 
 
 def _detect_domain_bundles(query: str) -> set[str]:
-    text = re.sub(
-        r"(?i)(?:不考虑|不研究|不讨论|不涉及|excluding |ignore )[^，,。；;?!？]*",
-        "",
-        str(query or ""),
-    )
+    text = included_text(query)
+    topics = match_topics(query)
     detected = {
         bundle for bundle, pattern in _DOMAIN_PATTERNS.items() if pattern.search(text)
     }
@@ -304,11 +303,27 @@ def _detect_domain_bundles(query: str) -> set[str]:
             text,
         ):
             detected.discard("cme_arrival")
-    if detected.intersection(_SPACE_WEATHER_PATTERNS) and not re.search(
-        r"(?i)耀斑(?:概率|预报)|预测耀斑|flare (?:probabilit|forecast)|jw-?fd|swan-?sf",
+    if (topics or detected.intersection(_SPACE_WEATHER_PATTERNS)) and not re.search(
+        r"(?i)耀斑(?:概率|预报|预测)|(?:预报|预测)耀斑|flare (?:probabilit|forecast|prediction)|"
+        r"(?:forecast|predict)(?:ing)? (?:solar )?flares?|jw-?fd|swan-?sf|suryabench",
         text,
     ):
         detected.discard("flare_forecast")
+    if topics:
+        if not re.search(
+            r"(?i)地球|近地|激波|传播|抵达|到达|命中|earth|shock|propagat|arriv|impact",
+            text,
+        ):
+            detected.discard("cme_arrival")
+        if not re.search(
+            r"(?i)前兆|极区场|极场|极区磁场|polar (?:field|flux)|precursor", text
+        ):
+            detected.discard("polar_precursor_review")
+        if not re.search(r"(?i)发电机|dynamo|磁通输运|flux transport|半球耦合", text):
+            detected.discard("dynamo_mechanism_review")
+        if not re.search(r"(?i)f10\.?7|10\.7\s*cm|代理.*漂移|proxy.*drift", text):
+            detected.discard("indicator_drift_analysis")
+        detected.update(topics)
     return detected
 
 
@@ -493,6 +508,8 @@ def _select_entries(
     detected_bundles: set[str],
     store: KnowledgeStore,
     valid_range: str,
+    search_text: str,
+    query: str,
 ) -> list[dict[str, Any]]:
     """Select canonical-first using FTS5 relevance, domain routing, and candidate gating."""
 
@@ -508,13 +525,16 @@ def _select_entries(
                 mismatched_bundle_ids.update(ids)
         mismatched_bundle_ids -= matched_bundle_ids
 
-    task_groups = [
-        bundle_map[name]
-        for name in detected_bundles.intersection(_SPACE_WEATHER_PATTERNS)
+    disciplines = topic_names()
+    focused = disciplines.union(_SPACE_WEATHER_PATTERNS)
+    task_groups = {
+        name: bundle_map[name]
+        for name in sorted(detected_bundles & focused)
         if name in bundle_map
-    ]
+    }
+    title_terms = set()
     if task_groups:
-        task_ids = frozenset().union(*task_groups)
+        task_ids = frozenset().union(*task_groups.values())
         task_entries = store.search(
             entry_ids=task_ids,
             status="canonical",
@@ -522,9 +542,33 @@ def _select_entries(
             limit=len(task_ids),
         )
 
+        cross_topic_hits = set()
+        if detected_bundles & disciplines:
+            title_terms = {
+                term for term in tokenize(search_text.lower()).split() if len(term) > 1
+            }
+            cross_topic_hits = {
+                e["id"]
+                for e in canonical[:3]
+                if len(title_terms.intersection(tokenize(e["title"].lower()).split()))
+                >= 2
+            }
+            scoped = store.search(
+                search_text,
+                entry_ids=task_ids,
+                status="canonical",
+                valid_range=valid_range,
+                limit=len(task_ids),
+            )
+            scoped_ids = {e["id"] for e in scoped}
+            task_entries = scoped + [
+                e for e in task_entries if e["id"] not in scoped_ids
+            ]
+
         def on_topic(entry: dict[str, Any]) -> bool:
             return (
                 entry["id"] in matched_bundle_ids
+                or entry["id"] in cross_topic_hits
                 or entry["id"] in conflict_index
                 or not entry["provenance"].get("seed_path")
             )
@@ -534,9 +578,10 @@ def _select_entries(
         seen = {e["id"] for e in canonical}
         canonical.extend(e for e in task_entries if e["id"] not in seen)
     elif detected_bundles:
-        unrelated = (
-            set().union(*(bundle_map.get(name, ()) for name in _SPACE_WEATHER_PATTERNS))
-            - matched_bundle_ids
+        unrelated = set().union(
+            *(ids for name, ids in bundle_map.items() if name in focused)
+        ) - set().union(
+            *(ids for name, ids in bundle_map.items() if name not in focused)
         )
         canonical = [
             e
@@ -594,16 +639,32 @@ def _select_entries(
         return sorted(rows, key=lambda item: (item[0], str(item[1].get("id") or "")))
 
     canonical_rows = ranked(canonical)
-    if task_groups and stage in {"planning", "experiment_design"}:
-        reserved = {
-            entry["id"]
-            for entry in task_entries
-            if entry["type"] == "experiment_paradigm"
+    if title_terms:
+        acronyms = {
+            s.casefold()
+            for s in re.findall(r"(?<![A-Za-z0-9])[A-Z][A-Z0-9-]{2,}", query)
         }
-        if len(task_groups) > 1:
-            reserved.update(frozenset.intersection(*task_groups))
-        reserved.difference_update(conflict_index)
-        canonical_rows.sort(key=lambda row: row[1]["id"] not in reserved)
+
+        def title_boost(entry: dict[str, Any]) -> float:
+            overlap = title_terms.intersection(tokenize(entry["title"].lower()).split())
+            return min(0.2, len(overlap) * 0.055) + (
+                0.25 if acronyms & overlap else 0.0
+            )
+
+        canonical_rows = sorted(
+            ((score - title_boost(entry), entry) for score, entry in canonical_rows),
+            key=lambda row: row[0],
+        )
+    if task_groups:
+        _prioritize_tasks(
+            canonical_rows,
+            stage,
+            task_groups,
+            bundle_map,
+            detected_bundles,
+            conflict_index,
+            cross_topic_hits,
+        )
     candidate_rows = ranked(filtered_candidates)
     has_conflict_candidate = any(
         str(entry.get("id") or "") in conflicted_candidate_ids
@@ -630,6 +691,71 @@ def _select_entries(
             selected.append((score, entry))
             seen.add(entry_id)
     return [entry for _, entry in sorted(selected, key=lambda item: item[0])]
+
+
+def _specific_title_match(entry: dict[str, Any], terms: set[str]) -> bool:
+    overlap = terms.intersection(tokenize(entry["title"].lower()).split())
+    return len(overlap) >= 2 or any(
+        term.isascii() and len(term) >= 3 for term in overlap
+    )
+
+
+def _prioritize_tasks(
+    rows: list[tuple[float, dict[str, Any]]],
+    stage: str,
+    tasks: dict[str, frozenset[str]],
+    bundles: dict[str, frozenset[str]],
+    detected: set[str],
+    conflicts: dict[str, list[str]],
+    strong_hits: set[str],
+) -> None:
+    """Share a small packet across distinct questions before adding more depth."""
+    if tasks.keys() <= _SPACE_WEATHER_PATTERNS.keys():
+        priorities = (
+            ("experiment_paradigm",)
+            if stage in {"planning", "experiment_design"}
+            else ()
+        )
+    else:
+        priorities = {
+            "planning": ("experiment_paradigm", "data_source", "mechanism"),
+            "experiment_design": ("experiment_paradigm", "data_source"),
+            "data": ("data_source",),
+            "hypothesis": ("mechanism", "hypothesis_template"),
+        }.get(stage, ())
+    if not priorities:
+        return
+    ranks = {key: 1 for key in strong_hits if key not in conflicts}
+    for name in sorted(detected & bundles.keys()):
+        group = bundles[name]
+        eligible = [e for _, e in rows if e["id"] in group and e["id"] not in conflicts]
+        if not eligible:
+            continue
+        if name not in tasks:
+            ranks.setdefault(eligible[0]["id"], 0)
+            continue
+        if name not in _SPACE_WEATHER_PATTERNS:
+            ranks[eligible[0]["id"]] = -1
+        strongest = max(_fts_strength(e) for e in eligible)
+        for rank, kind in enumerate(priorities):
+            entry = next((e for e in eligible if e["type"] == kind), None)
+            if entry and (
+                name in _SPACE_WEATHER_PATTERNS
+                or (kind == "experiment_paradigm" and len(tasks) == 1)
+                or _fts_strength(entry) >= 0.2 * strongest
+                or stage != "planning"
+            ):
+                key = entry["id"]
+                ranks[key] = min(rank, ranks.get(key, rank))
+        if not any(e["id"] in ranks for e in eligible):
+            ranks[eligible[0]["id"]] = 0
+    weather = [
+        group for name, group in tasks.items() if name in _SPACE_WEATHER_PATTERNS
+    ]
+    if len(weather) > 1 and stage in {"planning", "experiment_design"}:
+        for key in frozenset.intersection(*weather).difference(conflicts):
+            ranks[key] = 0
+    rows.sort(key=lambda row: ranks.get(row[1]["id"], len(priorities)))
 
 
 def build_knowledge_context(
@@ -659,19 +785,24 @@ def build_knowledge_context(
         warnings.append(conflict_error)
 
     detected_bundles = _detect_domain_bundles(query)
-    weather_domains = detected_bundles.intersection(_SPACE_WEATHER_PATTERNS)
-    canonical = store.search(
-        query,
-        status="canonical",
-        valid_range=valid_range,
-        limit=search_limit,
-    )
-    candidates = store.search(
-        query,
-        status="candidate",
-        valid_range=valid_range,
-        limit=search_limit,
-    )
+    search_text = retrieval_text(query, detected_bundles)
+    canonical, candidates = [], []
+    if tokenize(search_text):
+        canonical = store.search(
+            search_text, status="canonical", valid_range=valid_range, limit=search_limit
+        )
+        candidates = store.search(
+            search_text, status="candidate", valid_range=valid_range, limit=search_limit
+        )
+        if not detected_bundles:
+            terms = {t for t in tokenize(search_text.lower()).split() if len(t) > 1}
+            if len(terms) > 4:
+                canonical = [
+                    e
+                    for e in canonical
+                    if not e["provenance"].get("seed_path")
+                    or _specific_title_match(e, terms)
+                ]
     selected = _select_entries(
         canonical,
         candidates,
@@ -681,6 +812,8 @@ def build_knowledge_context(
         detected_bundles=detected_bundles,
         store=store,
         valid_range=valid_range,
+        search_text=search_text,
+        query=included_text(query),
     )
 
     entries: list[dict[str, Any]] = []
@@ -775,16 +908,16 @@ def build_knowledge_context(
             )
 
     benchmark_anchors: list[dict[str, Any]] = []
-    if query and stage in {
+    if detected_bundles and stage in {
         "planning",
         "experiment_design",
         "experiment_result",
         "evidence",
     }:
         try:
-            bm = benchmarks.lookup_benchmarks(query=query, limit=2)
+            bm = benchmarks.lookup_benchmarks(query=search_text, limit=2)
             for rec in bm.get("benchmarks") or []:
-                if weather_domains and rec.get("domain") not in detected_bundles:
+                if rec.get("domain") not in detected_bundles:
                     continue
                 benchmark_anchors.append(
                     {

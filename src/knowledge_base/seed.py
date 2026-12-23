@@ -20,10 +20,12 @@ from typing import Any
 
 from .contracts import ENTRY_TYPES, validate_entry
 from .export import (
-    export_entry,
+    export_path,
     parse_frontmatter,
     parse_markdown,
     refresh_wiki_catalog,
+    render_markdown,
+    write_entry_page,
 )
 from .store import KnowledgeStore, utc_now
 
@@ -50,7 +52,7 @@ def _is_seed_managed(store: KnowledgeStore, existing: dict[str, Any]) -> bool:
     if existing.get("status") != "canonical":
         return False
     provenance = existing.get("provenance") or {}
-    if not isinstance(provenance, dict):
+    if not isinstance(provenance, dict) or provenance.get("grounding_blocked"):
         return False
     imported_by = str(provenance.get("imported_by") or "")
     created_by = str(existing.get("created_by") or "")
@@ -59,7 +61,13 @@ def _is_seed_managed(store: KnowledgeStore, existing: dict[str, Any]) -> bool:
     versions = store.list_versions(str(existing["id"]))
     if any(str(v.get("changed_by") or "") not in _SEED_OWNERS for v in versions):
         return False
-    return True
+    path = export_path(existing, store.export_dir)
+    try:
+        return not path.exists() or path.read_text(encoding="utf-8") == render_markdown(
+            existing
+        )
+    except (OSError, UnicodeError):
+        return False
 
 
 _WIKI_RELATIVE = (
@@ -129,6 +137,15 @@ def builtin_wiki_dir() -> Path | None:
         if resolved.is_dir():
             return resolved
     return None
+
+
+def auto_seed_enabled() -> bool:
+    return os.getenv("JW_KB_AUTO_SEED", "1").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
 
 
 def _seed_entries(wiki_dir: Path) -> list[dict[str, Any]]:
@@ -217,15 +234,18 @@ def ensure_builtin_wiki(
         "errors": [],
     }
     now = utc_now()
+    exported = []
     for entry in _seed_entries(root):
         existing = store.get_entry(entry["id"])
         if existing is not None:
-            if not _is_seed_managed(store, existing):
-                stats["skipped"] += 1
-                continue
-            desired_fp = _seed_fingerprint(entry)
+            desired_fp = entry["provenance"]["seed_sha256"]
             current_fp = _seed_fingerprint(existing)
-            if desired_fp == current_fp:
+            if (
+                entry["status"] != "canonical"
+                or desired_fp == current_fp
+                or not _is_seed_managed(store, existing)
+                or existing["provenance"].get("seed_sha256", current_fp) != current_fp
+            ):
                 stats["skipped"] += 1
                 continue
             merged = dict(existing)
@@ -250,13 +270,20 @@ def ensure_builtin_wiki(
                     changed_by="builtin_seed_sync",
                     reason="builtin seed sync",
                 )
-                export_entry(validated, store.export_dir)
+                write_entry_page(validated, store.export_dir)
+                exported.append(validated)
             except Exception as exc:
                 stats["errors"].append({"id": entry["id"], "error": str(exc)})
                 continue
             stats["updated"] += 1
             continue
 
+        path = export_path(entry, store.export_dir)
+        if path.exists() or path.is_symlink():
+            stats["errors"].append(
+                {"id": entry["id"], "error": "existing export without database row"}
+            )
+            continue
         collision = store.find_entry_by_source(entry["source_ref"], entry["title"])
         if collision is not None:
             stats["errors"].append(
@@ -268,20 +295,21 @@ def ensure_builtin_wiki(
             continue
         try:
             store.create_entry(entry, changed_by="builtin_seed", reason="builtin seed")
-            export_entry(entry, store.export_dir)
+            write_entry_page(entry, store.export_dir)
+            exported.append(entry)
         except Exception as exc:
             stats["errors"].append({"id": entry["id"], "error": str(exc)})
             continue
         stats["inserted"] += 1
 
-    if stats["inserted"] or stats["updated"]:
+    if exported:
         try:
-            refresh_wiki_catalog(store.export_dir)
-        except Exception:
-            pass
+            refresh_wiki_catalog(store.export_dir, changed_entries=exported)
+        except Exception as exc:
+            stats["errors"].append({"id": "catalog", "error": str(exc)})
     if stats["errors"]:
         stats["status"] = "partial"
     return stats
 
 
-__all__ = ["builtin_wiki_dir", "ensure_builtin_wiki"]
+__all__ = ["auto_seed_enabled", "builtin_wiki_dir", "ensure_builtin_wiki"]
