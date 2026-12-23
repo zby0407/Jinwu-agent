@@ -319,14 +319,22 @@ def push_workbench_notification(
 
 
 def _load_workbench_notifications() -> list[dict[str, Any]]:
+    from jw.daily_papers import workbench_messages
+
+    try:
+        messages = workbench_messages()
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        messages = []
     path = _notifications_path()
     if not path.is_file():
-        return []
+        return messages
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-        return raw if isinstance(raw, list) else []
+        if isinstance(raw, list):
+            messages.extend(raw)
     except Exception:
-        return []
+        pass
+    return messages
 
 
 def _message_time(message):
