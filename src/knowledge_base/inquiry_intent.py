@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from decimal import Decimal
 from functools import lru_cache
 
 
@@ -151,3 +152,114 @@ class InquiryIntent:
         if len(objects) < 2 or not goals:
             return False
         return objects <= subjects and qualifiers <= scope and goals <= wanted
+
+
+_OTHER_SAMPLE = re.compile(
+    r"另(?:外|一|外一)?批|不同批|新[的一]?批|全新|不沿用|不引用|不复用|别引用|不采用|"
+    r"剔除|弃用|丢弃|忽略|撇开|不谈|不参考|不再用|换[了成用]?新|(?:只|仅)(?:看|用|分析)新|"
+    r"\b(?:different|another|new|independent)\s+(?:sample|cohort|batch|dataset)|"
+    r"\b(?:ignore|discard|exclude|skip|discarded|excluded|do not use|don't use)\b",
+    re.I,
+)
+_OPERATIONS = re.compile(
+    r"排版|重命名|改名|导出|图例|字体|\b(?:export|rename|layout|legend|font)\b", re.I
+)
+_SAMPLE_CODE = re.compile(r"(?<![a-z0-9])[a-z]+[-_]?\d+[a-z0-9]*(?![a-z0-9])", re.I)
+_REUSE = re.compile(
+    r"上次|上回|先前|之前|那批|这批|同一批|同批|沿用|复用|接着|继续|"
+    r"\b(?:same|previous|earlier|last time|reuse|continue)\b"
+)
+_DURATION = re.compile(
+    r"(?<![\d.一二两三四五六七八九十])(\d{1,8}(?:\.\d{1,6})?|[一二两三四五六七八九十])"
+    r"\s*(分钟|秒|minutes?\b|min\b|seconds?\b|s\b)"
+)
+
+
+def _timing_anchors(text: str):
+    offsets = set()
+    for value, unit in _DURATION.findall(text):
+        number = "〇一二三四五六七八九十".find(value.replace("两", "二"))
+        offsets.add(
+            (Decimal(value) if number < 0 else number)
+            * (60 if unit.startswith(("分", "m")) else 1)
+        )
+    channels = set(
+        re.findall(r"(?<![a-z0-9.])\d{3,4}(?![a-z0-9.年])", _DURATION.sub(" ", text))
+    )
+    return channels, offsets
+
+
+def _run_facets(text: str):
+    objects, goals, scope = _concepts(text)
+    if re.search(
+        r"冷却|降温|冷下来|变冷|温度(?:降低|下降)|\bcool(?:ing|s|ed)?\b", text, re.I
+    ):
+        goals.add("cooling")
+    if re.search(
+        r"时延|延迟|滞后|时滞|时差|时间差|\b(?:lag|delay|offset)s?\b|"
+        r"(?:峰|亮|通道|波段).{0,18}(?:先后|一前一后|顺序|间隔|错开|早于|晚于)|"
+        r"(?:先后|先|依次|轮流).{0,12}(?:峰|亮)",
+        text,
+        re.I,
+    ):
+        goals.add("lag")
+    if re.search(r"拱|弧形|弧状|\barch(?:es|ed)?\b", text, re.I) and re.search(
+        r"等离子体|日冕|极紫外|\b(?:plasma|coronal|euv)\b", text, re.I
+    ):
+        objects.update(("corona", "loop"))
+    if re.search(
+        r"(?<![a-z])(?:aia|euv)(?![a-z])|极紫外|波段", text, re.I
+    ) and re.search(r"(?<![循境])环(?!境)|\bloops?\b", text, re.I):
+        objects.update(("corona", "loop"))
+    return objects, goals, scope
+
+
+class RunRecall:
+    """Local relevance only. Never use inferred facets to bind or authorize a lookup."""
+
+    def __init__(self, request: str):
+        self.text = " ".join(request[:4200].casefold().split())
+        self.excluded = bool(
+            _EXCLUDED.search(re.sub(r"不要联网|无需联网", "", self.text))
+            or _OTHER_SAMPLE.search(self.text)
+            or _OPERATIONS.search(self.text)
+        )
+        self.facets = _run_facets(self.text)
+        self.codes = set(_SAMPLE_CODE.findall(self.text))
+
+    def matches(self, question: str, observation: str) -> bool:
+        if self.excluded:
+            return False
+        if not re.search(
+            r"[?？]|核查|复查|复核|检查|判断|能否|能不能|是否|怎么|如何|吗|\brevisit\b",
+            self.text,
+        ):
+            return False
+        subjects, wanted, scope = self.facets
+        objects, goals, qualifiers = _run_facets(question)
+        if not goals or not qualifiers <= scope:
+            return False
+        source = (question + " " + observation).casefold()
+        if self.codes:
+            if not self.codes <= set(_SAMPLE_CODE.findall(source)):
+                return False
+            if goals <= wanted and (not subjects or not subjects.isdisjoint(objects)):
+                return True
+        same_subject = len(objects) >= 2 and objects <= subjects
+        if same_subject and goals <= wanted:
+            return True
+        if "lag" not in goals or not (self.codes or _REUSE.search(self.text)):
+            return False
+        if same_subject and goals - wanted == {"lag"} and goals & wanted:
+            return True
+        channels, offsets = _timing_anchors(self.text)
+        known_channels, known_offsets = _timing_anchors(source)
+        if not channels & known_channels:
+            return False
+        if same_subject and "lag" in wanted:
+            return True
+        return bool(
+            offsets & known_offsets
+            and re.search(r"时钟|时间戳|钟差|\b(?:clock|timestamp)\b", self.text)
+            and re.search(r"时钟|时间戳|钟差|\b(?:clock|timestamp)\b", source)
+        )

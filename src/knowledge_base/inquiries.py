@@ -12,7 +12,7 @@ from typing import Any
 
 from . import fts, literature
 from .contracts import QUOTE_MAX_WORDS, quote_is_grounded
-from .inquiry_intent import InquiryIntent
+from .inquiry_intent import InquiryIntent, RunRecall
 from .literature_identity import focus_key
 from .store import KnowledgeStore, utc_now
 
@@ -282,14 +282,36 @@ def matching_inquiries(conn, query, *, research_question=""):
                 continue
             seen.add(item["id"])
             yield item, False
+    recall = RunRecall(request)
+    leads = []
     for row in conn.execute("SELECT * FROM lit_inquiries ORDER BY id DESC LIMIT 100"):
-        if row["id"] not in seen and (
+        if row["id"] in seen:
+            continue
+        run = row["entry_id"] and row["origin"] == "run:" + row["entry_id"]
+        question = row["question"].casefold()
+        if (
             row["entry_id"] == request
-            or row["question"].casefold() == request.casefold()
+            or question == request.casefold()
+            or (run and question.rstrip("?？") == request.casefold().rstrip("?？"))
         ):
             seen.add(row["id"])
             yield row, False
-    if seen or not bindings:
+        elif (
+            run
+            and recall.matches(row["question"], row["prior"])
+            and conn.execute(
+                "SELECT 1 FROM entry_reproduction_evidence WHERE entry_id=? "
+                "AND run_id<>'' AND evidence_ref<>'' LIMIT 1",
+                (row["entry_id"],),
+            ).fetchone()
+        ):
+            leads.append(row)
+    if seen:
+        return
+    for item in leads:
+        seen.add(item["id"])
+        yield item, True
+    if not bindings:
         return
     intent = InquiryIntent.research_goal(request[:4200])
     if not intent:
@@ -298,7 +320,7 @@ def matching_inquiries(conn, query, *, research_question=""):
         "SELECT i.*, b.anchors FROM lit_inquiry_bindings b JOIN lit_inquiries i "
         "ON i.id=b.inquiry_id ORDER BY b.rowid DESC LIMIT 100"
     ):
-        if item["id"] in seen:
+        if item["id"] in seen or item["origin"].startswith("run:"):
             continue
         groups = json.loads(item["anchors"])
         if any(intent.match(terms) for _, terms in groups):
@@ -350,6 +372,11 @@ def inquiry_constraints(store, query, *, research_question=""):
             f"{label}（inquiry_id={item['id']} / {status}，{item['origin']}，非正式知识）。{item['question']} "
             f"原判断或观察：{item['prior'][:180]}。"
         )
+        if optional and item["entry_id"] and item["origin"].startswith("run:"):
+            text += (
+                f"仅可能相关，不能认定为同批样本。回查原运行 {entry['source_ref']} "
+                "的证据、样本标识和测量条件后再判断是否适用。"
+            )
         if readings:
             text += "仅摘要，条件与对应结果须成组引用，不能只取一侧。\n"
             text += "\n".join(_reading_context(r) for r in readings) + "\n"

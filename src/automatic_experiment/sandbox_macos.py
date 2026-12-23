@@ -136,6 +136,8 @@ def runtime_snapshot(expected: dict[str, str]) -> dict[str, Any]:
     return {
         "ready": ready,
         "backend": "macos_seatbelt",
+        "execution_backend": "macos_seatbelt",
+        "host_os": "macos",
         "sandbox_exec": SANDBOX_EXEC,
         "sandbox_exec_ready": sandbox_exec_ready,
         "python": python,

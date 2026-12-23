@@ -27,6 +27,7 @@ from typing import Any
 
 from . import benchmarks, service
 from .fts import tokenize
+from .inquiry_intent import RunRecall
 from .revisit import dependency_constraints, review_constraints
 from .seed import builtin_wiki_dir
 from .store import KnowledgeStore
@@ -345,6 +346,8 @@ def brief_candidates(
     store: KnowledgeStore, query: str, limit: int = 5
 ) -> list[dict[str, Any]]:
     """Use live topic hits, but do not pad short briefs with incidental FTS matches."""
+    request = query
+    query = included_text(query).strip()
     bundles = _detect_domain_bundles(query)
     root = builtin_wiki_dir()
     catalog = _load_bundle_entry_ids(str(root) if root else "")
@@ -353,11 +356,40 @@ def brief_candidates(
     hits = service.search(store, query, limit=limit * 5)["results"]
     return [
         hit
-        for hit in hits
+        for hit in _relevant_hits(hits, RunRecall(request))
         if not hit["provenance"].get("seed_path")
         or hit["id"] in allowed
         or (not allowed and _specific_title_match(hit, terms))
     ][:limit]
+
+
+def _relevant_hits(
+    hits: list[dict[str, Any]], recall: RunRecall
+) -> list[dict[str, Any]]:
+    """Don't inject run observations on a body-only FTS hit. Paraphrases use inquiry leads."""
+    terms = set(tokenize(recall.text).split())
+
+    def relevant(entry: dict[str, Any]) -> bool:
+        if entry["source_type"] != "historical_run":
+            return True
+        if recall.text in {entry["id"].casefold(), entry["source_ref"].casefold()}:
+            return True
+        substance = entry["provenance"].get("claim_substance") or {}
+        question = str(substance.get("primary_question") or "").casefold()
+        if not question and entry["type"] != "counterexample":
+            return True
+        if recall.excluded:
+            return False
+        if (
+            recall.text.rstrip("?？") == question.rstrip("?？")
+            or recall.text == entry["title"].casefold()
+        ):
+            return True
+        if question and entry["type"] == "counterexample":
+            return False
+        return _specific_title_match(entry, terms)
+
+    return [entry for entry in hits if relevant(entry)]
 
 
 def _fts_strength(entry: dict[str, Any]) -> float:
@@ -837,9 +869,10 @@ def build_knowledge_context(
                     if not e["provenance"].get("seed_path")
                     or _specific_title_match(e, terms)
                 ]
+    recall = RunRecall(research_question)
     selected = _select_entries(
-        canonical,
-        candidates,
+        _relevant_hits(canonical, recall),
+        _relevant_hits(candidates, recall),
         stage=stage,
         conflict_index=conflict_index,
         limit=limit,

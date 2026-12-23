@@ -546,6 +546,89 @@ def test_topic_overlap_cannot_turn_an_operational_task_into_a_constraint(runtime
     assert review_constraints(store, QUESTION, [])[0]["kind"] == "pending_evidence"
 
 
+def test_traceable_run_paraphrases_are_local_leads_not_batch_identification(runtime):
+    store, _, _, _, workspace = runtime
+    original = "日冕环冷却时滞的测量是否可靠？"
+    result = compiler.compile_run_claim(
+        store,
+        entry_type="counterexample",
+        title="合成时序核验",
+        statement="样本 CUBE42 的 335 通道时钟慢了 120 秒，修正后时差消失。",
+        substance={"primary_question": original, "primary_estimand": "lag"},
+        run_id="clock-check",
+        evidence_ref="run://clock-check/offsets.json",
+    )
+    [qid] = run_growth_cycle(store)["new_inquiries"]
+
+    def contexts(request):
+        main = hook._context({"cwd": str(workspace)}, prompt=request)
+        stage = json.loads(
+            hook._wiki_context(workspace, "solar-planner", request).splitlines()[1]
+        )
+        brief = build_planning_brief(build_natural_planner_request(request))
+        return main, stage, brief
+
+    for request in (original, original[:-1]):
+        main, stage, brief = contexts(request)
+        assert f"inquiry_id={qid}" in main
+        assert stage["constraints"][0]["kind"] == "pending_evidence"
+        assert brief["pending_evidence"][0]["kind"] == "pending_evidence"
+    for request in (
+        "弧状等离子体各波段依次变亮，能判断它在降温吗？",
+        "Is the EUV peak delay evidence of cooling in coronal loops?",
+        "同批 CUBE42 的时差能否说明冷却？",
+        "想继续复核之前的日冕环冷却分析，哪些样本还能用？",
+        "上回 335 的时钟偏了两分钟，怎么核查？",
+    ):
+        main, stage, brief = contexts(request)
+        assert "不能认定为同批样本" in main and "clock-check" in main
+        for lead in (stage["constraints"][0], brief["pending_evidence"][0]):
+            assert lead["kind"] == "inquiry_lead" and lead["inquiry_id"] == qid
+            assert "回查原运行 clock-check" in lead["text"]
+            assert "CUBE42" in lead["text"]
+    for request in (
+        "相机有时差，如何校准拍摄时间？",
+        "上回 335 的时钟偏了三分钟，怎么核查？",
+        "CUBE43 的日冕环冷却时滞还能信吗？",
+        "新一批日冕环的冷却时滞怎么测？",
+        "忽略过去的样本，仅分析新观测，日冕环冷却时滞怎么测？",
+        "别用旧日冕环冷却结果，如何校对照片时差？",
+        "日冕环冷却时滞的图例如何排版？",
+        "日冕环加热与高频波的时差有关吗？",
+        "上次那批的时差怎么查？",
+    ):
+        main, stage, brief = contexts(request)
+        assert result["entry_id"] not in str((main, stage, brief))
+        assert "时差消失" not in str((main, stage, brief))
+    assert not store._conn.execute("SELECT 1 FROM lit_inquiry_bindings").fetchone()
+    assert store.distinct_reproduction_run_ids(result["entry_id"]) == ["clock-check"]
+
+
+def test_run_lead_requires_live_evidence_without_a_manual_binding(runtime):
+    store, *_ = runtime
+    result = compiler.compile_run_claim(
+        store,
+        entry_type="counterexample",
+        title="Synthetic calibration",
+        statement="The zero point changed.",
+        substance={
+            "primary_question": "Does calibration bias affect longitudinal magnetogram flux?"
+        },
+        run_id="calibration",
+        evidence_ref="run://calibration/data.json",
+    )
+    [qid] = run_growth_cycle(store)["new_inquiries"]
+    question = "纵向磁图的标定偏差会影响磁通量吗？"
+    assert review_constraints(store, question, [])[0]["inquiry_id"] == qid
+    assert not review_constraints(store, "矢量磁图的标定偏差会影响磁通量吗？", [])
+    with store._conn:
+        store._conn.execute(
+            "DELETE FROM entry_reproduction_evidence WHERE entry_id=?",
+            (result["entry_id"],),
+        )
+    assert not review_constraints(store, question, [])
+
+
 def test_answer_context_keeps_the_locator_conditions_and_results_together(runtime):
     store, _, ask, assess, workspace = runtime
     quote = "The ratio fell only after the disturbance exceeded the threshold."

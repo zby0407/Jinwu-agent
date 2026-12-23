@@ -507,7 +507,7 @@ def _kb_brief_context(request: dict[str, Any], *, read_only: bool) -> dict[str, 
         with planning_store(read_only=read_only) as store:
             if not read_only:
                 ensure_builtin_wiki(store)
-            hits = brief_candidates(store, query)
+            hits = brief_candidates(store, question)
             pending = review_constraints(store, query, hits, research_question=question)
             ids = {hit["id"] for hit in hits}
             open_conflicts = [
