@@ -2781,6 +2781,22 @@ button {
   width: 100%;
 }
 
+.chat-workspace-drawer [data-markdown-fullscreen="true"] {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  padding: clamp(12px, 2vw, 24px);
+  background: var(--canvas-bg);
+  border: 0;
+  border-radius: 0;
+}
+
+[data-markdown-fullscreen="true"] :is([data-markdown-scroll], [data-jw-file-selectable], textarea[aria-label="文件内容"]) {
+  width: 100%;
+  max-width: 52rem;
+  margin-inline: auto;
+}
+
 /* 3. Chat Surface & Composer Refinement */
 .chat-surface {
   background-color: var(--canvas-bg);

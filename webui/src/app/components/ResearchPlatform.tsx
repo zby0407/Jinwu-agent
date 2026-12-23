@@ -1,6 +1,10 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { ReadOnlyMarkdown } from "./MarkdownSidebar";
+import { MarkdownSidebar } from "@/app/hooks/useMarkdownSidebar";
+import { isMarkdownFile } from "@/lib/fileLink";
+import { cronRunFileUrl, fetchCronRunFileText } from "@/lib/cronMessages";
 import { createPortal } from "react-dom";
 import Image from "next/image";
 import useSWR from "swr";
@@ -173,6 +177,19 @@ export function ResearchWorkbench({ onView, onNewResearch, onOpenThread, onOpenS
   const [activeFeed, setActiveFeed] = useState<"threads" | "messages">("threads");
   const [messageFilter, setMessageFilter] = useState<MessageFilter>("all");
   const [previewFile, setPreviewFile] = useState<{ runId: string; name: string } | null>(null);
+  const sidebar = React.useContext(MarkdownSidebar);
+  function previewDelivery(runId: string, name: string) {
+    if (!sidebar || !isMarkdownFile(name)) {
+      setPreviewFile({ runId, name });
+      return;
+    }
+    sidebar.open(close => <ReadOnlyMarkdown
+      path={name}
+      load={() => fetchCronRunFileText(runId, name)}
+      download={<a className="rounded px-2 py-1 hover:bg-[var(--surface-hover)]" href={cronRunFileUrl(runId, name, true)} download>下载</a>}
+      onClose={close}
+    />);
+  }
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("");
   const recentThreads = data?.[0] ?? [];
@@ -354,7 +371,7 @@ export function ResearchWorkbench({ onView, onNewResearch, onOpenThread, onOpenS
                     <WorkbenchMessageBanner
                       messages={cronMessages}
                       onOpenAll={() => setActiveFeed("messages")}
-                      onPreview={(runId, name) => setPreviewFile({ runId, name })}
+                      onPreview={previewDelivery}
                     />
                   )}
                 </div>
@@ -364,7 +381,7 @@ export function ResearchWorkbench({ onView, onNewResearch, onOpenThread, onOpenS
                   messages={cronMessages}
                   error={cronMessagesError}
                   filter={messageFilter}
-                  onPreview={(runId, name) => setPreviewFile({ runId, name })}
+                  onPreview={previewDelivery}
                 />
               )}
             </section>

@@ -86,8 +86,15 @@ test("a research conversation follows the swarm from draft to report without swi
   await expect(progress.getByRole("button", { name: "取消研究" })).toHaveCount(0);
   if (renders) await page.screenshot({ path: `${renders}/completed.png` });
   await progress.getByRole("button", { name: "预览 误差分析报告" }).click();
-  await expect(page.getByRole("dialog", { name: "误差分析报告" })).toContainText("分析完成");
-  await page.keyboard.press("Escape");
+  const preview = page.locator(".chat-workspace-drawer").getByRole("region", { name: "文件预览 deliverables/analysis.md" });
+  await expect(preview).toContainText("分析完成");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  if (renders) await page.screenshot({ path: `${renders}/swarm-after.png`, animations: "disabled" });
+  await preview.getByRole("button", { name: "全屏", exact: true }).click();
+  await expect(preview).toHaveCSS("width", `${page.viewportSize().width}px`);
+  await preview.getByRole("button", { name: "退出全屏" }).click();
+  await preview.getByRole("button", { name: "关闭预览" }).click();
+  await expect(preview).toHaveCount(0);
   await expect(progress).toBeVisible();
   await expect(page).not.toHaveURL(/view=(tasks|bot)/);
   await page.reload();

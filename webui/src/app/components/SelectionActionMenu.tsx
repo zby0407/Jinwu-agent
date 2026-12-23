@@ -186,6 +186,7 @@ export function SelectionActionMenu({
     };
 
     const handlePointerDown = (event: PointerEvent) => {
+      if (fileSource && event.target instanceof Element && event.target.closest("[data-markdown-reading-toggle]")) return;
       if (
         popoverRef.current &&
         event.target instanceof Node &&
@@ -199,6 +200,10 @@ export function SelectionActionMenu({
     };
 
     const container = getContainerElement(containerRef);
+    const observer = fileSource && container ? new ResizeObserver(() => {
+      if (modeRef.current === "annotate") setSelectionState(previous => previous ? { ...previous } : previous);
+    }) : null;
+    if (container) observer?.observe(container);
     const handleScroll = (event: Event) => {
       if (event.target instanceof Node && popoverRef.current?.contains(event.target)) return;
       if (modeRef.current !== "toolbar") {
@@ -241,6 +246,7 @@ export function SelectionActionMenu({
 
     return () => {
       cancelAnimationFrame(rafId);
+      observer?.disconnect();
       document.removeEventListener("mouseup", handleMouseUp);
       document.removeEventListener("touchend", scheduleRead);
       document.removeEventListener("keyup", handleKeyUp);

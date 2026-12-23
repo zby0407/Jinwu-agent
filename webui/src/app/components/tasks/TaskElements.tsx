@@ -1,6 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
+import { ReadOnlyMarkdown } from "../MarkdownSidebar";
+import { MarkdownSidebar } from "@/app/hooks/useMarkdownSidebar";
+import { isMarkdownFile } from "@/lib/fileLink";
 import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, CircleAlert, Download, Eye, FileText, Plus, ChartBar, Search, Trash } from "@/components/kubai-icons";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import type { TaskActor, TaskArtifact, TaskArtifactInput, TaskClient, TaskConversation, TaskPriority, TaskResult, TaskStatus, TaskSwarmBranch } from "@/lib/tasks";
@@ -196,6 +199,7 @@ export function ArtifactFields({ value, onChange, conversations, defaultThread, 
 const textArtifact = /\.(md|markdown|txt|csv|tsv|json|jsonl|log|ya?ml|toml|xml|py|r|jl|m|tex|bib|rst|ini|cfg|sh)$/i;
 
 export function ArtifactList({ artifacts, client }: { artifacts: TaskArtifact[]; client: TaskClient }) {
+  const sidebar = useContext(MarkdownSidebar);
   const [preview, setPreview] = useState<{ artifact: TaskArtifact; text?: string; url?: string } | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -207,6 +211,18 @@ export function ArtifactList({ artifacts, client }: { artifacts: TaskArtifact[];
   }, []);
 
   async function open(artifact: TaskArtifact, download: boolean) {
+    if (!download && sidebar && isMarkdownFile(artifact.filename, artifact.media_type)) {
+      setError("");
+      sidebar.open(close => <ReadOnlyMarkdown
+        path={artifact.path}
+        label={artifact.label}
+        load={async () => (await client.artifact(artifact)).slice(0, 2_000_000).text()}
+        truncated={artifact.size_bytes > 2_000_000}
+        download={<button type="button" className="task-text-button" onClick={() => void open(artifact, true)}>下载</button>}
+        onClose={close}
+      />);
+      return;
+    }
     setBusy(artifact.id);
     setError("");
     try {
