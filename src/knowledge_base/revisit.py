@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .contracts import quote_is_grounded
+from .inquiries import inquiry_constraints, matching_inquiries
 from .literature import record_literature_entry_impact
 from .seed import builtin_wiki_dir
 from .store import KnowledgeStore, default_db_path
@@ -51,6 +52,12 @@ def tracked_query(query: str) -> bool:
     if not db.is_file():
         return False
     with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        conn.row_factory = sqlite3.Row
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='lit_inquiries'"
+        ).fetchone():
+            if next(matching_inquiries(conn, query), None):
+                return True
         phrases = conn.execute(
             "SELECT json_extract(scope,'$.watch_phrase') AS phrase FROM lit_entry_impacts "
             "WHERE status='proposed' AND phrase<>'' ORDER BY id DESC LIMIT 8"
@@ -296,7 +303,11 @@ def revisit_evidence(store: KnowledgeStore, *, limit: int = 5) -> list[dict[str,
 
 
 def review_constraints(
-    store: KnowledgeStore, query: str, entries: list[dict[str, Any]]
+    store: KnowledgeStore,
+    query: str,
+    entries: list[dict[str, Any]],
+    *,
+    research_question: str = "",
 ) -> list[dict[str, str]]:
     """Use precise subject aliases for curated questions, not incidental FTS hits."""
     questions = [
@@ -305,16 +316,16 @@ def review_constraints(
     ]
     targets = {q["entry_id"] for q in questions if _matches(q, query)}
     controlled = {q["entry_id"] for q in questions}
+    constraints = inquiry_constraints(store, query, research_question=research_question)
     targets.update(
         e["id"] for e in entries if e["id"] not in controlled or e["id"] == query
     )
-    constraints = []
     for entry_id in sorted(targets):
         impacts = store.list_lit_entry_impacts(
             entry_id=entry_id, status="proposed", limit=12, pending_only=True
         )
         impacts.sort(key=lambda i: i["scope"].get("outcome") == "same_observation")
-        for impact in impacts:
+        for impact in impacts[:2]:
             scope = impact["scope"]
             source_id = impact["source_id"]
             check = (
@@ -341,6 +352,4 @@ def review_constraints(
                     "text": text,
                 }
             )
-            if sum(c["entry_id"] == entry_id for c in constraints) == 2:
-                break
     return constraints[:6]

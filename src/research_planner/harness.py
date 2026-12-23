@@ -492,7 +492,9 @@ def _kb_brief_context(request: dict[str, Any]) -> dict[str, Any]:
         store = KnowledgeStore()
         try:
             hits = kb_service.search(store, query, limit=5)["results"]
-            pending = review_constraints(store, query, hits)
+            pending = review_constraints(
+                store, query, hits, research_question=str(request.get("research_question") or "")
+            )
             open_conflicts = kb_service.conflicts(store)["conflicts"]
         finally:
             store.close()
@@ -589,6 +591,14 @@ def build_planning_brief(request_payload: dict[str, Any]) -> dict[str, Any]:
         ),
     }
     brief.update(_kb_brief_context(request))
+    if any(check.get("inquiry_id") for check in brief.get("pending_evidence", [])):
+        brief["hard_boundaries"].append(
+            "If relying on a pending abstract, cite its DOI, URL or source ID beside the claim. Report contrasting conditions and their respective outcomes together. Unknown peer review status does not mean unreviewed."
+        )
+    if any(check["kind"] == "inquiry_lead" for check in brief.get("pending_evidence", [])):
+        brief["hard_boundaries"].append(
+            "An inquiry_lead is optional, not a constraint. Ignore it unless the current question tests the same claim under matching conditions."
+        )
     return brief
 
 

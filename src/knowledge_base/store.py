@@ -184,6 +184,31 @@ CREATE TABLE IF NOT EXISTS lit_revisions (
   UNIQUE(source_id, revision)
 );
 CREATE INDEX IF NOT EXISTS idx_lit_pending ON lit_revisions(id) WHERE reviews IS NULL;
+CREATE TABLE IF NOT EXISTS lit_inquiries (
+  id INTEGER PRIMARY KEY,
+  origin TEXT NOT NULL UNIQUE,
+  entry_id TEXT REFERENCES entries(id),
+  impact_id INTEGER REFERENCES lit_entry_impacts(id),
+  question TEXT NOT NULL, prior TEXT NOT NULL, focus TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS lit_inquiry_bindings (
+  request_key TEXT NOT NULL,
+  inquiry_id INTEGER NOT NULL REFERENCES lit_inquiries(id),
+  anchors TEXT NOT NULL,
+  PRIMARY KEY(request_key, inquiry_id)
+);
+CREATE TABLE IF NOT EXISTS lit_inquiry_rounds (
+  id INTEGER PRIMARY KEY,
+  inquiry_id INTEGER NOT NULL REFERENCES lit_inquiries(id),
+  turn_key TEXT NOT NULL UNIQUE,
+  public_query TEXT, lookup TEXT NOT NULL,
+  sources TEXT NOT NULL DEFAULT '[]',
+  assessment TEXT, created_at TEXT NOT NULL,
+  UNIQUE(inquiry_id, public_query)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_inquiry_search_day
+  ON lit_inquiry_rounds(public_query, substr(created_at,1,10));
 CREATE TABLE IF NOT EXISTS lit_feed_families (
   feed_id TEXT NOT NULL,
   family_id TEXT NOT NULL,
@@ -218,6 +243,8 @@ CREATE TABLE IF NOT EXISTS lit_delta_events (
   payload TEXT NOT NULL DEFAULT '{}',
   detected_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_inquiry_retracted_family
+  ON lit_delta_events(family_id) WHERE event_type='source_retracted';
 CREATE TABLE IF NOT EXISTS lit_task_bundles (
   bundle_id TEXT PRIMARY KEY,
   binding_id TEXT NOT NULL,
