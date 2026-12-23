@@ -3,24 +3,21 @@ id: kb_data_source_swpc_flare_forecast_archive_001
 type: data_source
 title: NOAA/SWPC耀斑概率预报存档
 source_type: dataset_doc
-source_ref: "NCEI SWPC Products and Data, https://www.ncei.noaa.gov/products/space-weather/partners/swpc-products-and-data"
+source_ref: "SWPC https://www.swpc.noaa.gov/products/report-and-forecast-solar-and-geophysical-activity ; NCEI https://www.ngdc.noaa.gov/stp/space-weather/swpc-products/daily_reports/reports_solar_geophysical_activity/ 1998/01/19980101RSGA.txt、2024/12/20241231RSGA.txt ; Leka et al. 2019 10.3847/1538-4365/ab2e12 §2.1、A.12、B.2; Camporeale & Berger 2025 10.1029/2025SW004546 §§2–4"
 confidence: high
 status: canonical
-valid_range: SWPC日度或每12小时发布产品的公开存档；产品名称、覆盖、发布时间和阈值定义须逐版本核验
+valid_range: NOAA/SWPC RSGA 逐日全日面 Class M、Class X；不外推至单区或其他业务产品
 related_ids: [kb_concept_flare_forecast_target_001, kb_experiment_paradigm_flare_baselines_001, kb_experiment_paradigm_probabilistic_calibration_001]
 ---
 
-SWPC 历史预测产品可提供已经真实发布的 C/M/X 概率、发布时间和预测日，是检验业务预测的
-重要比较对象。它与用最新数据重算的研究模型不同：存档概率在结果发生前已经发布，可支持
-真正的实时预测验证。
+SWPC 的 Report and Forecast of Solar and Geophysical Activity（RSGA）按日发布，实际签发、验证日与提前量分列；不是从签发时滚动 24/48/72 小时。NCEI 归档和业务页是同一产品的两条入口。
 
-## 使用要求
+## 读一份跨年报告
 
-- 保留原始产品文本、产品名称、发布时间、预测日期、检索时间和哈希；
-- 解析阈值、日界线、全日面/区域粒度和缺报规则；
-- 不用后续 forecast discussion 或观测结果修补历史概率；
-- 产品格式或发布频率变化时分版本解析；
-- 使用第三方 scoreboard 数据时同时遵守其使用和署名规则。
+通常 22 UTC 签发。读取 :Issued: 及第 III 节日期、Class M 和 Class X 的三列百分数。2024-12-31 22Z 档给 2025-01-01 至 03 的 M 80/80/70、X 25/25/15；第一日验证窗从次日 00Z 起算。1998-01-01 档同样列次日起三天，01 是 1%，不是 1。留原文、版本、下载日、哈希；检查跨年及缺档，不假设格式和覆盖永远相同。
 
-SWPC 概率既可以作为外部业务比较，也可形成持续性/人工预报基线，但不得在训练集中把未来
-SWPC 预测作为当时模型输入。
+## 先定事件，再比概率
+
+- Camporeale & Berger（2025）在 1998–2024 年按 UTC 日分别验证 M、X 类是否出现，与既往活动、气候率和简单统计模型比较。部分分数有优势仍可能漏掉很多 X 事件；按提前量、活动水平和指标分报。不要把几乎总报低概率的高准确率解释为高召回。
+- 若目标为 ≥M1，先核原产品是否已含 X。分开的 M 与 X 可以同日发生，求并集须扣除交集；交集未知不能直接相加。Leka 等（2019）比较的是共同全日面阈值和时窗，NOAA 参评产品并非直接照抄 RSGA，其缺报惩罚也不同于仅取交集。
+- 对每个签发时刻记录缺报、跨午夜归日规则（起或峰）、目标覆盖。报告共同日期评分与全日历缺报情景；不得用未来讨论稿补报，或与单区条件概率直接排榜。

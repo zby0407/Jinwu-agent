@@ -3,16 +3,18 @@ id: kb_data_source_huairou_smft_polar_2020_2023
 type: data_source
 title: 怀柔太阳观测站 SMFT 极区纵向磁场（2020–2023）
 source_type: dataset_doc
-source_ref: "Huairou Solar Observing Station; 35 cm Solar Magnetic Field Telescope"
+source_ref: "本库 validation_huairou_smft_polar_2020_2023.md（2026-08-04，历史样本）；Su et al. 2024 10.3390/universe10080314 §2.1；Bai et al. 2014 10.1093/mnras/stu1711"
 confidence: medium
 status: candidate
-valid_range: 2020-01-25 to 2023-12-17; no accepted polar frames in 2021
+valid_range: 2020–2023 特定怀柔样本未通过极区场生产门槛；只作工程诊断，不作活动周预报输入
 related_ids: [kb_data_source_huairou_smft_polar_1987_2017]
 ---
 
+怀柔 SMFT 极区磁场数据尚不能据这批记录作为活动周预测的有符号前兆。这里描述的是项目过去的一次归档审计，不是新用户的本地文件或台站的完整覆盖。2020 仅北极、2021 无入选帧；2022–2023 虽两极均有，平面配准通过也不证明手性、绝对标度或固定纬带。若不能取得同日连续谱和有符号视向场作几何与极性验证，停止在诊断阶段。
+
 ## 已验证格式
 
-本地归档 `D:\极区前兆` 共含 6381 个 FITS 文件。按文件名筛选出 1151 个
+当次归档 共含 6381 个 FITS 文件。按文件名筛选出 1151 个
 `npl`/`spl` 极区候选文件，分布为：2020 年 99 个、2021 年 0 个、2022 年
 474 个、2023 年 578 个。
 
@@ -64,16 +66,16 @@ related_ids: [kb_data_source_huairou_smft_polar_1987_2017]
 
 仓库已提供只读取本地文件的 `validate_polar_huairou_hmi.py` 和配对清单示例。
 该验证器能从同日 HMI 连续谱共配准恢复 SMFT→HMI 几何，用 HMI WCS 构造固定
-日面纬带，并联合判定 P0/P1 符号、区域极性一致性和 `CALIBRAT` 回归斜率；当前
-没有真实本地 HMI 输入，因此这些门槛仍保持未通过。
+日面纬带，并联合判定 P0/P1 符号、区域极性一致性和 `CALIBRAT` 回归斜率；审计时
+没有配对 HMI 输入，因此这些门槛仍保持未通过。
 
 在上述未通过项解决前，不得优化月平均，也不得进行跨年代绝对幅度标定。
 
-## 复现命令
+## 仅为复查历史诊断的命令（非生产入口）
 
 ```powershell
 python jw\subagents\solar\skills\solar-cycle\scripts\load_polar_huairou.py `
-  --polar-dir "D:\极区前兆" `
+  --polar-dir "<ARCHIVE>" `
   --start-year 2020 --end-year 2023 `
   --fit-signal calibrated_vi `
   --fit-aperture-mode center-circle --fit-center-radius 150 `

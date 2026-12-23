@@ -14,7 +14,9 @@ llm_wiki notes).
 from __future__ import annotations
 
 import json
+import os
 import re
+import tempfile
 import threading
 from pathlib import Path
 from typing import Any
@@ -40,6 +42,8 @@ _FRONTMATTER_KEYS = (
 
 _SECTION_HEADING = re.compile(r"^##\s+(?P<field>\S+)\s*$", re.MULTILINE)
 _CATALOG_LOCK = threading.RLock()
+_INDEX_HEADER = "# Wiki Index\n\n<!-- generated: do not edit; edit purpose.md or individual pages -->"
+_OVERVIEW_HEADER = "# Wiki Overview\n\n<!-- generated: do not edit -->"
 
 
 def export_path(entry: dict[str, Any], export_dir: str | Path) -> Path:
@@ -77,12 +81,39 @@ def render_markdown(entry: dict[str, Any]) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+def _publish(path: Path, text: str, *, overwrite: bool) -> None:
+    """Publish only complete files; a new page must never displace an existing one."""
+    if path.is_symlink() or path.parent.is_symlink():
+        raise OSError(f"refusing symlink export: {path.name}")
+    fd, name = tempfile.mkstemp(dir=path.parent)
+    temp = Path(name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            file.write(text)
+        if overwrite:
+            os.replace(temp, path)
+        elif os.name == "nt":
+            os.rename(temp, path)
+        else:
+            os.link(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def write_entry_page(
+    entry: dict[str, Any], export_dir: str | Path, *, overwrite: bool = True
+) -> Path:
+    """Write a page; batch importers refresh the catalog after the last page."""
+    path = export_path(entry, export_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _publish(path, render_markdown(entry), overwrite=overwrite)
+    return path
+
+
 def export_entry(entry: dict[str, Any], export_dir: str | Path) -> Path:
     """Write one entry and refresh the LLM-Wiki navigation files."""
 
-    path = export_path(entry, export_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(render_markdown(entry), encoding="utf-8")
+    path = write_entry_page(entry, export_dir)
     refresh_wiki_catalog(export_dir, changed_entry=entry)
     return path
 
@@ -220,10 +251,9 @@ _DEFAULT_SCHEMA = """# Wiki 结构
 def _read_exported_entries(root: Path) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
     for path in sorted(root.glob("*/*.md")):
-        try:
-            meta, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError):
+        if path.is_symlink() or path.parent.is_symlink():
             continue
+        meta, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
         if not str(meta.get("id") or "").startswith("kb_"):
             continue
         meta["_path"] = path
@@ -236,9 +266,7 @@ def _render_index(entries: list[dict[str, Any]]) -> str:
     for entry in entries:
         groups.setdefault(str(entry.get("type") or "other"), []).append(entry)
     lines = [
-        "# Wiki Index",
-        "",
-        "<!-- generated: do not edit; edit purpose.md or individual pages -->",
+        _INDEX_HEADER,
         "",
         f"{len(entries)} compiled knowledge pages.",
         "",
@@ -275,9 +303,7 @@ def _render_overview(entries: list[dict[str, Any]]) -> str:
         reverse=True,
     )[:12]
     lines = [
-        "# Wiki Overview",
-        "",
-        "<!-- generated: do not edit -->",
+        _OVERVIEW_HEADER,
         "",
         "## State",
         "",
@@ -304,15 +330,10 @@ def _render_overview(entries: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def _append_log(root: Path, entry: dict[str, Any]) -> None:
-    path = root / "log.md"
-    marker = f"<!-- {entry.get('id')}:v{entry.get('version', 1)} -->"
-    existing = path.read_text(encoding="utf-8") if path.is_file() else "# Wiki Log\n"
-    if marker in existing:
-        return
+def _log_block(entry: dict[str, Any], marker: str) -> str:
     updated_at = str(entry.get("updated_at") or "")
     date = updated_at[:10] if updated_at else "unknown-date"
-    block = (
+    return (
         f"\n## [{date}] compile | {entry.get('title') or entry.get('id')}\n\n"
         f"{marker}\n"
         f"- id: `{entry.get('id')}`\n"
@@ -320,11 +341,51 @@ def _append_log(root: Path, entry: dict[str, Any]) -> None:
         f"- status: `{entry.get('status')}`\n"
         f"- version: {entry.get('version', 1)}\n"
     )
-    path.write_text(existing.rstrip() + "\n" + block, encoding="utf-8")
+
+
+def catalog_receipts(root: Path) -> tuple[set[str], set[str]]:
+    """The version log is written last, after both generated projections."""
+    index = root / "index.md"
+    log = root / "log.md"
+    overview = root / "overview.md"
+    markers = set()
+    if log.is_file():
+        markers = set(
+            re.findall(r"^<!-- (.+:v\d+) -->$", log.read_text(encoding="utf-8"), re.M)
+        )
+    if not all(
+        (root / name).is_file()
+        for name in ("purpose.md", "schema.md", "index.md", "overview.md")
+    ):
+        return set(), markers
+    text = index.read_text(encoding="utf-8")
+    summary = overview.read_text(encoding="utf-8")
+    ids = set(re.findall(r"^- \[\[[^/\n]+/([^|\n]+)\|", text, re.M))
+    if (
+        not text.startswith(_INDEX_HEADER)
+        or not summary.startswith(_OVERVIEW_HEADER)
+        or f"- Pages: {len(ids)}\n" not in summary
+    ):
+        return set(), markers
+    return ids, markers
+
+
+def _write_projection(path: Path, header: str, text: str) -> None:
+    exists = path.exists()
+    if exists:
+        current = path.read_text(encoding="utf-8")
+        if current == text:
+            return
+        if not current.startswith(header):
+            raise FileExistsError(f"not a generated Wiki file: {path.name}")
+    _publish(path, text, overwrite=exists)
 
 
 def refresh_wiki_catalog(
-    export_dir: str | Path, *, changed_entry: dict[str, Any] | None = None
+    export_dir: str | Path,
+    *,
+    changed_entry: dict[str, Any] | None = None,
+    changed_entries: list[dict[str, Any]] | None = None,
 ) -> None:
     """Maintain the source-independent Markdown navigation layer.
 
@@ -338,15 +399,25 @@ def refresh_wiki_catalog(
         root.mkdir(parents=True, exist_ok=True)
         purpose_path = root / "purpose.md"
         if not purpose_path.exists():
-            purpose_path.write_text(_DEFAULT_PURPOSE, encoding="utf-8")
+            _publish(purpose_path, _DEFAULT_PURPOSE, overwrite=False)
         schema_path = root / "schema.md"
         if not schema_path.exists():
-            schema_path.write_text(_DEFAULT_SCHEMA, encoding="utf-8")
+            _publish(schema_path, _DEFAULT_SCHEMA, overwrite=False)
         entries = _read_exported_entries(root)
-        (root / "index.md").write_text(_render_index(entries), encoding="utf-8")
-        (root / "overview.md").write_text(_render_overview(entries), encoding="utf-8")
+        _write_projection(root / "index.md", _INDEX_HEADER, _render_index(entries))
+        _write_projection(
+            root / "overview.md", _OVERVIEW_HEADER, _render_overview(entries)
+        )
         log_path = root / "log.md"
-        if not log_path.exists():
-            log_path.write_text("# Wiki Log\n", encoding="utf-8")
-        if changed_entry is not None:
-            _append_log(root, changed_entry)
+        exists = log_path.exists()
+        existing = log_path.read_text(encoding="utf-8") if exists else "# Wiki Log\n"
+        if not existing.startswith("# Wiki Log\n"):
+            raise FileExistsError("not a generated Wiki file: log.md")
+        changes = [changed_entry] if changed_entry is not None else changed_entries
+        blocks = {}
+        for item in changes or ():
+            marker = f"<!-- {item['id']}:v{item.get('version', 1)} -->"
+            if marker not in existing:
+                blocks[marker] = _log_block(item, marker)
+        if blocks or not exists:
+            _publish(log_path, existing + "".join(blocks.values()), overwrite=exists)

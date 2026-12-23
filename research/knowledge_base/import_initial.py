@@ -27,7 +27,14 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from knowledge_base.contracts import validate_entry  # noqa: E402
-from knowledge_base.export import export_entry, parse_frontmatter  # noqa: E402
+from knowledge_base.export import (  # noqa: E402
+    catalog_receipts,
+    export_entry,
+    export_path,
+    parse_frontmatter,
+    refresh_wiki_catalog,
+)
+from knowledge_base.seed import _is_seed_managed, _reconcile_page  # noqa: E402
 from knowledge_base.store import KnowledgeStore, utc_now  # noqa: E402
 
 KNOWLEDGE_DIR = ROOT / "research" / "planner" / "knowledge"
@@ -62,12 +69,8 @@ def _slugify(text: str) -> str:
     return re.sub(r"-{2,}", "-", slug)[:48].strip("-") or "entry"
 
 
-def _insert_once(
-    store: KnowledgeStore,
-    entry: dict,
-    stats: dict,
-) -> None:
-    """校验并同步一个种子。相同条目跳过，变化条目保留版本后更新。"""
+def _prepare_entry(store: KnowledgeStore, entry: dict) -> tuple[str, dict]:
+    """校验身份并计算目标版本，先不写入。"""
 
     entry = validate_entry(entry)
     existing_by_id = store.get_entry(entry["id"])
@@ -100,8 +103,7 @@ def _insert_once(
             "related_ids",
         )
         if all(existing.get(key) == entry.get(key) for key in compared_fields):
-            stats["skipped"] += 1
-            return
+            return "skipped", existing
         entry["version"] = int(existing.get("version") or 0) + 1
         entry["created_at"] = existing.get("created_at") or entry["created_at"]
         entry["created_by"] = existing.get("created_by") or entry["created_by"]
@@ -110,26 +112,32 @@ def _insert_once(
         provenance.update(entry.get("provenance") or {})
         provenance["sync_reason"] = "seed source or frontmatter changed"
         entry["provenance"] = provenance
-        entry = validate_entry(entry)
+        return "updated", validate_entry(entry)
+    return "inserted", entry
+
+
+def _count(stats: dict, action: str, entry: dict) -> None:
+    stats[action] += 1
+    if action != "skipped":
+        key = f"{entry['type']}/{entry['status']}"
+        stats["by_type_status"][key] = stats["by_type_status"].get(key, 0) + 1
+
+
+def _insert_once(store: KnowledgeStore, entry: dict, stats: dict) -> None:
+    action, entry = _prepare_entry(store, entry)
+    if action == "updated":
         store.update_entry(
             entry,
             changed_by="import_initial",
             reason="seed source sync",
         )
-        export_entry(entry, store.export_dir)
-        stats["updated"] += 1
-        key = f"{entry['type']}/{entry['status']}"
-        stats["by_type_status"][key] = stats["by_type_status"].get(key, 0) + 1
-        return
-    if store.get_entry(entry["id"]) is not None:
-        raise ValueError(
-            f"seed id collision for {entry['id']}: source/title do not match"
+    elif action == "inserted":
+        store.create_entry(
+            entry, changed_by=entry["created_by"], reason="initial import"
         )
-    store.create_entry(entry, changed_by=entry["created_by"], reason="initial import")
-    export_entry(entry, store.export_dir)
-    stats["inserted"] += 1
-    key = f"{entry['type']}/{entry['status']}"
-    stats["by_type_status"][key] = stats["by_type_status"].get(key, 0) + 1
+    if action != "skipped":
+        export_entry(entry, store.export_dir)
+    _count(stats, action, entry)
 
 
 def _entry(
@@ -220,6 +228,10 @@ def import_llm_wiki(store: KnowledgeStore, stats: dict) -> None:
             }
         )
 
+    indexed, logged = catalog_receipts(store.export_dir)
+    pending = []
+    exports = []
+    identities = set()
     for item in parsed:
         meta = item["meta"]
         entry_id = item["new_id"]
@@ -230,7 +242,7 @@ def import_llm_wiki(store: KnowledgeStore, stats: dict) -> None:
             if isinstance(related, list)
             else []
         )
-        _insert_once(
+        action, entry = _prepare_entry(
             store,
             _entry(
                 entry_id=entry_id,
@@ -245,8 +257,55 @@ def import_llm_wiki(store: KnowledgeStore, stats: dict) -> None:
                 valid_range=str(meta.get("valid_range") or ""),
                 related_ids=related_ids,
             ),
-            stats,
         )
+        identity = (entry["source_ref"], entry["title"])
+        if identity in identities:
+            raise ValueError(f"duplicate seed source/title for {entry_id}")
+        identities.add(identity)
+        path = export_path(entry, store.export_dir)
+        if action == "inserted":
+            if path.exists() or path.is_symlink():
+                raise FileExistsError(
+                    f"existing export without database row: {entry_id}"
+                )
+            pending.append(entry)
+        elif action == "updated":
+            current = store.get_entry(entry_id)
+            if (
+                current["status"] != "canonical"
+                or entry["status"] != "canonical"
+                or not _is_seed_managed(store, current)
+                or not _reconcile_page(
+                    store, current, logged=f"{entry_id}:v{current['version']}" in logged
+                )
+            ):
+                _count(stats, "skipped", current)
+                continue
+            store.update_entry(
+                entry, changed_by="import_initial", reason="seed source sync"
+            )
+            _count(stats, action, entry)
+        else:
+            _count(stats, action, entry)
+            if (
+                entry_id in indexed
+                and f"{entry_id}:v{entry['version']}" in logged
+                and path.is_file()
+            ) or not _is_seed_managed(store, entry):
+                continue
+        exports.append(entry)
+    if pending:
+        store.create_entries(
+            pending, changed_by="import_initial", reason="initial import"
+        )
+        for entry in pending:
+            _count(stats, "inserted", entry)
+    if exports:
+        for entry in exports:
+            _reconcile_page(
+                store, entry, logged=f"{entry['id']}:v{entry['version']}" in logged
+            )
+        refresh_wiki_catalog(store.export_dir, changed_entries=exports)
 
 
 def _first_heading(text: str) -> str:

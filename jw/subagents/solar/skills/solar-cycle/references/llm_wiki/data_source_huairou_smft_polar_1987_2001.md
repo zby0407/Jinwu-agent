@@ -1,110 +1,25 @@
 ---
 id: kb_data_source_huairou_smft_polar_1987_2001
 type: data_source
-title: 怀柔太阳观测站 SMFT 极区纵向磁场（1987–2001，.dat 归档）
+title: 怀柔 SMFT 极区磁场历史归档：观测模式、分期标定与 .dat 代理
 source_type: dataset_doc
-source_ref: "Huairou Solar Observing Station, Beijing Astronomical Observatory; 35 cm SMFT longitudinal magnetograph"
+source_ref: "国家天文台 https://www.nao.cas.cn/qtsb/202203/t20220330_6416208.html ; NADC https://nadc.china-vo.org/ai/cms/article/view?id=4 ; SHDA https://sun.bao.ac.cn/SHDA/intro.html ; Su et al. 2024 10.3390/universe10080314 §1、§2.1、表1/3 ; Bai et al. 2014 10.1093/mnras/stu1711 及 arXiv:1409.4869 §§2–4；工程口径见 load_polar_huairou.py、build_features.py"
 confidence: medium
 status: canonical
-valid_range: 1987-12-29 to 2001-10-10; .dat legacy archive; 2002 onward stored as FITS and is not processed by this pipeline
-related_ids: [kb_concept_polar_field_observable_001, kb_hypothesis_template_polar_precursor_001]
+valid_range: 1987–2001 .dat 为分期工程强度代理；跨仪器对照须查实际样本和标定，不能独立预报活动周
+related_ids: [kb_data_source_polar_field_001, kb_experiment_paradigm_polar_precursor_001, kb_data_source_huairou_smft_polar_1987_2017, kb_data_source_huairou_smft_polar_2020_2023]
 ---
 
-## 数据集概述
+怀柔太阳观测站（HSOS）有长期磁场数据，不能由年份跨度推出可直接预测活动周的连续极区序列。研究第一步是向档案方索取逐帧清单、指向、观测模式、谱线采样、偏振手性、仪器变更和校准记录；列出每年各半球有效日与缺口，再决定验证范围。
 
-本数据集是怀柔太阳观测站（Huairou Solar Observing Station, HSOS）使用
-35 cm 太阳磁场望远镜（SMFT）拍摄的**极区纵向磁图**历史归档，时间范围
-**1987–2001 年**。2002 年起同一数据源改用标准 FITS 格式，与本阶段处理
-的 `.dat` 档案在图像尺寸、像素尺度、文件头结构上均不同，因此本条目仅
-覆盖 `.dat` 部分。
+## 先分清观测对象
 
-## 文件组织
+- 国家天文台设备页称 35 cm SMFT 1985 年投用，Su 等表 1 列 1984；两处口径待台站核实。其典型视场面向活动区，Fe I 5324 Å 光球矢量、Hβ 色球视向场与速度场分列。不要把 SMFT 和 10 cm 全日面 SMAT 当同一仪器。
+- SHDA 的“太阳磁场速度场”列 1987–2011 整编范围；NADC“向日葵”分列 35 cm 活动区矢量与 2007 年起全日面等资料，需按站点申请。不能由此推定可下载 npl/spl 极区帧，或把 Hα 图像当磁场。
+- 本库历史 .dat 样本为小端有符号 16 位大视场 512×512 图像加尾记录，npl/spl 指示北/南候选，不能替代坐标。项目加载器用顶部或底部 100 行，扣中心 256×256 中位数后取像素绝对偏差的中位数 field_mean_abs，再按日、月汇总。它受噪声、背景区和指向影响，既非高斯单位净场也不能定反转；代码围绕事后极小期的双侧窗口只宜回顾，不是可签发输入。
 
-目录结构示例：
+## 由偏振到跨仪器标定
 
-```text
-极区前兆/
-  1990/
-    apr/
-      01/
-        l501npla.dat   # 北极大视场，a 序列
-        l501npla.dat   # 南极大视场，a 序列
-        l501nplb.dat   # 北极大视场，b 序列
-        l501splb.dat   # 南极大视场，b 序列
-        s501npla.dat   # 北极小视场（默认不采用）
-      ...
-```
+Su 等式 1 的弱场近似把纵场关联到 V/I；横场依赖归一化线偏振，不能复用纵场系数。SMFT 常规 V 在 Fe I 线心蓝侧 0.075 Å、Q/U 在线心。表 3 的多组系数来自不同方案，不是历年生效表；串扰、零点和强场饱和要另查，不能给无偏振定义的 .dat 套系数。
 
-文件名约定（不区分大小写）：
-
-| 字符位置 | 示例 | 含义 |
-|---|---|---|
-| 首字母 | `l` / `s` / `v` / ... | 仪器/视图前缀；处理时只采用 512×512 大视场帧 |
-| 数字段 | `501` | 观测批次/日内序号 |
-| 半球 | `npl` / `spl` | 北极（North Polar）/ 南极（South Polar） |
-| 末尾字母 | `a`, `b`, `c`... | 同一日内多次观测序列号 |
-
-## 图像格式
-
-- **位深**：16-bit signed integer
-- **字节序**：little-endian（与 FITS 标准 big-endian 相反）
-- **大视场**：512×512 像素，文件实际大小常见为 524367 B（512×512×2 B 图像 + 79 B ASCII trailer）或 524416 B（128 B trailer）
-- **小视场**：256×512 像素，但中心区域普遍存在饱和/无效数据，**默认不采用**
-- `.dat` 文件没有标准 FITS 头；前 524288 B（大视场）直接为图像数据，后续字节为可变长度 ASCII trailer，可忽略
-
-## 处理口径
-
-本项目采用**简化工程口径**，用于数据特征子 Agent 的探索性分析，而非正式
-太阳物理发布产品。由于 `.dat` 档案缺少标准坐标头信息，南北极磁图在简单
-空间口径下**无法稳定分离出物理上合理的反号信号**（同号比例约 70%）。因此
-处理策略从“有符号极区磁场”降级为“**极区磁场强度代理**”：
-
-1. **极帽选取**
-   - 北极（NPL）：图像顶部 100 行
-   - 南极（SPL）：图像底部 100 行
-2. **零偏校正**：用中心 256×256 背景区的中位数估计仪器零偏
-3. **绝对强度代理**：对每个像素先减零偏，再取绝对值，最后做像素级平均
-4. **符号平均仅作诊断**：`field_mean_corrected` 保留，但不作为周期级聚合主字段
-5. **小视场帧**：默认跳过；其中心参考区存在大量饱和值，会污染零偏估计
-
-## 输出字段
-
-`load_polar_huairou.py` 生成两张表：
-
-- **日表**：`date, hemisphere, field_mean_raw, field_mean_center, field_mean_corrected, field_mean_abs, valid_pixel_ratio, n_obs`
-- **月表**：`year, month, hemisphere, field_mean_raw, field_mean_center, field_mean_corrected, field_mean_abs, n_days, polarity_strength`
-
-其中 `field_mean_abs` 是进入 `build_features.py` 周期级聚合的**主字段**。
-
-## 周期级聚合规则
-
-在 `build_features.py` 中，对每个太阳活动周极小期（`start_date`）取前后
-各 12 个月窗口：
-
-- 南北极分别计算窗口内 `field_mean_abs` 的均值，得到 `polar_proxy_abs_n` 和
-  `polar_proxy_abs_s`
-- 单半球有效月数 ≥ 3 才视为有数据
-- 至少一个半球满足阈值时，`polar_proxy_abs_combined` 取可用半球 `field_mean_abs` 的均值
-- 数据质量字段 `polar_data_quality` 标记为 `good` / `single_hemisphere` / `insufficient`
-- `polar_proxy_signed_n/s` 仅作为诊断字段保留
-
-## 覆盖与质量说明
-
-- **1987–1989**：极稀疏（1987 年仅 4 个文件，1988 年仅 1 个），不足以代表
-  第 22 活动周极小期
-- **1990–1997**：覆盖较好，1995–1997 年最密集
-- **1998–2001**：观测密度明显下降
-- 本数据不能与 2002 年后的 FITS 数据直接合并，除非先做跨格式/跨仪器校准
-
-## 已知限制
-
-- 未做球面坐标投影、径向磁场改正、P 角改正
-- 未做仪器长期漂移标定
-- 零偏校正依赖“中心区域宁静”假设，对活动区污染或饱和帧敏感
-- 样本周期数有限，不能独立支撑强统计结论
-
-## 使用建议
-
-- 作为**极区前兆假设**的候选输入特征
-- 与 SILSO 黑子数、F10.7 等代理联合建模时，应明确标注为“怀柔 SMFT 工程代理”
-- 结论强度受样本量约束；建议与 WSO 等更长序列的极区磁场产品做交叉验证
+Bai 等对 2012-11-12 NOAA 11611 做六波长全 Stokes 反演，和 SDO/HMI 同场配准、平滑到约 3″ 后比较。黑子区总场与宁静区纵场不是同一回归，不能外推为极区或全历史统一乘数。若没有同期重叠和可信符号，只报分期代理，不拼接绝对幅度。

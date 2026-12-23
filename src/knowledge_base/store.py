@@ -466,11 +466,21 @@ class KnowledgeStore:
         db_path: str | Path | None = None,
         *,
         export_dir: str | Path | None = None,
+        read_only: bool = False,
     ) -> None:
         self.db_path = Path(db_path) if db_path else default_db_path()
         self.export_dir = Path(export_dir) if export_dir else default_export_dir()
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        if read_only:
+            uri = self.db_path.resolve().as_uri() + "?mode=ro"
+            if not Path(f"{self.db_path}-wal").exists():
+                uri += "&immutable=1"
+            elif not Path(f"{self.db_path}-shm").exists():
+                raise sqlite3.OperationalError("WAL requires recovery before review")
+            self._conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
+            self._conn.row_factory = sqlite3.Row
+            return
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
         # check_same_thread=False: the store is shared across async-subagent
         # worker threads; statement serialization is left to the driver and
         # multi-statement writes to ``_locked`` (see above).
@@ -886,8 +896,21 @@ class KnowledgeStore:
                 seq = max(seq, int(suffix))
         return seq + 1
 
-    @_locked
     def create_entry(
+        self, entry: dict[str, Any], *, changed_by: str, reason: str
+    ) -> None:
+        self.create_entries([entry], changed_by=changed_by, reason=reason)
+
+    @_locked
+    def create_entries(
+        self, entries: list[dict[str, Any]], *, changed_by: str, reason: str
+    ) -> None:
+        """Commit a batch, including its search index and version history, together."""
+        with self._conn:
+            for entry in entries:
+                self._create_entry(entry, changed_by=changed_by, reason=reason)
+
+    def _create_entry(
         self, entry: dict[str, Any], *, changed_by: str, reason: str
     ) -> None:
         values = {key: entry.get(key) for key in _ENTRY_COLUMNS}
@@ -911,7 +934,6 @@ class KnowledgeStore:
             ),
         )
         self._snapshot(entry, changed_by=changed_by, reason=reason)
-        self._conn.commit()
 
     @_locked
     def update_entry(
@@ -993,6 +1015,7 @@ class KnowledgeStore:
         self,
         query: str = "",
         *,
+        entry_ids: frozenset[str] | None = None,
         entry_type: str = "",
         status: str = "",
         confidence: str = "",
@@ -1010,6 +1033,11 @@ class KnowledgeStore:
         filters.append(
             "COALESCE(json_extract(e.provenance, '$.grounding_blocked'), 0) != 1"
         )
+        if entry_ids is not None:
+            if not entry_ids:
+                return []
+            filters.append(f"e.id IN ({','.join('?' for _ in entry_ids)})")
+            params.extend(sorted(entry_ids))
         if status:
             filters.append("e.status = ?")
             params.append(status)

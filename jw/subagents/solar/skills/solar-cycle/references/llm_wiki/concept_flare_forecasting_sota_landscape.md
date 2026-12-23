@@ -3,7 +3,7 @@ id: kb_concept_flare_forecasting_sota_landscape_001
 type: concept
 title: 太阳耀斑预测前沿进展谱系（2023–2026）
 source_type: literature
-source_ref: "Shao et al. 2025 Review (arXiv:2511.20465); Shao et al. 2026 JW-FD_V2 (arXiv:2608.19195); Roy et al. 2025 Surya (arXiv:2508.14112); Riggi et al. 2025 (arXiv:2510.23400); Zhao et al. 2026 (arXiv:2605.17369); Space Weather 2026 (doi:10.1029/2026sw005010)"
+source_ref: "Shao et al. 2025 Review (arXiv:2511.20465); Shao et al. 2026 JW-FD_V2 (arXiv:2608.19195v3); Roy et al. 2025 Surya (arXiv:2508.14112); Riggi et al. 2025 (arXiv:2510.23400); Zhao et al. 2026 (arXiv:2605.17369); Space Weather 2026 (doi:10.1029/2026sw005010)"
 confidence: high
 status: canonical
 valid_range: 2023–2026年数据驱动与物理引导太阳耀斑预测方法谱系；引用具体指标时必须同时保留其数据集、模态、切分与目标定义
@@ -19,7 +19,7 @@ related_ids: [kb_data_source_jw_fd_v2_001, kb_data_source_flare_benchmark_datase
    - 结合领域知识特征与类别相关奖励框架（**CDR-Transformer**，Wu et al. 2026，`arXiv:2602.16264`）及多变量时序全局跨时间注意力融合（**GCTAF**，Vural et al. 2025，`arXiv:2511.12955`）进一步提升了强不平衡场景下的高能耀斑检测；融合 LoS 与矢量磁参数稳定优于单一磁场模态，且 SHAP 归因一致指向 `R_VALUE` 与 `TOTUSJH`。
 
 2. **端到端视觉骨干（CNN / ViT / Swin）**：
-   - 在 **JW-FD_V2** 官方 15 年 AR 隔离 8:1:1 基准（$B_{\mathrm{th}}=800\text{ G}$，24 h）上，端到端视觉模型全面超过 29 维磁特征 SVM：$\ge$M1.0 任务中 **Swin-B 达 TSS 0.6960 / ROC-AUC 0.9178**（ViT-B/16 0.6801、ResNet-152 0.6611、SVM 0.6125）；$\ge$M5.0 Swin-B 达 **TSS 0.7690 / ROC-AUC 0.9501**；$\ge$X1.0 Swin-B 达 **TSS 0.8426 / ROC-AUC 0.9575**（`arXiv:2608.19195`）。
+   - 在 **JW-FD_V2** 预印本表 9 的 15 年 AR 隔离 8:1:1 基准（$B_{\mathrm{th}}=800\text{ G}$，24 h）上，所列视觉模型的 TSS 高于 29 维磁特征 SVM：$\ge$M1.0 任务中 **Swin-B 达 TSS 0.6960 / ROC-AUC 0.9178**（ViT-B/16 0.6801、ResNet-152 0.6611、SVM 0.6125）；$\ge$M5.0 Swin-B 达 **TSS 0.7690 / ROC-AUC 0.9501**；$\ge$X1.0 Swin-B 达 **TSS 0.8426 / ROC-AUC 0.9575**（`arXiv:2608.19195v3`）。
    - 这意味着**冻结小型视觉主干（如 DeiT-Tiny）接线性/浅层融合绝不代表视觉 SOTA**；任何声称改进磁图预测的新架构，必须与端到端现代视觉骨干（Swin/ViT/ResNet）在同协议下正面比较。
 
 3. **多模态与多波段时空融合（HMI + AIA + 物理参数 / XRS）**：

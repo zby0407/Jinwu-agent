@@ -10,13 +10,16 @@ data source contains and what can invalidate a comparison.
 - SILSO International Sunspot Number and official smoothed/extrema products.
 - F10.7 adjusted and observed flux products.
 - Polar-field observations and explicitly named proxy reconstructions.
+  Check Huairou observing mode and epoch against the WSO/HMI reference;
+  the archive-specific candidate notes are not validated signed polar fields.
 - Official activity-cycle minima/maxima metadata.
 - North–south or hemispheric sunspot products.
 - NOAA/NCEI GOES Level-2 flare reports and XRS products.
 - SDO/HMI SHARP magnetic-field products.
 - NOAA Solar Region Summary and SWPC issued-forecast archives.
-- JW-FD_V2 15-year multimodal AR flare benchmark (2011–2025, FITS/PNG/CSV/MP4,
-  10 saturation clips, seed 3970 AR-disjoint split & official 4-model baselines).
+- JW-FD journal edition (3,064 regions) vs. JW-FD_V2 (3,083 regions).
+  ScienceDB releases the 800 G variant; see arXiv:2608.19195v3 for the
+  wider pipeline, seed 3970 split and author-reported benchmarks.
 - Comparative modern flare benchmark datasets (SWAN-SF with GOES 0.7 scaling
   caveat, SuryaBench full-disk 13-channel SDO, FlareBench/SDOBenchmark).
 
