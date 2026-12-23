@@ -176,8 +176,12 @@ _DURATION = re.compile(
 _CLOCK = re.compile(
     r"时钟|时间戳|钟差|对时|授时|\b(?:clock|timestamp|timing offset|time stamp)\b"
 )
-_CORRELATION = re.compile(r"互相关|交叉相关|\bcross[ -]correlat")
-_LIGHT_CURVE = re.compile(r"光变|亮度|光强|\blight[ -]?curves?\b")
+_TIME_MEASURE = re.compile(
+    r"互相关|交叉相关|峰时|达峰|峰值时间|多久|耗时|\bcross[ -]correlat|\b(?:peak times?|how long)\b"
+)
+_PHOTOMETRY = re.compile(
+    r"光变|亮度|光强|波段|通道|\b(?:light[ -]?curves?|bands?|channels?)\b"
+)
 
 
 def _timing_anchors(text: str):
@@ -203,7 +207,7 @@ def _run_facets(text: str):
     if re.search(
         r"时延|延迟|滞后|时滞|时差|时间差|\b(?:lag|delay|offset)s?\b|"
         r"(?:峰|亮|通道|波段).{0,18}(?:先后|一前一后|顺序|间隔|错开|早于|晚于)|"
-        r"(?:先后|先|依次|轮流).{0,12}(?:峰|亮)",
+        r"(?:先后|先|依次|轮流|早|晚).{0,12}(?:峰|亮)",
         text,
         re.I,
     ):
@@ -242,31 +246,36 @@ class RunRecall:
             return False
         subjects, wanted, scope = self.facets
         objects, goals, qualifiers = _run_facets(question)
-        if not goals or not qualifiers <= scope:
+        if (
+            not goals
+            or not qualifiers <= scope
+            or (subjects and subjects.isdisjoint(objects))
+        ):
             return False
         source = (question + " " + observation).casefold()
-        if self.codes:
-            if not self.codes <= set(_SAMPLE_CODE.findall(source)):
-                return False
-            if goals <= wanted and (not subjects or not subjects.isdisjoint(objects)):
-                return True
+        if self.codes and not self.codes <= set(_SAMPLE_CODE.findall(source)):
+            return False
         same_subject = len(objects) >= 2 and objects <= subjects
-        if same_subject and goals <= wanted:
+        identified = bool(self.codes or same_subject)
+        if identified and goals <= wanted:
             return True
-        if "lag" not in goals or (subjects and subjects.isdisjoint(objects)):
+        if "lag" not in goals:
             return False
         reuse = bool(self.codes or _REUSE.search(self.text))
-        if reuse and same_subject:
-            if goals - wanted == {"lag"} and goals & wanted:
+        if reuse and identified:
+            if goals & wanted and (self.codes or goals - wanted == {"lag"}):
                 return True
-            if _LIGHT_CURVE.search(self.text) and _CORRELATION.search(self.text):
+            if _PHOTOMETRY.search(self.text) and _TIME_MEASURE.search(self.text):
                 return True
         clock_check = bool(_CLOCK.search(self.text) and _CLOCK.search(source))
         channels, offsets = _timing_anchors(self.text)
         known_channels, known_offsets = _timing_anchors(source)
         if not channels & known_channels:
             return False
-        if same_subject and "lag" in wanted and (reuse or clock_check):
+        if "lag" in wanted and (
+            (same_subject and (reuse or clock_check))
+            or (reuse and "cooling" in goals & wanted)
+        ):
             return True
         return bool(
             reuse
