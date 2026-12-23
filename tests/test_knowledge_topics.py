@@ -1,4 +1,5 @@
 import json
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -130,13 +131,29 @@ def test_cross_topic_packet_has_live_designs_and_data_not_forecast_defaults(wiki
 
 def test_batch_seed_preserves_page_index_and_version_receipts(wiki):
     with KnowledgeStore() as store:
+        trace = []
+        store._conn.set_trace_callback(trace.append)
         assert ensure_builtin_wiki(store)["inserted"] == 8
+        assert trace.count("COMMIT") == 1
         assert ensure_builtin_wiki(store)["skipped"] == 8
         log = (store.export_dir / "log.md").read_text(encoding="utf-8")
         index = (store.export_dir / "index.md").read_text(encoding="utf-8")
         for entry in store.search():
             assert log.count(f"<!-- {entry['id']}:v1 -->") == 1
             assert entry["id"] in index
+
+
+def test_failed_batch_rolls_back_rows_fts_and_versions(wiki):
+    with KnowledgeStore() as store:
+        first = _seed_entries(wiki / "wiki")[0]
+        with pytest.raises(sqlite3.IntegrityError):
+            store.create_entries(
+                [first, first], changed_by="builtin_seed", reason="test"
+            )
+        assert not store.get_entry(first["id"])
+        assert not store.list_versions(first["id"])
+        assert not store._conn.execute("SELECT id FROM entries_fts").fetchall()
+        assert ensure_builtin_wiki(store)["inserted"] == 8
 
 
 def test_sync_preserves_edited_export_and_rejects_unreviewed_replacement(wiki):

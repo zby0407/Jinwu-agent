@@ -235,6 +235,8 @@ def ensure_builtin_wiki(
     }
     now = utc_now()
     exported = []
+    pending = {}
+    identities = {}
     for entry in _seed_entries(root):
         existing = store.get_entry(entry["id"])
         if existing is not None:
@@ -284,7 +286,12 @@ def ensure_builtin_wiki(
                 {"id": entry["id"], "error": "existing export without database row"}
             )
             continue
-        collision = store.find_entry_by_source(entry["source_ref"], entry["title"])
+        identity = (entry["source_ref"], entry["title"])
+        collision = (
+            pending.get(entry["id"])
+            or identities.get(identity)
+            or store.find_entry_by_source(*identity)
+        )
         if collision is not None:
             stats["errors"].append(
                 {
@@ -293,14 +300,24 @@ def ensure_builtin_wiki(
                 }
             )
             continue
+        pending[entry["id"]] = entry
+        identities[identity] = entry
+
+    if pending:
         try:
-            store.create_entry(entry, changed_by="builtin_seed", reason="builtin seed")
-            write_entry_page(entry, store.export_dir)
-            exported.append(entry)
+            store.create_entries(
+                list(pending.values()), changed_by="builtin_seed", reason="builtin seed"
+            )
         except Exception as exc:
-            stats["errors"].append({"id": entry["id"], "error": str(exc)})
-            continue
-        stats["inserted"] += 1
+            stats["errors"].append({"id": "seed_batch", "error": str(exc)})
+        else:
+            stats["inserted"] = len(pending)
+            for entry in pending.values():
+                try:
+                    write_entry_page(entry, store.export_dir, overwrite=False)
+                    exported.append(entry)
+                except Exception as exc:
+                    stats["errors"].append({"id": entry["id"], "error": str(exc)})
 
     if exported:
         try:

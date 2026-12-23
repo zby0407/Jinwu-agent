@@ -886,8 +886,21 @@ class KnowledgeStore:
                 seq = max(seq, int(suffix))
         return seq + 1
 
-    @_locked
     def create_entry(
+        self, entry: dict[str, Any], *, changed_by: str, reason: str
+    ) -> None:
+        self.create_entries([entry], changed_by=changed_by, reason=reason)
+
+    @_locked
+    def create_entries(
+        self, entries: list[dict[str, Any]], *, changed_by: str, reason: str
+    ) -> None:
+        """Commit a batch, including its search index and version history, together."""
+        with self._conn:
+            for entry in entries:
+                self._create_entry(entry, changed_by=changed_by, reason=reason)
+
+    def _create_entry(
         self, entry: dict[str, Any], *, changed_by: str, reason: str
     ) -> None:
         values = {key: entry.get(key) for key in _ENTRY_COLUMNS}
@@ -911,7 +924,6 @@ class KnowledgeStore:
             ),
         )
         self._snapshot(entry, changed_by=changed_by, reason=reason)
-        self._conn.commit()
 
     @_locked
     def update_entry(

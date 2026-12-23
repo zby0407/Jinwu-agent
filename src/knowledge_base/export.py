@@ -77,11 +77,15 @@ def render_markdown(entry: dict[str, Any]) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
-def write_entry_page(entry: dict[str, Any], export_dir: str | Path) -> Path:
+def write_entry_page(
+    entry: dict[str, Any], export_dir: str | Path, *, overwrite: bool = True
+) -> Path:
     """Write a page; batch importers refresh the catalog after the last page."""
     path = export_path(entry, export_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(render_markdown(entry), encoding="utf-8")
+    text = render_markdown(entry)
+    with path.open("w" if overwrite else "x", encoding="utf-8") as page:
+        page.write(text)
     return path
 
 
