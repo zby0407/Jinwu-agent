@@ -40,6 +40,7 @@ function ConversationTasks({ config, threadId, onOpenTask }: TaskProps & { threa
   useEffect(() => {
     if (!expanded) return;
     function dismiss(event: PointerEvent) {
+      if (event.target instanceof Element && event.target.closest("[data-markdown-preview]")) return;
       if (!root.current?.contains(event.target as Node) && !document.querySelector('[role="dialog"][data-state="open"]')) setExpanded(null);
     }
     document.addEventListener("pointerdown", dismiss);

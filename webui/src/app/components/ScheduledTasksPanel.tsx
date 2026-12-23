@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQueryState } from "nuqs";
 import { Activity, ArrowLeft, Calendar, CalendarClock, Check, ChevronDown, ChevronRight, CircleCheck as CheckCircle2, ClipboardList, Clock, Flask as FlaskConical, Globe as Globe2, LoaderCircle as Loader2, Pencil, Play, Plus, Repeat as Repeat2, RotateCw as RefreshCw, Search, Square, Trash as Trash2, TriangleAlert as AlertTriangle, X, type KubaiIconComponent as LucideIcon } from "@/components/kubai-icons";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -1348,6 +1349,7 @@ type RightPane =
 
 export function ScheduledTasksPanel() {
   const { tasks, loading, error, refresh } = useScheduledTasks();
+  const [cronId, setCronId] = useQueryState("cronId");
   const [right, setRight] = useState<RightPane>({ kind: "empty" });
   const [query, setQuery] = useState("");
   const createIdRef = useRef(0);
@@ -1371,6 +1373,13 @@ export function ScheduledTasksPanel() {
     (task) => !task.archived && task.next_run_date
   );
   const selectedTaskId = right.kind === "detail" ? right.task.cron_id : null;
+
+  useEffect(() => {
+    if (!cronId || loading || error) return;
+    const task = tasks.find(item => item.cron_id === cronId);
+    setRight(task ? { kind: "detail", task } : { kind: "unassigned" });
+    void setCronId(null);
+  }, [cronId, setCronId, loading, error, tasks]);
 
   // Keep detail pane in sync with the task list.
   // While a refresh is in flight, hold position so a just-saved task's new

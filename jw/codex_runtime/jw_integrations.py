@@ -667,14 +667,27 @@ def jw_mcp_config_overrides(
                 + json.dumps(str(state_dir.resolve())),
             ]
         )
-    if config_home := os.environ.get("XDG_CONFIG_HOME", "").strip():
-        overrides.extend(
-            [
-                "-c",
-                "mcp_servers.jw.env.XDG_CONFIG_HOME="
-                + json.dumps(str(Path(config_home).expanduser().resolve())),
-            ]
-        )
+    for key in (
+        "XDG_CONFIG_HOME",
+        "JW_WORKSPACE_BINDINGS_DIR",
+        "JW_DATA_DIR",
+        "JW_CRON_STORE",
+    ):
+        if value := os.environ.get(key, "").strip():
+            overrides.extend(
+                [
+                    "-c",
+                    f"mcp_servers.jw.env.{key}="
+                    + json.dumps(str(Path(value).expanduser().resolve())),
+                ]
+            )
+    for key in (
+        "JW_ENABLE_SCHEDULER",
+        "JW_CRON_SCHEDULER",
+        "JW_SCHEDULER_DEFAULT_TIMEZONE",
+    ):
+        if value := os.environ.get(key, "").strip():
+            overrides.extend(["-c", f"mcp_servers.jw.env.{key}=" + json.dumps(value)])
     # The app-server spawns MCP servers with a sanitized environment, so the
     # server's workspace root must be passed explicitly: without it the
     # bridge re-derives a different base (its cwd) and every workspace-bound

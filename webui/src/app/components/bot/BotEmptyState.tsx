@@ -1,12 +1,13 @@
 "use client";
 
 import Image from "next/image";
-import { ClipboardList, MessageSquareText, Sparkles } from "@/components/kubai-icons";
+import { Bell, ClipboardList, MessageSquareText, Sparkles } from "@/components/kubai-icons";
 
 const suggestions = [
   { icon: MessageSquareText, label: "梳理最近的会话", text: "帮我梳理最近的研究会话，看看有哪些还没有收尾。" },
   { icon: ClipboardList, label: "把目标变成任务", text: "我有一个新目标，帮我拆成任务并派到一个会话里：" },
   { icon: Sparkles, label: "跟进进行中的任务", text: "跟进所有进行中的任务，告诉我需要我决定的地方。" },
+  { icon: Bell, label: "设置消息提醒", text: "明天下午三点提醒我检查观测数据" },
 ];
 
 export function BotEmptyState({ onUsePrompt }: { onUsePrompt: (text: string) => void }) {

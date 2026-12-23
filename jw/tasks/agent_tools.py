@@ -70,6 +70,8 @@ def run_task_tool(
         mutation_id = _uuid(arguments.get("mutation_id"), "mutation_id")
         name = "body" if operation == "comment" else "conclusion"
         payload = {name: arguments.get(name) or ""}
+        if operation == "comment" and arguments.get("blocked"):
+            payload["blocked"] = arguments["blocked"]
         if arguments.get("artifacts") is not None:
             payload["artifacts"] = arguments["artifacts"]
         return service.mutate(

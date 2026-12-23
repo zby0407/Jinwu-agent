@@ -17,6 +17,7 @@ import {
   type ProposeKbEntryInput,
 } from "@/lib/knowledgeBase";
 import { useRuntimeStatus } from "@/providers/ClientProvider";
+import { DailyPaperPushSettings } from "./DailyPaperPushSettings";
 
 const READ_STATE_KEY = "jw:daily-papers:read:v2";
 const STAR_STATE_KEY = "jw:daily-papers:star:v2";
@@ -293,12 +294,14 @@ export function DailyPapersView({
         topics: overrideTopics ?? (draftTopics.length > 0 ? draftTopics : undefined),
         limit: overrideLimit ?? draftLimit,
       });
-      await mutateDaily({ preferences: res.preferences, issues: res.issues }, false);
-      setSelectedIssueId(res.issue.id);
+      await mutateDaily(res, false);
+      if (res.issue) setSelectedIssueId(res.issue.id);
       setShowPrefs(false);
+      const count = res.record?.count ?? res.issue?.papers.length ?? 0;
+      const error = res.record?.errors[0];
       setToast({
-        type: "ok",
-        text: `已拉取今日最新 ${res.issue.papers.length} 篇论文`,
+        type: error ? "error" : "ok",
+        text: error || (count ? `已拉取今日最新 ${count} 篇论文` : "暂无新增论文"),
       });
     } catch (err) {
       setToast({
@@ -657,6 +660,19 @@ export function DailyPapersView({
                   添加
                 </button>
               </div>
+              {state?.records && (
+                <DailyPaperPushSettings
+                  topics={draftTopics}
+                  limit={draftLimit}
+                  disabled={refreshing}
+                  onIssue={id => {
+                    setSelectedIssueId(id);
+                    setViewMode("issue");
+                    setSearchQuery("");
+                    setShowPrefs(false);
+                  }}
+                />
+              )}
             </div>
 
             <div className="flex items-center gap-2">

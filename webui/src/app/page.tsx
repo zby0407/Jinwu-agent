@@ -32,6 +32,7 @@ import { RealtimeActivityBridge } from "@/app/components/RealtimeActivityBridge"
 import { RealtimeActivityProvider } from "@/providers/RealtimeActivityProvider";
 import { setThreadAutoApprove } from "@/lib/autoApprove";
 import { InspectorPanel, type InspectorTab } from "@/app/components/InspectorPanel";
+import { MarkdownSidebar, useMarkdownSidebar } from "@/app/hooks/useMarkdownSidebar";
 import { SidebarResizeHandle } from "@/app/components/SidebarResizeHandle";
 import { PlatformNavigation, ResearchWorkbench, PlatformPlaceholder } from "@/app/components/ResearchPlatform";
 import { PlatformSettings, resolveSettingsSection } from "@/app/components/PlatformSettings";
@@ -71,7 +72,8 @@ function HomePageInner({
   const gatewayMe = useGatewayMe();
   const [threadId, setThreadId] = useQueryState("threadId");
   const [view, setView] = useQueryState("view");
-  const [, setTaskId] = useQueryState("taskId");
+  const [taskId, setTaskId] = useQueryState("taskId");
+  const markdown = useMarkdownSidebar(JSON.stringify([view, threadId, taskId]));
   const [solarTab, setSolarTab] = useQueryState("solarTab", parseAsStringLiteral<SolarTab>(["live", "cycle"]).withDefault("live"));
   const [solarTarget, setSolarTarget] = useQueryStates({
     solarSection: parseAsStringLiteral(liveSolarSections),
@@ -205,8 +207,12 @@ function HomePageInner({
     void setInspector("1");
   }, [setInspector, setInspectorTab]);
   const toggleInspector = useCallback(() => {
+    if (markdown.preview) {
+      markdown.requestClose();
+      return;
+    }
     void setInspector(inspectorOpen ? null : "1");
-  }, [inspectorOpen, setInspector]);
+  }, [inspectorOpen, setInspector, markdown]);
 
   const showResearch = useCallback(() => navigate("chat"), [navigate]);
   const startNewChat = useCallback(() => {
@@ -406,6 +412,7 @@ function HomePageInner({
         </header>
 
         <div className="platform-shell relative flex-1 overflow-hidden bg-[var(--shell-bg)]">
+          <MarkdownSidebar.Provider value={markdown}>
           <RealtimeActivityProvider onOpenInspectorActivity={openSubAgentActivity}>
             <div className="relative z-10 flex h-full min-w-0">
               {isDesktopLayout && (
@@ -469,7 +476,7 @@ function HomePageInner({
                   in the background. Cost is bounded: only the *current*
                   thread's state is held; no accumulation per switch. */}
                 <ChatSurface visible={showChat}>
-                    {botView && <BotHeader info={bot.info} railOpen={botRailOpen} resuming={bot.resuming} deleting={deletingBot} onShowRail={() => setBotRailOpen(true)} onResume={() => { void bot.resume(); }} onDelete={deleteBotConversation} />}
+                    {botView && <BotHeader info={bot.info} railOpen={botRailOpen || !!markdown.preview} resuming={bot.resuming} deleting={deletingBot} onShowRail={() => setBotRailOpen(true)} onResume={() => { void bot.resume(); }} onDelete={deleteBotConversation} />}
                     <ConversationTaskChip config={config} threadId={threadId} visible={showChat && !botView} onOpenTask={id => { void setTaskId(id); void setView("tasks"); }} />
                     {botThreadReady ? <ChatProvider
                       key={chatSessionRevision}
@@ -482,7 +489,7 @@ function HomePageInner({
                         onNavigate={handleDashboardNav}
                         onOpenThread={selectThread}
                         onToggleWorkspace={botView ? undefined : toggleInspector}
-                        workspaceOpen={botView ? false : inspectorOpen}
+                        workspaceOpen={!botView && (inspectorOpen || !!markdown.preview)}
                         visible={showChat}
                       />
                       <RealtimeActivityBridge />
@@ -492,7 +499,7 @@ function HomePageInner({
                     </div>}
                 </ChatSurface>
                 {view === "tasks" && <TaskWorkspace config={config} panelSize={isDesktopLayout ? { width: workspaceWidth, minWidth: workspaceMin, maxWidth: workspaceMaxWidth, onResize: setPreferredWorkspaceWidth } : undefined} onOpenThread={selectThread} onBack={showResearch} />}
-                {view === "bot" && <BotWorkspace config={config} open={botRailOpen} onClose={() => setBotRailOpen(false)} panelSize={isDesktopLayout ? { width: workspaceWidth, minWidth: workspaceMin, maxWidth: workspaceMaxWidth, onResize: setPreferredWorkspaceWidth } : undefined} onOpenThread={selectThread} />}
+                {view === "bot" && <BotWorkspace config={config} open={botRailOpen || !!markdown.preview} onClose={() => setBotRailOpen(false)} panelSize={isDesktopLayout ? { width: workspaceWidth, minWidth: workspaceMin, maxWidth: workspaceMaxWidth, onResize: setPreferredWorkspaceWidth } : undefined} onOpenThread={selectThread} />}
                 {view === "home" && <ResearchWorkbench onView={navigate} onNewResearch={startNewChat} onOpenThread={selectThread}
                   onOpenSolar={openSolarTarget} onOpenDraft={openResearchDraft} />}
                 {view === "observatories" && <PlatformPlaceholder title="观测设施" description="仪器实时遥测与设施控制尚未接入。可在数据中心查看已配置的科学数据接口。" image="/platform/huairou-telescope.jpg" onChat={showResearch} />}
@@ -531,9 +538,10 @@ function HomePageInner({
               </ResizablePanel>
 
               </ResizablePanelGroup>
-              {showChat && (
+              {!botView && view !== "tasks" && (showChat || markdown.preview) && (
                 <InspectorPanel
-                  open={inspectorOpen}
+                  open={inspectorOpen || !!markdown.preview}
+                  toolsOpen={inspectorOpen}
                   tab={activeInspectorTab}
                   deploymentUrl={config.deploymentUrl}
                   apiKey={config.langsmithApiKey || process.env.NEXT_PUBLIC_LANGSMITH_API_KEY}
@@ -547,6 +555,7 @@ function HomePageInner({
             </div>
             </div>
           </RealtimeActivityProvider>
+          </MarkdownSidebar.Provider>
         </div>
       </div>
     </>

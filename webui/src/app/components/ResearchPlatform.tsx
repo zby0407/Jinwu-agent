@@ -1,9 +1,14 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { ReadOnlyMarkdown } from "./MarkdownSidebar";
+import { MarkdownSidebar } from "@/app/hooks/useMarkdownSidebar";
+import { isMarkdownFile } from "@/lib/fileLink";
+import { cronRunFileUrl, fetchCronRunFileText } from "@/lib/cronMessages";
 import { createPortal } from "react-dom";
 import Image from "next/image";
 import useSWR from "swr";
+import { useQueryState } from "nuqs";
 import { ArrowUpRight, BookOpen, Bot, ChevronRight, Database, FolderOpen, Home, Newspaper, Pin, Plus, Search, Sun, Telescope, Zap } from "@/components/kubai-icons";
 import { WorkbenchSolarBrief } from "@/app/components/WorkbenchSolarBrief";
 import {
@@ -14,6 +19,7 @@ import {
   type MessageFilter,
 } from "@/app/components/WorkbenchMessages";
 import { useThreads } from "@/app/hooks/useThreads";
+import { needsAttention } from "@/lib/cronMessages";
 import { fetchDataSources } from "@/lib/dataSources";
 import { fetchKbOverview } from "@/lib/knowledgeBase";
 import { formatCompactTime } from "@/lib/time";
@@ -166,6 +172,8 @@ export function ResearchWorkbench({ onView, onNewResearch, onOpenThread, onOpenS
   onOpenDraft: (prompt: string) => void;
 }) {
   const { backendReady } = useRuntimeStatus();
+  const [, setTaskId] = useQueryState("taskId");
+  const [, setCronId] = useQueryState("cronId");
   const { data, error, mutate, isValidating } = useThreads({ enabled: backendReady, limit: 12 });
   const { data: kbOverview } = useSWR(backendReady ? "/api/kb/overview" : null, fetchKbOverview, workbenchSwrOptions);
   const { data: dataSources } = useSWR(backendReady ? "/api/data-sources" : null, fetchDataSources, workbenchSwrOptions);
@@ -173,13 +181,29 @@ export function ResearchWorkbench({ onView, onNewResearch, onOpenThread, onOpenS
   const [activeFeed, setActiveFeed] = useState<"threads" | "messages">("threads");
   const [messageFilter, setMessageFilter] = useState<MessageFilter>("all");
   const [previewFile, setPreviewFile] = useState<{ runId: string; name: string } | null>(null);
+  const sidebar = React.useContext(MarkdownSidebar);
+  function previewDelivery(runId: string, name: string) {
+    if (!sidebar || !isMarkdownFile(name)) {
+      setPreviewFile({ runId, name });
+      return;
+    }
+    sidebar.open(close => <ReadOnlyMarkdown
+      path={name}
+      load={() => fetchCronRunFileText(runId, name)}
+      download={<a className="rounded px-2 py-1 hover:bg-[var(--surface-hover)]" href={cronRunFileUrl(runId, name, true)} download>下载</a>}
+      onClose={close}
+    />);
+  }
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("");
   const recentThreads = data?.[0] ?? [];
   const messageList = cronMessages ?? [];
+  useEffect(() => {
+    if (backendReady && cronMessages?.length) void mutate();
+  }, [backendReady, cronMessages, mutate]);
   const messageCount = messageList.length;
   const deliverableCount = messageList.filter(item => item.deliverables.length > 0).length;
-  const errorMessageCount = messageList.filter(item => item.status !== "completed").length;
+  const errorMessageCount = messageList.filter(needsAttention).length;
   const hasMessageError = errorMessageCount > 0;
   const normalizedQuery = query.trim().toLocaleLowerCase();
   const filtered = recentThreads
@@ -235,7 +259,7 @@ export function ResearchWorkbench({ onView, onNewResearch, onOpenThread, onOpenS
                 id={activeFeed === "threads" ? "recent-research-title" : "inbox-title"}
                 className="sr-only"
               >
-                {activeFeed === "threads" ? "会话记录" : "定时消息"}
+                {activeFeed === "threads" ? "会话记录" : "消息"}
               </h3>
               <div className="workbench-card-head">
                 <div className="workbench-feed-tabs" role="tablist" aria-label="工作区动态">
@@ -244,7 +268,7 @@ export function ResearchWorkbench({ onView, onNewResearch, onOpenThread, onOpenS
                     role="tab"
                     aria-selected={activeFeed === "threads"}
                     className="workbench-feed-tab"
-                    onClick={() => setActiveFeed("threads")}
+                    onClick={() => { setMessageFilter("all"); setActiveFeed("threads"); }}
                   >
                     <span>会话记录</span>
                     {recentThreads.length > 0 && (
@@ -258,7 +282,7 @@ export function ResearchWorkbench({ onView, onNewResearch, onOpenThread, onOpenS
                     className="workbench-feed-tab"
                     onClick={() => setActiveFeed("messages")}
                   >
-                    <span>定时消息</span>
+                    <span>消息</span>
                     {messageCount > 0 && (
                       <span className="workbench-feed-count font-mono" data-alert={hasMessageError || undefined}>
                         {messageCount}
@@ -282,11 +306,11 @@ export function ResearchWorkbench({ onView, onNewResearch, onOpenThread, onOpenS
                   </div>
                 ) : (
                   messageCount > 0 && (
-                    <div className="inbox-filter-bar" role="group" aria-label="筛选定时消息">
+                    <div className="inbox-filter-bar" role="group" aria-label="筛选消息">
                       {([
                         { id: "all", label: "全部", count: messageCount },
+                        { id: "error", label: "待处理", count: errorMessageCount },
                         { id: "deliverables", label: "含交付物", count: deliverableCount },
-                        { id: "error", label: "异常", count: errorMessageCount },
                       ] as const).map(item => (
                         <button
                           key={item.id}
@@ -354,17 +378,29 @@ export function ResearchWorkbench({ onView, onNewResearch, onOpenThread, onOpenS
                     <WorkbenchMessageBanner
                       messages={cronMessages}
                       onOpenAll={() => setActiveFeed("messages")}
-                      onPreview={(runId, name) => setPreviewFile({ runId, name })}
+                      onPreview={previewDelivery}
                     />
                   )}
                 </div>
               ) : (
                 <WorkbenchMessages
                   enabled={backendReady}
+                  onOpenSource={message => {
+                    if (message.taskId) {
+                      void setTaskId(message.taskId);
+                      onView("tasks");
+                    } else if (message.threadId) onOpenThread(message.threadId);
+                    else if (message.trigger === "reminder") onView("bot");
+                    else if (["upload", "kb_upload"].includes(message.trigger)) onView("wiki");
+                    else {
+                      void setCronId(message.jobId);
+                      onView("schedule");
+                    }
+                  }}
                   messages={cronMessages}
                   error={cronMessagesError}
                   filter={messageFilter}
-                  onPreview={(runId, name) => setPreviewFile({ runId, name })}
+                  onPreview={previewDelivery}
                 />
               )}
             </section>

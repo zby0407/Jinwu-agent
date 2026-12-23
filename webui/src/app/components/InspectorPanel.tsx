@@ -9,6 +9,7 @@ import { RealtimeActivityPanel } from "@/app/components/RealtimeActivityPanel";
 import { ResourceMonitorPanel } from "@/app/components/ResourceMonitorPanel";
 import { SidebarResizeHandle, type SidebarSize } from "@/app/components/SidebarResizeHandle";
 import { WorkspacePanel } from "@/app/components/WorkspacePanel";
+import { SidebarBody } from "./MarkdownSidebar";
 import { useOptionalRealtimeActivity } from "@/providers/RealtimeActivityProvider";
 
 const tabs = [
@@ -23,6 +24,7 @@ export type InspectorTab = (typeof tabs)[number]["id"];
 
 interface InspectorPanelProps {
   open: boolean;
+  toolsOpen: boolean;
   tab: InspectorTab;
   deploymentUrl: string;
   apiKey?: string;
@@ -31,7 +33,7 @@ interface InspectorPanelProps {
   onToggle: () => void;
 }
 
-export function InspectorPanel({ open, tab, deploymentUrl, apiKey, size, onTabChange, onToggle }: InspectorPanelProps) {
+export function InspectorPanel({ open, toolsOpen, tab, deploymentUrl, apiKey, size, onTabChange, onToggle }: InspectorPanelProps) {
   const [threadId] = useQueryState("threadId");
   const activity = useOptionalRealtimeActivity();
   const runningSubAgents =
@@ -39,13 +41,13 @@ export function InspectorPanel({ open, tab, deploymentUrl, apiKey, size, onTabCh
     (activity?.state.subAgents.length ?? 0);
   const reduceMotion = useReducedMotion();
   const slideDuration = reduceMotion ? 0 : 240;
-  const [keepContent, setKeepContent] = useState(open);
+  const [keepContent, setKeepContent] = useState(toolsOpen);
   const [dragging, setDragging] = useState(false);
   const [previewExpanded, setPreviewExpanded] = useState(false);
   const canResize = open && !!size;
 
   useEffect(() => {
-    if (open) {
+    if (toolsOpen) {
       setKeepContent(true);
       return;
     }
@@ -53,7 +55,7 @@ export function InspectorPanel({ open, tab, deploymentUrl, apiKey, size, onTabCh
     // Keep the selected tab visible while the drawer slides out.
     const timer = window.setTimeout(() => setKeepContent(false), slideDuration);
     return () => window.clearTimeout(timer);
-  }, [open, slideDuration]);
+  }, [toolsOpen, slideDuration]);
 
   useEffect(() => {
     if (!canResize) setDragging(false);
@@ -105,7 +107,8 @@ export function InspectorPanel({ open, tab, deploymentUrl, apiKey, size, onTabCh
         />
       )}
       <div id={panelId} className="chat-workspace-drawer" inert={!open} aria-hidden={!open}>
-        {(open || keepContent) && (
+        <SidebarBody>
+        {(toolsOpen || keepContent) && (
           <>
             <div className="flex shrink-0 items-center gap-1 border-b border-[var(--canvas-border)] bg-[var(--surface-subtle)] p-1.5">
               <div role="tablist" aria-label="研究工作区" className="chat-inspector-tabs flex min-w-0 flex-1 items-center gap-1">
@@ -171,6 +174,7 @@ export function InspectorPanel({ open, tab, deploymentUrl, apiKey, size, onTabCh
             </div>
           </>
         )}
+        </SidebarBody>
       </div>
     </aside>
   );

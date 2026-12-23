@@ -2143,8 +2143,17 @@ async def _bot_tool(operation: str, arguments: dict[str, Any], ctx: Context) -> 
         base = Path(WORKSPACE_ROOT).expanduser().resolve()
         bot = thread_id == bot_thread_id(base)
         turn = None
-        scoped = not bot or operation in COMMAND_OPERATIONS
-        if scoped or operation in {"dispatch", "lit_search"}:
+        if (
+            bot
+            and (record.get("researchScope") or {}).get("mode") == "schedule"
+            and operation != "schedule"
+        ):
+            raise TaskError(
+                "user_confirmation_required", "定时管理回合禁止执行或派发任务。", 403
+            )
+        bound_bot = bot and operation in {"schedule", "lit_search"}
+        scoped = not bot or operation in COMMAND_OPERATIONS or bound_bot
+        if scoped or operation == "dispatch":
             from jw.workspaces import read_binding
             from jw.codex_runtime.research_control import session_state
 
@@ -2152,7 +2161,7 @@ async def _bot_tool(operation: str, arguments: dict[str, Any], ctx: Context) -> 
             # without a run. They cannot supply a file selection.
             binding = await asyncio.to_thread(read_binding, thread_id, base)
             if scoped and (
-                not operation.startswith("swarm")
+                not (operation.startswith("swarm") or bound_bot)
                 or (not bot and record.get("kind", "chat") != "chat")
                 or not binding
                 or binding.legacy
@@ -2169,13 +2178,40 @@ async def _bot_tool(operation: str, arguments: dict[str, Any], ctx: Context) -> 
                         "未能核对本轮会话和附件，请重新发送请求。",
                         403,
                     )
-                if (scoped or operation == "lit_search") and (
-                    not active or active in (record.get("completedTurns") or {})
+                if scoped and (
+                    not active
+                    or active in (record.get("completedTurns") or {})
+                    or (
+                        operation == "schedule"
+                        and (
+                            record.get("researchScope") != turn.get("scope")
+                            or (record.get("turnInputs") or {}).get(active)
+                            != turn.get("question")
+                        )
+                    )
                 ):
                     raise TaskError(
                         "turn_unavailable",
                         "尚未核对到活跃研究回合，若刚发起请稍后重试。",
                         409,
+                    )
+                if operation == "lit_search" and turn.get("network"):
+                    from jw.bot.research import swarm_command
+                    from jw.codex_runtime.network import request_text, requested_network
+
+                    text = (record.get("turnInputs") or {}).get(active) or ""
+                    request = swarm_command(text) or text
+                    if (
+                        (record.get("researchScope") or {}) != turn.get("scope")
+                        or request_text(request)[:4200] != turn.get("request")
+                        or not requested_network(request)
+                    ):
+                        raise TaskError(
+                            "turn_unavailable", "无法核对本轮联网许可。", 409
+                        )
+                if operation == "schedule":
+                    turn.update(
+                        model=record.get("model"), model_provider=record.get("provider")
                     )
                 if not bot and record.get("provider") and record.get("model"):
                     try:
@@ -2220,6 +2256,13 @@ async def _bot_tool(operation: str, arguments: dict[str, Any], ctx: Context) -> 
                 turn=turn,
             )
         )
+
+
+@mcp.tool(
+    description="金乌 bot：仅根据本轮用户原文创建、查看或取消文字提醒和已明确授权的周期运行任务。无需参数。提醒只进入首页消息，不执行内容。"
+)
+async def jw_bot_schedule(ctx: Context = None) -> str:
+    return await _bot_tool("schedule", {}, ctx)
 
 
 @mcp.tool(
@@ -2598,7 +2641,7 @@ async def jw_task_get(
 
 
 @mcp.tool(
-    description="Post progress, a blocker, or workspace files to the dispatched task. Use a new UUID mutation_id per write and reuse it only to retry the same write. artifacts items are {path: workspace-relative path, label?: name}."
+    description="Post progress, a blocker, or workspace files to the dispatched task. Set blocked=true only if user action is required and explain the reason and next step in body. Use a new UUID mutation_id per write and reuse it only to retry the same write. artifacts items are {path: workspace-relative path, label?: name}."
 )
 async def jw_task_comment(
     task_id: str,
@@ -2608,6 +2651,7 @@ async def jw_task_comment(
     ctx: Context,
     body: str = "",
     artifacts: list[dict[str, str]] | None = None,
+    blocked: bool = False,
 ) -> str:
     return await _task_tool(
         "comment",
@@ -2618,6 +2662,7 @@ async def jw_task_comment(
             "mutation_id": mutation_id,
             "body": body,
             "artifacts": artifacts,
+            "blocked": blocked,
         },
         ctx,
     )
