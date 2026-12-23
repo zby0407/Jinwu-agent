@@ -494,15 +494,14 @@ export function BackgroundCommandFloat({
 
   if (minimized) {
     return (
-      <div className="pointer-events-none absolute inset-x-0 bottom-full z-30 mb-2.5 flex justify-center px-2 sm:px-3">
-        <div className="flex w-full max-w-[960px] justify-end">
+      <div className="pointer-events-none absolute inset-x-0 bottom-full z-30 mb-2.5 flex justify-center px-2 [container-type:inline-size] sm:px-3">
         <button
           type="button"
           onClick={() => setMinimized(false)}
           aria-label="展开后台命令浮窗"
           data-testid="bg-command-float-pill"
           className={cn(
-            "pointer-events-auto inline-flex max-w-[min(360px,calc(100vw-2rem))] items-center gap-2 rounded-full border bg-background/95 px-3.5 py-2 text-xs shadow-lg backdrop-blur-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            "pointer-events-auto inline-flex min-w-0 max-w-[min(360px,calc(100vw-2rem))] items-center gap-2 rounded-full border bg-background/95 px-3.5 py-2 text-xs shadow-lg backdrop-blur-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@container(max-width:260px)]:gap-1 [@container(max-width:260px)]:px-2",
             runningCount > 0
               ? "border-emerald-500/35 hover:border-emerald-500/60"
               : "border-border/80 hover:border-border"
@@ -541,7 +540,6 @@ export function BackgroundCommandFloat({
           </span>
           <Maximize2 className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
         </button>
-        </div>
       </div>
     );
   }
@@ -551,7 +549,6 @@ export function BackgroundCommandFloat({
       className="pointer-events-none absolute inset-x-0 bottom-full z-30 mb-2.5 flex justify-center px-2 sm:px-3"
       style={{ transform: `translate3d(${offset.x}px, ${offset.y}px, 0)` }}
     >
-      <div className="flex w-full max-w-[960px] justify-end">
       <section
         aria-label="后台运行命令"
         data-testid="bg-command-float-panel"
@@ -838,7 +835,6 @@ export function BackgroundCommandFloat({
           </div>
         </div>
       </section>
-      </div>
     </div>
   );
 }
