@@ -15,6 +15,7 @@ from jw.tools import knowledge_base as tools
 from knowledge_base import compiler, literature
 from knowledge_base.growth import run_growth_cycle
 from knowledge_base.revisit import review_constraints
+from knowledge_base.scope import project_scope
 from knowledge_base.store import KnowledgeStore
 from research_planner.harness import build_natural_planner_request, build_planning_brief
 
@@ -91,7 +92,7 @@ def runtime(tmp_path, monkeypatch):
             asyncio.run(bridge.jw_lit_compare(ctx, round_id, values, **notes))
         )
 
-    with KnowledgeStore() as store:
+    with project_scope(workspace), KnowledgeStore() as store:
         monkeypatch.setattr(tools, "_STORE", store)
         run_growth_cycle(store)
         turn("first")

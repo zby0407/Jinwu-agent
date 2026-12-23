@@ -22,8 +22,7 @@ import os
 import re
 import sqlite3
 import threading
-from contextlib import contextmanager
-from contextvars import ContextVar
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -527,27 +526,44 @@ def usage_raw_counts(conn: sqlite3.Connection) -> dict[str, Any]:
     }
 
 
-_opened: ContextVar[KnowledgeStore | None] = ContextVar("opened_wiki", default=None)
+def _published_seeds(store: KnowledgeStore) -> None:
+    from .seed import _seed_entries, builtin_wiki_dir
+
+    root = builtin_wiki_dir()
+    db = default_db_path()
+    if root and db.is_file():
+        with closing(readonly_connection(db)) as conn:
+            published = dict(conn.execute(
+                "SELECT id, json_extract(provenance, '$.seed_sha256') FROM entries "
+                "WHERE status='canonical' AND created_by='builtin_seed' "
+                "AND json_extract(provenance, '$.imported_by')='builtin_seed' "
+                "AND NOT coalesce(json_extract(provenance, '$.grounding_blocked'), 0) "
+                "AND NOT EXISTS (SELECT 1 FROM entry_versions v WHERE v.entry_id=entries.id "
+                "AND v.changed_by NOT IN ('builtin_seed', 'builtin_seed_sync'))"
+            ))
+        for entry in _seed_entries(root):
+            if published.get(entry["id"]) == entry["provenance"]["seed_sha256"]:
+                store.create_entry(entry, changed_by="builtin_seed", reason="public review")
+    store._conn.execute("PRAGMA query_only=ON")
+    store.read_only = True
 
 
 @contextmanager
 def planning_store(*, read_only: bool = False):
     """Unbound briefs may use built-ins, never the operator's historical DB."""
-    opened = _opened.get()
     read_only = read_only or scope_read_only()
-    standalone = os.getenv("JW_DATA_DIR") and not os.getenv("JW_CODEX_RUNTIME_STATE_DIR")
-    if workspace() is not None or standalone:
+    if workspace() is not None:
         with KnowledgeStore(read_only=read_only) as store:
             yield store
-    elif opened is not None and not read_only:
-        yield opened
     elif not read_only:
         with TemporaryDirectory() as exports, KnowledgeStore(
             db_path=":memory:", export_dir=exports
         ) as store:
             yield store
     else:
-        raise PermissionError("Missing read-only project binding")
+        with KnowledgeStore(db_path=":memory:") as store:
+            _published_seeds(store)
+            yield store
 
 
 class KnowledgeStore:
@@ -563,7 +579,7 @@ class KnowledgeStore:
         self.db_path = Path(db_path) if db_path else default_db_path()
         self.export_dir = Path(export_dir) if export_dir else default_export_dir()
         self._lock = threading.RLock()
-        self.read_only = read_only or scope_read_only()
+        self.read_only = read_only or (scope_read_only() and str(self.db_path) != ":memory:")
         if self.read_only:
             self._conn = readonly_connection(self.db_path)
             self._conn.row_factory = sqlite3.Row
@@ -584,11 +600,9 @@ class KnowledgeStore:
         self._conn.close()
 
     def __enter__(self) -> "KnowledgeStore":
-        self._opened_token = _opened.set(self)
         return self
 
     def __exit__(self, *exc: object) -> None:
-        _opened.reset(self._opened_token)
         self.close()
 
     @contextmanager

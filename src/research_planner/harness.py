@@ -467,7 +467,7 @@ def _compact_response_contract() -> dict[str, Any]:
     }
 
 
-def _kb_brief_context(request: dict[str, Any]) -> dict[str, Any]:
+def _kb_brief_context(request: dict[str, Any], *, read_only: bool) -> dict[str, Any]:
     """Plan §5.4 #1: kb candidates + open conflicts for the planning brief.
 
     Silent-degrades to ``{}`` whenever the knowledge base is unavailable so
@@ -489,7 +489,7 @@ def _kb_brief_context(request: dict[str, Any]) -> dict[str, Any]:
             )
             if part.strip()
         )
-        with planning_store() as store:
+        with planning_store(read_only=read_only) as store:
             hits = kb_service.search(store, query, limit=5)["results"]
             pending = review_constraints(
                 store, query, hits, research_question=str(request.get("research_question") or "")
@@ -514,7 +514,9 @@ def _kb_brief_context(request: dict[str, Any]) -> dict[str, Any]:
         return {}
 
 
-def build_planning_brief(request_payload: dict[str, Any]) -> dict[str, Any]:
+def build_planning_brief(
+    request_payload: dict[str, Any], *, read_only: bool = False
+) -> dict[str, Any]:
     request = validate_planner_request(request_payload)
     audit = audit_harness()
     brief = {
@@ -587,7 +589,7 @@ def build_planning_brief(request_payload: dict[str, Any]) -> dict[str, Any]:
             "run ids, hashes, execution results, tool bindings, or prose to the response object."
         ),
     }
-    brief.update(_kb_brief_context(request))
+    brief.update(_kb_brief_context(request, read_only=read_only))
     if any(check.get("inquiry_id") for check in brief.get("pending_evidence", [])):
         brief["hard_boundaries"].append(
             "If relying on a pending abstract, cite its DOI, URL or source ID beside the claim. Report contrasting conditions and their respective outcomes together. Unknown peer review status does not mean unreviewed."

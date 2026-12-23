@@ -21,6 +21,7 @@ for candidate in (str(SRC), str(ROOT)):
         sys.path.insert(0, candidate)
 
 from knowledge_base import service as kb_service  # noqa: E402
+from knowledge_base.scope import project_scope  # noqa: E402
 from knowledge_base.store import KnowledgeStore  # noqa: E402
 from research_planner.harness import (  # noqa: E402
     build_natural_planner_request,
@@ -46,6 +47,7 @@ class WiringTestCase(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="kb_wiring_test_")
+        self.enterContext(project_scope(self.tmp))
         self._old_env = {
             key: os.environ.get(key) for key in ("JW_DATA_DIR", "JW_KB_EXPORT_DIR")
         }

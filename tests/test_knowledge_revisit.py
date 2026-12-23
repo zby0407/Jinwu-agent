@@ -13,6 +13,7 @@ from knowledge_base.context import render_knowledge_context
 from knowledge_base.contracts import ContractError
 from knowledge_base.distill_pipeline import prioritize_distill_queue
 from knowledge_base.growth import run_growth_cycle
+from knowledge_base.scope import project_scope
 from knowledge_base.store import KnowledgeStore
 from research_planner.harness import build_natural_planner_request, build_planning_brief
 
@@ -47,7 +48,7 @@ def wiki(tmp_path, monkeypatch):
     monkeypatch.setenv("JW_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("JW_KB_EXPORT_DIR", str(tmp_path / "wiki"))
     monkeypatch.setattr(hook, "_memory_context", lambda *_: "")
-    with KnowledgeStore() as store:
+    with project_scope(tmp_path), KnowledgeStore() as store:
         monkeypatch.setattr(tools, "_STORE", store)
         run_growth_cycle(store)
         yield store
@@ -72,6 +73,20 @@ def ask(workspace, query):
     return packet, "\n".join(c["text"] for c in pending)
 
 
+@pytest.fixture
+def single_edition(wiki):
+    page = wiki.get_entry(DATA)
+    page["title"] = "JW-FD_V2 十五年多模态太阳耀斑预测数据集与官方基线"
+    page["content"]["collection_method"] = (
+        "- **规模**：3,083 个独立 NOAA 活动区，2,003,969 帧时空配准的 600×600 像素磁图裁剪，关联 18,986 条 NOAA XRA 耀斑记录。"
+    )
+    page["version"] += 1
+    wiki.update_entry(
+        page, changed_by="fixture", reason="Freeze the single-edition b10851773 Wiki"
+    )
+
+
+@pytest.mark.usefixtures("single_edition")
 def test_same_flare_question_before_after_and_recheck(wiki, tmp_path):
     original = wiki.get_entry(DATA)
     pages = wiki._conn.execute(

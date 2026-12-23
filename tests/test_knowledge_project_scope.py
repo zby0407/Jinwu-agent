@@ -11,7 +11,13 @@ from jw.tools import knowledge_base as tools
 from knowledge_base import compiler
 from knowledge_base.growth import run_growth_cycle
 from knowledge_base.scope import project_scope
-from knowledge_base.store import KnowledgeStore, default_db_path, default_export_dir
+from knowledge_base.seed import ensure_builtin_wiki
+from knowledge_base.store import (
+    KnowledgeStore,
+    default_db_path,
+    default_export_dir,
+    planning_store,
+)
 from research_planner.harness import build_natural_planner_request, build_planning_brief
 
 QUESTION = "Does coronal loop damping depend on oscillation amplitude?"
@@ -183,4 +189,46 @@ def test_review_never_creates_or_mutates_a_wiki(bind, monkeypatch):
 
     before = snapshot()
     assert PRIVATE in str(hook._handle(payload))
+    assert snapshot() == before
+
+
+def test_unbound_review_only_projects_published_public_seeds(bind, monkeypatch):
+    db = default_db_path()
+    request = build_natural_planner_request(QUESTION)
+    assert not build_planning_brief(request, read_only=True)["related_candidates"]
+    assert not db.parent.exists() and not default_export_dir().exists()
+    with KnowledgeStore() as legacy:
+        ensure_builtin_wiki(legacy)
+        private_id = _record(legacy)
+        run_growth_cycle(legacy)
+        edited = legacy.get_entry("kb_data_source_hmi_sharp_001")
+        edited["version"] += 1
+        edited["title"] = PRIVATE
+        legacy.update_entry(edited, changed_by="human", reason="project notes")
+        assert PRIVATE not in str(build_planning_brief(request))
+        assert PRIVATE not in str(build_planning_brief(request, read_only=True))
+    files = [db.parent, default_export_dir()]
+
+    def snapshot():
+        return {
+            p: (p.stat().st_mtime_ns, p.stat().st_size)
+            for root in files
+            for p in root.rglob("*")
+            if p.is_file()
+        }
+
+    before = snapshot()
+    with planning_store(read_only=True) as store:
+        assert store.read_only
+        assert store.get_entry("kb_data_source_jw_fd_v2_001")
+        assert not store.get_entry(private_id)
+        assert not store.get_entry(edited["id"])
+        assert not store.get_lit_source("fixture:private")
+        assert not store._conn.execute("SELECT 1 FROM lit_inquiries").fetchone()
+        assert store._conn.execute("PRAGMA query_only").fetchone()[0] == 1
+    monkeypatch.delenv("JW_CODEX_RUNTIME_STATE_DIR")
+    for readonly in (False, True):
+        brief = build_planning_brief(request, read_only=readonly)
+        assert PRIVATE not in str(brief)
+        assert not brief["pending_evidence"]
     assert snapshot() == before
