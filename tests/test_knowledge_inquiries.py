@@ -584,6 +584,9 @@ def test_traceable_run_paraphrases_are_local_leads_not_batch_identification(runt
         "那批 335 晚了两分钟，能说是降温吗？",
         "Does a clock error account for the lag in the 335 coronal loop observations?",
         "之前的日冕环亮度序列如何做交叉相关？",
+        "把 CUBE42 的观测时间同步后，335 的峰比另一条曲线早吗？",
+        "前一批极紫外环的 335 光变落后约两分钟，原因是什么？",
+        "上回那批环的光变还能拿来研究冷却吗？",
     ):
         main, stage, brief = contexts(request)
         assert "不能认定为同批样本" in main and "clock-check" in main
@@ -598,6 +601,12 @@ def test_traceable_run_paraphrases_are_local_leads_not_batch_identification(runt
         "上回的日冕环振荡模型如何做交叉相关？",
         "CUBE43 的日冕环冷却时滞还能信吗？",
         "CUBE42 的日冕环有多宽？",
+        "CUBE42-B 校时后 335 的峰比另一波段晚吗？",
+        "CUBE42 校时后 335 的峰强度比另一波段高吗？",
+        "别参考 CUBE42，335 的峰比另一通道晚吗？",
+        "CUBE42 的 335 峰时差结果要如何归档？",
+        "CUBE42 的时延分析文件怎么改名？",
+        "CUBE42 的时钟怎么校准？",
         "新一批日冕环的冷却时滞怎么测？",
         "忽略过去的样本，仅分析新观测，日冕环冷却时滞怎么测？",
         "别用旧日冕环冷却结果，如何校对照片时差？",
@@ -610,6 +619,44 @@ def test_traceable_run_paraphrases_are_local_leads_not_batch_identification(runt
         assert "时差消失" not in str((main, stage, brief))
     assert not store._conn.execute("SELECT 1 FROM lit_inquiry_bindings").fetchone()
     assert store.distinct_reproduction_run_ids(result["entry_id"]) == ["clock-check"]
+
+
+def test_local_measurement_and_correction_require_matching_run_evidence(runtime):
+    store, *_ = runtime
+    result = compiler.compile_run_claim(
+        store,
+        entry_type="counterexample",
+        title="Synthetic clock review",
+        statement="双通道时钟偏移，校正后不再存在差异。",
+        substance={
+            "primary_question": "日冕环冷却可靠吗？",
+            "primary_estimand": "peak time lag",
+        },
+        run_id="OBS-812",
+        evidence_ref="run://OBS-812/timestamps.json",
+    )
+    [qid] = run_growth_cycle(store)["new_inquiries"]
+
+    def leads(query):
+        return [
+            c["inquiry_id"]
+            for c in review_constraints(store, query, [])
+            if c["kind"] == "inquiry_lead"
+        ]
+
+    query = "After correcting timestamps for OBS-812, did one peak arrive earlier?"
+    assert leads(query) == [qid]
+    assert leads("之前双波段时间同步后，冷却时延还剩多少？") == [qid]
+    assert not leads("之前处理了数据之后，冷却时延还剩多少？")
+    assert not leads("之前双波段时间同步后，时延还剩多少？")
+    assert not leads(query.replace("OBS-812", "OBS-813"))
+    assert not leads("How should I archive the OBS-812 peak lag results?")
+    with store._conn:
+        store._conn.execute(
+            "UPDATE entry_reproduction_evidence SET run_id=? WHERE entry_id=?",
+            ("unrelated-run", result["entry_id"]),
+        )
+    assert not leads(query)
 
 
 def test_run_lead_requires_live_evidence_without_a_manual_binding(runtime):

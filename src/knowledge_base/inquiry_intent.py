@@ -155,18 +155,23 @@ class InquiryIntent:
 
 
 _OTHER_SAMPLE = re.compile(
-    r"另(?:外|一|外一)?批|不同批|新[的一]?批|全新|不沿用|不引用|不复用|别引用|不采用|"
-    r"剔除|弃用|丢弃|忽略|撇开|不谈|不参考|不再用|换[了成用]?新|(?:只|仅)(?:看|用|分析)新|"
+    r"(?:另(?:外|一|外一)?|不同|新[的一]?)(?:批|组|样本|数据)|全新|"
+    r"(?:没有|无)(?:交集|重叠)|(?:不|勿|别)(?:再)?(?:参考|回看|沿用|复用|引用|使用|提及|采用)|"
+    r"剔除|弃用|丢弃|忽略|撇开|不谈|不再用|换[了成用]?新|(?:只|仅)(?:看|用|分析)新|"
     r"\b(?:different|another|new|independent)\s+(?:sample|cohort|batch|dataset)|"
     r"\b(?:ignore|discard|exclude|skip|discarded|excluded|do not use|don't use)\b",
     re.I,
 )
 _OPERATIONS = re.compile(
-    r"排版|重命名|改名|导出|图例|字体|\b(?:export|rename|layout|legend|font)\b", re.I
+    r"排版|重新?命名|改名|更名|导出|图例|字体|归档|打包|压缩包|匿名(?:化|编号)|"
+    r"\b(?:export|renam(?:e|ing)|layout|legend|font|archiv(?:e|ing)|zip)\b",
+    re.I,
 )
-_SAMPLE_CODE = re.compile(r"(?<![a-z0-9])[a-z]+[-_]?\d+[a-z0-9]*(?![a-z0-9])", re.I)
+_SAMPLE_CODE = re.compile(
+    r"(?<![a-z0-9])[a-z]+[-_]?\d+[a-z0-9]*(?:[-_][a-z0-9]+)*(?![a-z0-9])", re.I
+)
 _REUSE = re.compile(
-    r"上次|上回|先前|之前|那批|这批|同一批|同批|沿用|复用|接着|继续|"
+    r"(?:上|前)一?(?:次|回|轮|批|组)|先前|之前|那批|这批|同一批|同批|沿用|复用|接着|继续|"
     r"\b(?:same|previous|earlier|last time|reuse|continue)\b"
 )
 _DURATION = re.compile(
@@ -182,6 +187,28 @@ _TIME_MEASURE = re.compile(
 _PHOTOMETRY = re.compile(
     r"光变|亮度|光强|波段|通道|\b(?:light[ -]?curves?|bands?|channels?)\b"
 )
+_LOOP = re.compile(r"(?<![循境])环(?!境)|\bloops?\b", re.I)
+_EVENT = re.compile(r"峰|变亮|光变|\b(?:peaks?|brighten\w*|light[ -]?curves?)\b", re.I)
+_ORDER = re.compile(
+    r"比.{1,20}[早晚]|(?:还|仍|更|最)[早晚]|[早晚](?:还是|或)[早晚]|(?:落后|提前|晚|早).{0,8}(?:秒|分钟)|"
+    r"\b(?:earlier|later|ahead of|behind|peaks? (?:before|after|first|last))\b",
+    re.I,
+)
+_PAIRED = re.compile(
+    r"(?:双|两(?:个)?|2\s*)(?:通道|路|波段)|\b(?:two|dual)[ -](?:channels?|bands?)\b"
+)
+
+
+def _corrected_timing(text: str) -> bool:
+    return bool(
+        re.search(r"校时|对时", text)
+        or (
+            re.search(r"时间|时钟|\b(?:clock|timing|time|timestamps?)\b", text)
+            and re.search(
+                r"校正|修正|对齐|同步|核对|校准|\b(?:align|correct|sync)\w*", text
+            )
+        )
+    )
 
 
 def _timing_anchors(text: str):
@@ -216,9 +243,9 @@ def _run_facets(text: str):
         r"等离子体|日冕|极紫外|\b(?:plasma|coronal|euv)\b", text, re.I
     ):
         objects.update(("corona", "loop"))
-    if re.search(
+    if _LOOP.search(text) and re.search(
         r"(?<![a-z])(?:aia|euv)(?![a-z])|极紫外|波段", text, re.I
-    ) and re.search(r"(?<![循境])环(?!境)|\bloops?\b", text, re.I):
+    ):
         objects.update(("corona", "loop"))
     return objects, goals, scope
 
@@ -235,8 +262,14 @@ class RunRecall:
         )
         self.facets = _run_facets(self.text)
         self.codes = set(_SAMPLE_CODE.findall(self.text))
+        self.event_order = any(
+            _EVENT.search(clause) and _ORDER.search(clause)
+            for clause in re.split(r"[,，。.；;?!？！]", self.text)
+        )
 
-    def matches(self, question: str, observation: str) -> bool:
+    def matches(
+        self, question: str, observation: str, *, estimand: str, run_ref: str
+    ) -> bool:
         if self.excluded:
             return False
         if not re.search(
@@ -246,6 +279,8 @@ class RunRecall:
             return False
         subjects, wanted, scope = self.facets
         objects, goals, qualifiers = _run_facets(question)
+        if estimand and "lag" in _run_facets(estimand)[1]:
+            goals.add("lag")
         if (
             not goals
             or not qualifiers <= scope
@@ -253,15 +288,43 @@ class RunRecall:
         ):
             return False
         source = (question + " " + observation).casefold()
-        if self.codes and not self.codes <= set(_SAMPLE_CODE.findall(source)):
+        if self.codes and not self.codes <= set(
+            _SAMPLE_CODE.findall(source + " " + run_ref.casefold())
+        ):
             return False
+        reuse = bool(self.codes or _REUSE.search(self.text))
         same_subject = len(objects) >= 2 and objects <= subjects
+        if (
+            reuse
+            and objects == {"corona", "loop"}
+            and _LOOP.search(self.text)
+            and _PHOTOMETRY.search(self.text)
+            and "cooling" in goals & wanted
+        ):
+            same_subject = True
         identified = bool(self.codes or same_subject)
         if identified and goals <= wanted:
             return True
         if "lag" not in goals:
             return False
-        reuse = bool(self.codes or _REUSE.search(self.text))
+        corrected = _corrected_timing(observation.casefold()) and _corrected_timing(
+            self.text
+        )
+        if reuse and corrected:
+            if (
+                identified
+                and _EVENT.search(estimand)
+                and _EVENT.search(self.text)
+                and (self.event_order or _TIME_MEASURE.search(self.text))
+            ):
+                return True
+            if (
+                "cooling" in goals
+                and goals <= wanted
+                and _PAIRED.search(self.text)
+                and _PAIRED.search(source)
+            ):
+                return True
         if reuse and identified:
             if goals & wanted and (self.codes or goals - wanted == {"lag"}):
                 return True
@@ -272,6 +335,8 @@ class RunRecall:
         known_channels, known_offsets = _timing_anchors(source)
         if not channels & known_channels:
             return False
+        if identified and (reuse or corrected) and self.event_order:
+            return True
         if "lag" in wanted and (
             (same_subject and (reuse or clock_check))
             or (reuse and "cooling" in goals & wanted)

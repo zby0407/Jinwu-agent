@@ -269,6 +269,7 @@ def matching_inquiries(conn, query, *, research_question=""):
     if not request:
         return
     seen = set()
+    recall = RunRecall(request)
     bindings = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE name='lit_inquiry_bindings'"
     ).fetchone()
@@ -278,13 +279,25 @@ def matching_inquiries(conn, query, *, research_question=""):
             "WHERE b.request_key=? ORDER BY i.id DESC LIMIT 10",
             (_request_key(request),),
         ):
+            if item["origin"].startswith("run:") and recall.excluded:
+                continue
             if _request_anchors(request, item) is None:
                 continue
             seen.add(item["id"])
             yield item, False
-    recall = RunRecall(request)
     leads = []
-    for row in conn.execute("SELECT * FROM lit_inquiries ORDER BY id DESC LIMIT 100"):
+    for row in conn.execute("""
+        SELECT i.*, e.source_ref AS run_ref,
+               json_extract(e.provenance,'$.claim_substance.primary_estimand') AS estimand
+        FROM lit_inquiries i LEFT JOIN entries e ON i.entry_id=e.id AND i.origin='run:'||e.id
+        AND e.source_type='historical_run' AND e.status IN ('candidate','canonical')
+        AND COALESCE(json_extract(e.provenance,'$.grounding_blocked'),0)=0
+        AND EXISTS (
+            SELECT 1 FROM entry_reproduction_evidence r
+            WHERE r.entry_id=e.id AND r.run_id=e.source_ref AND r.evidence_ref<>''
+        )
+        ORDER BY i.id DESC LIMIT 100
+    """):
         if row["id"] in seen:
             continue
         run = row["entry_id"] and row["origin"] == "run:" + row["entry_id"]
@@ -296,14 +309,11 @@ def matching_inquiries(conn, query, *, research_question=""):
         ):
             seen.add(row["id"])
             yield row, False
-        elif (
-            run
-            and recall.matches(row["question"], row["prior"])
-            and conn.execute(
-                "SELECT 1 FROM entry_reproduction_evidence WHERE entry_id=? "
-                "AND run_id<>'' AND evidence_ref<>'' LIMIT 1",
-                (row["entry_id"],),
-            ).fetchone()
+        elif row["run_ref"] and recall.matches(
+            row["question"],
+            row["prior"],
+            estimand=row["estimand"] or "",
+            run_ref=row["run_ref"],
         ):
             leads.append(row)
     if seen:
