@@ -77,12 +77,22 @@ def render_markdown(entry: dict[str, Any]) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+def write_entry_page(
+    entry: dict[str, Any], export_dir: str | Path, *, overwrite: bool = True
+) -> Path:
+    """Write a page; batch importers refresh the catalog after the last page."""
+    path = export_path(entry, export_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = render_markdown(entry)
+    with path.open("w" if overwrite else "x", encoding="utf-8") as page:
+        page.write(text)
+    return path
+
+
 def export_entry(entry: dict[str, Any], export_dir: str | Path) -> Path:
     """Write one entry and refresh the LLM-Wiki navigation files."""
 
-    path = export_path(entry, export_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(render_markdown(entry), encoding="utf-8")
+    path = write_entry_page(entry, export_dir)
     refresh_wiki_catalog(export_dir, changed_entry=entry)
     return path
 
@@ -304,15 +314,10 @@ def _render_overview(entries: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def _append_log(root: Path, entry: dict[str, Any]) -> None:
-    path = root / "log.md"
-    marker = f"<!-- {entry.get('id')}:v{entry.get('version', 1)} -->"
-    existing = path.read_text(encoding="utf-8") if path.is_file() else "# Wiki Log\n"
-    if marker in existing:
-        return
+def _log_block(entry: dict[str, Any], marker: str) -> str:
     updated_at = str(entry.get("updated_at") or "")
     date = updated_at[:10] if updated_at else "unknown-date"
-    block = (
+    return (
         f"\n## [{date}] compile | {entry.get('title') or entry.get('id')}\n\n"
         f"{marker}\n"
         f"- id: `{entry.get('id')}`\n"
@@ -320,11 +325,13 @@ def _append_log(root: Path, entry: dict[str, Any]) -> None:
         f"- status: `{entry.get('status')}`\n"
         f"- version: {entry.get('version', 1)}\n"
     )
-    path.write_text(existing.rstrip() + "\n" + block, encoding="utf-8")
 
 
 def refresh_wiki_catalog(
-    export_dir: str | Path, *, changed_entry: dict[str, Any] | None = None
+    export_dir: str | Path,
+    *,
+    changed_entry: dict[str, Any] | None = None,
+    changed_entries: list[dict[str, Any]] | None = None,
 ) -> None:
     """Maintain the source-independent Markdown navigation layer.
 
@@ -348,5 +355,16 @@ def refresh_wiki_catalog(
         log_path = root / "log.md"
         if not log_path.exists():
             log_path.write_text("# Wiki Log\n", encoding="utf-8")
-        if changed_entry is not None:
-            _append_log(root, changed_entry)
+        changes = [changed_entry] if changed_entry is not None else changed_entries
+        if changes:
+            existing = log_path.read_text(encoding="utf-8")
+            blocks = {}
+            for item in changes:
+                marker = f"<!-- {item['id']}:v{item.get('version', 1)} -->"
+                if marker not in existing:
+                    blocks[marker] = _log_block(item, marker)
+            if blocks:
+                log_path.write_text(
+                    existing.rstrip() + "\n" + "".join(blocks.values()),
+                    encoding="utf-8",
+                )
