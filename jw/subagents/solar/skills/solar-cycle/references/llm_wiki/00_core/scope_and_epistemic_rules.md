@@ -4,6 +4,10 @@
 
 The built-in Wiki supports a bounded AI Scientist workflow centered on:
 
+- [Solar physics research](../05_research/index.md): interior structure and
+  flows, photospheric evolution, atmospheric transport and heating, radio and
+  spectroscopic diagnostics, observing systems, simulation and inference.
+  A physical measurement or inversion is not implicitly a forecast.
 - Solar Cycle 26 trend assessment with an explicit uncertainty range.
 - Physical interpretation through solar-cycle and dynamo mechanisms.
 - Polar-field precursor evidence and its limited historical sample.
@@ -13,6 +17,9 @@ The built-in Wiki supports a bounded AI Scientist workflow centered on:
   forecasts with explicit issue times and prediction windows.
 - Active-region and flare context where it informs solar-cycle tasks or
   prevents misuse of short-duration event data.
+- Retrospective design and verification of CME arrival, solar wind, proton
+  warnings and geomagnetic response. A flare is neither a required trigger nor
+  a sufficient label. No task here authorizes live operational alerts.
 
 The Wiki does not authorize fabricated or retrospectively issued forecasts,
 creation of unobserved numerical values, or a claim that one statistical
@@ -77,12 +84,10 @@ The first five provide stable built-in domain grounding. `finding` and
 
 ## Canonical promotion boundary
 
-A candidate may become canonical only through at least one path defined by the
-system design:
-
-- independent cross-run reproduction without an unresolved counterexample;
-- direct support from peer-reviewed literature or an authoritative textbook;
-- explicit domain-expert approval.
+Curated seed pages are reviewed with their sources and applicability limits.
+Runtime candidates go through the service's reproduction and conflict gates.
+A citation, a retrieval receipt, a successful simulation or a review note
+alone is not a promotion.
 
 Promotion records its reason, supporting sources or run ids, reviewer, scope,
 and version. Deprecated entries are retained with the reason and replacement.

@@ -476,7 +476,9 @@ def _kb_brief_context(request: dict[str, Any]) -> dict[str, Any]:
 
     try:
         from knowledge_base import service as kb_service
+        from knowledge_base.seed import auto_seed_enabled, ensure_builtin_wiki
         from knowledge_base.store import KnowledgeStore
+        from knowledge_base.topics import match_topics
     except Exception:  # noqa: BLE001
         return {}
     try:
@@ -490,6 +492,12 @@ def _kb_brief_context(request: dict[str, Any]) -> dict[str, Any]:
         )
         store = KnowledgeStore()
         try:
+            if auto_seed_enabled() and any(
+                store.get_entry(entry_id) is None
+                for ids in match_topics(query).values()
+                for entry_id in ids
+            ):
+                ensure_builtin_wiki(store)
             hits = kb_service.search(store, query, limit=5)["results"]
             open_conflicts = kb_service.conflicts(store)["conflicts"]
         finally:
@@ -503,6 +511,7 @@ def _kb_brief_context(request: dict[str, Any]) -> dict[str, Any]:
                     "status": hit["status"],
                     "confidence": hit["confidence"],
                     "valid_range": hit.get("valid_range", ""),
+                    "source_ref": hit["source_ref"],
                 }
                 for hit in hits
             ],

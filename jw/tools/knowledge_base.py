@@ -11,7 +11,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import threading
 import uuid
 from pathlib import Path
@@ -33,7 +32,7 @@ from knowledge_base import benchmarks  # noqa: E402
 from knowledge_base import context as knowledge_context  # noqa: E402
 from knowledge_base import growth, literature, probes, service  # noqa: E402
 from knowledge_base.contracts import ContractError  # noqa: E402
-from knowledge_base.seed import ensure_builtin_wiki  # noqa: E402
+from knowledge_base.seed import auto_seed_enabled, ensure_builtin_wiki  # noqa: E402
 from knowledge_base.store import KnowledgeStore  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -44,15 +43,6 @@ _DISTILL_BINDINGS: dict[str, dict[str, Any]] = {}
 _ACTIVE_DISTILL_BINDINGS: dict[str, str] = {}
 
 
-def _auto_seed_enabled() -> bool:
-    return os.getenv("JW_KB_AUTO_SEED", "1").strip().lower() not in {
-        "0",
-        "false",
-        "no",
-        "off",
-    }
-
-
 def _get_store() -> KnowledgeStore:
     """Shared store; seed missing built-in Wiki pages exactly once."""
 
@@ -61,7 +51,7 @@ def _get_store() -> KnowledgeStore:
         with _STORE_LOCK:
             if _STORE is None:
                 store = KnowledgeStore()
-                if _auto_seed_enabled():
+                if auto_seed_enabled():
                     try:
                         stats = ensure_builtin_wiki(store)
                         if stats["inserted"] or stats["errors"]:

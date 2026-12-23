@@ -1,11 +1,17 @@
-# Solar-Cycle Co-Scientist Built-in LLM Wiki
+# Solar Physics Co-Scientist Built-in LLM Wiki
 
 This directory is the versioned, model-facing knowledge skeleton for the
 Solar-Cycle Co-Scientist. Its design basis is
 `docs/architecture/2026-06-20-solar-cycle-co-scientist-design.md`.
 
-The Wiki is intentionally bounded. It exists to support the project's concrete
-research tasks:
+Start with the [solar physics subject guide](05_research/index.md) for
+interior and photospheric physics, atmospheric physics, diagnostics,
+instrumentation and methods. Select the relevant topics only. A non-forecast
+question does not require a forecast benchmark or a solar-cycle backtest.
+The [evidence ledger guide](_meta/sources/discipline_evidence.md) distinguishes
+source records from works, product families and independent tests.
+
+Existing cycle, flare and Sun–Earth tasks:
 
 1. Solar Cycle 26 trend assessment with mechanism interpretation.
 2. Polar-field precursor hypothesis review.
@@ -16,6 +22,10 @@ research tasks:
 6. Leakage-controlled full-disk or active-region solar-flare probability
    forecast design and verification.
 7. Secondary active-region and flare context needed by solar-cycle tasks.
+8. CME eruption, propagation, Earth impact and arrival verification.
+9. Background solar wind, high-speed streams and IMF recurrence tests.
+10. Solar energetic particle onset and proton warning verification.
+11. L1 coupling and independent Kp and Dst verification.
 
 It is not a dump of the JSONbook corpus and it is not a general astronomy
 encyclopedia. JSONbook is an offline reference collection used to write and
@@ -25,13 +35,16 @@ directory.
 The [solar research evidence map](_meta/sources/solar_research_evidence.md)
 links supporting chapters, papers and product versions to the entries they
 constrain. It is a review aid, not a runtime seed or an independent replication.
+The [Sun–Earth evidence map](_meta/sources/sun_earth_evidence.md) records the
+second selection, including excluded sources and limits on each use.
 
 ## Runtime reading contract
 
 1. Always read the files listed under `always_load` in
    `_meta/manifest.yaml`.
-2. Select one task bundle from `_meta/manifest.yaml`.
-3. Read that bundle's module indexes and available entry files.
+2. Select the relevant task bundle from `_meta/manifest.yaml`; for linked
+   [Sun–Earth tasks](45_sun_earth/index.md) select each target separately.
+3. Read the selected module indexes and available entry files.
 4. Cite material Wiki entry ids in downstream structured artifacts.
 5. Preserve every entry's `valid_range`, uncertainty, proxy limitation, and
    correlation-versus-mechanism boundary.
@@ -39,6 +52,12 @@ constrain. It is a review aid, not a runtime seed or an independent replication.
    gap from model memory and present it as canonical.
 
 This is deterministic task-based loading, not embedding or vector retrieval.
+For a new research topic, keep its ordered `entry_ids` in
+`_meta/research_topics.json` aligned with the manifest's `seed_entries`.
+`aliases` are literal terms; `co_mentions` can join distinct instruments;
+`translations` map English terminology to Chinese search terms. Questions
+and evidence layers are navigation and review aids, not query templates.
+The live database, not a static index, determines eligibility and version.
 Explicit flare forecasts load the `flare_forecast` task bundle and follow the
 shared `solar-flare-forecasting` skill; they do not require a new sub-agent.
 
@@ -87,10 +106,12 @@ blocks affected grounding until fresh task-bound evidence is ingested.
 
 ```text
 00_core/                         always-loaded scientific boundaries and maps
+05_research/                     subject navigation and cross-disciplinary tasks
 10_solar_cycle/                  cycle morphology, Hale cycle, Waldmeier context
 20_dynamo_and_polar_field/       dynamo mechanisms and polar precursor physics
 30_indicators_and_features/      observables, proxies, features, drift semantics
 40_active_regions_and_flares/    active-region and flare context
+45_sun_earth/                    eruption, heliospheric transport and response
 50_data_sources/                 source, calibration, coverage, and bias knowledge
 60_experiment_paradigms/         standard tests, backtests, ablations, diagnostics
 70_hypothesis_templates/         reusable falsifiable hypothesis structures
