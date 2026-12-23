@@ -466,11 +466,21 @@ class KnowledgeStore:
         db_path: str | Path | None = None,
         *,
         export_dir: str | Path | None = None,
+        read_only: bool = False,
     ) -> None:
         self.db_path = Path(db_path) if db_path else default_db_path()
         self.export_dir = Path(export_dir) if export_dir else default_export_dir()
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        if read_only:
+            uri = self.db_path.resolve().as_uri() + "?mode=ro"
+            if not Path(f"{self.db_path}-wal").exists():
+                uri += "&immutable=1"
+            elif not Path(f"{self.db_path}-shm").exists():
+                raise sqlite3.OperationalError("WAL requires recovery before review")
+            self._conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
+            self._conn.row_factory = sqlite3.Row
+            return
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
         # check_same_thread=False: the store is shared across async-subagent
         # worker threads; statement serialization is left to the driver and
         # multi-statement writes to ``_locked`` (see above).

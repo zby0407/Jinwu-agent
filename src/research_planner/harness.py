@@ -467,7 +467,7 @@ def _compact_response_contract() -> dict[str, Any]:
     }
 
 
-def _kb_brief_context(request: dict[str, Any]) -> dict[str, Any]:
+def _kb_brief_context(request: dict[str, Any], *, read_only: bool) -> dict[str, Any]:
     """Plan §5.4 #1: kb candidates + open conflicts for the planning brief.
 
     Silent-degrades to ``{}`` whenever the knowledge base is unavailable so
@@ -476,32 +476,37 @@ def _kb_brief_context(request: dict[str, Any]) -> dict[str, Any]:
 
     try:
         from knowledge_base import service as kb_service
+        from knowledge_base.context import brief_candidates, supports_wiki_query
         from knowledge_base.seed import auto_seed_enabled, ensure_builtin_wiki
-        from knowledge_base.store import KnowledgeStore
-        from knowledge_base.topics import match_topics
+        from knowledge_base.store import KnowledgeStore, default_db_path
+        from knowledge_base.topics import included_text
     except Exception:  # noqa: BLE001
         return {}
     try:
-        query = " ".join(
-            part
-            for part in (
-                str(request.get("task_name", "")).replace("_", " "),
-                str(request.get("research_question", "")),
-            )
-            if part.strip()
+        question = str(request["research_question"])
+        query = included_text(question).strip()
+        empty = {"related_candidates": [], "open_conflicts": []}
+        if not query or not supports_wiki_query(query):
+            return empty
+        review = re.search(
+            r"只读|(?:仅|只|离线)(?:做|进行)?(?:复核|复算|审查|审计)|暂停新的实验|"
+            r"仅允许读取|禁止写入|不要写入|\bread[- ]only\b|\breview only\b",
+            question,
+            re.I,
         )
-        store = KnowledgeStore()
-        try:
-            if auto_seed_enabled() and any(
-                store.get_entry(entry_id) is None
-                for ids in match_topics(query).values()
-                for entry_id in ids
-            ):
+        read_only = read_only or bool(review) or not auto_seed_enabled()
+        if read_only and not default_db_path().is_file():
+            return empty
+        with KnowledgeStore(read_only=read_only) as store:
+            if not read_only:
                 ensure_builtin_wiki(store)
-            hits = kb_service.search(store, query, limit=5)["results"]
-            open_conflicts = kb_service.conflicts(store)["conflicts"]
-        finally:
-            store.close()
+            hits = brief_candidates(store, query)
+            ids = {hit["id"] for hit in hits}
+            open_conflicts = [
+                item
+                for item in kb_service.conflicts(store)["conflicts"]
+                if item["canonical_id"] in ids or item["candidate_id"] in ids
+            ]
         return {
             "related_candidates": [
                 {
@@ -521,7 +526,9 @@ def _kb_brief_context(request: dict[str, Any]) -> dict[str, Any]:
         return {}
 
 
-def build_planning_brief(request_payload: dict[str, Any]) -> dict[str, Any]:
+def build_planning_brief(
+    request_payload: dict[str, Any], *, read_only: bool = False
+) -> dict[str, Any]:
     request = validate_planner_request(request_payload)
     audit = audit_harness()
     brief = {
@@ -593,7 +600,7 @@ def build_planning_brief(request_payload: dict[str, Any]) -> dict[str, Any]:
             "run ids, hashes, execution results, tool bindings, or prose to the response object."
         ),
     }
-    brief.update(_kb_brief_context(request))
+    brief.update(_kb_brief_context(request, read_only=read_only))
     return brief
 
 

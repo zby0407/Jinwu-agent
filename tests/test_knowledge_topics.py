@@ -7,9 +7,13 @@ import yaml
 
 from jw.codex_runtime.hook import _wiki_context
 from jw.tools import knowledge_base
-from knowledge_base import service
-from knowledge_base.context import _load_bundle_entry_ids, build_knowledge_context
-from knowledge_base.export import export_path
+from knowledge_base import export, seed, service
+from knowledge_base.context import (
+    _detect_domain_bundles,
+    _load_bundle_entry_ids,
+    build_knowledge_context,
+)
+from knowledge_base.export import export_path, render_markdown
 from knowledge_base.seed import _seed_entries, builtin_wiki_dir, ensure_builtin_wiki
 from knowledge_base.store import KnowledgeStore
 from knowledge_base.topics import _normalize, match_topics
@@ -108,6 +112,74 @@ def test_no_implicit_import_when_disabled(wiki, monkeypatch):
     assert not knowledge_base._get_store().search()
 
 
+def test_review_brief_does_not_initialize_or_repair_the_wiki(wiki, monkeypatch):
+    request = build_natural_planner_request("Can we recover DEM?")
+    for question in (
+        "仅复核 DEM 数据",
+        "只读模式：复核 JW-FD",
+        "Read-only review of DEM",
+    ):
+        brief = build_planning_brief(build_natural_planner_request(question))
+        assert brief["related_candidates"] == brief["open_conflicts"] == []
+    assert not build_planning_brief(request, read_only=True)["related_candidates"]
+    assert not (wiki / "knowledge.db").exists()
+    assert not (wiki / "export").exists()
+    with KnowledgeStore() as store:
+        ensure_builtin_wiki(store)
+        (store.export_dir / "index.md").unlink()
+        assert build_planning_brief(request, read_only=True)["related_candidates"]
+    before = {p: p.stat().st_mtime_ns for p in wiki.rglob("*") if p.is_file()}
+    assert build_planning_brief(request, read_only=True)["related_candidates"]
+    monkeypatch.setenv("JW_KB_AUTO_SEED", "off")
+    assert build_planning_brief(request)["related_candidates"]
+    assert before == {p: p.stat().st_mtime_ns for p in wiki.rglob("*") if p.is_file()}
+    with KnowledgeStore(read_only=True) as store:
+        with pytest.raises(sqlite3.OperationalError):
+            store._conn.execute("DELETE FROM entries")
+
+
+def test_brief_uses_included_question_not_task_label_or_unrelated_conflicts(
+    wiki, monkeypatch
+):
+    def brief(question):
+        request = build_natural_planner_request(question)
+        request["task_name"] = "DEM_test"
+        return build_planning_brief(request)
+
+    assert not brief("讨论研究设计与局限")["related_candidates"]
+    assert not (wiki / "knowledge.db").exists()
+    monkeypatch.setattr(
+        service,
+        "conflicts",
+        lambda store: {
+            "conflicts": [
+                {"canonical_id": f"kb_concept_{topic}_001", "candidate_id": "test"}
+                for topic in ("thermal", "waves")
+            ]
+        },
+    )
+    hits = brief("别用之前的横波结论，研究发射量")
+    assert hits["related_candidates"][0]["id"] == "kb_concept_thermal_001"
+    assert all(row["valid_range"] == "thermal" for row in hits["related_candidates"])
+    assert len(hits["open_conflicts"]) == 1
+    for question in ("别用之前的横波结论，讨论研究设计与局限", "园艺研究设计与局限"):
+        result = brief(question)
+        assert result["related_candidates"] == result["open_conflicts"] == []
+
+
+def test_legacy_planning_brief_bootstraps_without_a_new_topic(tmp_path, monkeypatch):
+    monkeypatch.setenv("JW_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("JW_KB_EXPORT_DIR", str(tmp_path / "export"))
+    monkeypatch.setenv("JW_KB_AUTO_SEED", "1")
+    request = build_natural_planner_request("如何划分 JW-FD 的时间窗口？")
+    assert not match_topics(request["research_question"])
+    assert "kb_data_source_jw_fd_v2_001" in {
+        hit["id"] for hit in build_planning_brief(request)["related_candidates"]
+    }
+    assert "flare_forecast" not in _detect_domain_bundles("活动区磁图的投影效应")
+    assert "flare_forecast" in _detect_domain_bundles("用活动区磁图预报耀斑")
+
+
 def test_cross_topic_packet_has_live_designs_and_data_not_forecast_defaults(wiki):
     query = "How can DEM test kink waves in active region magnetograms?"
     (wiki / "task.json").write_text(
@@ -141,6 +213,136 @@ def test_batch_seed_preserves_page_index_and_version_receipts(wiki):
         for entry in store.search():
             assert log.count(f"<!-- {entry['id']}:v1 -->") == 1
             assert entry["id"] in index
+
+
+@pytest.mark.parametrize("target", ["page", "index.md", "overview.md", "log.md"])
+def test_restart_finishes_only_unpublished_files(wiki, monkeypatch, target):
+    publish = export._publish
+    root = wiki / "export"
+    written = []
+
+    def interrupt(path, *args, **kwargs):
+        if path.name == target or (
+            target == "page" and path.name == "kb_concept_waves_001.md"
+        ):
+            raise OSError("disk full")
+        publish(path, *args, **kwargs)
+        written.append(path)
+
+    monkeypatch.setattr(export, "_publish", interrupt)
+    with KnowledgeStore() as store:
+        result = ensure_builtin_wiki(store)
+        assert result["inserted"] == 8 and result["status"] == "partial"
+    with KnowledgeStore() as store:
+        assert ensure_builtin_wiki(store)["status"] == "partial"
+    good_pages = {path for path in written if path.parent != root}
+    written.clear()
+    target = None
+    with KnowledgeStore() as store:
+        result = ensure_builtin_wiki(store)
+        assert result["status"] == "ok" and result["skipped"] == 8
+        assert good_pages.isdisjoint(written)
+        assert store._conn.total_changes == 0
+        assert "- Pages: 8" in (root / "overview.md").read_text(encoding="utf-8")
+        index = (root / "index.md").read_text(encoding="utf-8")
+        log = (root / "log.md").read_text(encoding="utf-8")
+        for entry in store.search():
+            assert entry["id"] in index
+            assert log.count(f"<!-- {entry['id']}:v1 -->") == 1
+            assert len(store.list_versions(entry["id"])) == 1
+            assert export_path(entry, root).read_text(
+                encoding="utf-8"
+            ) == render_markdown(entry)
+        written.clear()
+        assert ensure_builtin_wiki(store)["status"] == "ok"
+        assert not written
+
+
+def test_missing_page_with_old_receipt_does_not_rewrite_the_catalog(wiki):
+    with KnowledgeStore() as store:
+        ensure_builtin_wiki(store)
+        root = store.export_dir
+        entry = store.search()[0]
+        path = export_path(entry, root)
+        path.unlink()
+        before = {p: p.stat().st_mtime_ns for p in root.rglob("*.md")}
+    with KnowledgeStore() as store:
+        assert ensure_builtin_wiki(store)["status"] == "ok"
+        assert path.read_text(encoding="utf-8") == render_markdown(entry)
+        assert all(p.stat().st_mtime_ns == t for p, t in before.items())
+        assert store._conn.total_changes == 0
+
+
+def test_repair_keeps_human_navigation_and_candidate_lifecycle(wiki):
+    source = wiki / "wiki" / "concept_thermal.md"
+    source.write_text(
+        source.read_text(encoding="utf-8").replace(
+            "type: concept", "type: concept\nstatus: candidate"
+        ),
+        encoding="utf-8",
+    )
+    root = wiki / "export"
+    root.mkdir()
+    for name in ("purpose.md", "schema.md", "index.md"):
+        (root / name).write_text("手工索引", encoding="utf-8")
+    with KnowledgeStore() as store:
+        assert ensure_builtin_wiki(store)["status"] == "partial"
+        entry = store.get_entry("kb_concept_thermal_001")
+        assert entry["status"] == "candidate"
+        path = export_path(entry, root)
+        path.unlink()
+        assert ensure_builtin_wiki(store)["status"] == "partial"
+        assert path.read_text(encoding="utf-8") == render_markdown(entry)
+        assert store.get_entry(entry["id"]) == entry
+        for name in ("purpose.md", "schema.md", "index.md"):
+            assert (root / name).read_text(encoding="utf-8") == "手工索引"
+        (root / "index.md").unlink()
+        assert ensure_builtin_wiki(store)["status"] == "ok"
+        assert (root / "log.md").read_text(encoding="utf-8").count("<!--") == 8
+
+
+@pytest.mark.parametrize("failure", ["page", "catalog", "edited"])
+def test_interrupted_upgrade_preserves_snapshots_and_manual_edits(
+    wiki, monkeypatch, failure
+):
+    key = "kb_concept_waves_001"
+    with KnowledgeStore() as store:
+        ensure_builtin_wiki(store)
+        path = export_path(store.get_entry(key), store.export_dir)
+        source = wiki / "wiki" / "concept_waves.md"
+        source.write_text(source.read_text(encoding="utf-8") + "修订", encoding="utf-8")
+
+        def fail(*args, **kwargs):
+            raise OSError("interrupted")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                seed,
+                "refresh_wiki_catalog" if failure == "catalog" else "write_entry_page",
+                fail,
+            )
+            result = ensure_builtin_wiki(store)
+            assert result["updated"] == 1 and result["status"] == "partial"
+    if failure == "edited":
+        path.write_text("人工修改", encoding="utf-8")
+    with KnowledgeStore() as store:
+        result = ensure_builtin_wiki(store)
+        assert result["updated"] == 0 and result["inserted"] == 0
+        assert [v["changed_by"] for v in store.list_versions(key)] == [
+            "builtin_seed",
+            "builtin_seed_sync",
+        ]
+        log = (store.export_dir / "log.md").read_text(encoding="utf-8")
+        assert log.count(f"<!-- {key}:v1 -->") == 1
+        if failure == "edited":
+            assert path.read_text(encoding="utf-8") == "人工修改"
+            assert result["status"] == "partial" and f"{key}:v2" not in log
+        else:
+            assert result["status"] == "ok"
+            assert path.read_text(encoding="utf-8") == render_markdown(
+                store.get_entry(key)
+            )
+            assert log.count(f"<!-- {key}:v2 -->") == 1
 
 
 def test_failed_batch_rolls_back_rows_fts_and_versions(wiki):

@@ -199,8 +199,8 @@ _DOMAIN_PATTERNS: dict[str, re.Pattern[str]] = {
     **_SPACE_WEATHER_PATTERNS,
     "flare_forecast": re.compile(
         r"(?i)(耀斑|flare|jw-?fd|swan-?sf|surya(?:bench)?|sharp\b|goes|xrs|swpc|"
-        r"m1\.0|m5\.0|x1\.0|c1\.0|\btss\b|\bhss\b|pauc|pr-auc|活动区|磁图|"
-        r"magnetogram|swin|vit-?b|solarflarenet|flarebench|sdobenchmark)"
+        r"m1\.0|m5\.0|x1\.0|c1\.0|\btss\b|\bhss\b|pauc|pr-auc|"
+        r"swin|vit-?b|solarflarenet|flarebench|sdobenchmark)"
     ),
     "polar_precursor_review": re.compile(
         r"(?i)(极区|极向|偶极矩|polar\s*field|polar\s*flux|axial\s*dipole|"
@@ -325,6 +325,38 @@ def _detect_domain_bundles(query: str) -> set[str]:
             detected.discard("indicator_drift_analysis")
         detected.update(topics)
     return detected
+
+
+def supports_wiki_query(query: str) -> bool:
+    """Recognize solar questions without assigning generic observations to a forecast."""
+    return bool(
+        _detect_domain_bundles(query)
+        or re.search(
+            r"日面|日冕|太阳活动|太阳物理|太阳磁场|黑子|活动区|磁图|光球|色球|"
+            r"\b(?:solar physics|active regions?|magnetograms?|sunspots?|coronal|photosphere|chromosphere)\b",
+            included_text(query),
+            re.I,
+        )
+    )
+
+
+def brief_candidates(
+    store: KnowledgeStore, query: str, limit: int = 5
+) -> list[dict[str, Any]]:
+    """Use live topic hits, but do not pad short briefs with incidental FTS matches."""
+    bundles = _detect_domain_bundles(query)
+    root = builtin_wiki_dir()
+    catalog = _load_bundle_entry_ids(str(root) if root else "")
+    allowed = set().union(*(catalog.get(name, ()) for name in bundles))
+    terms = set(tokenize(retrieval_text(query, bundles).lower()).split())
+    hits = service.search(store, query, limit=limit * 5)["results"]
+    return [
+        hit
+        for hit in hits
+        if not hit["provenance"].get("seed_path")
+        or hit["id"] in allowed
+        or (not allowed and _specific_title_match(hit, terms))
+    ][:limit]
 
 
 def _fts_strength(entry: dict[str, Any]) -> float:

@@ -16,8 +16,8 @@ from .store import KnowledgeStore
 
 def included_text(query: str) -> str:
     return re.sub(
-        r"(?:不考虑|不研究|不讨论|不涉及|排除掉|不做|不关心|"
-        r"\b(?:exclude|excluding|ignore|ignoring|not about|instead of)\s+)"
+        r"(?:不考虑|不研究|不讨论|不涉及|排除掉|不做|不关心|别用|不要用|不采用|不要引用|"
+        r"\b(?:exclude|excluding|ignore|ignoring|not about|instead of|do not use|don't use)\s+)"
         r".*?(?=[，,。；;?!？\n]|[.](?:\s|$)|而是|\bbut\b|$)",
         " ",
         query,
