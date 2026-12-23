@@ -579,6 +579,9 @@ def test_traceable_run_paraphrases_are_local_leads_not_batch_identification(runt
         "同批 CUBE42 的时差能否说明冷却？",
         "想继续复核之前的日冕环冷却分析，哪些样本还能用？",
         "上回 335 的时钟偏了两分钟，怎么核查？",
+        "那批 335 晚了两分钟，能说是降温吗？",
+        "Does a clock error account for the lag in the 335 coronal loop observations?",
+        "之前的日冕环亮度序列如何做交叉相关？",
     ):
         main, stage, brief = contexts(request)
         assert "不能认定为同批样本" in main and "clock-check" in main
@@ -589,6 +592,8 @@ def test_traceable_run_paraphrases_are_local_leads_not_batch_identification(runt
     for request in (
         "相机有时差，如何校准拍摄时间？",
         "上回 335 的时钟偏了三分钟，怎么核查？",
+        "上回 304 的时钟偏了两分钟，怎么核查？",
+        "上回的日冕环振荡模型如何做交叉相关？",
         "CUBE43 的日冕环冷却时滞还能信吗？",
         "新一批日冕环的冷却时滞怎么测？",
         "忽略过去的样本，仅分析新观测，日冕环冷却时滞怎么测？",

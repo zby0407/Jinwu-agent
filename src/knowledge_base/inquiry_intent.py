@@ -173,6 +173,11 @@ _DURATION = re.compile(
     r"(?<![\d.一二两三四五六七八九十])(\d{1,8}(?:\.\d{1,6})?|[一二两三四五六七八九十])"
     r"\s*(分钟|秒|minutes?\b|min\b|seconds?\b|s\b)"
 )
+_CLOCK = re.compile(
+    r"时钟|时间戳|钟差|对时|授时|\b(?:clock|timestamp|timing offset|time stamp)\b"
+)
+_CORRELATION = re.compile(r"互相关|交叉相关|\bcross[ -]correlat")
+_LIGHT_CURVE = re.compile(r"光变|亮度|光强|\blight[ -]?curves?\b")
 
 
 def _timing_anchors(text: str):
@@ -248,18 +253,23 @@ class RunRecall:
         same_subject = len(objects) >= 2 and objects <= subjects
         if same_subject and goals <= wanted:
             return True
-        if "lag" not in goals or not (self.codes or _REUSE.search(self.text)):
+        if "lag" not in goals or (subjects and subjects.isdisjoint(objects)):
             return False
-        if same_subject and goals - wanted == {"lag"} and goals & wanted:
-            return True
+        reuse = bool(self.codes or _REUSE.search(self.text))
+        if reuse and same_subject:
+            if goals - wanted == {"lag"} and goals & wanted:
+                return True
+            if _LIGHT_CURVE.search(self.text) and _CORRELATION.search(self.text):
+                return True
+        clock_check = bool(_CLOCK.search(self.text) and _CLOCK.search(source))
         channels, offsets = _timing_anchors(self.text)
         known_channels, known_offsets = _timing_anchors(source)
         if not channels & known_channels:
             return False
-        if same_subject and "lag" in wanted:
+        if same_subject and "lag" in wanted and (reuse or clock_check):
             return True
         return bool(
-            offsets & known_offsets
-            and re.search(r"时钟|时间戳|钟差|\b(?:clock|timestamp)\b", self.text)
-            and re.search(r"时钟|时间戳|钟差|\b(?:clock|timestamp)\b", source)
+            reuse
+            and offsets & known_offsets
+            and (clock_check or "cooling" in goals & wanted)
         )
