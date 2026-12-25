@@ -12,6 +12,49 @@ const rail = page => page.getByRole("complementary", { name: "交付与任务" }
 const detail = page => page.getByRole("complementary", { name: "任务详情" });
 const botEntry = page => page.getByRole("button", { name: /金乌 bot/ }).first();
 
+test("bot chat Markdown opens the collapsed mobile rail in the bot thread", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockBotBackend(page, { messages: [{ role: "assistant", content: "报告见 `deliverables/review.md`。" }] });
+  await page.route("**/api/workspace/file?**", route => {
+    const query = new URL(route.request().url()).searchParams;
+    return route.fulfill({ body: `# ${query.get("threadId")}` });
+  });
+  await page.goto("/?view=bot");
+  await page.getByTitle("打开 deliverables/review.md").click();
+  await expect(rail(page).getByRole("heading", { name: botThreadId })).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await rail(page).getByRole("button", { name: "全屏", exact: true }).click();
+  await expect(rail(page).getByRole("region", { name: /文件预览/ })).toHaveCSS("width", "390px");
+  await page.keyboard.press("Escape");
+  await rail(page).getByRole("button", { name: "关闭预览" }).click();
+  await expect(rail(page)).not.toBeVisible();
+  await expect(page).toHaveURL(/view=bot/);
+});
+
+test("bot Markdown delivery reuses the task rail and preserves the comment draft", async ({ page }) => {
+  await mockBotBackend(page);
+  await page.goto("/?view=bot");
+  await rail(page).getByRole("tab", { name: /交付/ }).click();
+  await rail(page).getByTestId("bot-delivery-TASK-3").click();
+  const comment = detail(page).locator("textarea").first();
+  await comment.fill("保留这条评论");
+  await detail(page).getByRole("button", { name: "预览 复核报告" }).click();
+  const preview = detail(page).getByRole("region", { name: "文件预览 deliverables/review.md" });
+  await expect(preview.getByRole("heading", { name: "复核报告" })).toBeVisible();
+  await expect(page.locator('.chat-workspace-dock[data-open=true]')).toHaveCount(1);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.evaluate(() => document.documentElement.classList.add("dark"));
+  await screenshot(page, "bot-preview-dark");
+  await preview.getByRole("button", { name: "全屏", exact: true }).click();
+  await expect(preview).toHaveCSS("width", `${page.viewportSize().width}px`);
+  await preview.getByRole("button", { name: "退出全屏" }).click();
+  await page.keyboard.press("Escape");
+  await expect(preview).toHaveCount(0);
+  await expect(comment).toHaveValue("保留这条评论");
+  await detail(page).getByRole("button", { name: "← 交付与任务" }).click();
+  await expect(rail(page).getByTestId("bot-delivery-TASK-3")).toBeVisible();
+});
+
 test("bot entry opens a simple conversation with tasks and deliveries", async ({ page }) => {
   const backend = await mockBotBackend(page);
   await page.goto("/");

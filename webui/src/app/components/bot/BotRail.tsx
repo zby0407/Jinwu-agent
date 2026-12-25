@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { SidebarBody } from "../MarkdownSidebar";
 import {
   ChevronDown,
   ChevronRight,
@@ -510,6 +511,7 @@ export function BotRail({ open, size, tab, onTab, tasks, deliveries, swarms = []
         />
       )}
       <div id={railId} className="chat-workspace-drawer task-detail-drawer bot-rail-drawer" inert={!open} aria-hidden={!open}>
+        <SidebarBody>
         {selectedId ? (
           <>
             <div className="task-panel-bar bot-rail-bar">
@@ -667,6 +669,7 @@ export function BotRail({ open, size, tab, onTab, tasks, deliveries, swarms = []
             </div>
           </>
         )}
+        </SidebarBody>
       </div>
     </aside>
   );

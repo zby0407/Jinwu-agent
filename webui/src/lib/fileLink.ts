@@ -12,6 +12,7 @@
 const KNOWN_EXTS = new Set<string>([
   "zip",
   "md",
+  "markdown",
   "txt",
   "json",
   "jsonl",
@@ -43,6 +44,10 @@ const KNOWN_EXTS = new Set<string>([
 
 export type FileLinkKind = "workspace" | "memory";
 
+export function isMarkdownFile(path: string, mediaType = "") {
+  return /\.(?:md|markdown)$/i.test(path) || /^text\/(?:x-)?markdown(?:;|$)/i.test(mediaType);
+}
+
 export interface FileLink {
   kind: FileLinkKind;
   /** Path as displayed in the chat — preserves the leading slash. */
@@ -58,9 +63,9 @@ export interface FileLink {
  * look like one. Whitespace, scheme URLs (http:, mailto:), and strings without
  * both a `/` and a recognised extension are rejected.
  */
-export function detectFileLink(text: string): FileLink | null {
+export function detectFileLink(text: string, explicitLink = false): FileLink | null {
   const s = text.trim();
-  if (!s || /\s/.test(s)) return null;
+  if (!s || (/\s/.test(s) && !(explicitLink && isMarkdownFile(s)))) return null;
   if (/^[a-z][a-z0-9+.-]*:/i.test(s)) return null;
   if (!s.includes("/")) return null;
   const dot = s.lastIndexOf(".");
@@ -99,7 +104,7 @@ export function resolveWorkspaceLink(href: string, documentPath: string): FileLi
   } catch {
     return null;
   }
-  if (decoded.includes("\\") || decoded.includes("\0")) return null;
+  if (decoded.includes("\\") || /[\0\r\n\t]/.test(decoded)) return null;
   const rooted = decoded.startsWith("/") || /^(?:deliverables|outputs|inputs|work|scientific_data|project)\//.test(decoded);
   const base = rooted ? [] : documentPath.replace(/^\/+/, "").split("/").slice(0, -1);
   for (const part of decoded.split("/")) {
@@ -111,14 +116,21 @@ export function resolveWorkspaceLink(href: string, documentPath: string): FileLi
       base.push(part);
     }
   }
-  return detectFileLink("/" + base.join("/"));
+  return detectFileLink("/" + base.join("/"), true);
 }
 
 export const FILE_LINK_EVENT = "jw:open-file";
 
-export type FileLinkEventDetail = FileLink;
+export type FileOrigin = {
+  threadId?: string | null;
+  sourceRun?: string;
+  sourceLabel?: string;
+  readOnly?: boolean;
+};
 
-export function dispatchFileLink(detail: FileLink): void {
+export type FileLinkEventDetail = FileLink & { origin?: FileOrigin };
+
+export function dispatchFileLink(detail: FileLinkEventDetail): void {
   if (typeof window === "undefined") return;
   window.dispatchEvent(
     new CustomEvent<FileLinkEventDetail>(FILE_LINK_EVENT, { detail })
@@ -140,7 +152,7 @@ const EXT_GROUP = Array.from(KNOWN_EXTS).join("|");
 // `\b` after the extension keeps trailing punctuation (".") out of the match.
 const PATH_REGEX = new RegExp(
   `(?:\\/(?:[\\w\\-.]+\\/)*|(?:[\\w\\-.]+\\/)+)[\\w\\-.]+\\.(?:${EXT_GROUP})\\b`,
-  "g"
+  "gi"
 );
 
 const SKIP_PARENT_TAGS = new Set([

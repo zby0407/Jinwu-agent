@@ -437,6 +437,83 @@ class TaskService:
             },
         )
         self.store.next_value(conn, "revision")
+        self._notify(conn, task, event, data)
+
+    def _notify(self, conn, task, event, data):
+        latest = task.get("latest_dispatch") or {}
+        state = data.get("state")
+        status = "blocked"
+        feedback = ""
+        if event == "completed":
+            status = "completed"
+            feedback = task["result"]["conclusion"] or "已提交任务产物。"
+        elif event == "commented" and data.get("blocker"):
+            feedback = data["blocker"]
+        elif (
+            event == "dispatch_updated"
+            and data["dispatch_id"] == latest.get("id")
+            and task["status"] in OPEN_STATUSES
+        ):
+            if state in {"failed", "interrupted", "unknown"}:
+                feedback = (latest.get("error") or {}).get("message") or {
+                    "interrupted": "本轮已中断，请确认是否重新派发。",
+                    "unknown": "无法确认运行状态，请先检查会话。",
+                    "failed": "派发失败，请检查配置后重试。",
+                }[state]
+            elif state != "running":
+                return
+        elif event not in {"dispatched", "canceled", "reopened"}:
+            return
+        previous = conn.execute(
+            "SELECT id,document FROM records WHERE task_id=? AND kind='inbox' ORDER BY rowid DESC LIMIT 1",
+            (task["id"],),
+        ).fetchone()
+        if previous:
+            row = json.loads(previous["document"])
+            if row["status"] == "blocked":
+                if status == "blocked" and feedback:
+                    return
+                row["status"] = "resolved"
+                conn.execute(
+                    "UPDATE records SET document=? WHERE task_id=? AND kind='inbox' AND id=?",
+                    (encode(row), task["id"], previous["id"]),
+                )
+        if feedback:
+            self._record(
+                conn,
+                task["id"],
+                "inbox",
+                {
+                    "id": f"task:{task['id']}:{task['revision']}",
+                    "taskId": task["id"],
+                    "jobName": f"{task['code']} · {task['title']}",
+                    "status": status,
+                    "completedAt": task["updated_at"],
+                    "feedback": feedback[:500],
+                },
+            )
+
+    def inbox_messages(self, limit):
+        with self.store.transaction(write=False) as conn:
+            rows = conn.execute(
+                "SELECT document FROM records WHERE kind='inbox' ORDER BY rowid DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        messages = []
+        for row in rows:
+            message = json.loads(row["document"])
+            messages.append(
+                {
+                    "runId": message.pop("id"),
+                    "trigger": "task",
+                    "jobId": None,
+                    "jobArchived": False,
+                    "startedAt": None,
+                    "deliverables": [],
+                    **message,
+                }
+            )
+        return messages
 
     def _revision(self, task, body):
         expected = body.get("expected_revision")
@@ -773,7 +850,7 @@ class TaskService:
         }
         if context is not None:
             allowed = {
-                "comments": ("body", "artifacts"),
+                "comments": ("body", "artifacts", "blocked"),
                 "complete": ("conclusion", "artifacts"),
             }
             if operation not in allowed:
@@ -860,6 +937,12 @@ class TaskService:
                         "created_at": now(),
                     }
                     if operation == "comments":
+                        if "blocked" in body and not isinstance(body["blocked"], bool):
+                            raise TaskError("validation_error", "blocked 必须为布尔值")
+                        if body.get("blocked"):
+                            if not content:
+                                raise TaskError("validation_error", "请说明阻塞原因")
+                            data["blocker"] = content[:500]
                         self._record(conn, task_id, "comments", record)
                         task["comment_count"] += 1
                         extra["comment"] = record
@@ -1159,6 +1242,6 @@ def dispatch_prompt(task, dispatch, instructions):
         + "\n\n请先调用 jw_task_get 读取最新任务。需要汇报进度时调用 jw_task_comment。\n"
         "完成后必须调用 jw_task_complete，提交非空 conclusion 或至少一个工作目录中的文件产物。\n"
         "文件使用相对工作目录的路径。工具成功后，再在会话中回复结论和产物。\n"
-        "若暂时无法完成，请评论说明阻碍。每次写入使用新的 mutation_id，重试同一次写入复用该 ID。\n"
+        "若受阻且需要用户处理，请调用 jw_task_comment，设置 blocked=true，在 body 中说明原因和需要用户做什么；普通进度不要标记阻塞。每次写入使用新的 mutation_id，重试同一次写入复用该 ID。\n"
         "若工具返回 stale_dispatch，请停止执行、下载与写入，并说明本次派发已失效。"
     )

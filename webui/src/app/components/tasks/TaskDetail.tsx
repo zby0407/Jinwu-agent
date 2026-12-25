@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { SidebarBody } from "../MarkdownSidebar";
+import { FileOriginContext } from "@/app/hooks/useMarkdownSidebar";
 import Image from "next/image";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { useReducedMotion } from "framer-motion";
@@ -66,11 +68,13 @@ export function TaskPanel({ open, label, code, status, size, onClose, children }
     }}>
     {shown && size && <SidebarResizeHandle side="right" label="调整任务详情宽度" controls={panelId} size={size} onDraggingChange={setDragging} />}
     <div id={panelId} className="chat-workspace-drawer task-detail-drawer" inert={!open} aria-hidden={!open}>
+      <SidebarBody>
       <div className="task-panel-bar">
         <div className="task-panel-tab">{status && <StatusMark status={status} />}<span>{code ?? "任务"}</span></div>
         <button type="button" onClick={onClose} aria-label="收起任务详情" title="收起任务详情" className="task-icon-button"><ChevronRight size={16} /></button>
       </div>
       {keepContent && children}
+      </SidebarBody>
     </div>
   </aside>;
 }
@@ -161,7 +165,8 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
   const closed = isTaskClosed(task.status);
   const history = data.results.filter(result => result.id !== task.result?.id);
 
-  return <div className="task-panel-body">
+  return <FileOriginContext.Provider value={{ threadId: task.assigned_thread_id, readOnly: true }}>
+  <div className="task-panel-body">
     <div className="task-panel-scroll">
       <div className="task-panel-toolbar">
         {closed ? <button className="task-pill" disabled={busy} type="button" onClick={() => void mutate(() => client.reopen(task.id, { expected_revision: task.revision }))}><RotateCcw size={14} />重开任务</button> : <>
@@ -281,5 +286,5 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
         <button type="submit" className="task-send-button" aria-label="发表评论" title="发表评论 (⌘/Ctrl + Enter)" disabled={busy || (!comment.trim() && !artifacts.length)}><ArrowUp size={16} /></button>
       </div>
     </form>
-  </div>;
+  </div></FileOriginContext.Provider>;
 }
