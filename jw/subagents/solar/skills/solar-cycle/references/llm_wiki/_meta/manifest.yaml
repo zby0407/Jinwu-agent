@@ -1,6 +1,6 @@
 schema_version: llm-wiki-manifest-v1
 wiki_id: solar_cycle_co_scientist
-version: 1.0.0
+version: 1.1.0
 status: active
 language: zh-CN
 design_basis: docs/architecture/2026-06-20-solar-cycle-co-scientist-design.md
@@ -8,7 +8,7 @@ purpose:
   primary_stage: multi_stage_research
   consumer: solar-specialists
   loading_strategy: deterministic_task_bundle
-  statement_zh: 为太阳活动周、极区前兆、代理漂移与耀斑预测提供可追溯的机制、数据和实验约束
+  statement_zh: 为日震与光球、大气、诊断、仪器、模拟与反演，以及活动周、耀斑和日地研究提供可追溯的机制、数据和实验约束
   boundary_zh: Wiki 只约束机制、适用范围与检验方法，不替代项目观测或实验事实
 scope:
   primary:
@@ -18,6 +18,29 @@ scope:
   - dynamo_mechanism_review
   - knowledge_provenance_conflict
   - flare_forecast
+  - cme_arrival
+  - solar_wind
+  - sep_warning
+  - geomagnetic_response
+  - interior_global
+  - interior_local
+  - interior_flux
+  - interior_spots
+  - atmosphere_chromosphere
+  - atmosphere_spicules
+  - atmosphere_loops
+  - atmosphere_prominence
+  - diagnostics_drift
+  - diagnostics_image
+  - diagnostics_dem
+  - diagnostics_lines
+  - instruments_ground
+  - instruments_space
+  - instruments_joint
+  - methods_mhd
+  - methods_radiation
+  - methods_sampling
+  - methods_inverse
   secondary:
   - active_region_and_flare_context
   out_of_scope:
@@ -297,6 +320,488 @@ task_bundles:
     - concept_sunspot_cycle.md
     - experiment_paradigm_feature_ablation.md
     - mechanism_magnetic_reconnection.md
+  cme_arrival:
+    title_zh: 日冕抛射与地球到达
+    purpose_zh: 区分起爆、三维传播、地球命中和激波到时
+    modules:
+    - 45_sun_earth/index.md
+    - 80_evidence_review/index.md
+    seed_entries:
+    - concept_cme_impact.md
+    - mechanism_cme_eruption.md
+    - mechanism_cme_propagation.md
+    - data_source_cme_catalogs.md
+    - experiment_paradigm_cme_arrival.md
+    - concept_sun_earth_events.md
+  solar_wind:
+    title_zh: 背景太阳风与行星际磁场
+    purpose_zh: 检验高速流相位及相对前一转的增益，独立评估 Bz
+    modules:
+    - 45_sun_earth/index.md
+    - 80_evidence_review/index.md
+    seed_entries:
+    - concept_solar_wind_targets.md
+    - mechanism_coronal_hole_wind.md
+    - data_source_solar_wind_omni.md
+    - experiment_paradigm_solar_wind_recurrence.md
+    - concept_sun_earth_events.md
+  sep_warning:
+    title_zh: 太阳高能粒子与质子预警
+    purpose_zh: 固定能道和事件规则，区分首次越阈与持续告警
+    modules:
+    - 45_sun_earth/index.md
+    - 80_evidence_review/index.md
+    seed_entries:
+    - concept_sep_thresholds.md
+    - mechanism_sep_transport.md
+    - data_source_goes_protons.md
+    - experiment_paradigm_sep_warning.md
+    - concept_sun_earth_events.md
+  geomagnetic_response:
+    title_zh: 日地耦合与地磁响应
+    purpose_zh: 核算 L1 提前量，分别检验 Kp 等级和 Dst 负峰
+    modules:
+    - 45_sun_earth/index.md
+    - 80_evidence_review/index.md
+    seed_entries:
+    - concept_geomagnetic_indices.md
+    - mechanism_magnetosphere_coupling.md
+    - data_source_kp_dst.md
+    - experiment_paradigm_geomagnetic_response.md
+    - concept_sun_earth_events.md
+  interior_global:
+    title_zh: 太阳整体振荡谱与内部结构反演
+    purpose_zh: GONG 的 a 系数能和 HMI 的旋转结果直接比较吗？
+    modules:
+    - 05_research/index.md
+    seed_entries:
+    - concept_interior_modes.md
+    - data_source_interior_spectra.md
+    - data_source_interior_hmi_global.md
+    - concept_interior_splitting.md
+    - experiment_paradigm_interior_window.md
+    - data_source_interior_models.md
+    - concept_interior_sola.md
+    - experiment_paradigm_interior_recovery.md
+    - concept_interior_surface.md
+    - concept_interior_ratios.md
+    - mechanism_interior_helium.md
+    - mechanism_interior_composition.md
+    - mechanism_interior_overshoot.md
+    - experiment_paradigm_interior_cycle_shifts.md
+    - concept_interior_gmode.md
+    - experiment_paradigm_interior_gtest.md
+  interior_local:
+    title_zh: 局部日震、内部流场与差分自转
+    purpose_zh: 如何从互协方差确定顺逆向旅行时差的符号？
+    modules:
+    - 05_research/index.md
+    seed_entries:
+    - concept_interior_travel.md
+    - data_source_interior_tdmap.md
+    - mechanism_interior_born.md
+    - concept_interior_noise.md
+    - data_source_interior_rings.md
+    - experiment_paradigm_interior_ringtest.md
+    - concept_interior_limbtime.md
+    - concept_interior_meridian.md
+    - experiment_paradigm_interior_deepcell.md
+    - mechanism_interior_shear.md
+    - experiment_paradigm_interior_tachocline.md
+    - experiment_paradigm_interior_torsion.md
+    - concept_interior_convection.md
+    - concept_interior_inertial.md
+    - experiment_paradigm_interior_sunwave.md
+  interior_flux:
+    title_zh: 光球磁通涌现、输运与消减
+    purpose_zh: 视向磁图除以 μ 后还能把极性反转线找准吗？
+    modules:
+    - 05_research/index.md
+    seed_entries:
+    - concept_interior_fluxbook.md
+    - concept_interior_los.md
+    - experiment_paradigm_interior_los_test.md
+    - mechanism_interior_transport.md
+    - experiment_paradigm_interior_velocity.md
+    - data_source_interior_hear.md
+    - mechanism_interior_rise.md
+    - experiment_paradigm_interior_preflow.md
+    - concept_interior_tilt.md
+    - concept_interior_tongues.md
+    - experiment_paradigm_interior_growth.md
+    - data_source_interior_sp.md
+    - concept_interior_tracking.md
+    - mechanism_interior_cancel.md
+    - experiment_paradigm_interior_zero.md
+    - experiment_paradigm_interior_mixture.md
+  interior_spots:
+    title_zh: 单颗黑子的形成、衰减与磁对流
+    purpose_zh: 平均流向外为什么还能聚成黑子？
+    modules:
+    - 05_research/index.md
+    seed_entries:
+    - concept_interior_anatomy.md
+    - data_source_interior_ic.md
+    - mechanism_interior_formation.md
+    - concept_interior_bridge.md
+    - mechanism_interior_dots.md
+    - concept_interior_wilson.md
+    - concept_interior_jurcak.md
+    - experiment_paradigm_interior_boundary.md
+    - mechanism_interior_filament.md
+    - mechanism_interior_evershed.md
+    - mechanism_interior_moat.md
+    - data_source_interior_snapshots.md
+    - experiment_paradigm_interior_simtest.md
+    - mechanism_interior_erosion.md
+    - experiment_paradigm_interior_decay.md
+  atmosphere_chromosphere:
+    title_zh: 非 LTE 谱线形成与色球加热
+    purpose_zh: Mg II k 峰距更大是升温、速度场还是光学厚度所致？
+    modules:
+    - 05_research/index.md
+    seed_entries:
+    - concept_atmosphere_prd.md
+    - concept_atmosphere_kfeatures.md
+    - mechanism_atmosphere_triplet.md
+    - mechanism_atmosphere_hmemory.md
+    - concept_atmosphere_fibril.md
+    - concept_atmosphere_radiative.md
+    - mechanism_atmosphere_acoustic.md
+    - mechanism_atmosphere_ambipolar.md
+    - data_source_atmosphere_irisl2.md
+    - data_source_atmosphere_synthbox.md
+    - data_source_atmosphere_sstcube.md
+    - data_source_atmosphere_millimeter.md
+    - experiment_paradigm_atmosphere_broadening.md
+    - experiment_paradigm_atmosphere_triptest.md
+    - experiment_paradigm_atmosphere_energyclosure.md
+  atmosphere_spicules:
+    title_zh: 针状体与过渡区的质量、能量输运
+    purpose_zh: 网络喷流的亮前缘为什么比多普勒流速快？
+    modules:
+    - 05_research/index.md
+    seed_entries:
+    - concept_atmosphere_jetclass.md
+    - mechanism_atmosphere_shockfibril.md
+    - mechanism_atmosphere_tension.md
+    - concept_atmosphere_torsion.md
+    - data_source_atmosphere_spiculepair.md
+    - data_source_atmosphere_fanobs.md
+    - data_source_atmosphere_iontables.md
+    - mechanism_atmosphere_returnflow.md
+    - concept_atmosphere_massbudget.md
+    - experiment_paradigm_atmosphere_resolution.md
+    - experiment_paradigm_atmosphere_frontflow.md
+    - experiment_paradigm_atmosphere_redtest.md
+    - experiment_paradigm_atmosphere_hotfraction.md
+  atmosphere_loops:
+    title_zh: 日冕环波动与加热机制区分
+    purpose_zh: 日冕环振幅在衰减，能说能量都变成热了吗？
+    modules:
+    - 05_research/index.md
+    seed_entries:
+    - concept_atmosphere_rtv.md
+    - concept_atmosphere_kink.md
+    - mechanism_atmosphere_damping.md
+    - mechanism_atmosphere_mixing.md
+    - concept_atmosphere_decayless.md
+    - data_source_atmosphere_comp.md
+    - data_source_atmosphere_geometry.md
+    - concept_atmosphere_slowwave.md
+    - concept_atmosphere_timelag.md
+    - data_source_atmosphere_lagdata.md
+    - mechanism_atmosphere_tne.md
+    - mechanism_atmosphere_hotstrand.md
+    - concept_atmosphere_frequency.md
+    - experiment_paradigm_atmosphere_aliasing.md
+    - experiment_paradigm_atmosphere_wavebudget.md
+    - experiment_paradigm_atmosphere_heatingtest.md
+  atmosphere_prominence:
+    title_zh: 暗条与日珥形成、质量维持和稳定性
+    purpose_zh: 暗条由热冕原位凝结还是由足点注入冷物质？
+    modules:
+    - 05_research/index.md
+    seed_entries:
+    - concept_atmosphere_support.md
+    - mechanism_atmosphere_condensation.md
+    - mechanism_atmosphere_injection.md
+    - concept_atmosphere_pctr.md
+    - data_source_atmosphere_gong.md
+    - data_source_atmosphere_cavity.md
+    - concept_atmosphere_horns.md
+    - concept_atmosphere_absorption.md
+    - mechanism_atmosphere_pendulum.md
+    - concept_atmosphere_chirality.md
+    - mechanism_atmosphere_bubble.md
+    - concept_atmosphere_tornado.md
+    - mechanism_atmosphere_unloading.md
+    - experiment_paradigm_atmosphere_origintest.md
+    - experiment_paradigm_atmosphere_counterflow.md
+    - experiment_paradigm_atmosphere_draincheck.md
+  diagnostics_drift:
+    title_zh: 太阳射电暴与动态谱漂移：II 类、III 类及基谐与分裂诊断
+    purpose_zh: 慢漂主带上叠着很快的反漂细线，应该沿哪条线估激波速度？
+    modules:
+    - 05_research/index.md
+    seed_entries:
+    - concept_diagnostics_drift_lanes.md
+    - mechanism_diagnostics_drift_beam.md
+    - concept_diagnostics_drift_speed.md
+    - concept_diagnostics_drift_profiles.md
+    - mechanism_diagnostics_drift_striae.md
+    - mechanism_diagnostics_drift_scattering.md
+    - concept_diagnostics_drift_harmonics.md
+    - concept_diagnostics_drift_split.md
+    - mechanism_diagnostics_drift_compression.md
+    - mechanism_diagnostics_drift_bump.md
+    - concept_diagnostics_drift_herringbones.md
+    - data_source_diagnostics_drift_wind.md
+    - data_source_diagnostics_drift_lv614.md
+    - data_source_diagnostics_drift_dh_catalog.md
+    - experiment_paradigm_diagnostics_drift_split_test.md
+    - experiment_paradigm_diagnostics_drift_profile_test.md
+  diagnostics_image:
+    title_zh: 射电成像光谱与辐射机制判别
+    purpose_zh: 把每波束 Jy 换成亮温为什么不能用像元面积？
+    modules:
+    - 05_research/index.md
+    seed_entries:
+    - concept_diagnostics_image_brightness.md
+    - data_source_diagnostics_image_eovsa.md
+    - data_source_diagnostics_image_norh.md
+    - concept_diagnostics_image_beam.md
+    - mechanism_diagnostics_image_thermal.md
+    - mechanism_diagnostics_image_gyro.md
+    - concept_diagnostics_image_gs.md
+    - concept_diagnostics_image_turnover.md
+    - mechanism_diagnostics_image_low.md
+    - mechanism_diagnostics_image_reversal.md
+    - mechanism_diagnostics_image_scatter.md
+    - mechanism_diagnostics_image_coherent.md
+    - experiment_paradigm_diagnostics_image_iv.md
+    - mechanism_diagnostics_image_electrons.md
+    - experiment_paradigm_diagnostics_image_fold.md
+  diagnostics_dem:
+    title_zh: DEM、温度与电子密度反演
+    purpose_zh: 两张 DEM 图一个按 K 一个按 dex，怎样比较同温区发射量？
+    modules:
+    - 05_research/index.md
+    seed_entries:
+    - concept_diagnostics_dem_measure.md
+    - concept_diagnostics_dem_kernel.md
+    - data_source_diagnostics_dem_atom.md
+    - data_source_diagnostics_dem_aia.md
+    - concept_diagnostics_dem_inverse.md
+    - concept_diagnostics_dem_resolve.md
+    - concept_diagnostics_dem_loci.md
+    - experiment_paradigm_diagnostics_dem_hot.md
+    - data_source_diagnostics_dem_goes.md
+    - data_source_diagnostics_dem_eis.md
+    - mechanism_diagnostics_dem_ratio.md
+    - concept_diagnostics_dem_iron.md
+    - data_source_diagnostics_dem_multiplet.md
+    - mechanism_diagnostics_dem_he.md
+    - concept_diagnostics_dem_errors.md
+    - concept_diagnostics_dem_calibration.md
+    - concept_diagnostics_dem_filling.md
+    - mechanism_diagnostics_dem_nei.md
+    - mechanism_diagnostics_dem_kappa.md
+    - experiment_paradigm_diagnostics_dem_benchmark.md
+    - experiment_paradigm_diagnostics_dem_joint.md
+  diagnostics_lines:
+    title_zh: 太阳紫外谱线诊断：多普勒速度、非热展宽与元素丰度分馏
+    purpose_zh: 换用另一套静止波长为什么会使宁静日冕的平均蓝移变成红移？
+    modules:
+    - 05_research/index.md
+    seed_entries:
+    - concept_diagnostics_lines_doppler_anchor.md
+    - data_source_diagnostics_lines_rest_table.md
+    - data_source_diagnostics_lines_eis_cube.md
+    - data_source_diagnostics_lines_eis_calibration.md
+    - data_source_diagnostics_lines_iris_series.md
+    - concept_diagnostics_lines_slit_psf.md
+    - concept_diagnostics_lines_wings.md
+    - concept_diagnostics_lines_width_budget.md
+    - concept_diagnostics_lines_si_opacity.md
+    - mechanism_diagnostics_lines_ion_memory.md
+    - concept_diagnostics_lines_fip_scale.md
+    - concept_diagnostics_lines_inverse_fip.md
+    - mechanism_diagnostics_lines_ponderomotive.md
+    - experiment_paradigm_diagnostics_lines_wing_test.md
+    - experiment_paradigm_diagnostics_lines_width_test.md
+    - experiment_paradigm_diagnostics_lines_sulfur_test.md
+  instruments_ground:
+    title_zh: 地基太阳望远镜的观测模式、成像复原与光谱偏振标定
+    purpose_zh: 怀柔 SMCT 和 SMAT 的全日面 Hα 资料可以直接合并吗？
+    modules:
+    - 05_research/index.md
+    seed_entries:
+    - data_source_instruments_huairou_full_disk.md
+    - experiment_paradigm_instruments_ha_standardization.md
+    - mechanism_instruments_smat_leakage.md
+    - data_source_instruments_sfmm_modes.md
+    - experiment_paradigm_instruments_sfmm_cloud_screen.md
+    - data_source_instruments_nvst_levels.md
+    - experiment_paradigm_instruments_nvst_wing_alignment.md
+    - data_source_instruments_nvst_spectra.md
+    - experiment_paradigm_instruments_nvst_raster_motion.md
+    - concept_instruments_ao_field.md
+    - experiment_paradigm_instruments_speckle_validation.md
+    - concept_instruments_stokes_budget.md
+    - mechanism_instruments_seeing_crosstalk.md
+    - data_source_instruments_dkist_dataset.md
+    - data_source_instruments_vbi_bursts.md
+    - data_source_instruments_visp_raster.md
+    - experiment_paradigm_instruments_dkist_polcal.md
+    - concept_instruments_dlnirsp_ifu.md
+    - data_source_instruments_cryonirsp_corona.md
+    - experiment_paradigm_instruments_coronal_forward_test.md
+    - hypothesis_template_instruments_inversion_degeneracy.md
+  instruments_space:
+    title_zh: 空间载荷、科学数据产品与版本可用性
+    purpose_zh: 羲和号 HIS 的一级数据如何申请，为什么论文已有观测却未必能直接下载？
+    modules:
+    - 05_research/index.md
+    seed_entries:
+    - data_source_instruments_chase_access.md
+    - data_source_instruments_chase_raster.md
+    - data_source_instruments_chase_cim.md
+    - concept_instruments_chase_line_shift.md
+    - mechanism_instruments_chase_filament.md
+    - experiment_paradigm_instruments_chase_aperture.md
+    - data_source_instruments_asos_archive.md
+    - data_source_instruments_fmg_ar.md
+    - experiment_paradigm_instruments_fmg_orbit.md
+    - data_source_instruments_hxi_detector.md
+    - experiment_paradigm_instruments_hxi_weak_source.md
+    - data_source_instruments_lst_sdi.md
+    - experiment_paradigm_instruments_sdi_ringing.md
+    - data_source_instruments_lst_wst.md
+    - experiment_paradigm_instruments_wst_completeness.md
+    - data_source_instruments_lst_sci.md
+    - data_source_instruments_aia_grid.md
+    - experiment_paradigm_instruments_aia_spike.md
+    - data_source_instruments_eve_level.md
+    - experiment_paradigm_instruments_eve_gap.md
+    - concept_instruments_eve_blend.md
+    - data_source_instruments_iris_hdu.md
+    - data_source_instruments_iris_radiance.md
+    - concept_instruments_iris_zero.md
+    - concept_instruments_mg_core.md
+    - concept_instruments_si_ratio.md
+    - concept_instruments_ion_density.md
+    - data_source_instruments_eis_pair.md
+    - concept_instruments_eis_slit.md
+    - concept_instruments_eis_drift.md
+    - experiment_paradigm_instruments_eis_blend.md
+    - data_source_instruments_sot_levels.md
+    - concept_instruments_sp_depth.md
+    - data_source_instruments_xrt_filter.md
+    - experiment_paradigm_instruments_xrt_ratio.md
+  instruments_joint:
+    title_zh: 多仪器联合观测的时空匹配、响应与误差检验
+    purpose_zh: EIS 光栅扫描和 AIA 193 图配准要不要逐缝合成？
+    modules:
+    - 05_research/index.md
+    seed_entries:
+    - concept_instruments_response.md
+    - concept_instruments_hpc_geometry.md
+    - concept_instruments_slit_clock.md
+    - experiment_paradigm_instruments_eis_register.md
+    - experiment_paradigm_instruments_psf_match.md
+    - experiment_paradigm_instruments_sp_joint.md
+    - experiment_paradigm_instruments_aia_eve.md
+    - concept_instruments_eis_scale.md
+    - experiment_paradigm_instruments_dem_test.md
+    - experiment_paradigm_instruments_lag_window.md
+    - experiment_paradigm_instruments_fe_delay.md
+    - experiment_paradigm_instruments_triple_raster.md
+    - experiment_paradigm_instruments_ha_transfer.md
+  methods_mhd:
+    title_zh: 日冕 MHD 初边值、数值耗散与收敛
+    purpose_zh: 磁图驱动的日冕模型出现强电流，如何区分真实涌现、底边欠采样和离散误差？
+    modules:
+    - 05_research/index.md
+    seed_entries:
+    - concept_methods_verification.md
+    - data_source_methods_tests.md
+    - concept_methods_ct.md
+    - concept_methods_energy.md
+    - experiment_paradigm_methods_emergence.md
+    - concept_methods_driver.md
+    - experiment_paradigm_methods_cadence.md
+    - experiment_paradigm_methods_outflow.md
+    - experiment_paradigm_methods_refinement.md
+    - experiment_paradigm_methods_dissipation.md
+    - mechanism_methods_tearing.md
+    - experiment_paradigm_methods_islands.md
+    - mechanism_methods_transition.md
+    - experiment_paradigm_methods_trac.md
+  methods_radiation:
+    title_zh: 辐射磁流体、非平衡电离与合成观测
+    purpose_zh: Bifrost 大气合成的 Mg II 双峰在 IRIS 中消失，怎样检查仪器退化和辐射转移各占多少？
+    modules:
+    - 05_research/index.md
+    seed_entries:
+    - concept_methods_radiative.md
+    - data_source_methods_cube.md
+    - mechanism_methods_cooling.md
+    - mechanism_methods_hydrogen.md
+    - experiment_paradigm_methods_ambipolar.md
+    - mechanism_methods_halpha.md
+    - concept_methods_mg_prd.md
+    - concept_methods_mg_velocity.md
+    - data_source_methods_iris.md
+    - experiment_paradigm_methods_silicon.md
+    - data_source_methods_atomic.md
+    - concept_methods_aia.md
+    - experiment_paradigm_methods_synthetic.md
+    - experiment_paradigm_methods_euv_holdout.md
+  methods_sampling:
+    title_zh: 时频分析、图像配准与采样伪影
+    purpose_zh: 耀斑光变去掉慢趋势后出现四分钟脉动，怎样排除滤波和有色噪声？
+    modules:
+    - 05_research/index.md
+    seed_entries:
+    - concept_methods_continuum.md
+    - mechanism_methods_detrend.md
+    - concept_methods_wavelet.md
+    - experiment_paradigm_methods_coherence.md
+    - concept_methods_window.md
+    - concept_methods_alias.md
+    - data_source_methods_gbm.md
+    - experiment_paradigm_methods_qpp_test.md
+    - hypothesis_template_methods_qpp_case.md
+    - hypothesis_template_methods_footpoints.md
+    - data_source_methods_geometry.md
+    - data_source_methods_aia_prep.md
+    - experiment_paradigm_methods_registration.md
+    - experiment_paradigm_methods_tracking.md
+    - mechanism_methods_scan.md
+    - concept_methods_timelag.md
+  methods_inverse:
+    title_zh: 太阳反问题：贝叶斯反演、可辨识性与物理约束机器学习
+    purpose_zh: 弱场偏振反演残差很小，怎样证明填充因子和场强可以分开测？
+    modules:
+    - 05_research/index.md
+    seed_entries:
+    - concept_methods_posterior.md
+    - concept_methods_weak_field.md
+    - data_source_methods_hinode.md
+    - experiment_paradigm_methods_quiet_sun.md
+    - concept_methods_evidence.md
+    - experiment_paradigm_methods_sbc.md
+    - experiment_paradigm_methods_flows.md
+    - concept_methods_dem.md
+    - experiment_paradigm_methods_dem_test.md
+    - concept_methods_seismology.md
+    - hypothesis_template_methods_damping.md
+    - experiment_paradigm_methods_nlfff.md
+    - concept_methods_pinn_force.md
+    - experiment_paradigm_methods_heights.md
+    - experiment_paradigm_methods_pinn_test.md
+    - concept_methods_pinn_me.md
 agent_consumers:
   unified_research_agent:
     contract: coordinate scope, conflicts, and candidate writeback

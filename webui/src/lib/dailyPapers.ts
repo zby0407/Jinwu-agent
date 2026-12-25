@@ -4,6 +4,12 @@ export interface DailyPaperPreferences {
   topics: string[];
   query: string;
   limit: number;
+  journals: string[];
+  exclude: string[];
+  days: number;
+  deduplicate: boolean;
+  enabled: boolean;
+  time: string;
 }
 
 export interface DailyPaper {
@@ -18,6 +24,8 @@ export interface DailyPaper {
   doi: string;
   arxiv_id: string;
   provider: string;
+  journal?: string;
+  journal_id?: string;
   categories: string[];
   abstract: string;
   title_zh?: string;
@@ -38,18 +46,58 @@ export interface DailyPaperIssue {
 export interface DailyPapersState {
   preferences: DailyPaperPreferences;
   issues: DailyPaperIssue[];
+  next_run: string | null;
+  records: DailyPaperRecord[];
+  running: boolean;
+}
+
+export interface DailyPaperRecord {
+  id: string;
+  trigger: "scheduled" | "catchup" | "manual";
+  status: "success" | "empty" | "partial" | "failed" | "running";
+  started_at: string;
+  finished_at: string | null;
+  preferences: DailyPaperPreferences;
+  sources: string[];
+  errors: string[];
+  issue_id: string | null;
+  papers: Pick<DailyPaper, "id" | "title" | "url" | "journal">[];
+  count: number;
+  kb_sync?: { synced: number; skipped: number };
+}
+
+export const recordStatus = {
+  success: "成功",
+  empty: "无新论文",
+  partial: "部分成功",
+  failed: "失败",
+  running: "推送中",
+};
+
+const beijingTime = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+export function paperTime(iso: string) {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? iso : beijingTime.format(date).replaceAll("/", "-");
 }
 
 function apiBase(): { baseUrl: string; headers: Record<string, string> } {
   const cfg = getConfig();
-  const baseUrl = (cfg?.deploymentUrl || "/be").replace(/\/+$/, "");
   const headers: Record<string, string> = {
     Accept: "application/json",
   };
   if (cfg?.langsmithApiKey) {
     headers["X-Api-Key"] = cfg.langsmithApiKey;
   }
-  return { baseUrl, headers };
+  return { baseUrl: "/be", headers };
 }
 
 export async function fetchDailyPapers(): Promise<DailyPapersState> {
@@ -66,35 +114,38 @@ export async function fetchDailyPapers(): Promise<DailyPapersState> {
 }
 
 export async function refreshDailyPapers(
-  body: Partial<DailyPaperPreferences> = {},
-): Promise<{ status: string; issue: DailyPaperIssue } & DailyPapersState> {
+  body: Partial<DailyPaperPreferences> | { retry_id: string } = {},
+): Promise<{ issue: DailyPaperIssue | null; record: DailyPaperRecord } & DailyPapersState> {
   const { baseUrl, headers } = apiBase();
   const res = await fetch(`${baseUrl}/api/daily-papers/refresh`, {
     method: "POST",
     headers: { ...headers, "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data?.error || `HTTP ${res.status}`);
-  }
-  return data;
+  return readDailyResponse(res);
 }
 
 export async function updateDailyPaperPreferences(
   body: Partial<DailyPaperPreferences>,
-): Promise<{ status: string; preferences: DailyPaperPreferences }> {
+): Promise<DailyPapersState> {
   const { baseUrl, headers } = apiBase();
   const res = await fetch(`${baseUrl}/api/daily-papers/preferences`, {
     method: "PUT",
     headers: { ...headers, "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data?.error || `HTTP ${res.status}`);
+  return readDailyResponse(res);
+}
+
+async function readDailyResponse(res: Response) {
+  if (res.status === 409) {
+    throw new Error("已有推送正在进行，请稍后再试。");
   }
-  return data;
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data?.error || data?.detail || `HTTP ${res.status}`);
+  }
+  return res.json();
 }
 
 export async function deleteDailyPaperIssue(

@@ -259,6 +259,10 @@ async def lifespan(_app):
         from jw.bot.followup import run_bot_followup
 
         tasks.append(asyncio.create_task(run_bot_followup()))
+        from jw import daily_papers
+
+        if daily_papers.scheduler_enabled():
+            tasks.append(asyncio.create_task(daily_papers.run_scheduler()))
         if update_scheduler_enabled():
             tasks.append(asyncio.create_task(run_update_scheduler()))
         if cron_scheduler_enabled():

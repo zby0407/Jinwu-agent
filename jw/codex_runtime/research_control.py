@@ -180,6 +180,17 @@ def turn_scope(
         if text.startswith(WAKE_MARKER):
             return {"mode": "notification", "thread_id": thread_id, "research": False}
         if not command:
+            from jw.bot.schedule import schedule_intent
+            from jw.codex_runtime.cron_scheduler import _utcnow
+
+            if user_input and schedule_intent(text):
+                return {
+                    "mode": "schedule",
+                    "thread_id": thread_id,
+                    "scope_id": uuid.uuid4().hex,
+                    "request": text,
+                    "requested_at": _utcnow().isoformat(),
+                }
             return {}
     try:
         task = json.loads((workspace / "task.json").read_text(encoding="utf-8"))
@@ -331,6 +342,12 @@ def scope_context(scope: dict) -> str:
     if not scope:
         return ""
     mode = scope["mode"]
+    if mode == "schedule":
+        return (
+            "本轮只有定时管理权限。用户明确要求创建、查看或取消时，直接调用无参数 jw_bot_schedule；"
+            "只有工具成功才可确认，说明类型、编号、时区和下次时间。不要建卡、派发或执行提醒内容。"
+            "普通讨论直接回答；有歧义或工具拒绝时请用户重新发送完整请求。"
+        )
     if mode == "notification":
         return "任务状态通知仅用于跟进，不授权创建、派发或重派任务。"
     instructions = {
@@ -353,6 +370,12 @@ def tool_denial(scope: dict, workspace: Path, tool: str) -> str:
     from jw.bot.research import COMMAND_OPERATIONS, allowed
 
     operation = tool.removeprefix("jw_bot_")
+    if scope.get("mode") == "schedule":
+        if tool in {"jw_bot_schedule", "tool_search", "tool_search_tool_regex"}:
+            return ""
+        return "定时管理回合仅允许 jw_bot_schedule，禁止执行提醒内容或派发任务。"
+    if tool == "jw_bot_schedule":
+        return "本轮没有来自用户的 bot 定时请求。"
     if operation in COMMAND_OPERATIONS and not allowed(scope, operation):
         return (
             "本轮未授权研究集群操作。请发送 /swarm <任务>，审核后发送 /swarm 确认启动。"

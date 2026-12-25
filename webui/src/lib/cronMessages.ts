@@ -12,11 +12,17 @@ export interface CronMessage {
   jobName: string;
   jobArchived: boolean;
   trigger: string;
-  status: "completed" | "failed" | "running" | "unknown";
+  status: "completed" | "failed" | "error" | "running" | "unknown" | "blocked" | "resolved";
+  threadId?: string;
+  taskId?: string;
   startedAt: string | null;
   completedAt: string | null;
   feedback: string;
   deliverables: CronDeliverable[];
+}
+
+export function needsAttention(message: CronMessage) {
+  return !["completed", "resolved", "running"].includes(message.status);
 }
 
 function base(): string {
@@ -25,7 +31,7 @@ function base(): string {
 }
 
 export async function fetchCronMessages(): Promise<CronMessage[]> {
-  const response = await fetch(`${base()}/api/cron/messages?limit=20`, {
+  const response = await fetch(`${base()}/api/cron/messages?limit=50`, {
     cache: "no-store",
   });
   if (!response.ok) throw new Error(`cron messages ${response.status}`);

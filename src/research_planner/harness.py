@@ -478,23 +478,37 @@ def _kb_brief_context(request: dict[str, Any], *, read_only: bool) -> dict[str, 
         from knowledge_base import service as kb_service
         from knowledge_base.revisit import review_constraints
         from knowledge_base.store import planning_store
+        from knowledge_base.context import brief_candidates
+        from knowledge_base.seed import auto_seed_enabled, ensure_builtin_wiki
+        from knowledge_base.topics import included_text
     except Exception:  # noqa: BLE001
         return {}
     try:
-        query = " ".join(
-            part
-            for part in (
-                str(request.get("task_name", "")).replace("_", " "),
-                str(request.get("research_question", "")),
-            )
-            if part.strip()
+        question = str(request["research_question"])
+        query = included_text(question).strip()
+        empty = {"related_candidates": [], "open_conflicts": []}
+        if not query:
+            return empty
+        review = re.search(
+            r"只读|(?:仅|只|离线)(?:做|进行)?(?:复核|复算|审查|审计)|暂停新的实验|"
+            r"仅允许读取|禁止写入|不要写入|\bread[- ]only\b|\breview only\b",
+            question,
+            re.I,
         )
+        read_only = read_only or bool(review) or not auto_seed_enabled()
         with planning_store(read_only=read_only) as store:
-            hits = kb_service.search(store, query, limit=5)["results"]
+            if not read_only and auto_seed_enabled():
+                ensure_builtin_wiki(store)
+            hits = brief_candidates(store, query)
             pending = review_constraints(
-                store, query, hits, research_question=str(request.get("research_question") or "")
+                store, query, hits, research_question=question
             )
-            open_conflicts = kb_service.conflicts(store)["conflicts"]
+            ids = {hit["id"] for hit in hits}
+            open_conflicts = [
+                item
+                for item in kb_service.conflicts(store)["conflicts"]
+                if item["canonical_id"] in ids or item["candidate_id"] in ids
+            ]
         return {
             "pending_evidence": pending,
             "related_candidates": [
@@ -505,6 +519,7 @@ def _kb_brief_context(request: dict[str, Any], *, read_only: bool) -> dict[str, 
                     "status": hit["status"],
                     "confidence": hit["confidence"],
                     "valid_range": hit.get("valid_range", ""),
+                    "source_ref": hit["source_ref"],
                 }
                 for hit in hits
             ],

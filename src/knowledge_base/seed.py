@@ -20,10 +20,13 @@ from typing import Any
 
 from .contracts import ENTRY_TYPES, validate_entry
 from .export import (
-    export_entry,
+    catalog_receipts,
+    export_path,
     parse_frontmatter,
     parse_markdown,
     refresh_wiki_catalog,
+    render_markdown,
+    write_entry_page,
 )
 from .store import KnowledgeStore, utc_now
 
@@ -47,18 +50,38 @@ def _seed_fingerprint(entry: dict[str, Any]) -> str:
 
 
 def _is_seed_managed(store: KnowledgeStore, existing: dict[str, Any]) -> bool:
-    if existing.get("status") != "canonical":
+    if existing.get("status") not in {"canonical", "candidate"}:
         return False
     provenance = existing.get("provenance") or {}
-    if not isinstance(provenance, dict):
+    if not isinstance(provenance, dict) or provenance.get("grounding_blocked"):
         return False
     imported_by = str(provenance.get("imported_by") or "")
     created_by = str(existing.get("created_by") or "")
     if imported_by not in _SEED_OWNERS and created_by not in _SEED_OWNERS:
         return False
     versions = store.list_versions(str(existing["id"]))
-    if any(str(v.get("changed_by") or "") not in _SEED_OWNERS for v in versions):
+    return bool(versions) and all(v["changed_by"] in _SEED_OWNERS for v in versions)
+
+
+def _reconcile_page(
+    store: KnowledgeStore, entry: dict[str, Any], *, logged: bool
+) -> bool:
+    """Only replace a stale export if it is exactly the previous seed snapshot."""
+    path = export_path(entry, store.export_dir)
+    if path.is_symlink() or path.parent.is_symlink():
+        raise FileExistsError("symlink at seed export")
+    if not path.exists():
+        write_entry_page(entry, store.export_dir, overwrite=False)
+        return True
+    current = path.read_text(encoding="utf-8")
+    if current == render_markdown(entry):
+        return True
+    if logged:
         return False
+    previous = store.get_version(entry["id"], entry["version"] - 1)
+    if not previous or current != render_markdown(previous):
+        raise FileExistsError("edited page at unfinished seed export")
+    write_entry_page(entry, store.export_dir)
     return True
 
 
@@ -129,6 +152,15 @@ def builtin_wiki_dir() -> Path | None:
         if resolved.is_dir():
             return resolved
     return None
+
+
+def auto_seed_enabled() -> bool:
+    return os.getenv("JW_KB_AUTO_SEED", "1").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
 
 
 def _seed_entries(wiki_dir: Path) -> list[dict[str, Any]]:
@@ -217,16 +249,39 @@ def ensure_builtin_wiki(
         "errors": [],
     }
     now = utc_now()
+    exported = []
+    pending = {}
+    identities = {}
+    try:
+        indexed, logged = catalog_receipts(store.export_dir)
+    except (OSError, UnicodeError) as exc:
+        stats["errors"].append({"id": "catalog", "error": str(exc)})
+        indexed, logged = set(), set()
     for entry in _seed_entries(root):
         existing = store.get_entry(entry["id"])
         if existing is not None:
-            if not _is_seed_managed(store, existing):
-                stats["skipped"] += 1
-                continue
-            desired_fp = _seed_fingerprint(entry)
+            stats["skipped"] += 1
+            desired_fp = entry["provenance"]["seed_sha256"]
             current_fp = _seed_fingerprint(existing)
-            if desired_fp == current_fp:
-                stats["skipped"] += 1
+            path = export_path(existing, store.export_dir)
+            recorded = f"{existing['id']}:v{existing['version']}" in logged
+            complete = recorded and existing["id"] in indexed and path.is_file()
+            upgrade = entry["status"] == "canonical" and desired_fp != current_fp
+            if (
+                (complete and not upgrade)
+                or entry["status"] != existing["status"]
+                or not _is_seed_managed(store, existing)
+                or existing["provenance"].get("seed_sha256", current_fp) != current_fp
+            ):
+                continue
+            try:
+                matches = _reconcile_page(store, existing, logged=recorded)
+            except Exception as exc:
+                stats["errors"].append({"id": entry["id"], "error": str(exc)})
+                continue
+            if not complete:
+                exported.append(existing)
+            if not upgrade or not matches:
                 continue
             merged = dict(existing)
             for field in _SYNC_FIELDS:
@@ -250,14 +305,27 @@ def ensure_builtin_wiki(
                     changed_by="builtin_seed_sync",
                     reason="builtin seed sync",
                 )
-                export_entry(validated, store.export_dir)
+                stats["updated"] += 1
+                stats["skipped"] -= 1
+                _reconcile_page(store, validated, logged=False)
+                exported.append(validated)
             except Exception as exc:
                 stats["errors"].append({"id": entry["id"], "error": str(exc)})
                 continue
-            stats["updated"] += 1
             continue
 
-        collision = store.find_entry_by_source(entry["source_ref"], entry["title"])
+        path = export_path(entry, store.export_dir)
+        if path.exists() or path.is_symlink():
+            stats["errors"].append(
+                {"id": entry["id"], "error": "existing export without database row"}
+            )
+            continue
+        identity = (entry["source_ref"], entry["title"])
+        collision = (
+            pending.get(entry["id"])
+            or identities.get(identity)
+            or store.find_entry_by_source(*identity)
+        )
         if collision is not None:
             stats["errors"].append(
                 {
@@ -266,22 +334,33 @@ def ensure_builtin_wiki(
                 }
             )
             continue
-        try:
-            store.create_entry(entry, changed_by="builtin_seed", reason="builtin seed")
-            export_entry(entry, store.export_dir)
-        except Exception as exc:
-            stats["errors"].append({"id": entry["id"], "error": str(exc)})
-            continue
-        stats["inserted"] += 1
+        pending[entry["id"]] = entry
+        identities[identity] = entry
 
-    if stats["inserted"] or stats["updated"]:
+    if pending:
         try:
-            refresh_wiki_catalog(store.export_dir)
-        except Exception:
-            pass
+            store.create_entries(
+                list(pending.values()), changed_by="builtin_seed", reason="builtin seed"
+            )
+        except Exception as exc:
+            stats["errors"].append({"id": "seed_batch", "error": str(exc)})
+        else:
+            stats["inserted"] = len(pending)
+            for entry in pending.values():
+                try:
+                    write_entry_page(entry, store.export_dir, overwrite=False)
+                    exported.append(entry)
+                except Exception as exc:
+                    stats["errors"].append({"id": entry["id"], "error": str(exc)})
+
+    if exported:
+        try:
+            refresh_wiki_catalog(store.export_dir, changed_entries=exported)
+        except Exception as exc:
+            stats["errors"].append({"id": "catalog", "error": str(exc)})
     if stats["errors"]:
         stats["status"] = "partial"
     return stats
 
 
-__all__ = ["builtin_wiki_dir", "ensure_builtin_wiki"]
+__all__ = ["auto_seed_enabled", "builtin_wiki_dir", "ensure_builtin_wiki"]

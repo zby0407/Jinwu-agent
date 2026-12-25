@@ -3,8 +3,10 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import pytest
 import yaml
 
+from knowledge_base import export
 from knowledge_base.export import parse_frontmatter
 from knowledge_base.store import KnowledgeStore
 
@@ -41,6 +43,54 @@ def _stats() -> dict[str, object]:
         "skipped": 0,
         "by_type_status": {},
     }
+
+
+def test_wiki_batch_commits_once_and_retries_incomplete_exports(tmp_path, monkeypatch):
+    module = _load_import_module()
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    monkeypatch.setattr(module, "LLM_WIKI_DIR", wiki)
+    for name in ("a", "b", "c"):
+        (wiki / f"concept_{name}.md").write_text(
+            f"---\ntitle: Concept {name}\n---\nDefinition {name}", encoding="utf-8"
+        )
+    calls = []
+    scan = export._read_exported_entries
+
+    def count_pages(root):
+        entries = scan(root)
+        calls.append(len(entries))
+        return entries
+
+    monkeypatch.setattr(export, "_read_exported_entries", count_pages)
+    root = tmp_path / "export"
+    db = tmp_path / "knowledge.db"
+    with KnowledgeStore(db, export_dir=root) as store:
+        trace = []
+        store._conn.set_trace_callback(trace.append)
+        module.import_llm_wiki(store, _stats())
+        assert trace.count("COMMIT") == 1
+        assert calls == [3]
+        assert len(store.search("Definition")) == 3
+        for row in store.search():
+            assert store.list_versions(row["id"])[0]["changed_by"] == "import_initial"
+        (root / "concept" / "kb_concept_b_001.md").unlink()
+        (root / "overview.md").unlink()
+        with monkeypatch.context() as patch:
+
+            def fail(*args, **kwargs):
+                raise OSError("unavailable catalog")
+
+            patch.setattr(module, "refresh_wiki_catalog", fail)
+            with pytest.raises(OSError, match="unavailable catalog"):
+                module.import_llm_wiki(store, _stats())
+    with KnowledgeStore(db, export_dir=root) as store:
+        module.import_llm_wiki(store, _stats())
+        module.import_llm_wiki(store, _stats())
+        assert calls == [3, 3]
+        assert store._conn.total_changes == 0
+        assert (root / "overview.md").is_file()
+        assert (root / "log.md").read_text(encoding="utf-8").count("<!--") == 3
 
 
 def test_wiki_import_honors_frontmatter_and_syncs_changed_metadata(

@@ -3,7 +3,7 @@ id: kb_experiment_paradigm_indicator_drift_001
 type: experiment_paradigm
 title: F10.7与太阳黑子数关系漂移检验
 source_type: derived
-source_ref: "Tapping, K. F. 2013, Space Weather 11, 394-406, doi:10.1002/swe.20064; Solar-Cycle Co-Scientist falsification design"
+source_ref: "Clette 2021 10.1051/swsc/2020071 摘要; NRCan https://www.spaceweather.gc.ca/forecast-prevision/solar-solaire/solarflux/sx-3-en.php ; 项目对照设计"
 confidence: medium
 status: canonical
 valid_range: 具有明确版本、口径和时间戳的F10.7与太阳黑子数重叠序列
@@ -13,13 +13,17 @@ related_ids: [kb_concept_f107_flux_001, kb_concept_proxy_relationship_drift_001,
 该范式检验 F10.7—太阳黑子数映射是否具有超出活动水平、相位与测量版本的时间变化。目标
 不是寻找最显著的断点，而是区分稳定非线性、相位迟滞、测量变化和真正的剩余漂移。
 
+## 可推翻的解释
+
+Clette（2021）对 1947–2015 年的分析把日值与时间平均分开；报告 1980–1981 间约 10.5% 的向上跳变，并提出处理变化的可能。不是任意下载版都要扣除的常数。先在同日交集用 Adjusted 与 SILSO V2，按相同有效日重算月均，比较“日模型预测再聚合”和“先聚合再拟合”；另用原发布月均检验缺日选择。若断点只出现在更换列或聚合方式后，削弱太阳机制改变的解释。
+
 ## 最小设计
 
 1. 固定 F10.7 口径、黑子数版本、重叠时间、聚合尺度和缺失值规则。
 2. 先拟合不含时间漂移的基线，包括合理的非线性活动水平项。
 3. 加入活动周阶段或上升/下降期项，检验迟滞解释。
 4. 仅在前两类模型仍有结构性残差时，比较分段、时间变系数或状态空间漂移模型。
-5. 用逐活动周留出或前推预测比较模型，断点和复杂度选择必须限制在训练折。
+5. 以前推留出比较预测，双向留一周只作敏感性，断点和复杂度选择必须限制在训练折。
 6. 对替代数据版本、聚合尺度和高/低活动区间做敏感性分析。
 
 ## 区分性预期

@@ -1,15 +1,15 @@
 ---
 name: solar-cycle
-description: 当 JW 研究太阳活动周预测、solar dynamo 机制、F10.7 或极区磁场 proxy、活动周特征、跨周回测、指数漂移或结构化太阳物理假设时使用。
+description: 当 JW 研究太阳内部与日震、光球磁场、色球与日冕、射电和光谱诊断、观测仪器、数值模拟与反演，或活动周、solar dynamo、F10.7、极场前兆、跨周回测、代理漂移、耀斑、CME 到达、太阳风与 IMF、SEP 质子预警和地磁响应时使用。
 ---
 
-# JW 太阳活动周研究工具箱
+# JW 太阳物理研究工具箱
 
-本 Skill 支持端到端太阳活动周研究：读取观测、构造物理可解释特征、运行诊断实验、形成结构化假设并审查证据。
+先按[学科导航](references/llm_wiki/05_research/index.md)识别科学问题。观测量、仪器响应、反演量与机制解释分开陈述。联合研究分别检索物理、诊断和方法专题，核对数据版本与适用边界，再提出能区分解释的对照。不要把一般的磁图、光谱、振荡或仪器问题改写成预报。
 
 ## JW 使用边界
 
-活动周编号、forecast origin、information set、proxy/measurement 语义与独立样本单位必须随工件传递。历史相关、样本外 prediction skill 和机制证据分别陈述；任何一层不足都应保留为科学结果。
+活动周预测任务的活动周编号、forecast origin、information set、proxy/measurement 语义与独立样本单位必须随工件传递。历史相关、样本外 prediction skill 和机制证据分别陈述；任何一层不足都应保留为科学结果。
 
 ### H2 极区前兆升级协议
 
@@ -23,6 +23,10 @@ description: 当 JW 研究太阳活动周预测、solar dynamo 机制、F10.7 �
 For an explicit GOES-threshold flare target with an issue time and prediction
 window, also load the `solar-flare-forecasting` skill. Keep long-term
 solar-cycle prediction and short-horizon flare probability contracts separate.
+
+For Sun–Earth studies use [the event and clock guide](references/llm_wiki/45_sun_earth/index.md)
+and the matching Wiki tasks. GOES proton flux is not a flare target. Do not
+apply the cycle scripts below or issue an operational warning for these tasks.
 
 ## When to use
 

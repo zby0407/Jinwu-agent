@@ -4,6 +4,16 @@ This map gives the shared causal vocabulary for the project. An arrow means a
 mechanism or research dependency that must be checked against its own entry; it
 does not imply that every link has equal evidential strength.
 
+## From observable to interpretation
+
+For [non-forecast studies](../05_research/index.md), start with the measured
+quantity. A mode frequency is not a local sound speed, a magnetogram is not a
+flux budget, and line intensity is not a heating rate. Identify the forward
+operator, how spatial and temporal sampling enter it, and which alternatives
+survive after applying the same instrument response to synthetic data.
+Convergence tests address discretization; independent diagnostics test the
+interpretation. Neither replaces the other.
+
 ## Solar-cycle mechanism backbone
 
 ```text
@@ -63,6 +73,11 @@ flare occurrence and GOES class
 
 Each branch requires observational evidence, an experiment, a countercondition,
 and a next discriminating test. None is an unconditional forecasting rule.
+
+For [Sun–Earth branches](../45_sun_earth/index.md), distinguish magnetic
+confinement from escape, particle transport from bulk propagation, and an
+impact from sustained magnetospheric driving. Recurrent wind can produce a
+response without a corresponding eruption. Test every link independently.
 
 ## Review path
 

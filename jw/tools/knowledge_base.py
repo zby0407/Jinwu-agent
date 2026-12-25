@@ -39,7 +39,7 @@ from knowledge_base import benchmarks  # noqa: E402
 from knowledge_base import context as knowledge_context  # noqa: E402
 from knowledge_base import growth, literature, probes, service  # noqa: E402
 from knowledge_base.contracts import ContractError  # noqa: E402
-from knowledge_base.seed import ensure_builtin_wiki  # noqa: E402
+from knowledge_base.seed import auto_seed_enabled, ensure_builtin_wiki  # noqa: E402
 from knowledge_base.scope import project_key, project_scope, read_only, workspace  # noqa: E402
 from knowledge_base.store import KnowledgeStore, default_db_path, default_export_dir  # noqa: E402
 
@@ -49,15 +49,6 @@ _STORE: KnowledgeStore | None = None
 _STORE_LOCK = threading.Lock()
 _DISTILL_BINDINGS: dict[str, dict[str, Any]] = {}
 _ACTIVE_DISTILL_BINDINGS: dict[str, str] = {}
-
-
-def _auto_seed_enabled() -> bool:
-    return os.getenv("JW_KB_AUTO_SEED", "1").strip().lower() not in {
-        "0",
-        "false",
-        "no",
-        "off",
-    }
 
 
 def _bound_workspace() -> Path | None:
@@ -90,9 +81,16 @@ def _get_store() -> KnowledgeStore:
 @lru_cache(maxsize=16)
 def _project_store(database: Path, exports: Path) -> KnowledgeStore:
     store = KnowledgeStore(db_path=database, export_dir=exports)
-    if _auto_seed_enabled():
+    if auto_seed_enabled():
         try:
-            ensure_builtin_wiki(store)
+            stats = ensure_builtin_wiki(store)
+            if stats["inserted"] or stats["errors"]:
+                logger.info(
+                    "Built-in Wiki seed: inserted=%s skipped=%s errors=%s",
+                    stats["inserted"],
+                    stats["skipped"],
+                    stats["errors"],
+                )
         except Exception:
             logger.warning("Built-in Wiki seed failed", exc_info=True)
     return store
