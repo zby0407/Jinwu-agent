@@ -156,6 +156,7 @@ interface ChatInterfaceProps {
   // while hidden and refreshes when the chat becomes visible again, so task
   // counts reflect edits made in the other view.
   visible?: boolean;
+  botView?: boolean;
   // Replace the default welcome dashboard (used by the 金乌 bot view).
   emptyState?: ReactNode;
   // Expose composer control to the surrounding view (bot empty-state prompts).
@@ -223,12 +224,14 @@ function ChatFeedbackBridge({
 }
 
 function ComposerSendButton({
+  botView,
   canSend,
   submitDisabled,
   isUploadingFiles,
   emptySwarm,
   onSubmit,
 }: {
+  botView?: boolean;
   canSend: boolean;
   submitDisabled: boolean;
   isUploadingFiles: boolean;
@@ -241,8 +244,11 @@ function ComposerSendButton({
   // silently left behind for a later turn.
   const hasFeedback = hasPendingFeedback(feedback);
   const disabled = !canSend || submitDisabled || isUploadingFiles;
-  const sendClassName =
-    "inline-flex size-9 items-center justify-center rounded-full bg-sky-700 p-0 text-white shadow-sm transition-all enabled:hover:bg-sky-800 enabled:active:scale-95 disabled:cursor-not-allowed disabled:bg-[#638ca9] dark:enabled:bg-sky-300 dark:enabled:text-slate-950 dark:enabled:hover:bg-sky-200 dark:disabled:bg-slate-600";
+  const sendClassName = cn(
+    "inline-flex items-center justify-center rounded-full p-0 transition-all enabled:active:scale-95 disabled:cursor-not-allowed",
+    !botView && "size-9 bg-sky-700 text-white shadow-sm enabled:hover:bg-sky-800 disabled:bg-[#638ca9] dark:enabled:bg-sky-300 dark:enabled:text-slate-950 dark:enabled:hover:bg-sky-200 dark:disabled:bg-slate-600"
+  );
+  const arrow = <ArrowUp size={botView ? 23 : 18} />;
 
   if (hasFeedback || emptySwarm) {
     return (
@@ -254,7 +260,7 @@ function ComposerSendButton({
         aria-label="发送消息"
         className={sendClassName}
       >
-        <ArrowUp size={18} />
+        {arrow}
       </button>
     );
   }
@@ -265,7 +271,7 @@ function ComposerSendButton({
       aria-label="发送消息"
       className={sendClassName}
     >
-      <ArrowUp size={18} />
+      {arrow}
     </ComposerPrimitive.Send>
   );
 }
@@ -316,6 +322,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     onToggleWorkspace,
     workspaceOpen,
     visible,
+    botView,
     emptyState,
     onComposerReady,
   }) => {
@@ -587,9 +594,19 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     } = useChatContext();
     const isLoading = running || sending;
     const sendError = outgoing?.error;
-    const { scrollRef, contentRef } = useStickToBottom({
+    const { scrollRef, contentRef, scrollToBottom } = useStickToBottom({
       resize: outgoing ? "instant" : undefined,
     });
+    useEffect(() => {
+      // A growing Bot draft shrinks the viewport without resizing the messages
+      // observed by useStickToBottom. Keep following only if the reader was at the end.
+      if (!botView || !scrollRef.current) return;
+      const observer = new ResizeObserver(() => {
+        void scrollToBottom({ animation: "instant", preserveScrollPosition: true });
+      });
+      observer.observe(scrollRef.current);
+      return () => observer.disconnect();
+    }, [botView, scrollRef, scrollToBottom]);
     const getRegenerationBlockReason = useCallback(
       (messageId: string) => codexRegenerationBlockReason(codexItems, messageId, codexTurnStatuses),
       [codexItems, codexTurnStatuses]
@@ -1990,9 +2007,14 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       },
     }), [queuedMessages, removeQueuedMessage, submitMessageText]);
 
+    const botTrace = useMemo(
+      () => botView ? { turnStatuses: codexTurnStatuses, waiting: hasPendingInterrupt } : undefined,
+      [botView, codexTurnStatuses, hasPendingInterrupt]
+    );
     const assistantRuntime = useCodexAssistantRuntime({
       items: codexItems ?? [],
       backendMessages: messages,
+      botTrace,
       outgoing,
       isLoading: running,
       isThreadLoading,
@@ -2041,6 +2063,83 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         sendMessage,
         threadId,
       ]
+    );
+
+    const uploadDisabled = hasPendingInterrupt || isUploadingFiles || (!threadId && sending);
+    const uploadControl = (
+      <>
+        <input
+          ref={uploadInputRef}
+          type="file"
+          multiple
+          onChange={handleFilesSelected}
+          disabled={uploadDisabled}
+          className="hidden"
+        />
+        <button
+          type="button"
+          onClick={() => uploadInputRef.current?.click()}
+          disabled={uploadDisabled}
+          aria-label="上传文件到工作区"
+          title="点击、拖入或粘贴文件（单个文件最大 50 MB）"
+          className={botView ? "bot-compose-plus disabled:opacity-50" : "chat-composer-control size-7 justify-center disabled:opacity-50"}
+        >
+          {isUploadingFiles ? (
+            <LoaderCircle className="size-3.5 motion-safe:animate-spin" aria-label="正在上传附件" />
+          ) : (
+            <Plus className={botView ? "size-6" : "size-3.5"} aria-hidden="true" />
+          )}
+        </button>
+      </>
+    );
+    const composerInput = (
+      <ComposerPrimitive.Input
+        render={
+          <textarea style={botView || solar ? { fieldSizing: "content", minHeight: composerHeight } : { height: composerHeight }} />
+        }
+        ref={textareaRef}
+        onKeyDown={handleKeyDown}
+        onPaste={handleFileTransfer}
+        onChange={(event) => setComposerCaret(event.target.selectionStart ?? event.target.value.length)}
+        onSelect={(event) => setComposerCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length)}
+        onClick={(event) => setComposerCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length)}
+        aria-label="消息"
+        disabled={hasPendingInterrupt}
+        submitMode="enter"
+        addAttachmentOnPaste={false}
+        unstable_focusOnRunStart={false}
+        unstable_focusOnScrollToBottom={false}
+        unstable_focusOnThreadSwitched={false}
+        placeholder={
+          hasPendingInterrupt
+            ? "请先响应上方请求以继续…"
+            : isThreadLoading
+            ? "正在准备会话，完成后即可发送…"
+            : isLoading
+            ? botView ? "本轮结束后发送…" : "输入后续消息，将在当前轮次完成后发送…"
+            : "向金乌提问……"
+        }
+        className="font-inherit max-h-[45vh] min-h-11 w-full flex-none resize-none overflow-y-auto border-0 bg-transparent px-3.5 pb-2 pt-2.5 text-sm leading-6 text-foreground outline-none placeholder:text-secondary focus:border-transparent focus:shadow-none focus:outline-none focus:ring-0 focus:ring-offset-0 disabled:cursor-not-allowed sm:px-4"
+        rows={botView ? 1 : 2}
+      />
+    );
+    const sendControl = running ? (
+      <ComposerPrimitive.Cancel
+        disabled={isStopping}
+        aria-label={isStopping ? "正在停止生成" : "停止生成"}
+        className="inline-flex size-9 items-center justify-center rounded-full bg-foreground p-0 text-background shadow-sm transition-all hover:scale-105 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        <Square size={12} fill="currentColor" />
+      </ComposerPrimitive.Cancel>
+    ) : (
+      <ComposerSendButton
+        botView={botView}
+        canSend={canSend}
+        submitDisabled={submitDisabled}
+        isUploadingFiles={isUploadingFiles}
+        emptySwarm={emptySwarm}
+        onSubmit={() => submitMessageText(input)}
+      />
     );
 
     return (
@@ -2154,6 +2253,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                 )}
                   <CodexAssistantThread
                     threadId={threadId}
+                    botView={botView}
                     onSolarQuestion={stageSolarQuestion}
                     getMessageBranches={getMessageBranches}
                     onSelectBranch={selectBranch}
@@ -2165,7 +2265,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                     messageActionsDisabled={isLoading || isThreadLoading}
                   />
                 {outgoing && sendError && (
-                  <div role="alert" className="-mt-4 mb-5 flex flex-wrap items-center justify-end gap-3 text-xs">
+                  <div role="alert" className={cn("mb-5 flex flex-wrap items-center justify-end gap-3 text-xs", !botView && "-mt-4")}>
                     <span className="text-destructive">发送未确认：{sendError}</span>
                     <button
                       type="button"
@@ -2794,63 +2894,21 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                   className="h-0.5 w-12 rounded-full bg-slate-400/70 transition-colors group-focus-within:bg-[var(--brand)] group-hover:bg-[var(--brand)]"
                 />
               </div>
-              <ComposerPrimitive.Input
-                render={
-                  <textarea style={solar ? { fieldSizing: "content", minHeight: composerHeight } : { height: composerHeight }} />
-                }
-                ref={textareaRef}
-                onKeyDown={handleKeyDown}
-                onPaste={handleFileTransfer}
-                onChange={(event) => setComposerCaret(event.target.selectionStart ?? event.target.value.length)}
-                onSelect={(event) => setComposerCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length)}
-                onClick={(event) => setComposerCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length)}
-                aria-label="消息"
-                disabled={hasPendingInterrupt}
-                submitMode="enter"
-                addAttachmentOnPaste={false}
-                unstable_focusOnRunStart={false}
-                unstable_focusOnScrollToBottom={false}
-                unstable_focusOnThreadSwitched={false}
-                placeholder={
-                  hasPendingInterrupt
-                    ? "请先响应上方请求以继续…"
-                    : isThreadLoading
-                    ? "正在准备会话，完成后即可发送…"
-                    : isLoading
-                    ? "输入后续消息，将在当前轮次完成后发送…"
-                    : "向金乌提问……"
-                }
-                className="font-inherit max-h-[45vh] min-h-11 w-full flex-none resize-none overflow-y-auto border-0 bg-transparent px-3.5 pb-2 pt-2.5 text-sm leading-6 text-foreground outline-none placeholder:text-secondary focus:border-transparent focus:shadow-none focus:outline-none focus:ring-0 focus:ring-offset-0 disabled:cursor-not-allowed sm:px-4"
-                rows={2}
-              />
-              <div className="relative flex items-center justify-between gap-2 px-2.5 pb-2.5 pt-1.5 [container-type:inline-size] sm:px-3">
+              {botView ? (
+                <div className="flex items-end gap-2.5 sm:gap-3">
+                  {uploadControl}
+                  <div className="bot-compose-field">
+                    {composerInput}
+                    {sendControl}
+                  </div>
+                </div>
+              ) : composerInput}
+              <div className={cn(
+                "relative flex items-center justify-between gap-2 [container-type:inline-size]",
+                botView ? "bot-compose-tools mt-1 px-1" : "px-2.5 pb-2.5 pt-1.5 sm:px-3"
+              )}>
                 <div className="flex min-w-0 flex-wrap items-center gap-1">
-                  <input
-                    ref={uploadInputRef}
-                    type="file"
-                    multiple
-                    onChange={handleFilesSelected}
-                    disabled={
-                      hasPendingInterrupt || isUploadingFiles || (!threadId && sending)
-                    }
-                    className="hidden"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => uploadInputRef.current?.click()}
-                    disabled={
-                      hasPendingInterrupt || isUploadingFiles || (!threadId && sending)
-                    }
-                    aria-label="上传文件到工作区"
-                    title="点击、拖入或粘贴文件（单个文件最大 50 MB）"
-                    className="chat-composer-control size-7 justify-center disabled:opacity-50"
-                  >
-                    {isUploadingFiles ? (
-                      <LoaderCircle className="size-3.5 motion-safe:animate-spin" aria-label="正在上传附件" />
-                    ) : (
-                      <Plus className="size-3.5" aria-hidden="true" />
-                    )}
-                  </button>
+                  {!botView && uploadControl}
                   {projectBindingFixed ? (
                     <span
                       title={`本会话所属项目：${displayedProjectLabel}`}
@@ -3109,6 +3167,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                 </div>
                 <div className="flex items-center justify-end gap-1.5">
                   <ContextUsageIndicator
+                    className={botView ? "[&>[role=dialog]]:right-0" : undefined}
                     usage={contextUsage}
                     canCompact={Boolean(threadId && !isLoading)}
                     onCompact={
@@ -3129,23 +3188,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                         : undefined
                     }
                   />
-                  {running ? (
-                    <ComposerPrimitive.Cancel
-                      disabled={isStopping}
-                      aria-label={isStopping ? "正在停止生成" : "停止生成"}
-                      className="inline-flex size-9 items-center justify-center rounded-full bg-foreground p-0 text-background shadow-sm transition-all hover:scale-105 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      <Square size={12} fill="currentColor" />
-                    </ComposerPrimitive.Cancel>
-                  ) : (
-                    <ComposerSendButton
-                      canSend={canSend}
-                      submitDisabled={submitDisabled}
-                      isUploadingFiles={isUploadingFiles}
-                      emptySwarm={emptySwarm}
-                      onSubmit={() => submitMessageText(input)}
-                    />
-                  )}
+                  {!botView && sendControl}
                 </div>
               </div>
             </ComposerPrimitive.Root>
