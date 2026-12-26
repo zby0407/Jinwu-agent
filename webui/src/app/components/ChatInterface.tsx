@@ -2198,13 +2198,15 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         </div>
 
         <div className="relative flex-shrink-0 bg-transparent">
-          <BackgroundCommandFloat
-            codexItems={codexItems}
-            messages={messages}
-            threadId={threadId}
-            isLoading={isLoading}
-            visible={visible}
-          />
+          {threadId && visible !== false && !isThreadLoading && (
+            <BackgroundCommandFloat
+              key={threadId}
+              codexItems={codexItems}
+              messages={messages}
+              threadId={threadId}
+              activeTurnId={codexActiveTurnId}
+            />
+          )}
           {questionCardQuestions && (
             <div className="relative z-20 mx-auto mb-2 w-[calc(100%-16px)] max-w-[960px] px-2 sm:w-[calc(100%-24px)]">
               <QuestionCard
