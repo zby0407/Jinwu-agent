@@ -7,6 +7,7 @@ so, no host outside the allowlist, no fetch beyond the budget.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from ipaddress import ip_address
@@ -65,10 +66,24 @@ class AcquisitionPolicy:
     ) -> AcquisitionPolicy:
         """Start from the contract budget so a run cannot exceed what was asked."""
         budget = (contract.budget if contract is not None else {}) or {}
+        timeout = budget.get("timeout_seconds", 30.0)
+        if (
+            type(timeout) not in (int, float)
+            or not math.isfinite(timeout)
+            or timeout <= 0
+        ):
+            raise ValueError("timeout_seconds must be a positive finite number")
+        max_bytes = budget.get("max_bytes", 50_000_000)
+        if type(max_bytes) is not int or max_bytes < 0:
+            raise ValueError("max_bytes must be a nonnegative integer")
         defaults: dict[str, Any] = {
             "max_sources": int(budget.get("max_sources", 40)),
             "max_fetches": int(budget.get("max_fetches", 60)),
-            "max_table_rows": int(budget.get("max_tables", 200_000)),
+            "max_table_rows": int(
+                budget.get("max_table_rows", budget.get("max_tables", 200_000))
+            ),
+            "timeout_seconds": timeout,
+            "max_bytes": max_bytes,
         }
         defaults.update(overrides)
         return cls(**defaults)

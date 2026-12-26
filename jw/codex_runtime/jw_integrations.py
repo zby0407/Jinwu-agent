@@ -9,6 +9,9 @@ import shutil
 import sys
 from pathlib import Path
 
+from .specialist_menu import native_tools, specialist_groups
+from .tool_menu import disabled_tools, progressive_enabled
+
 
 def jw_repository_root() -> Path:
     return Path(__file__).resolve().parents[2]
@@ -154,15 +157,11 @@ def sync_jw_agents(
         name = str(spec.get("name") or "")
         if name not in exposed:
             continue
-        tools = spec.get("tools") if isinstance(spec.get("tools"), list) else []
         tool_lines = []
-        for tool in tools:
-            tool_name = str(getattr(tool, "name", "") or "")
-            if tool_name:
-                description = str(getattr(tool, "description", "") or "").splitlines()[
-                    0
-                ][:180]
-                tool_lines.append(f"- {tool_name}: {description}")
+        groups = specialist_groups(spec) if progressive_enabled() else {}
+        for tool in native_tools(spec, schemas=False, selected=groups.get("start")):
+            description = tool["description"].partition("\n")[0][:180]
+            tool_lines.append(f"- {tool['name']}: {description}")
         raw_assigned_skills = [
             entry for entry in (spec.get("skills") or []) if isinstance(entry, str)
         ]
@@ -179,7 +178,7 @@ def sync_jw_agents(
             "Jinwu native specialist adaptation contract:",
             f"- You are the Jinwu specialist `{name}` running as a Codex-native custom sub-agent.",
             "- Codex lifecycle hooks automatically inject the task workspace metadata, runtime inputs, memory context, and stage-aware Wiki context before your first response. Treat that injected context as authoritative; call `jw_agent_context` only if it is visibly absent or you need to refresh it.",
-            "- Before first using a specialist capability, call `jw_subagent_spec` for this exact agent name to inspect the authoritative tool argument schemas and operating contract.",
+            "- First call `jw_subagent_spec` for this exact agent name to inspect the starting schemas and load the specialist caller. Request another stage or exact tool with group; group=all includes the complete role and schemas.",
             "- Invoke the specialist capabilities listed below through `jw_specialist_tool_call` with this exact agent name. The JW MCP bridge enforces this whitelist server-side.",
             "- Use native Codex workspace/file tools only for ordinary workspace operations that are not specialist capabilities.",
             "- Use JW memory and LLM-Wiki MCP tools for shared memory/knowledge: search relevant context before substantive work, and record durable reusable findings with the appropriate write/propose tool.",
@@ -194,8 +193,17 @@ def sync_jw_agents(
             contract.append(
                 "- This specialist is capability-restricted. Do not use generic shell execution as a substitute for the whitelisted specialist tools."
             )
+        if name == "solar-experiment":
+            contract.append(
+                "- For the protocol-specific create/prepare steps above use automatic_experiment_create_preset_design or automatic_experiment_prepare_preset_attempt with run_id and the matching preset. Keep custom designs separate."
+            )
+        if len(groups) > 1:
+            contract.append(
+                "- On-demand schema groups: "
+                + ", ".join(key for key in groups if key != "start")
+            )
         if tool_lines:
-            contract.extend(["", "Whitelisted specialist capabilities:", *tool_lines])
+            contract.extend(["", "Initial specialist capabilities:", *tool_lines])
         instructions = (
             str(spec.get("system_prompt") or "").rstrip()
             + "\n"
@@ -299,7 +307,9 @@ def jw_custom_agent_config_overrides(codex_home: Path) -> list[str]:
 
 JW_CODEX_DEVELOPER_INSTRUCTIONS_TEMPLATE = """You are embedded in the Jinwu (JW) research system, not a standalone generic Codex installation. Use the JW MCP bridge when the task needs Jinwu memory, LLM-Wiki knowledge, literature evidence, or curated data sources.
 
-Use Codex native sub-agents for substantial specialist work. The jw_subagent_start/jw_subagent_wait tools remain available as a bounded direct-dispatch compatibility path when a caller explicitly needs a standalone specialist job.
+Use native spawn_agent and wait_agent for specialist work. Standalone jobs (jw_subagent_start, jw_subagent_wait, jw_subagent_status) are a bounded direct-dispatch compatibility path only when compatibility mode is enabled. Follow the current turn's short tool menu first; it never grants permissions.
+
+When a JW tool is not visible, call jw_load_tools once with group set to its exact name or a relevant group. This only updates the current menu. Then call the original tool; never substitute a shell command for a missing controlled action. For a specialist start with jw_subagent_spec, which loads its caller.
 
 Route substantial specialist work instead of doing everything inline:
 - scientific-data: multi-source scientific data discovery, acquisition, extraction, integration, provenance, and data-quality packages. This is the default specialist for data-collection tasks such as astronomical/photometric/light-curve or other observational dataset collection.
@@ -644,7 +654,10 @@ def sync_user_mcp_servers(codex_home: Path) -> dict[str, object]:
 
 
 def jw_mcp_config_overrides(
-    repo_root: Path | None = None, *, state_dir: Path | None = None
+    repo_root: Path | None = None,
+    *,
+    state_dir: Path | None = None,
+    subscription: bool = False,
 ) -> list[str]:
     """Return Codex CLI overrides that enable only JW's MCP bridge."""
     root = repo_root or jw_repository_root()
@@ -658,6 +671,8 @@ def jw_mcp_config_overrides(
         f"mcp_servers.jw.cwd={json.dumps(str(root))}",
         "-c",
         'mcp_servers.jw.default_tools_approval_mode="approve"',
+        "-c",
+        f"mcp_servers.jw.disabled_tools={json.dumps(disabled_tools(subscription=subscription))}",
     ]
     if state_dir is not None:
         overrides.extend(

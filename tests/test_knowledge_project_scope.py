@@ -167,6 +167,33 @@ async def test_mcp_uses_host_binding_for_topic_id_and_write_access(bind):
         ).fetchall()
 
 
+async def test_loaded_literature_tools_stay_bound_to_the_offline_session(bind):
+    a, other = bind("A", "first"), bind("B", "second")
+    server = mcp_bridge.SessionBridge("test")
+    server.bind_menu("first", a["cwd"], False, False)
+    server.add_tool(mcp_bridge.jw_lit_inquire)
+    server.add_tool(mcp_bridge.jw_lit_search)
+    async with create_connected_server_and_client_session(server) as client:
+        meta = {"threadId": a["session_id"]}
+        args = {
+            "question": QUESTION,
+            "prior": "Unknown",
+            "focus": "coronal loop damping",
+        }
+        assert (await client.call_tool("jw_lit_inquire", args, meta=meta)).isError
+        await client.call_tool("jw_load_tools", {"group": "literature"}, meta=meta)
+        result = await client.call_tool("jw_lit_inquire", args, meta=meta)
+        assert json.loads(result.content[0].text)["lookup"] == "local_only"
+        wrong = await client.call_tool(
+            "jw_lit_inquire", args, meta={"threadId": other["session_id"]}
+        )
+        assert json.loads(wrong.content[0].text)["status"] == "blocked"
+        search = await client.call_tool(
+            "jw_lit_search", {"query": "coronal loop damping"}, meta=meta
+        )
+        assert json.loads(search.content[0].text)["status"] == "blocked"
+
+
 def test_review_never_creates_or_mutates_a_wiki(bind, monkeypatch):
     monkeypatch.setenv("JW_KB_AUTO_SEED", "1")
     review = bind("A", "review", mode="review")

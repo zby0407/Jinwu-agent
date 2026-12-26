@@ -13,6 +13,7 @@ import csv
 import hashlib
 import io
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -21,9 +22,15 @@ from uuid import uuid4
 
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
+from pydantic import BaseModel, Field, StrictFloat, StrictInt
 
 from jw.scientific_data.acquisition import acquire
-from jw.scientific_data.contracts import IssueCode, default_repair_mode
+from jw.scientific_data.contracts import (
+    DataRequirementContract,
+    IssueCode,
+    content_hash,
+    default_repair_mode,
+)
 from jw.scientific_data.data_providers import (
     discover_data_sources,
     list_providers,
@@ -54,7 +61,7 @@ from jw.scientific_data.workflow import (
     contract_from_request,
     run_integration,
 )
-from jw.workspaces import workspace_root_from_config
+from jw.workspaces import _atomic_write_json, workspace_root_from_config
 
 from .registry import register_tool_bundle
 
@@ -80,15 +87,90 @@ def _payload(raw: str, *, what: str) -> dict[str, Any]:
     return decoded
 
 
-def _object_list(raw: str) -> tuple[dict[str, Any], ...]:
-    """Parse an optional JSON list of objects, rejecting other shapes early."""
-    text = raw.strip()
-    if not text:
-        return ()
-    decoded = json.loads(text)
-    if not isinstance(decoded, list):
-        raise ValueError("expected a JSON list of objects")
-    return tuple(item for item in decoded if isinstance(item, dict))
+class ScientificRequest(BaseModel, extra="allow"):
+    research_goal: str = ""
+    domain: str = "generic"
+    observables: list[str | dict[str, Any]] = Field(default_factory=list)
+    entity_class: str = ""
+    budget: dict[str, StrictInt | StrictFloat] | None = Field(
+        default=None,
+        description="Numeric limits, e.g. max_fetches, max_bytes, timeout_seconds.",
+    )
+    coverage_window: list[str | int | float] | None = Field(
+        default=None,
+        min_length=2,
+        max_length=2,
+        description="Inclusive [start, end], or omit.",
+    )
+
+
+def _request_path(workspace: Path, request_id: str) -> Path:
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", request_id):
+        raise ValueError("invalid request_id; use the value from sci_data_contract")
+    path = (
+        workspace.resolve() / "scientific_data" / "requests" / f"{request_id[7:]}.json"
+    )
+    if path.resolve() != path:
+        raise ValueError("request_id path must not use symbolic links")
+    return path
+
+
+def _resolve_contract(
+    config: RunnableConfig | None,
+    request: ScientificRequest | None,
+    raw: str,
+    request_id: str | None = None,
+    *,
+    legacy: str = "request_json",
+) -> DataRequirementContract:
+    if sum((request is not None, bool(raw), request_id is not None)) != 1:
+        raise ValueError(
+            f"provide exactly one of request, {legacy} or a saved request_id"
+        )
+    if request_id is not None:
+        path = _request_path(_workspace(config), request_id)
+        if not path.is_file():
+            raise ValueError("request_id not found in this workspace")
+        payload = _payload(path.read_text(encoding="utf-8"), what="saved request")
+        if content_hash(payload) != request_id:
+            raise ValueError("saved request_id fingerprint mismatch")
+        contract = DataRequirementContract.from_dict(payload)
+    else:
+        data = (
+            request.model_dump(exclude_unset=True)
+            if request is not None
+            else _payload(raw, what=legacy)
+        )
+        contract = contract_from_request(data)
+    for name in ("max_sources", "max_fetches", "max_tables", "max_table_rows"):
+        value = contract.budget.get(name, 0)
+        if type(value) is not int or value < 0:
+            raise ValueError(f"{name} must be a nonnegative integer")
+    AcquisitionPolicy.from_contract(contract)
+    return contract
+
+
+def _structured(value: Any, raw: str, name: str, default: Any = None) -> Any:
+    if value is not None:
+        if raw:
+            raise ValueError(f"provide {name} or {name}_json, not both")
+        return value
+    if raw.strip():
+        return json.loads(raw)
+    if default is None:
+        raise ValueError(f"{name} is required")
+    return default
+
+
+def _object_list(
+    values: list[dict[str, Any]] | None, raw: str, name: str, *, required: bool = False
+) -> tuple[dict[str, Any], ...]:
+    decoded = _structured(values, raw, name, None if required else [])
+    if not isinstance(decoded, list) or not all(
+        isinstance(item, dict) for item in decoded
+    ):
+        raise ValueError(f"{name} must be a list of objects")
+    return tuple(decoded)
 
 
 def _paths(values: list[str], workspace: Path) -> tuple[Path, ...]:
@@ -230,6 +312,7 @@ def sci_data_capabilities(config: RunnableConfig = None) -> str:
                 "resolved automatically; they become numbered questions."
             ),
             discovery=[
+                "sci_data_contract: validate a structured request once; reuse request_id in this workspace, without network permissions",
                 "sci_data_discover: literature search returns candidate URLs",
                 "sci_data_discover: with network access, public data archives "
                 "(Zenodo, Dataverse, OpenAlex) return file-level candidates",
@@ -254,11 +337,11 @@ def sci_data_capabilities(config: RunnableConfig = None) -> str:
                 "repeating a search. Discovery candidates are not acquired originals."
             ),
             column_overrides=(
-                "sci_data_run(column_overrides_json=[{source, column, observable, unit?}]) "
+                "sci_data_run(column_overrides=[{source, column, observable, unit?}]) "
                 "maps a named column explicitly after the user explains it"
             ),
             entity_overrides=(
-                "sci_data_run(entity_overrides_json=[{source, entity}]) declares the "
+                "sci_data_run(entity_overrides=[{source, entity}]) declares the "
                 "object for a table whose rows carry no object column; records are "
                 "flagged entity_override"
             ),
@@ -294,7 +377,12 @@ def sci_data_capabilities(config: RunnableConfig = None) -> str:
 
 
 @tool(parse_docstring=True)
-def sci_data_contract(request_json: str, config: RunnableConfig = None) -> str:
+def sci_data_contract(
+    request_json: str = "",
+    config: RunnableConfig = None,
+    *,
+    request: ScientificRequest | None = None,
+) -> str:
     """Compile a research goal into a data requirement contract.
 
     Send the user's need as a JSON object with keys such as ``research_goal``,
@@ -309,26 +397,42 @@ def sci_data_contract(request_json: str, config: RunnableConfig = None) -> str:
     ``reference_mjd`` declare the clock and relative-time reference explicitly.
 
     Args:
-        request_json: JSON object describing the research goal.
+        request: Structured research goal, fields, budget and coverage window.
+        request_json: Legacy serialized research goal.
         config: Runtime-injected task workspace configuration.
 
     Returns:
-        JSON contract with ambiguities and the fingerprint that pins the run.
+        Contract, ambiguities and workspace-local request_id for subsequent steps.
     """
     try:
-        contract = contract_from_request(_payload(request_json, what="request_json"))
+        contract = _resolve_contract(config, request, request_json)
+        saved = request is not None or bool(
+            (config or {}).get("configurable", {}).get("workspace_dir")
+        )
+        if saved:
+            _atomic_write_json(
+                _request_path(_workspace(config), contract.fingerprint),
+                contract.to_dict(),
+            )
         return _result(
             status="ok",
             contract=contract.to_dict(),
             fingerprint=contract.fingerprint,
+            **({"request_id": contract.fingerprint} if saved else {}),
             ambiguities=list(contract.ambiguities),
         )
-    except (ValueError, TypeError, KeyError, RuntimeError) as exc:
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
         return _result(status="error", error=str(exc))
 
 
 @tool(parse_docstring=True)
-def sci_data_plan(contract_json: str, config: RunnableConfig = None) -> str:
+def sci_data_plan(
+    contract_json: str = "",
+    config: RunnableConfig = None,
+    *,
+    request_id: str | None = None,
+    request: ScientificRequest | None = None,
+) -> str:
     """Plan which kinds of sources to look for, in priority order.
 
     Returns retrieval steps (authored tables, published literature,
@@ -336,14 +440,18 @@ def sci_data_plan(contract_json: str, config: RunnableConfig = None) -> str:
     user can see the intended data origin before anything is downloaded.
 
     Args:
-        contract_json: The contract object returned by sci_data_contract.
+        request_id: Saved request from sci_data_contract in this workspace.
+        request: Inline structured request instead of a request_id.
+        contract_json: Legacy serialized contract.
         config: Runtime-injected task workspace configuration.
 
     Returns:
         JSON list of retrieval steps and the accepted source roles.
     """
     try:
-        contract = contract_from_request(_payload(contract_json, what="contract_json"))
+        contract = _resolve_contract(
+            config, request, contract_json, request_id, legacy="contract_json"
+        )
         plugin = plugin_for_contract(contract)
         steps = plan_retrieval(contract, plugin=plugin)
         return _result(
@@ -351,13 +459,13 @@ def sci_data_plan(contract_json: str, config: RunnableConfig = None) -> str:
             steps=[step.to_dict() for step in steps],
             accepted_roles=[str(role) for role in contract.accepted_roles],
         )
-    except (ValueError, TypeError, KeyError, RuntimeError) as exc:
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
         return _result(status="error", error=str(exc))
 
 
 @tool(parse_docstring=True)
 def sci_data_run(
-    request_json: str,
+    request_json: str = "",
     inputs: list[str] | None = None,
     figures_json: str = "",
     extra_sources_json: str = "",
@@ -372,11 +480,19 @@ def sci_data_run(
     extract_figures: bool = False,
     run_id: str = "",
     config: RunnableConfig = None,
+    *,
+    request_id: str | None = None,
+    request: ScientificRequest | None = None,
+    figures: list[dict[str, Any]] | None = None,
+    extra_sources: list[dict[str, Any]] | None = None,
+    answers: dict[str, Any] | None = None,
+    column_overrides: list[dict[str, Any]] | None = None,
+    entity_overrides: list[dict[str, Any]] | None = None,
 ) -> str:
     """Run the whole integration pipeline and write the data package.
 
     ``inputs`` are workspace paths to tabulated sources (CSV/TSV/JSON/HTML/
-    Markdown/PDF/XLSX).  ``figures_json`` is a JSON list of digitisation
+    Markdown/PDF/XLSX).  ``figures`` is a list of digitisation
     side-cars: each item carries ``figure_id`` plus axis tick positions
     (``x_ticks``/``y_ticks``) and the plotted series points in pixels, which is
     how a figure becomes numbers.  Network access stays off unless
@@ -389,7 +505,7 @@ def sci_data_run(
     opt-in because every page is a billed call, and a page whose text layer is
     missing stays on the table-OCR path instead.
 
-    ``column_overrides_json`` is a JSON list of explicit column decisions, each
+    ``column_overrides`` is a list of explicit column decisions, each
     ``{"source": "table.csv", "column": "SNID", "observable": "object",
     "unit": "mag"}`` (``unit`` optional).  Use it after the package reports
     ``merge_key_absent`` or ``field_unmapped`` for a source the user explained:
@@ -398,14 +514,21 @@ def sci_data_run(
     Time-column decisions may also set ``time_system`` and ``reference_mjd``;
     these override the request defaults and are saved with the field mapping.
 
-    ``entity_overrides_json`` declares a source-level entity when the table has
+    ``entity_overrides`` declares a source-level entity when the table has
     no object column but the paper, file name or comment header names the
     object: ``[{"source": "sn2011fe.public.dat", "entity": "SN 2011fe"}]``.
     It is a user decision, not inferred from a file name, and every affected
     record is flagged ``entity_override``.
 
     Args:
-        request_json: JSON research request (see sci_data_contract).
+        request_id: Saved request from sci_data_contract in this workspace.
+        request: Inline structured request instead of a request_id.
+        figures: Figure digitisation side-cars.
+        extra_sources: Discovered sources with url, title and role.
+        answers: Question ids mapped to reviewer decisions.
+        column_overrides: Explicit source-column mappings.
+        entity_overrides: Explicit source-level entities.
+        request_json: Legacy serialized research request.
         inputs: Workspace paths of tabulated sources to integrate.
         figures_json: JSON list of figure digitisation side-cars.
         extra_sources_json: JSON list of discovered sources (url/title/role).
@@ -426,24 +549,20 @@ def sci_data_run(
     """
     try:
         workspace = _workspace(config)
-        contract = contract_from_request(_payload(request_json, what="request_json"))
-        figures = tuple(
+        contract = _resolve_contract(config, request, request_json, request_id)
+        figure_inputs = tuple(
             FigureInput(
                 figure_id=str(item.get("figure_id") or f"figure-{index + 1}"),
                 payload=item,
                 source_id=str(item.get("source_id") or ""),
                 path=str(item.get("path") or ""),
             )
-            for index, item in enumerate(
-                json.loads(figures_json) if figures_json.strip() else []
-            )
+            for index, item in enumerate(_object_list(figures, figures_json, "figures"))
         )
-        extra = tuple(
-            json.loads(extra_sources_json) if extra_sources_json.strip() else ()
-        )
-        answers = dict(json.loads(answers_json) if answers_json.strip() else {})
-        overrides = _object_list(column_overrides_json)
-        entity_overrides = _object_list(entity_overrides_json)
+        extra = _object_list(extra_sources, extra_sources_json, "extra_sources")
+        decisions = _structured(answers, answers_json, "answers", {})
+        if not isinstance(decisions, dict):
+            raise ValueError("answers must be an object")
         options = WorkflowOptions(
             allow_network=bool(allow_network),
             allowed_hosts=tuple(str(host) for host in (allowed_hosts or ())),
@@ -453,11 +572,15 @@ def sci_data_run(
             ),
             discovery_limit=int(discovery_limit),
             extract_figures=bool(extract_figures),
-            figure_inputs=figures,
+            figure_inputs=figure_inputs,
             extra_sources=extra,
-            column_overrides=overrides,
-            entity_overrides=entity_overrides,
-            answers=answers,
+            column_overrides=_object_list(
+                column_overrides, column_overrides_json, "column_overrides"
+            ),
+            entity_overrides=_object_list(
+                entity_overrides, entity_overrides_json, "entity_overrides"
+            ),
+            answers=decisions,
         )
         result = run_integration(
             workspace=workspace,
@@ -620,7 +743,11 @@ def sci_data_issues(
 
 @tool(parse_docstring=True)
 def sci_data_answer(
-    run_id: str, answers_json: str, config: RunnableConfig = None
+    run_id: str,
+    answers_json: str = "",
+    config: RunnableConfig = None,
+    *,
+    answers: dict[str, Any] | None = None,
 ) -> str:
     """Record reviewer decisions and rewrite the package accordingly.
 
@@ -630,7 +757,8 @@ def sci_data_answer(
 
     Args:
         run_id: Run identifier whose questions are being answered.
-        answers_json: JSON object of question id to chosen option.
+        answers: Question ids mapped to chosen options.
+        answers_json: Legacy serialized answers.
         config: Runtime-injected task workspace configuration.
 
     Returns:
@@ -638,7 +766,9 @@ def sci_data_answer(
     """
     try:
         workspace = _workspace(config)
-        answers = dict(_payload(answers_json, what="answers_json"))
+        answers = _structured(answers, answers_json, "answers")
+        if not isinstance(answers, dict):
+            raise ValueError("answers must be an object")
         result = apply_human_answers(
             workspace=workspace,
             run_id=run_id,
@@ -650,7 +780,12 @@ def sci_data_answer(
 
 
 @tool(parse_docstring=True)
-def sci_data_digitise(figure_json: str, config: RunnableConfig = None) -> str:
+def sci_data_digitise(
+    figure_json: str = "",
+    config: RunnableConfig = None,
+    *,
+    figure: dict[str, Any] | None = None,
+) -> str:
     """Turn a plotted series into numbers and verify the reading.
 
     The side-car JSON holds the axis tick positions and the series marker
@@ -659,14 +794,17 @@ def sci_data_digitise(figure_json: str, config: RunnableConfig = None) -> str:
     report the round-trip error.  Every recovered value is marked digitized.
 
     Args:
-        figure_json: JSON side-car with ticks, scale, series points.
+        figure: Side-car with ticks, scale and series points.
+        figure_json: Legacy serialized side-car.
         config: Runtime-injected task workspace configuration.
 
     Returns:
         JSON with digitised records, overlay residual report and axis issues.
     """
     try:
-        payload = _payload(figure_json, what="figure_json")
+        payload = _structured(figure, figure_json, "figure")
+        if not isinstance(payload, dict):
+            raise ValueError("figure must be an object")
         calibration = calibration_from_payload(payload)
         figure_id = str(payload.get("figure_id") or "figure")
         observable = str(payload.get("observable") or "value")
@@ -1135,12 +1273,16 @@ def sci_data_runs(
 
 @tool(parse_docstring=True)
 def sci_data_acquire_only(
-    request_json: str,
-    urls_json: str,
+    request_json: str = "",
+    urls_json: str = "",
     allow_network: bool = False,
     allowed_hosts: list[str] | None = None,
     run_id: str = "",
     config: RunnableConfig = None,
+    *,
+    request_id: str | None = None,
+    request: ScientificRequest | None = None,
+    urls: list[dict[str, Any]] | None = None,
 ) -> str:
     """Fetch discovered sources under policy without integrating them yet.
 
@@ -1149,8 +1291,11 @@ def sci_data_acquire_only(
     failed, before committing to a full run.
 
     Args:
-        request_json: JSON research request (see sci_data_contract).
-        urls_json: JSON list of {"url": ..., "role": ..., "title": ...} entries.
+        request_id: Saved request from sci_data_contract in this workspace.
+        request: Inline structured request instead of a request_id.
+        urls: List of {"url": ..., "role": ..., "title": ...} entries.
+        request_json: Legacy serialized research request.
+        urls_json: Legacy serialized URL entries.
         allow_network: Whether remote sources may be fetched.
         allowed_hosts: Hostnames permitted when network access is enabled.
         run_id: Optional run id for the download directory.
@@ -1161,9 +1306,9 @@ def sci_data_acquire_only(
     """
     try:
         workspace = _workspace(config)
-        contract = contract_from_request(_payload(request_json, what="request_json"))
+        contract = _resolve_contract(config, request, request_json, request_id)
         catalog = SourceCatalog()
-        for item in json.loads(urls_json) if urls_json.strip() else []:
+        for item in _object_list(urls, urls_json, "urls", required=True):
             url = str(item.get("url") or "")
             if urlsplit(url).scheme in {"file", ""}:
                 from jw.scientific_data.acquisition import _local_path
@@ -1278,7 +1423,7 @@ def sci_data_inspect(
 
 @tool(parse_docstring=True)
 def sci_data_discover(
-    request_json: str,
+    request_json: str = "",
     limit: int = 5,
     allow_network: bool = False,
     extra_urls_json: str = "",
@@ -1287,6 +1432,10 @@ def sci_data_discover(
     search_kind: str = "literature",
     literature_source: str = "openalex",
     config: RunnableConfig = None,
+    *,
+    request_id: str | None = None,
+    request: ScientificRequest | None = None,
+    extra_urls: list[str] | None = None,
 ) -> str:
     """Find candidate sources for a research request before downloading anything.
 
@@ -1297,7 +1446,10 @@ def sci_data_discover(
     URLs to sci_data_acquire_only or sci_data_run once the user has seen them.
 
     Args:
-        request_json: JSON research request (see sci_data_contract).
+        request_id: Saved request from sci_data_contract in this workspace.
+        request: Inline structured request instead of a request_id.
+        extra_urls: URLs supplied by the user.
+        request_json: Legacy serialized research request.
         limit: Maximum number of hits to consider per search.
         allow_network: Whether discovery may reach the network.
         extra_urls_json: JSON list of URLs the user supplied directly.
@@ -1312,7 +1464,7 @@ def sci_data_discover(
     """
     try:
         workspace = _workspace(config)
-        contract = contract_from_request(_payload(request_json, what="request_json"))
+        contract = _resolve_contract(config, request, request_json, request_id)
         if not literature_source.strip() or literature_source.casefold() == "all":
             raise ValueError("choose one explicit literature_source, not all")
         if providers is not None and not 1 <= len(providers) <= 2:
@@ -1343,7 +1495,11 @@ def sci_data_discover(
             raise ValueError(
                 "supply one to three search strings of at most 1000 characters"
             )
-        extra = json.loads(extra_urls_json) if extra_urls_json.strip() else []
+        extra = _structured(extra_urls, extra_urls_json, "extra_urls", [])
+        if not isinstance(extra, list) or not all(
+            isinstance(url, str) for url in extra
+        ):
+            raise ValueError("extra_urls must be a list of URLs")
         searches = []
         catalog = SourceCatalog()
         for url in extra:
@@ -1544,30 +1700,31 @@ def sci_data_solar_monthly(
 @tool(parse_docstring=True)
 def sci_astronomy_query(
     source_id: str,
-    params_json: str = "{}",
+    params_json: str = "",
     config: RunnableConfig = None,
+    *,
+    params: dict[str, Any] | None = None,
 ) -> str:
     """Query one enabled public astronomy data service.
 
     Supported sources are NASA Exoplanet Archive TAP, ESA Gaia TAP, MAST,
     JPL Horizons object lookup, and the latest NOAA GOES XRS day. TAP sources
-    accept a read-only ADQL SELECT in params_json; MAST and Horizons accept a
+    accept a read-only ADQL SELECT in params; MAST and Horizons accept a
     target name, with optional radius_arcmin for MAST. Query result size is
     bounded by the source adapter.
 
     Args:
         source_id: Stable source id from the astronomy data-source catalog.
-        params_json: JSON object with query or target parameters.
+        params: Query or target parameters.
+        params_json: Legacy serialized parameters.
 
     Returns:
         JSON with source URL, query, returned rows and retrieval timestamp.
     """
     try:
-        params = (
-            _payload(params_json, what="params_json")
-            if params_json.strip() != "{}"
-            else {}
-        )
+        params = _structured(params, params_json, "params", {})
+        if not isinstance(params, dict):
+            raise ValueError("params must be an object")
         from jw.astronomy_data_sources import query_astronomy_data_source
         from jw.data_source_settings import load_source_settings
 

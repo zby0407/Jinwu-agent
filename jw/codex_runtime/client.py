@@ -115,6 +115,22 @@ class CodexAppServerClient:
         finally:
             self._pending.pop(request_id, None)
 
+    async def refresh_tool_menu(self, thread_id: str) -> None:
+        response = await self.request(
+            "mcpServer/tool/call",
+            {
+                "threadId": thread_id,
+                "server": "jw",
+                "tool": "jw_load_tools",
+                "arguments": {"group": "current"},
+            },
+            timeout=20,
+        )
+        if response.get("isError"):
+            raise CodexRpcError(
+                {"message": "无法绑定本轮金乌工具目录，请检查工作区与运行时版本。"}
+            )
+
     async def respond(self, request_id: Any, result: dict[str, Any]) -> None:
         if self._ws is None:
             return
