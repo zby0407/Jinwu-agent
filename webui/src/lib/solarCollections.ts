@@ -527,7 +527,7 @@ export function buildTelemetryBookmarkInput(params: {
       scale: telemetry?.live?.scale ?? null,
       unit: telemetry?.live?.unit ?? null,
       secondary_unit: telemetry?.live?.secondary_unit ?? null,
-      archive_plot_path: telemetry?.archive_plot_path ?? null,
+      archive_plot_path: telemetry?.date === date ? telemetry.archive_plot_path : null,
       external_live_url: telemetry?.external_live_url ?? null,
       caption: telemetry?.caption ?? null,
       ...(params.metadata ?? {}),

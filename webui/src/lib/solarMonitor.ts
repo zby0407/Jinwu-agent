@@ -588,11 +588,14 @@ export async function fetchSolarMonitorEvents(date: string): Promise<SolarEvents
 
 export async function fetchSolarMonitorTelemetry(
   instrument: TelemetryInstrument,
-  date: string
+  date: string,
+  window?: "7d"
 ): Promise<SolarTelemetryResponse> {
   const { base, headers } = backend();
+  const params = new URLSearchParams({ date });
+  if (window) params.set("window", window);
   const response = await fetch(
-    `${base}/api/solarmonitor/telemetry/${encodeURIComponent(instrument)}?date=${encodeURIComponent(date)}`,
+    `${base}/api/solarmonitor/telemetry/${encodeURIComponent(instrument)}?${params}`,
     { headers, cache: "no-store" }
   );
   if (!response.ok) {

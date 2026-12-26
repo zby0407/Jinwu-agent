@@ -311,7 +311,9 @@ test.beforeEach(async ({ page }) => {
   );
 
   await page.route(`${config.deploymentUrl}/api/solarmonitor/telemetry/**`, (route) => {
-    const inst = new URL(route.request().url()).pathname.split("/").pop();
+    const url = new URL(route.request().url());
+    const inst = url.pathname.split("/").pop();
+    const week = url.searchParams.get("window") === "7d";
     const base = Date.parse("2026-12-07T16:00:00Z");
     return route.fulfill({
       json: {
@@ -329,6 +331,7 @@ test.beforeEach(async ({ page }) => {
               label: "0.1–0.8 nm（长波）",
               color: "#dc2626",
               points: [
+                ...(week ? Array.from({ length: 166 }, (_, i) => [base - (168 - i) * 3_600_000, (i + 1) * 1e-8]) : []),
                 [base - 7_200_000, 1e-4],
                 [base - 3_600_000, 1.1e-6],
                 [base, 4.2e-5],
@@ -337,7 +340,7 @@ test.beforeEach(async ({ page }) => {
               ],
             },
           ],
-          source_url: "https://services.swpc.noaa.gov/",
+          source_url: `https://services.swpc.noaa.gov/xrays-${week ? 7 : 1}-day.json`,
         },
         live_error: null,
         archive_plot_path: `/api/solarmonitor/plot/${inst}/20261207`,
@@ -890,4 +893,92 @@ test("Telemetry selections survive reload, keep annotations separate and open an
   expect(draft).toContain("0.1–0.8 nm（长波）：3 个有效点");
   expect(draft).toContain("最大值 0.000042 W/m²");
   expect(draft).toContain("检查午夜的峰值");
+});
+
+test("A custom telemetry window keeps exact local limits across zoom, bookmark and research", async ({ page }) => {
+  const weeks = [];
+  page.on("request", (req) => {
+    if (req.url().includes("window=7d")) weeks.push(req.url());
+  });
+  await page.getByRole("button", { name: /软 X 射线通量/ }).click();
+  const modal = page.getByRole("dialog", { name: "空间天气光变曲线监测" });
+  const chart = modal.getByRole("img", { name: "空间天气交互式实时监测曲线" });
+  const current = modal.getByRole("group", { name: "当前窗口" });
+  const selected = modal.getByRole("group", { name: "已选时段" });
+  const button = (name) => modal.getByRole("button", { name, exact: true });
+  await button("1 小时").click();
+  await expect(current).toContainText("2026/12/08 01:00 – 02:00 北京时间");
+  expect(weeks).toHaveLength(0);
+  await button("3 天").click();
+  await expect(current).toContainText("2026/12/05 02:00 – 2026/12/08 02:00 北京时间");
+  await button("自定义").click();
+  const start = modal.getByLabel("开始", { exact: true });
+  const end = modal.getByLabel("结束", { exact: true });
+  await start.fill("2026-12-04T23:20");
+  await end.fill("2026-12-04T21:00");
+  await button("应用窗口").click();
+  await expect(modal.getByRole("alert")).toContainText("晚于开始");
+  await end.fill("2026-12-05T00:15");
+  await button("应用窗口").click();
+  await expect(modal.getByRole("alert")).toContainText("有效采样点不足");
+  await end.fill("2026-12-05T03:05");
+  await button("应用窗口").click();
+  const label = "2026/12/04 23:20 – 2026/12/05 03:05 北京时间";
+  await expect(current).toContainText(label);
+  await button("收藏时段").click();
+  await expect(button("已收藏时段")).toBeVisible();
+  const box = await chart.boundingBox();
+  await page.mouse.move(box.x + box.width * 0.20, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.72, box.y + box.height / 2);
+  await page.mouse.up();
+  await expect(selected).toContainText("00:00 – 02:00");
+  await button("放大选区").click();
+  await expect(current).toContainText("00:00 – 02:00");
+  await chart.hover();
+  await expect(modal.getByRole("tooltip")).toContainText("12/05 01:00");
+  await button("恢复默认").click();
+  await expect(button("1 天")).toHaveAttribute("aria-selected", "true");
+  await expect(current).toBeHidden();
+  await page.reload();
+  await page.getByRole("tab", { name: /收藏与数据集/ }).click();
+  const card = page.locator("article", { hasText: label });
+  await expect(card).toContainText("2026年12月4日");
+  await page.route("**/telemetry/*?date=20261204", (route) =>
+    route.fulfill({ json: { date: "20261204", live: null, is_recent: false } })
+  );
+  await card.getByRole("button", { name: "定位原观测" }).click();
+  await expect(chart).toBeVisible();
+  await expect(selected).toContainText(label);
+  await button("放大选区").click();
+  await expect(current).toContainText(label);
+  await button("询问 Agent").click();
+  const composer = page.getByRole("textbox", { name: "消息" });
+  await expect(composer).toBeEditable();
+  const draft = await composer.inputValue();
+  expect(draft).toContain("2026-12-04T15:20:00.000Z 至 2026-12-04T19:05:00.000Z");
+  expect(draft).toContain("4 个有效点");
+  expect(draft).toContain("xrays-7-day.json");
+});
+
+test("UTC windows remain usable when the weekly feed fails", async ({ page }) => {
+  await page.route("**/telemetry/**window=7d", (route) => route.fulfill({ status: 502 }), { times: 1 });
+  await page.getByRole("button", { name: "UTC", exact: true }).click();
+  await page.getByRole("button", { name: /软 X 射线通量/ }).click();
+  const modal = page.getByRole("dialog", { name: "空间天气光变曲线监测" });
+  await modal.getByRole("button", { name: "7 天" }).click();
+  await expect(modal).toContainText("暂时无法读取 7 天数据");
+  await modal.getByRole("button", { name: "自定义" }).click();
+  const start = modal.getByLabel("开始", { exact: true });
+  await start.fill("2026-12-07T13:59");
+  await modal.getByRole("button", { name: "应用窗口" }).click();
+  await expect(modal.getByRole("alert")).toContainText("超出可用范围");
+  await modal.getByRole("button", { name: "重试" }).click();
+  await expect(modal.getByRole("group", { name: "当前窗口" })).toContainText("2026/11/30 18:00 – 2026/12/07 18:00 UTC");
+  await start.fill("2026-12-07T15:00");
+  await modal.getByRole("button", { name: "应用窗口" }).click();
+  await expect(modal.getByRole("group", { name: "当前窗口" })).toContainText("2026/12/07 15:00 – 18:00 UTC");
+  await modal.getByRole("button", { name: "SolarMonitor 归档图" }).click();
+  await expect(modal.getByRole("group", { name: "时间窗口" })).toBeHidden();
+  await expect(modal.getByRole("button", { name: "收藏光变" })).toBeVisible();
 });

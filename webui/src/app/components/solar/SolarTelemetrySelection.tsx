@@ -12,6 +12,7 @@ import type { TelemetrySeries } from "@/lib/solarMonitor";
 
 export function useTelemetrySelection(
   series: TelemetrySeries[] | undefined,
+  domain: TelemetryRange | null,
   initial: TelemetryRange | null
 ) {
   const [range, setRange] = useState(initial);
@@ -28,7 +29,11 @@ export function useTelemetrySelection(
     return [...all].sort((a, b) => a - b);
   }, [series]);
   const covered =
-    range && times[0] <= range.start && range.end <= times[times.length - 1];
+    range &&
+    times.length > 1 &&
+    domain &&
+    domain.start <= range.start &&
+    range.end <= domain.end;
 
   const selected = Boolean(range);
   const blocksHover = () => selected || drag.current !== null;
@@ -39,16 +44,27 @@ export function useTelemetrySelection(
     return true;
   }, [selected]);
 
+  function nearest(time: number) {
+    let lo = 0;
+    let hi = times.length - 1;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (times[mid] < time) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo && time - times[lo - 1] <= times[lo] - time
+      ? times[lo - 1]
+      : times[lo];
+  }
+
   function sampleAt(ev: PointerEvent<SVGRectElement>) {
     const rect = ev.currentTarget.getBoundingClientRect();
     const fraction = Math.max(
       0,
       Math.min(1, (ev.clientX - rect.left) / rect.width)
     );
-    const time = times[0] + fraction * (times[times.length - 1] - times[0]);
-    return times.reduce((best, t) =>
-      Math.abs(t - time) < Math.abs(best - time) ? t : best
-    );
+    const { start, end } = domain!;
+    return nearest(start + fraction * (end - start));
   }
 
   function update(ev: PointerEvent<SVGRectElement>) {
@@ -155,5 +171,5 @@ export function useTelemetrySelection(
       </g>
     );
   }
-  return { range, covered, clear, blocksHover, renderBrush };
+  return { range, covered, clear, blocksHover, renderBrush, nearest, domain };
 }
