@@ -2842,6 +2842,10 @@ button {
 }
 
 .chat-content:has(> .task-conversation-chips) {
+  .chat-thread-title {
+    display: none;
+  }
+
   .chat-workspace-controls {
     position: absolute;
     inset: 0 0 auto;

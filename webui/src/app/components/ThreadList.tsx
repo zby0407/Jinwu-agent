@@ -50,7 +50,6 @@ import {
   renameThread,
   pinThread,
   regenerateThreadTitle,
-  THREAD_TITLE_UPDATED_EVENT,
 } from "@/app/hooks/useThreads";
 import {
   useActiveProjectId,
@@ -697,6 +696,7 @@ export function ThreadList({
     enabled: backendReady,
     status: statusFilter === "all" ? undefined : statusFilter,
     loadAll: sortOrder === "workspace",
+    watchTitles: true,
     runtime: agentRuntime,
   });
 
@@ -940,21 +940,14 @@ export function ThreadList({
     mutateRef.current = threads.mutate;
   }, [threads.mutate]);
 
-  useEffect(() => {
-    const refreshTitles = () => {
-      void mutateRef.current();
-    };
-    window.addEventListener(THREAD_TITLE_UPDATED_EVENT, refreshTitles);
-    window.addEventListener("jw-thread-list-refresh", refreshTitles);
-    return () => {
-      window.removeEventListener(THREAD_TITLE_UPDATED_EVENT, refreshTitles);
-      window.removeEventListener("jw-thread-list-refresh", refreshTitles);
-    };
-  }, []);
-
   const mutateFn = useCallback(() => {
     mutateRef.current();
   }, []);
+
+  useEffect(() => {
+    window.addEventListener("jw-thread-list-refresh", mutateFn);
+    return () => window.removeEventListener("jw-thread-list-refresh", mutateFn);
+  }, [mutateFn]);
 
   useEffect(() => {
     onMutateReady?.(mutateFn);
@@ -1018,7 +1011,6 @@ export function ThreadList({
         agentRuntime ?? "codex"
       );
       setRenameTarget(null);
-      mutateFn();
     } catch {
       toast.error("重命名失败，请重试。");
     } finally {
