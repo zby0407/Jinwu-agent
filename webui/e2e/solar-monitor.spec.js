@@ -227,6 +227,39 @@ test("telemetry aligns cross-day ticks and reads both channels at the same sampl
   await expect(tip).toContainText("12/26 00:00");
 });
 
+test("hourly ACE telemetry keeps a month of dates legible at narrow and desktop widths", async ({ page }) => {
+  const start = Date.parse("2026-11-26T04:00:00Z");
+  const times = Array.from({ length: 718 }, (_, i) => start + i * 3_600_000);
+  const live = {
+    scale: "linear", unit: "km/s", secondary_unit: "p/cm³",
+    series: [
+      { id: "speed", label: "太阳风速度", color: "#ea580c", points: times.map((t) => [t, 425]) },
+      { id: "density", label: "质子数密度", color: "#0284c7", axis: "secondary", points: times.map((t) => [t, 2.75]) },
+    ],
+  };
+  await page.route(`${config.deploymentUrl}/api/solarmonitor/manifest*`, (route) =>
+    route.fulfill({ json: buildManifest("20261226") })
+  );
+  await page.route(`${config.deploymentUrl}/api/solarmonitor/telemetry/**`, (route) =>
+    route.fulfill({ json: { label: "ACE 太阳风等离子体", live } })
+  );
+  await page.goto("/?view=solar");
+  await page.getByRole("button", { name: "UTC", exact: true }).click();
+  await page.getByRole("button", { name: /太阳风等离子体/ }).click();
+  const chart = page.getByRole("img", { name: "空间天气交互式实时监测曲线" });
+  const dates = chart.getByText(/^\d{2}\/\d{2}$/);
+  for (const width of [1280, 430, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect.poll(() => dates.evaluateAll((labels) => {
+      const boxes = labels.map((label) => label.getBoundingClientRect());
+      return boxes.length >= 2 && boxes.every((box, i) => i === 0 || box.left >= boxes[i - 1].right + 8);
+    })).toBe(true);
+    await expect(chart.getByText("00:00", { exact: true })).toHaveCount(0);
+  }
+  await chart.hover();
+  await expect(page.getByRole("tooltip")).toContainText(/\d{2}\/\d{2} \d{2}:\d{2}UTC/);
+});
+
 test("SolarMonitor observatory delivers complete feature parity in Chinese", async ({ page }) => {
   const requestedDates = [];
   await page.route(`${config.deploymentUrl}/api/solarmonitor/manifest*`, (route) => {

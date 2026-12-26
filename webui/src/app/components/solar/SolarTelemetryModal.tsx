@@ -161,17 +161,22 @@ function InteractiveTelemetryChart({
     const iso = new Date(t + offset).toISOString();
     return { date: iso.slice(5, 10).replace("-", "/"), time: iso.slice(11, 16) };
   };
-  // Use clock intervals that divide the local day, leaving room for centered HH:mm labels.
-  const slots = Math.max(2, Math.min(9, Math.floor((right - left) / 54)));
+  // Reserve space for each centered label, even for month-long hourly feeds.
+  const slots = Math.max(1, Math.min(9, Math.floor((right - left) / 54)));
   const minMinutes = (bounds.end - bounds.start) / 60_000 / slots;
   const minutes = [1, 2, 5, 10, 15, 20, 30, 60, 120, 180, 240, 360, 480, 720];
-  const step = (minutes.find((m) => m >= minMinutes) ?? 1440) * 60_000;
+  const clockStep = minutes.find((m) => m >= minMinutes);
+  const step = clockStep ? clockStep * 60_000 : Math.ceil(minMinutes / 1440) * 86_400_000;
   const first = Math.ceil((bounds.start + offset) / step) * step - offset;
   const xTicks = [];
   for (let t = first; t <= bounds.end; t += step) {
     const { date, time } = stamp(t);
-    const midnight = time === "00:00";
-    xTicks.push({ t, xx: x(t), time, midnight, date: t === first || midnight ? date : null });
+    const midnight = clockStep !== undefined && time === "00:00";
+    xTicks.push({
+      t, xx: x(t), midnight,
+      label: clockStep ? time : date,
+      date: clockStep && (t === first || midnight) ? date : null,
+    });
   }
 
   const pointerTime = (ev: React.PointerEvent<SVGSVGElement>) => {
@@ -336,7 +341,7 @@ function InteractiveTelemetryChart({
           </g>
         )}
 
-        {xTicks.map(({ t, xx, date, time, midnight }) => (
+        {xTicks.map(({ t, xx, date, label, midnight }) => (
           <g key={t} transform={`translate(${xx} 0)`} textAnchor="middle" fontFamily="monospace" fontSize="12">
             <line
               y1={top} y2={bottom}
@@ -347,7 +352,7 @@ function InteractiveTelemetryChart({
             <line y1={bottom} y2={bottom + 4} stroke="var(--color-text-tertiary)" />
             {(!hover || Math.abs(hover.x - xx) > 48) && (
               <>
-                <text y={bottom + 19} fill="var(--color-text-secondary)">{time}</text>
+                <text y={bottom + 19} fill="var(--color-text-secondary)">{label}</text>
                 {date && <text y={bottom + 36} fill="var(--color-text-primary)" fontWeight="600">{date}</text>}
               </>
             )}
