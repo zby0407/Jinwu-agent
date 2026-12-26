@@ -2,12 +2,14 @@
 
 import { useEffect, useMemo, useState } from "react";
 import useSWR from "swr";
+import { useTelemetrySelection } from "./SolarTelemetrySelection";
 import {
   Activity,
   BookOpen,
   Check,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Copy,
   ExternalLink,
   FileText,
@@ -17,6 +19,15 @@ import {
   Star,
   X,
 } from "@/components/kubai-icons";
+import {
+  buildTelemetryBookmarkInput,
+  buildTelemetryRangePrompt,
+  formatTelemetryRange,
+  makeRecordKey,
+  type CreateBookmarkInput,
+  type SolarObservationBookmark,
+  type TelemetryRange,
+} from "@/lib/solarCollections";
 import {
   MIN_SM_DATE,
   SWPC_EVENT_TYPE_ZH,
@@ -65,9 +76,11 @@ const TELEMETRY_GROUPS: {
 function InteractiveTelemetryChart({
   data,
   zone,
+  selection,
 }: {
   data: NonNullable<SolarTelemetryResponse["live"]>;
   zone: SolarTimeZone;
+  selection: ReturnType<typeof useTelemetrySelection>;
 }) {
   const [cursor, setCursor] = useState<number | null>(null);
   const isLog = data.scale === "log";
@@ -225,6 +238,7 @@ function InteractiveTelemetryChart({
         role="img"
         aria-label="空间天气交互式实时监测曲线"
         onMouseMove={(ev) => {
+          if (selection.blocksHover()) return;
           const rect = ev.currentTarget.getBoundingClientRect();
           const svgX = ((ev.clientX - rect.left) / rect.width) * 720;
           if (svgX < left || svgX > right) {
@@ -332,6 +346,7 @@ function InteractiveTelemetryChart({
             strokeDasharray="3 3"
           />
         )}
+        {selection.renderBrush({ left, right, top, bottom, x, clearHover: () => setCursor(null) })}
       </svg>
     </div>
   );
@@ -342,24 +357,26 @@ export function TelemetryModal({
   date,
   today,
   zone,
-  isBookmarked = false,
-  annotationCount = 0,
+  initialRange,
+  bookmarksByKey,
   onChangeInstrument,
   onDateChange,
   onToggleBookmark,
   onOpenAnnotation,
+  onAskJinwu,
   onClose,
 }: {
   instrument: TelemetryInstrument;
   date: string;
   today: string;
   zone: SolarTimeZone;
-  isBookmarked?: boolean;
-  annotationCount?: number;
+  initialRange: TelemetryRange | null;
+  bookmarksByKey: ReadonlyMap<string, SolarObservationBookmark>;
   onChangeInstrument: (next: TelemetryInstrument) => void;
   onDateChange: (ymd: string) => void;
-  onToggleBookmark?: (instrument: TelemetryInstrument, label?: string) => void;
-  onOpenAnnotation?: (instrument: TelemetryInstrument, label?: string) => void;
+  onToggleBookmark: (input: CreateBookmarkInput) => void;
+  onOpenAnnotation: (input: CreateBookmarkInput) => void;
+  onAskJinwu?: (prompt: string) => void;
   onClose: () => void;
 }) {
   const { data, isLoading, error } = useSWR(
@@ -370,15 +387,62 @@ export function TelemetryModal({
 
   const [preferArchive, setPreferArchive] = useState(false);
   const [plotFailed, setPlotFailed] = useState<string | null>(null);
+  const selection = useTelemetrySelection(data?.live?.series, initialRange);
+  const { range, covered, clear } = selection;
+  const bookmark = bookmarksByKey.get(
+    makeRecordKey({ record_type: "telemetry", date, instrument, range })
+  );
+  const observation = () =>
+    bookmark ?? buildTelemetryBookmarkInput({ date, instrument, telemetry: data, range, zone });
 
   useEffect(() => {
-    setPlotFailed(null);
-  }, [instrument, date]);
+    // Run after the drawer's capture handler and before the page closes this modal.
+    const cancel = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || !clear()) return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    document.addEventListener("keydown", cancel);
+    return () => document.removeEventListener("keydown", cancel);
+  }, [clear]);
 
   const hasLive = Boolean(data?.live && data.live.series.some((s) => s.points.length > 1));
   const showInteractive = hasLive && !preferArchive;
   const archiveUrl = plotImageSrc(instrument, date);
   const isPlotBroken = plotFailed === archiveUrl;
+
+  const actions = (
+    <>
+      <button
+        type="button"
+        onClick={() => onToggleBookmark(observation())}
+        aria-pressed={Boolean(bookmark)}
+        disabled={Boolean(range && bookmark)}
+        title={range && bookmark ? "在收藏与数据集中管理此时段" : undefined}
+        className="sm-key disabled:!cursor-default disabled:!opacity-100"
+      >
+        <Star className={cn("hidden size-3.5 sm:block", bookmark && "fill-amber-400 text-amber-500")} aria-hidden="true" />
+        {range ? (bookmark ? "已收藏时段" : "收藏时段") : (bookmark ? "已收藏" : "收藏光变")}
+      </button>
+      <button type="button" onClick={() => onOpenAnnotation(observation())} className="sm-key">
+        <PencilLine className="hidden size-3.5 sm:block" aria-hidden="true" />
+        {range ? "批注时段" : "批注"}
+        {bookmark && bookmark.annotations.length > 0 && (
+          <span className="sm-dock-count">{bookmark.annotations.length}</span>
+        )}
+      </button>
+      {range && onAskJinwu && (
+        <button
+          type="button"
+          className="sm-key sm-key-primary"
+          onClick={() => onAskJinwu(buildTelemetryRangePrompt(observation(), range, bookmark?.annotations))}
+        >
+          <MessageSquareText className="hidden size-3.5 sm:block" aria-hidden="true" />
+          询问 Agent
+        </button>
+      )}
+    </>
+  );
 
   return (
     <div
@@ -391,7 +455,7 @@ export function TelemetryModal({
       }}
     >
       <div className="sm-chassis sm-modal">
-        <div className="flex items-center justify-between gap-3 border-b border-border/70 px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/70 px-4 py-3">
           <div className="flex items-center gap-2 min-w-0">
             <Activity className="size-4 text-sky-600 dark:text-sky-400" aria-hidden="true" />
             <h3 className="truncate text-sm font-bold text-foreground">
@@ -401,38 +465,8 @@ export function TelemetryModal({
               {formatChineseDate(date)}
             </span>
           </div>
-          <div className="flex items-center gap-1.5">
-            {onToggleBookmark && (
-              <button
-                type="button"
-                onClick={() => onToggleBookmark(instrument, data?.label)}
-                aria-pressed={isBookmarked}
-                data-active={isBookmarked ? "true" : undefined}
-                className={cn(
-                  "sm-key text-xs",
-                  isBookmarked && "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
-                )}
-              >
-                <Star
-                  className={cn("size-3.5", isBookmarked && "fill-amber-400 text-amber-500")}
-                  aria-hidden="true"
-                />
-                <span>{isBookmarked ? "已收藏" : "收藏光变"}</span>
-              </button>
-            )}
-            {onOpenAnnotation && (
-              <button
-                type="button"
-                onClick={() => onOpenAnnotation(instrument, data?.label)}
-                className="sm-key text-xs"
-              >
-                <PencilLine className="size-3.5" aria-hidden="true" />
-                <span>批注</span>
-                {annotationCount > 0 && (
-                  <span className="sm-dock-count">{annotationCount}</span>
-                )}
-              </button>
-            )}
+          <div className="ml-auto flex flex-wrap items-center gap-1.5">
+            {!range && actions}
             <div className="sm-well sm-stepper-group">
               <button
                 type="button"
@@ -508,7 +542,10 @@ export function TelemetryModal({
               <button
                 type="button"
                 aria-selected={preferArchive}
-                onClick={() => setPreferArchive(true)}
+                onClick={() => {
+                  clear();
+                  setPreferArchive(true);
+                }}
                 className="sm-segmented-btn px-2 text-[11px]"
               >
                 SolarMonitor 归档图
@@ -522,12 +559,19 @@ export function TelemetryModal({
             <p className="py-12 text-center text-xs text-muted-foreground">
               正在读取 {date} 空间天气光变数据…
             </p>
+          ) : range && !covered ? (
+            <div className="sm-well space-y-2 p-4 text-xs">
+              <p>当前实时曲线未覆盖所选时段，以下为收藏时的读数摘要。</p>
+              <p className="whitespace-pre-line leading-6 text-muted-foreground">
+                {String(bookmark?.metadata.summary ?? "暂无读数摘要")}
+              </p>
+            </div>
           ) : error ? (
             <p className="py-10 text-center text-xs text-red-600 dark:text-red-400">
               读取失败：{error instanceof Error ? error.message : "上游暂不可用"}
             </p>
           ) : showInteractive && data?.live ? (
-            <InteractiveTelemetryChart data={data.live} zone={zone} />
+            <InteractiveTelemetryChart data={data.live} zone={zone} selection={selection} />
           ) : (
             <div className="sm-well flex flex-col items-center justify-center p-4">
               {!isPlotBroken ? (
@@ -554,13 +598,44 @@ export function TelemetryModal({
               )}
             </div>
           )}
+          {range ? (
+            <div
+              role="group"
+              aria-label="已选时段"
+              className="mt-3 flex min-h-8 flex-wrap items-center justify-between gap-2"
+            >
+              <div className="flex items-center gap-2 text-xs font-semibold tabular-nums text-sky-800 dark:text-sky-300">
+                <Clock className="size-4 shrink-0" aria-hidden="true" />
+                <span>{formatTelemetryRange(range, zone)}</span>
+                <button
+                  type="button"
+                  className="flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground"
+                  onClick={clear}
+                  aria-label="取消选择"
+                  title="取消选择 (Esc)"
+                >
+                  <X className="size-3.5" aria-hidden="true" />
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 max-sm:[&>button]:!px-2">
+                {actions}
+              </div>
+            </div>
+          ) : showInteractive && (
+            <div className="mt-3 flex min-h-8 items-center gap-2 text-xs text-muted-foreground">
+              <Clock className="size-4 shrink-0" aria-hidden="true" />
+              在曲线上横向拖动选择时段，可收藏、批注或询问 Agent
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 px-4 py-2.5 text-[11.5px] text-muted-foreground">
           <span>
-            {showInteractive
-              ? "实时交互数据来自 NOAA SWPC JSON 接口"
-              : "历史归档曲线来自 SolarMonitor.org 数据仓库"}
+            {range && !covered
+              ? "收藏时段 · NOAA SWPC 遥测摘要"
+              : showInteractive
+                ? "实时交互数据来自 NOAA SWPC JSON 接口"
+                : "历史归档曲线来自 SolarMonitor.org 数据仓库"}
           </span>
           <div className="flex items-center gap-3">
             {data?.archive_source_url && (

@@ -28,17 +28,18 @@ import {
   buildDatasetResearchPrompt,
   buildFullDiskBookmarkInput,
   buildSwpcEventBookmarkInput,
-  buildTelemetryBookmarkInput,
   deleteSolarBookmark,
   deleteSolarDataset,
   fetchSolarBookmarks,
   fetchSolarDatasets,
   makeRecordKey,
+  telemetryRangeOf,
   updateSolarDataset,
   upsertSolarBookmark,
   type CreateBookmarkInput,
   type SolarObservationBookmark,
   type SolarResearchDatasetDetail,
+  type TelemetryRange,
 } from "@/lib/solarCollections";
 import {
   MIN_SM_DATE,
@@ -56,7 +57,7 @@ import {
 export type SolarTab = "live" | "cycle";
 
 type ActiveModal =
-  | { kind: "telemetry"; instrument: TelemetryInstrument }
+  | { kind: "telemetry"; instrument: TelemetryInstrument; range?: TelemetryRange | null }
   | { kind: "events" }
   | { kind: "motd" }
   | { kind: "help" }
@@ -277,6 +278,7 @@ export function SolarActivity({
         setModal({
           kind: "telemetry",
           instrument: (bookmark.instrument as TelemetryInstrument) || "goes-xray",
+          range: telemetryRangeOf(bookmark),
         });
         break;
       case "daily_snapshot":
@@ -351,6 +353,9 @@ export function SolarActivity({
   const handleDateChange = useCallback((nextYmd: string) => {
     setRequestedDate(nextYmd);
     setZoomOn(false);
+    setModal((current) => current?.kind === "telemetry" && current.range
+      ? { kind: "telemetry", instrument: current.instrument }
+      : current);
   }, []);
 
   const handleToday = useCallback(() => {
@@ -957,46 +962,18 @@ export function SolarActivity({
 
       {modal?.kind === "telemetry" && (
         <TelemetryModal
+          key={`${modal.instrument}:${activeDate}`}
           instrument={modal.instrument}
           date={activeDate}
           today={today}
           zone={zone}
-          isBookmarked={bookmarksByKey.has(
-            makeRecordKey({
-              record_type: "telemetry",
-              date: activeDate,
-              instrument: modal.instrument,
-            })
-          )}
-          annotationCount={
-            bookmarksByKey.get(
-              makeRecordKey({
-                record_type: "telemetry",
-                date: activeDate,
-                instrument: modal.instrument,
-              })
-            )?.annotations.length ?? 0
-          }
+          initialRange={modal.range ?? null}
+          bookmarksByKey={bookmarksByKey}
           onChangeInstrument={(instrument) => setModal({ kind: "telemetry", instrument })}
           onDateChange={handleDateChange}
-          onToggleBookmark={(instrument, label) =>
-            void handleToggleBookmark(
-              buildTelemetryBookmarkInput({
-                date: activeDate,
-                instrument,
-                label,
-              })
-            )
-          }
-          onOpenAnnotation={(instrument, label) =>
-            handleOpenAnnotation(
-              buildTelemetryBookmarkInput({
-                date: activeDate,
-                instrument,
-                label,
-              })
-            )
-          }
+          onToggleBookmark={handleToggleBookmark}
+          onOpenAnnotation={handleOpenAnnotation}
+          onAskJinwu={onAskJinwu}
           onClose={() => setModal(null)}
         />
       )}

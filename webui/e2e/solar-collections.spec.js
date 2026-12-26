@@ -234,11 +234,7 @@ test.beforeEach(async ({ page }) => {
   await page.route("**/api/jw-config", (route) => route.fulfill({ json: { desktopManaged: false } }));
   await page.route(`${config.deploymentUrl}/**`, (route) => route.abort());
   await page.addInitScript((value) => localStorage.setItem("jw-config", JSON.stringify(value)), config);
-});
 
-test("Solar collections: bookmarking across views, structured annotations, datasets, exports & Jinwu research launch", async ({
-  page,
-}) => {
   let bmSeq = 0;
   let annSeq = 0;
   let dsSeq = 0;
@@ -316,7 +312,7 @@ test("Solar collections: bookmarking across views, structured annotations, datas
 
   await page.route(`${config.deploymentUrl}/api/solarmonitor/telemetry/**`, (route) => {
     const inst = new URL(route.request().url()).pathname.split("/").pop();
-    const base = Date.parse("2026-12-07T08:00:00Z");
+    const base = Date.parse("2026-12-07T16:00:00Z");
     return route.fulfill({
       json: {
         status: "ok",
@@ -333,8 +329,11 @@ test("Solar collections: bookmarking across views, structured annotations, datas
               label: "0.1–0.8 nm（长波）",
               color: "#dc2626",
               points: [
+                [base - 7_200_000, 1e-4],
                 [base - 3_600_000, 1.1e-6],
                 [base, 4.2e-5],
+                [base + 3_600_000, 1.8e-6],
+                [base + 7_200_000, 2e-4],
               ],
             },
           ],
@@ -610,7 +609,11 @@ test("Solar collections: bookmarking across views, structured annotations, datas
 
   await page.goto("/?view=solar");
   await expect(page.getByRole("heading", { name: "太阳活动监测", level: 2 })).toBeVisible();
+});
 
+test("Solar collections: bookmarking across views, structured annotations, datasets, exports & Jinwu research launch", async ({
+  page,
+}) => {
   // 1) Bookmark from Multi-band image grid (SolarImageGrid)
   const grid = page.getByRole("region", { name: "多波段太阳观测总览" });
   const hmiBmBtn = grid.getByRole("button", { name: "收藏 HMI 磁图" });
@@ -816,4 +819,75 @@ test("Solar collections: bookmarking across views, structured annotations, datas
   expect(draftText).toContain("探究 NOAA 13664 在 X4.0 耀斑爆发前后的磁场复杂度演化与极紫外日冕响应。");
   expect(draftText).toContain("δ 型黑子中性线附近存在持续磁通浮现与剪切运动。");
   expect(draftText).toContain("请重点分析 δ 型黑子中性线剪切与 X4.0 耀斑峰值的因果时序。");
+});
+
+test("Telemetry selections survive reload, keep annotations separate and open an editable research draft", async ({ page }) => {
+  await page.getByRole("button", { name: /软 X 射线通量/ }).click();
+  const modal = page.getByRole("dialog", { name: "空间天气光变曲线监测" });
+  const chart = modal.getByRole("img", { name: "空间天气交互式实时监测曲线" });
+  const range = modal.getByRole("group", { name: "已选时段" });
+  const interval = "2026/12/07 23:00 – 2026/12/08 01:00 北京时间";
+  await expect(chart).toBeVisible();
+  const box = await chart.boundingBox();
+  const move = (fraction) => page.mouse.move(box.x + box.width * fraction, box.y + box.height / 2);
+
+  await modal.getByRole("button", { name: "收藏光变" }).click();
+  await expect(modal.getByRole("button", { name: "已收藏" })).toBeVisible();
+  await move(0.5);
+  await expect(modal).toContainText("4.20e-5");
+  await page.mouse.down();
+  await move(1.1);
+  await expect(range).toContainText("00:00 – 02:00");
+  await expect(modal).not.toContainText("4.20e-5");
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await expect(range).toBeHidden();
+  await move(0.5);
+  await expect(modal).toContainText("4.20e-5");
+
+  await move(0.74);
+  await page.mouse.down();
+  await move(0.30);
+  await page.mouse.up();
+  // Crossing the time labels should not leave a stale readout over the selection.
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height - 8);
+  await move(0.5);
+  await expect(range).toContainText(interval);
+  await expect(modal).not.toContainText("4.20e-5");
+  await range.getByRole("button", { name: "收藏时段" }).click();
+  await expect(range.getByRole("button", { name: "已收藏时段" })).toBeVisible();
+  await range.getByRole("button", { name: "批注时段" }).click();
+  const drawer = page.getByRole("dialog", { name: "观测记录收藏与批注" });
+  await expect(drawer).toContainText(interval);
+  await drawer.getByLabel("新增批注内容").fill("检查午夜的峰值");
+  await drawer.getByRole("button", { name: "添加批注" }).click();
+  await expect(drawer).toContainText("1 条");
+  await page.keyboard.press("Escape");
+  await expect(range).toContainText(interval);
+  await range.getByRole("button", { name: "取消选择" }).click();
+  await move(0.30);
+  await page.mouse.down();
+  await move(0.5);
+  await page.mouse.up();
+  await range.getByRole("button", { name: "收藏时段", exact: true }).click();
+  await expect(range.getByRole("button", { name: "已收藏时段" })).toBeVisible();
+
+  await page.reload();
+  await page.getByRole("tab", { name: /收藏与数据集/ }).click();
+  const collections = page.getByRole("region", { name: "科研收藏与自建数据集工作区" });
+  await expect(collections).toContainText("3 条观测收藏");
+  const card = collections.locator("article", { hasText: "检查午夜的峰值" });
+  await expect(card).toContainText(interval);
+  await card.getByRole("button", { name: "定位原观测" }).click();
+  await expect(chart).toBeVisible();
+  await expect(range).toContainText(interval);
+  await range.getByRole("button", { name: "询问 Agent" }).click();
+  const composer = page.getByRole("textbox", { name: "消息" });
+  await expect(composer).toBeEditable();
+  const draft = await composer.inputValue();
+  expect(draft).toContain("GOES 软 X 射线通量");
+  expect(draft).toContain("2026-12-07T15:00:00.000Z 至 2026-12-07T17:00:00.000Z");
+  expect(draft).toContain("0.1–0.8 nm（长波）：3 个有效点");
+  expect(draft).toContain("最大值 0.000042 W/m²");
+  expect(draft).toContain("检查午夜的峰值");
 });
