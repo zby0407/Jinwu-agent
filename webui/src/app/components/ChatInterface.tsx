@@ -31,8 +31,11 @@ import {
 } from "@/app/components/ComposerCommandMenu";
 import {
   getComposerTrigger,
+  goalCommandPrefix,
+  infoCommandPattern,
   parseSwarmCommand,
   replaceComposerRange,
+  swarmCommandPrefix,
 } from "@/lib/composerCommands";
 import {
   filterWorkspaceMentionFiles,
@@ -218,6 +221,63 @@ function ChatFeedbackBridge({
   }, [feedback, threadId]);
 
   return null;
+}
+
+function ComposerTextarea({
+  commandItems,
+  ...props
+}: React.ComponentPropsWithRef<"textarea"> & { commandItems: ComposerMenuItem[] }) {
+  const feedback = useChatFeedback();
+  const backdrop = useRef<HTMLDivElement>(null);
+  const text = typeof props.value === "string" ? props.value : "";
+  const input = text.trim();
+  let command = swarmCommandPrefix.exec(input)?.[0];
+  if (!command && !hasPendingFeedback(feedback)) {
+    command =
+      goalCommandPrefix.exec(input)?.[0] ?? infoCommandPattern.exec(input)?.[0];
+    if (!command && parseModelCommand(input)) command = "/model";
+  }
+  // Menu-only actions count only while an exact, enabled option is offered.
+  if (!command && commandItems.some(({ disabled, id }) => !disabled && id === input)) {
+    command = input;
+  }
+
+  // Paint only the backing behind the token. The native textarea still draws
+  // all visible text, the caret, selections and IME composition.
+  const layout = "px-3.5 pb-2 pt-2.5 text-sm leading-6 sm:px-4";
+  return (
+    <div className="relative flex-none overflow-hidden">
+      <div
+        ref={backdrop}
+        aria-hidden="true"
+        className={cn(
+          layout,
+          "pointer-events-none absolute inset-0 select-none whitespace-pre-wrap break-words text-transparent forced-colors:hidden"
+        )}
+      >
+        {command && (
+          <>
+            {text.slice(0, text.indexOf("/"))}
+            <span
+              data-jw-composer-command
+              className="-ml-0.5 rounded-[5px] bg-sky-500/15 py-px pl-0.5 pr-px ring-1 ring-sky-600/40 dark:bg-sky-400/20 dark:ring-sky-300/50"
+            >
+              {command}
+            </span>
+          </>
+        )}
+      </div>
+      <textarea
+        {...props}
+        className={cn(layout, "relative block", props.className)}
+        onScroll={({ currentTarget }) => {
+          if (backdrop.current) {
+            backdrop.current.style.transform = `translateY(${-currentTarget.scrollTop}px)`;
+          }
+        }}
+      />
+    </div>
+  );
 }
 
 function ComposerSendButton({
@@ -1111,7 +1171,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     }, [goalCommand, goalStatusText]);
 
     const executeGoalSlashCommand = useCallback(async (messageText: string): Promise<boolean> => {
-      const argument = messageText.replace(/^\/goal(?:\s+|$)/, "").trim();
+      const argument = messageText.replace(goalCommandPrefix, "").trim();
       if (!argument) return executeGoalAction("get");
       if (argument === "pause") return executeGoalAction("pause");
       if (argument === "resume") return executeGoalAction("resume");
@@ -1144,7 +1204,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         }
 
         if (!hasPendingFeedback) {
-          const infoCommand = rawTrimmed.match(/^\/(usage|mcp|skills|memories|copy)$/);
+          const infoCommand = rawTrimmed.match(infoCommandPattern);
           if (infoCommand) {
             const kind = infoCommand[1] === "memories" ? "memory" : infoCommand[1];
             void executeCodexInfoCommand(kind as "usage" | "mcp" | "skills" | "memory" | "copy").then((ok) => {
@@ -1152,7 +1212,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
             });
             return { accepted: true } as const;
           }
-          if (/^\/goal(?:\s|$)/.test(rawTrimmed)) {
+          if (goalCommandPrefix.test(rawTrimmed)) {
             void executeGoalSlashCommand(rawTrimmed).then((ok) => {
               if (ok) setInput("");
             });
@@ -2758,7 +2818,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                 />
               </div>
               <ComposerPrimitive.Input
-                render={<textarea />}
+                render={<ComposerTextarea commandItems={commandItems} />}
                 ref={textareaRef}
                 onKeyDown={handleKeyDown}
                 onPaste={handleFileTransfer}
@@ -2781,7 +2841,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                     ? "输入后续消息，将在当前轮次完成后发送…"
                     : "向金乌提问……"
                 }
-                className="font-inherit max-h-[45vh] min-h-11 w-full flex-none resize-none overflow-y-auto border-0 bg-transparent px-3.5 pb-2 pt-2.5 text-sm leading-6 text-foreground outline-none placeholder:text-secondary focus:border-transparent focus:shadow-none focus:outline-none focus:ring-0 focus:ring-offset-0 disabled:cursor-not-allowed sm:px-4"
+                className="font-inherit max-h-[45vh] min-h-11 w-full resize-none overflow-y-auto border-0 bg-transparent text-foreground outline-none placeholder:text-secondary focus:border-transparent focus:shadow-none focus:outline-none focus:ring-0 focus:ring-offset-0 disabled:cursor-not-allowed"
                 style={{ height: composerHeight }}
                 rows={2}
               />
