@@ -1,13 +1,16 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
+import { useTelemetryWindow } from "./SolarTelemetryWindow";
+import { solarDraft, type ResearchDraft } from "@/lib/solarData";
 import {
   Activity,
   BookOpen,
   Check,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Copy,
   ExternalLink,
   FileText,
@@ -18,15 +21,23 @@ import {
   X,
 } from "@/components/kubai-icons";
 import {
+  buildTelemetryBookmarkInput,
+  formatTelemetryRange,
+  makeRecordKey,
+  type CreateBookmarkInput,
+  type SolarObservationBookmark,
+  type TelemetryRange,
+} from "@/lib/solarCollections";
+import {
   MIN_SM_DATE,
   SWPC_EVENT_TYPE_ZH,
+  dateToYmd,
   fetchSolarMonitorEvents,
-  fetchSolarMonitorTelemetry,
   formatChineseDate,
-  formatTimestampMs,
   plotImageSrc,
   safeExternalUrl,
   shiftYmd,
+  ymdToIso,
   type SolarTelemetryResponse,
   type SolarTimeZone,
   type SwpcEventRow,
@@ -65,31 +76,37 @@ const TELEMETRY_GROUPS: {
 function InteractiveTelemetryChart({
   data,
   zone,
+  selection,
 }: {
   data: NonNullable<SolarTelemetryResponse["live"]>;
   zone: SolarTimeZone;
+  selection: ReturnType<typeof useTelemetryWindow>["selection"];
 }) {
+  const svgRef = useRef<SVGSVGElement>(null);
+  const [width, setWidth] = useState(720);
   const [cursor, setCursor] = useState<number | null>(null);
   const isLog = data.scale === "log";
-  const primarySeries = data.series.filter((s) => s.axis !== "secondary");
   const secondarySeries = data.series.filter((s) => s.axis === "secondary");
+  const compact = width < 620;
+  const height = Math.round(Math.max(240, Math.min(320, width * 0.4)));
+  const [left, right, top, bottom] = [48, width - (secondarySeries.length ? 42 : 28), 14, height - 44];
+  const zoneLabel = zone === "UTC" ? "UTC" : "北京时间 (UTC+8)";
+  const offset = zone === "UTC" ? 0 : 8 * 3_600_000;
 
+  const start = selection.domain?.start;
+  const end = selection.domain?.end;
   const bounds = useMemo(() => {
-    const allTimes: number[] = [];
     const primaryVals: number[] = [];
     const secondaryVals: number[] = [];
     for (const s of data.series) {
-      for (const [t, v] of s.points) {
-        allTimes.push(t);
+      for (const [, v] of s.points) {
         if (v !== null && Number.isFinite(v)) {
           if (s.axis === "secondary") secondaryVals.push(v);
           else primaryVals.push(isLog ? Math.log10(v) : v);
         }
       }
     }
-    if (allTimes.length < 2 || primaryVals.length === 0) return null;
-    const start = Math.min(...allTimes);
-    const end = Math.max(...allTimes);
+    if (start === undefined || end === undefined || primaryVals.length === 0) return null;
     let pMin = Math.min(...primaryVals);
     let pMax = Math.max(...primaryVals);
     if (isLog) {
@@ -107,7 +124,16 @@ function InteractiveTelemetryChart({
       sMax = Math.max(5, Math.ceil(Math.max(...secondaryVals) * 1.15));
     }
     return { start, end, pMin, pMax, sMin, sMax };
-  }, [data.series, isLog]);
+  }, [data.series, isLog, start, end]);
+
+  useEffect(() => {
+    if (!bounds || !svgRef.current) return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width > 0) setWidth(Math.round(entry.contentRect.width));
+    });
+    observer.observe(svgRef.current);
+    return () => observer.disconnect();
+  }, [bounds]);
 
   const yTicks = useMemo(() => {
     if (!bounds) return [];
@@ -119,30 +145,44 @@ function InteractiveTelemetryChart({
     return Array.from({ length: 5 }, (_, i) => bounds.pMin + i * step);
   }, [bounds, isLog]);
 
-  const xTicks = useMemo(() => {
-    if (!bounds) return [];
-    const count = 5;
-    return Array.from(
-      { length: count },
-      (_, i) => bounds.start + ((bounds.end - bounds.start) * i) / (count - 1)
-    );
-  }, [bounds]);
-
-  const nearestReadout = useMemo(() => {
-    if (cursor === null) return null;
-    return data.series.map((s) => {
-      let best: [number, number] | null = null;
+  // A week of minute samples should not rebuild 20,000 SVG segments per pointer event.
+  const geometry = useMemo(() => {
+    if (!bounds) return null;
+    const x = (t: number) =>
+      left + ((t - bounds.start) / (bounds.end - bounds.start)) * (right - left);
+    const yPrimary = (v: number) => {
+      const val = isLog ? Math.log10(v) : v;
+      const clamped = Math.min(bounds.pMax, Math.max(bounds.pMin, val));
+      return bottom - ((clamped - bounds.pMin) / Math.max(0.1, bounds.pMax - bounds.pMin)) * (bottom - top);
+    };
+    const ySecondary = (v: number) => {
+      const clamped = Math.min(bounds.sMax, Math.max(bounds.sMin, v));
+      return bottom - ((clamped - bounds.sMin) / Math.max(0.1, bounds.sMax - bounds.sMin)) * (bottom - top);
+    };
+    const paths = data.series.map((s) => {
+      const secondary = s.axis === "secondary";
+      const mapY = secondary ? ySecondary : yPrimary;
+      let d = "";
+      let prevT: number | null = null;
       for (const [t, v] of s.points) {
-        if (v === null) continue;
-        if (!best || Math.abs(t - cursor) < Math.abs(best[0] - cursor)) {
-          best = [t, v];
+        if (v === null) {
+          prevT = null;
+          continue;
         }
+        const cmd = prevT !== null && t - prevT <= 3 * 3_600_000 ? "L" : "M";
+        d += `${cmd}${x(t).toFixed(1)} ${mapY(v).toFixed(1)} `;
+        prevT = t;
       }
-      return { series: s, point: best };
+      return (
+        <path key={s.id} d={d.trim()} fill="none" stroke={s.color} strokeLinejoin="round"
+          strokeWidth={secondary ? 1.5 : 1.8} strokeDasharray={secondary ? "4 2" : undefined}
+          strokeLinecap={secondary ? undefined : "round"} />
+      );
     });
-  }, [cursor, data.series]);
+    return { x, yPrimary, ySecondary, paths };
+  }, [bounds, data.series, isLog, left, right, top, bottom]);
 
-  if (!bounds) {
+  if (!bounds || !geometry) {
     return (
       <p className="rounded-lg bg-muted/50 px-4 py-8 text-center text-xs text-muted-foreground">
         实时遥测数据点不足，请切换查看归档曲线图。
@@ -150,32 +190,34 @@ function InteractiveTelemetryChart({
     );
   }
 
-  const [left, right, top, bottom] = [56, secondarySeries.length ? 654 : 684, 14, 244];
-  const x = (t: number) =>
-    left + ((t - bounds.start) / Math.max(1, bounds.end - bounds.start)) * (right - left);
-  const yPrimary = (v: number) => {
-    const val = isLog ? Math.log10(v) : v;
-    const clamped = Math.min(bounds.pMax, Math.max(bounds.pMin, val));
-    return bottom - ((clamped - bounds.pMin) / Math.max(0.1, bounds.pMax - bounds.pMin)) * (bottom - top);
+  const { x, yPrimary, ySecondary, paths } = geometry;
+  const stamp = (t: number) => {
+    const iso = new Date(t + offset).toISOString();
+    return { date: iso.slice(5, 10).replace("-", "/"), time: iso.slice(11, 16) };
   };
-  const ySecondary = (v: number) => {
-    const clamped = Math.min(bounds.sMax, Math.max(bounds.sMin, v));
-    return bottom - ((clamped - bounds.sMin) / Math.max(0.1, bounds.sMax - bounds.sMin)) * (bottom - top);
-  };
+  // Reserve space for each centered label, even for month-long hourly feeds.
+  const slots = Math.max(1, Math.min(9, Math.floor((right - left) / 54)));
+  const minMinutes = (bounds.end - bounds.start) / 60_000 / slots;
+  const minutes = [1, 2, 5, 10, 15, 20, 30, 60, 120, 180, 240, 360, 480, 720];
+  const clockStep = minutes.find((m) => m >= minMinutes);
+  const step = clockStep ? clockStep * 60_000 : Math.ceil(minMinutes / 1440) * 86_400_000;
+  const first = Math.ceil((bounds.start + offset) / step) * step - offset;
+  const xTicks = [];
+  for (let t = first; t <= bounds.end; t += step) {
+    const { date, time } = stamp(t);
+    const midnight = clockStep !== undefined && time === "00:00";
+    xTicks.push({
+      t, xx: x(t), midnight,
+      label: clockStep ? time : date,
+      date: clockStep && (t === first || midnight) ? date : null,
+    });
+  }
 
-  const buildPath = (points: [number, number | null][], mapY: (v: number) => number) => {
-    let d = "";
-    let prevT: number | null = null;
-    for (const [t, v] of points) {
-      if (v === null) {
-        prevT = null;
-        continue;
-      }
-      const cmd = prevT !== null && t - prevT <= 3 * 3_600_000 ? "L" : "M";
-      d += `${cmd}${x(t).toFixed(1)} ${mapY(v).toFixed(1)} `;
-      prevT = t;
-    }
-    return d.trim();
+  const pointerTime = (ev: React.PointerEvent<SVGSVGElement>) => {
+    const rect = ev.currentTarget.getBoundingClientRect();
+    const svgX = ((ev.clientX - rect.left) / rect.width) * width;
+    if (svgX < left || svgX > right) return null;
+    return bounds.start + ((svgX - left) / (right - left)) * (bounds.end - bounds.start);
   };
 
   const formatYLabel = (val: number) => {
@@ -188,52 +230,79 @@ function InteractiveTelemetryChart({
     return String(Math.round(val));
   };
 
+  // Use one sample time for every channel. A missing value must not borrow a neighbouring reading.
+  const hover = cursor === null ? null : { x: x(cursor), ...stamp(cursor) };
+  const tipPosition = !hover || compact ? undefined
+    : hover.x < width / 2 ? { left: hover.x + 28 } : { right: width - hover.x + 28 };
+  const readings = data.series.map((s) => {
+    const secondary = s.axis === "secondary";
+    const unit = secondary ? data.secondary_unit : data.unit;
+    const label = s.label.replace(` (${unit})`, "");
+    const value = cursor === null ? null : (s.points.find(([t]) => t === cursor)?.[1] ?? null);
+    const y = value === null ? null : secondary ? ySecondary(value) : yPrimary(value);
+    const display = value === null ? "—" : isLog && !secondary ? value.toExponential(2) : value;
+    return { id: s.id, color: s.color, label, unit, display, y };
+  });
+
   return (
-    <div className="sm-well p-3">
-      <div className="mb-1.5 flex min-h-5 flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex flex-wrap items-center gap-3">
+    <div className="sm-well relative p-3">
+      {!compact && (
+        <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-foreground">
           {data.series.map((s) => (
-            <span key={s.id} className="inline-flex items-center gap-1.5 text-foreground">
+            <span key={s.id} className="inline-flex items-center gap-1.5">
               <span className="h-0.5 w-3.5 rounded" style={{ background: s.color }} />
-              <span>{s.label}</span>
+              {s.label}
             </span>
           ))}
-        </div>
-        {nearestReadout && cursor !== null ? (
-          <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-muted-foreground">
-            <span>{formatTimestampMs(cursor, zone)}</span>
-            {nearestReadout.map(({ series, point }) => (
-              <span key={series.id} style={{ color: series.color }} className="font-semibold">
-                {point
-                  ? isLog
-                    ? point[1].toExponential(2)
-                    : point[1].toFixed(1)
-                  : "—"}
-              </span>
-            ))}
-          </div>
-        ) : (
-          <span className="text-[11px] text-muted-foreground">
-            移动鼠标查看精确时刻读数（单位：{data.unit}）
+          <span className="ml-auto text-[12px] text-muted-foreground">
+            {zoneLabel}{!secondarySeries.length && ` · ${data.unit}`} · 悬停查看读数
           </span>
-        )}
-      </div>
+        </div>
+      )}
+      {(compact || hover) && (
+        <div
+          role={hover ? "tooltip" : undefined}
+          className={cn(
+            "pointer-events-none space-y-1 text-[12px] leading-5 text-foreground",
+            compact
+              ? "mb-2"
+              : "absolute top-1/2 z-10 max-w-[47%] -translate-y-1/2 rounded-lg border border-border bg-popover px-3 py-2 shadow-md"
+          )}
+          style={tipPosition}
+        >
+          <div className="flex items-center justify-between gap-2 border-b border-border pb-1 tabular-nums">
+            <strong>{hover ? `${hover.date} ${hover.time}` : "悬停查看读数"}</strong>
+            <span className="text-muted-foreground">{zoneLabel}</span>
+          </div>
+          {readings.map(({ id, color, label, unit, display, y }) => (
+            <div key={id} className="flex flex-wrap items-center gap-x-2">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="size-2 shrink-0 rounded-full" style={{ background: color }} />
+                {label}
+              </span>
+              <span className="ml-auto text-right font-mono font-semibold">
+                {hover && y === null ? "暂无数据" : (
+                  <><span className="inline-block min-w-[7ch]">{display}</span> {unit}</>
+                )}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
 
       <svg
-        viewBox="0 0 720 272"
-        className="block w-full select-none text-muted-foreground"
+        ref={svgRef}
+        viewBox={`0 0 ${width} ${height}`}
+        className="block w-full cursor-crosshair select-none text-muted-foreground"
         role="img"
         aria-label="空间天气交互式实时监测曲线"
-        onMouseMove={(ev) => {
-          const rect = ev.currentTarget.getBoundingClientRect();
-          const svgX = ((ev.clientX - rect.left) / rect.width) * 720;
-          if (svgX < left || svgX > right) {
-            setCursor(null);
-          } else {
-            setCursor(bounds.start + ((svgX - left) / (right - left)) * (bounds.end - bounds.start));
-          }
+        onPointerMove={(ev) => {
+          if (selection.blocksHover()) return;
+          const time = pointerTime(ev);
+          setCursor(time === null ? null : selection.nearest(time));
         }}
-        onMouseLeave={() => setCursor(null)}
+        onPointerLeave={() => setCursor(null)}
+        onPointerCancel={() => setCursor(null)}
       >
         {yTicks.map((tick) => {
           const yy = bottom - ((tick - bounds.pMin) / Math.max(0.1, bounds.pMax - bounds.pMin)) * (bottom - top);
@@ -280,58 +349,40 @@ function InteractiveTelemetryChart({
           </g>
         )}
 
-        {xTicks.map((t, idx) => (
-          <g key={t}>
-            <line x1={x(t)} x2={x(t)} y1={bottom} y2={bottom + 4} stroke="var(--color-text-tertiary)" />
-            <text
-              x={x(t)}
-              y={bottom + 18}
-              textAnchor={idx === 0 ? "start" : idx === xTicks.length - 1 ? "end" : "middle"}
-              fontSize="10.5"
-              fill="currentColor"
-              fontFamily="monospace"
-            >
-              {formatTimestampMs(t, zone)}
-            </text>
+        {xTicks.map(({ t, xx, date, label, midnight }) => (
+          <g key={t} transform={`translate(${xx} 0)`} textAnchor="middle" fontFamily="monospace" fontSize="12">
+            <line
+              y1={top} y2={bottom}
+              stroke={midnight ? "var(--color-text-tertiary)" : "var(--color-border)"}
+              strokeOpacity={midnight ? 0.55 : 1}
+              strokeDasharray={midnight ? "4 3" : "2 4"}
+            />
+            <line y1={bottom} y2={bottom + 4} stroke="var(--color-text-tertiary)" />
+            {(!hover || Math.abs(hover.x - xx) > 48) && (
+              <>
+                <text y={bottom + 19} fill="var(--color-text-secondary)">{label}</text>
+                {date && <text y={bottom + 36} fill="var(--color-text-primary)" fontWeight="600">{date}</text>}
+              </>
+            )}
           </g>
         ))}
 
         <line x1={left} x2={right} y1={bottom} y2={bottom} stroke="var(--color-text-tertiary)" />
 
-        {primarySeries.map((s) => (
-          <path
-            key={s.id}
-            d={buildPath(s.points, yPrimary)}
-            fill="none"
-            stroke={s.color}
-            strokeWidth="1.8"
-            strokeLinejoin="round"
-            strokeLinecap="round"
-          />
-        ))}
-        {secondarySeries.map((s) => (
-          <path
-            key={s.id}
-            d={buildPath(s.points, ySecondary)}
-            fill="none"
-            stroke={s.color}
-            strokeWidth="1.5"
-            strokeDasharray="4 2"
-            strokeLinejoin="round"
-          />
-        ))}
+        {paths}
 
-        {cursor !== null && (
-          <line
-            x1={x(cursor)}
-            x2={x(cursor)}
-            y1={top}
-            y2={bottom}
-            stroke="var(--color-text-primary)"
-            strokeOpacity="0.4"
-            strokeDasharray="3 3"
-          />
+        {hover && (
+          <g pointerEvents="none" textAnchor="middle" fontFamily="monospace" fontSize="12" fontWeight="600">
+            <line x1={hover.x} x2={hover.x} y1={top} y2={bottom + 5} stroke="var(--color-text-primary)" strokeWidth="1.5" />
+            {readings.map(({ id, color, y }) => y !== null && (
+              <circle key={id} cx={hover.x} cy={y} r="4.5" fill={color} stroke="var(--color-background)" strokeWidth="2" />
+            ))}
+            <rect x={hover.x - 26} y={bottom + 4} width="52" height="20" rx="5" fill="var(--color-text-primary)" />
+            <text x={hover.x} y={bottom + 19} fill="var(--color-background)">{hover.time}</text>
+            <text x={hover.x} y={bottom + 36} fill="var(--color-text-primary)">{hover.date}</text>
+          </g>
         )}
+        {selection.renderBrush({ left, right, top, bottom, x, clearHover: () => setCursor(null) })}
       </svg>
     </div>
   );
@@ -342,43 +393,97 @@ export function TelemetryModal({
   date,
   today,
   zone,
-  isBookmarked = false,
-  annotationCount = 0,
+  initialRange,
+  bookmarksByKey,
   onChangeInstrument,
   onDateChange,
   onToggleBookmark,
   onOpenAnnotation,
+  onAskJinwu,
   onClose,
 }: {
   instrument: TelemetryInstrument;
   date: string;
   today: string;
   zone: SolarTimeZone;
-  isBookmarked?: boolean;
-  annotationCount?: number;
+  initialRange: TelemetryRange | null;
+  bookmarksByKey: ReadonlyMap<string, SolarObservationBookmark>;
   onChangeInstrument: (next: TelemetryInstrument) => void;
   onDateChange: (ymd: string) => void;
-  onToggleBookmark?: (instrument: TelemetryInstrument, label?: string) => void;
-  onOpenAnnotation?: (instrument: TelemetryInstrument, label?: string) => void;
+  onToggleBookmark: (input: CreateBookmarkInput) => void;
+  onOpenAnnotation: (input: CreateBookmarkInput, live?: SolarTelemetryResponse["live"]) => void;
+  onAskJinwu?: (draft: ResearchDraft) => void;
   onClose: () => void;
 }) {
-  const { data, isLoading, error } = useSWR(
-    `sm-telemetry:${instrument}:${date}`,
-    () => fetchSolarMonitorTelemetry(instrument, date),
-    { revalidateOnFocus: false, shouldRetryOnError: false }
-  );
-
+  const {
+    data, isLoading, error, live, hasLive, controls, selection, windowRange,
+    reset, zoom, editing, setEditing,
+  } = useTelemetryWindow(instrument, date, today, zone, initialRange);
   const [preferArchive, setPreferArchive] = useState(false);
   const [plotFailed, setPlotFailed] = useState<string | null>(null);
+  const { range: selected, covered, clear } = selection;
+  const range = selected ?? (preferArchive ? null : windowRange);
+  const summaryOnly = selected && !covered;
+  const selectedLive = range && !summaryOnly ? live : null;
+  // The same interval can be reached from different days of the rolling feed.
+  const observationDate = range ? dateToYmd(new Date(range.start)) : date;
+  const bookmark = bookmarksByKey.get(
+    makeRecordKey({ record_type: "telemetry", date: observationDate, instrument, range })
+  );
+  const observation = () =>
+    bookmark ?? buildTelemetryBookmarkInput({
+      date: observationDate, instrument, telemetry: data && range ? { ...data, live } : data, range, zone,
+    });
 
   useEffect(() => {
-    setPlotFailed(null);
-  }, [instrument, date]);
+    // Run after the drawer's capture handler and before the page closes this modal.
+    const cancel = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (editing) setEditing(false);
+      else if (!clear()) return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    document.addEventListener("keydown", cancel);
+    return () => document.removeEventListener("keydown", cancel);
+  }, [clear, editing, setEditing]);
 
-  const hasLive = Boolean(data?.live && data.live.series.some((s) => s.points.length > 1));
   const showInteractive = hasLive && !preferArchive;
   const archiveUrl = plotImageSrc(instrument, date);
   const isPlotBroken = plotFailed === archiveUrl;
+
+  const actions = (
+    <>
+      <button
+        type="button"
+        onClick={() => onToggleBookmark(observation())}
+        aria-pressed={Boolean(bookmark)}
+        disabled={Boolean(range && bookmark)}
+        title={range && bookmark ? "在收藏与数据集中管理此时段" : undefined}
+        className="sm-key disabled:!cursor-default disabled:!opacity-100"
+      >
+        <Star className={cn("hidden size-3.5 sm:block", bookmark && "fill-amber-400 text-amber-500")} aria-hidden="true" />
+        {range ? (bookmark ? "已收藏时段" : "收藏时段") : (bookmark ? "已收藏" : "收藏光变")}
+      </button>
+      <button type="button" onClick={() => onOpenAnnotation(observation(), selectedLive)} className="sm-key">
+        <PencilLine className="hidden size-3.5 sm:block" aria-hidden="true" />
+        {range ? "批注时段" : "批注"}
+        {bookmark && bookmark.annotations.length > 0 && (
+          <span className="sm-dock-count">{bookmark.annotations.length}</span>
+        )}
+      </button>
+      {range && onAskJinwu && (
+        <button
+          type="button"
+          className="sm-key sm-key-primary"
+          onClick={() => onAskJinwu(solarDraft(observation(), range, bookmark?.annotations, selectedLive, zone))}
+        >
+          <MessageSquareText className="hidden size-3.5 sm:block" aria-hidden="true" />
+          询问 Agent
+        </button>
+      )}
+    </>
+  );
 
   return (
     <div
@@ -390,49 +495,19 @@ export function TelemetryModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="sm-chassis sm-modal">
-        <div className="flex items-center justify-between gap-3 border-b border-border/70 px-4 py-3">
+      <div className="sm-chassis sm-modal !max-h-[min(calc(100dvh-32px),840px)] max-sm:!overflow-y-auto">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 px-4 py-3 max-sm:py-2">
           <div className="flex items-center gap-2 min-w-0">
             <Activity className="size-4 text-sky-600 dark:text-sky-400" aria-hidden="true" />
             <h3 className="truncate text-sm font-bold text-foreground">
               {data?.label ?? "空间天气光变曲线"}
             </h3>
-            <span className="font-mono text-xs text-muted-foreground">
-              {formatChineseDate(date)}
+            <span className="shrink-0 font-mono text-xs text-muted-foreground">
+              {showInteractive ? `归档日 ${ymdToIso(date)}` : formatChineseDate(date)}
             </span>
           </div>
-          <div className="flex items-center gap-1.5">
-            {onToggleBookmark && (
-              <button
-                type="button"
-                onClick={() => onToggleBookmark(instrument, data?.label)}
-                aria-pressed={isBookmarked}
-                data-active={isBookmarked ? "true" : undefined}
-                className={cn(
-                  "sm-key text-xs",
-                  isBookmarked && "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
-                )}
-              >
-                <Star
-                  className={cn("size-3.5", isBookmarked && "fill-amber-400 text-amber-500")}
-                  aria-hidden="true"
-                />
-                <span>{isBookmarked ? "已收藏" : "收藏光变"}</span>
-              </button>
-            )}
-            {onOpenAnnotation && (
-              <button
-                type="button"
-                onClick={() => onOpenAnnotation(instrument, data?.label)}
-                className="sm-key text-xs"
-              >
-                <PencilLine className="size-3.5" aria-hidden="true" />
-                <span>批注</span>
-                {annotationCount > 0 && (
-                  <span className="sm-dock-count">{annotationCount}</span>
-                )}
-              </button>
-            )}
+          <div className="ml-auto flex flex-wrap items-center gap-1.5">
+            {!range && (!showInteractive || live) && actions}
             <div className="sm-well sm-stepper-group">
               <button
                 type="button"
@@ -471,8 +546,8 @@ export function TelemetryModal({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-muted/25 px-4 py-2">
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-muted/25 px-4 py-2 [&_button]:!px-2 max-sm:[&_button]:!px-1.5 max-sm:[&_button]:!text-[11px]">
+          <div className="flex flex-wrap items-center gap-2 max-sm:contents">
             {TELEMETRY_GROUPS.map((grp) => (
               <div key={grp.group} className="flex items-center gap-1">
                 <span className="font-mono text-[10.5px] font-semibold text-muted-foreground">
@@ -485,7 +560,7 @@ export function TelemetryModal({
                       type="button"
                       aria-selected={instrument === item.id}
                       onClick={() => onChangeInstrument(item.id)}
-                      className="sm-segmented-btn px-2 text-[11px]"
+                      className="sm-segmented-btn"
                     >
                       {item.label}
                     </button>
@@ -501,33 +576,48 @@ export function TelemetryModal({
                 type="button"
                 aria-selected={!preferArchive}
                 onClick={() => setPreferArchive(false)}
-                className="sm-segmented-btn px-2 text-[11px]"
+                className="sm-segmented-btn"
+                aria-label="交互式实时曲线"
               >
-                交互式实时曲线
+                <span className="max-sm:hidden">交互式</span>实时曲线
               </button>
               <button
                 type="button"
                 aria-selected={preferArchive}
-                onClick={() => setPreferArchive(true)}
-                className="sm-segmented-btn px-2 text-[11px]"
+                onClick={() => {
+                  reset();
+                  setPreferArchive(true);
+                }}
+                className="sm-segmented-btn"
+                aria-label="SolarMonitor 归档图"
               >
-                SolarMonitor 归档图
+                <span className="max-sm:hidden">SolarMonitor</span>归档图
               </button>
             </div>
           )}
         </div>
 
-        <div className="flex-1 overflow-y-auto p-4">
+        <div className="flex-1 overflow-y-auto px-4 py-3 max-sm:overflow-visible">
           {isLoading ? (
             <p className="py-12 text-center text-xs text-muted-foreground">
               正在读取 {date} 空间天气光变数据…
             </p>
+          ) : summaryOnly ? (
+            <div className="sm-well space-y-2 p-4 text-xs">
+              <p>当前实时曲线未覆盖所选时段，以下为收藏时的读数摘要。</p>
+              <p className="whitespace-pre-line leading-6 text-muted-foreground">
+                {String(bookmark?.metadata.summary ?? "暂无读数摘要")}
+              </p>
+            </div>
           ) : error ? (
             <p className="py-10 text-center text-xs text-red-600 dark:text-red-400">
               读取失败：{error instanceof Error ? error.message : "上游暂不可用"}
             </p>
-          ) : showInteractive && data?.live ? (
-            <InteractiveTelemetryChart data={data.live} zone={zone} />
+          ) : showInteractive ? (
+            <>
+              {controls}
+              {live && <InteractiveTelemetryChart data={live} zone={zone} selection={selection} />}
+            </>
           ) : (
             <div className="sm-well flex flex-col items-center justify-center p-4">
               {!isPlotBroken ? (
@@ -554,13 +644,47 @@ export function TelemetryModal({
               )}
             </div>
           )}
+          {range ? (
+            <div
+              role="group"
+              aria-label={selected ? "已选时段" : "当前窗口"}
+              className="mt-3 flex min-h-8 flex-wrap items-center justify-between gap-2"
+            >
+              <div className="flex items-center gap-2 text-xs font-semibold tabular-nums text-sky-800 dark:text-sky-300">
+                <Clock className="size-4 shrink-0" aria-hidden="true" />
+                <span>{!selected && "窗口："}{formatTelemetryRange(range, zone)}</span>
+                {selected && (
+                  <button
+                    type="button"
+                    className="flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground"
+                    onClick={clear}
+                    aria-label="取消选择"
+                    title="取消选择 (Esc)"
+                  >
+                    <X className="size-3.5" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 max-sm:[&>button]:!px-2">
+                {selected && covered && <button type="button" className="sm-key" onClick={zoom}>放大选区</button>}
+                {actions}
+              </div>
+            </div>
+          ) : showInteractive && live && (
+            <div className="mt-3 flex min-h-8 items-center gap-2 text-xs text-muted-foreground">
+              <Clock className="size-4 shrink-0" aria-hidden="true" />
+              在曲线上横向拖动选择时段，可收藏、批注或询问 Agent
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 px-4 py-2.5 text-[11.5px] text-muted-foreground">
           <span>
-            {showInteractive
-              ? "实时交互数据来自 NOAA SWPC JSON 接口"
-              : "历史归档曲线来自 SolarMonitor.org 数据仓库"}
+            {summaryOnly
+              ? "收藏时段 · NOAA SWPC 遥测摘要"
+              : showInteractive
+                ? "实时交互数据来自 NOAA SWPC JSON 接口"
+                : "历史归档曲线来自 SolarMonitor.org 数据仓库"}
           </span>
           <div className="flex items-center gap-3">
             {data?.archive_source_url && (

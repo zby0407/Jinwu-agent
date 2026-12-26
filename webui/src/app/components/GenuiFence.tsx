@@ -85,6 +85,7 @@ export function isGenuiLanguageTag(tag: string): boolean {
 interface GenuiFenceProps {
   raw: string;
   isStreaming?: boolean;
+  embedded?: boolean;
   sessionId?: string;
   fenceKey?: string | number;
 }
@@ -230,7 +231,7 @@ ${headStyles.join("\n")}
 </html>`;
 }
 
-export const GenuiFence = React.memo<GenuiFenceProps>(({ raw, isStreaming = false }) => {
+export const GenuiFence = React.memo<GenuiFenceProps>(({ raw, isStreaming = false, embedded = false }) => {
   const reactId = useId();
   const frameId = useMemo(() => `genui-${reactId.replace(/[^a-zA-Z0-9_-]/g, "")}`, [reactId]);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -267,18 +268,19 @@ export const GenuiFence = React.memo<GenuiFenceProps>(({ raw, isStreaming = fals
   // Listen for resize & follow-up prompt messages from this iframe.
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
+      if (event.source !== iframeRef.current?.contentWindow) return;
       const data = event.data;
       if (!data || typeof data !== "object" || data.id !== frameId) return;
       if (data.type === "genui:resize" && typeof data.height === "number") {
         const clamped = Math.max(120, Math.min(1400, Math.ceil(data.height) + 4));
         setHeight(clamped);
-      } else if (data.type === "genui:prompt" && typeof data.prompt === "string") {
+      } else if (!embedded && data.type === "genui:prompt" && typeof data.prompt === "string") {
         sendPrompt?.(data.prompt);
       }
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [frameId, sendPrompt]);
+  }, [frameId, sendPrompt, embedded]);
 
   // Close fullscreen modal on Escape.
   useEffect(() => {
@@ -383,6 +385,8 @@ export const GenuiFence = React.memo<GenuiFenceProps>(({ raw, isStreaming = fals
         className="block w-full border-0 bg-transparent transition-[height] duration-150"
       />
     );
+
+  if (embedded) return body;
 
   if (expanded) {
     return (

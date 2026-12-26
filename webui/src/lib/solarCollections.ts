@@ -1,4 +1,5 @@
 import { getConfig } from "@/lib/config";
+import { solarDraft, summarizeTelemetry, type ResearchDraft } from "@/lib/solarData";
 import {
   SWPC_EVENT_TYPE_ZH,
   findRegionKey,
@@ -10,6 +11,7 @@ import {
   type SolarMonitorManifest,
   type SolarPanelItem,
   type SolarTelemetryResponse,
+  type SolarTimeZone,
   type SwpcEventRow,
   type TelemetryInstrument,
 } from "@/lib/solarMonitor";
@@ -168,6 +170,8 @@ export const SOLAR_PRESET_TAGS: string[] = [
 
 /* ---------- Record Key & Input Builders ---------- */
 
+export type TelemetryRange = { start: number; end: number };
+
 export function makeRecordKey(params: {
   record_type: SolarRecordType;
   date: string;
@@ -175,6 +179,7 @@ export function makeRecordKey(params: {
   instrument?: string | null;
   coronal_hole?: string | null;
   event_id?: string | null;
+  range?: TelemetryRange | null;
 }): string {
   const date = params.date.trim().replace(/^(\d{4})-?(\d{2})-?(\d{2})$/, "$1$2$3");
   switch (params.record_type) {
@@ -186,8 +191,10 @@ export function makeRecordKey(params: {
       return `coronal_hole:${date}:${params.coronal_hole ?? ""}`;
     case "swpc_event":
       return `swpc_event:${date}:${params.event_id ?? ""}`;
-    case "telemetry":
-      return `telemetry:${date}:${params.instrument ?? ""}`;
+    case "telemetry": {
+      const key = `telemetry:${date}:${params.instrument ?? ""}`;
+      return params.range ? `${key}:${params.range.start}:${params.range.end}` : key;
+    }
     case "daily_snapshot":
       return `daily_snapshot:${date}:all`;
   }
@@ -430,28 +437,61 @@ export function buildSwpcEventBookmarkInput(params: {
   };
 }
 
+export function telemetryRangeOf(bookmark: SolarObservationBookmark): TelemetryRange | null {
+  if (bookmark.record_type !== "telemetry") return null;
+  const { start_ms: start, end_ms: end } = bookmark.metadata ?? {};
+  if (typeof start !== "number" || typeof end !== "number" || start >= end) return null;
+  if (new Date(start).getTime() !== start || new Date(end).getTime() !== end) return null;
+  return { start, end };
+}
+
+export function formatTelemetryRange({ start, end }: TelemetryRange, zone: SolarTimeZone) {
+  const fmt = new Intl.DateTimeFormat("zh-CN", {
+    timeZone: zone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    ...(start % 60000 || end % 60000 ? { second: "2-digit" } : {}),
+    ...(start % 1000 || end % 1000 ? { fractionalSecondDigits: 3 } : {}),
+  });
+  const from = fmt.format(start);
+  const to = fmt.format(end);
+  const until = from.slice(0, 10) === to.slice(0, 10) ? to.slice(11) : to;
+  return `${from} – ${until} ${zone === "UTC" ? "UTC" : "北京时间"}`;
+}
+
 export function buildTelemetryBookmarkInput(params: {
   date: string;
   instrument: TelemetryInstrument;
   label?: string;
   telemetry?: SolarTelemetryResponse | null;
+  range?: TelemetryRange | null;
+  zone: SolarTimeZone;
   title?: string;
   metadata?: Record<string, unknown>;
   note?: string;
   tags?: string[];
 }): CreateBookmarkInput {
-  const { date, instrument, telemetry } = params;
+  const { date, instrument, telemetry, range, zone } = params;
   const label = params.label ?? telemetry?.label ?? instrument;
+  const live = telemetry?.live;
+  const summary = range && live ? summarizeTelemetry(live, range) : null;
 
   return {
     record_key: makeRecordKey({
       record_type: "telemetry",
       date,
       instrument,
+      range,
     }),
     record_type: "telemetry",
     date,
-    title: params.title ?? `${formatChineseDate(date)} · ${label} 遥测光变曲线`,
+    title: params.title ?? (range
+      ? `${label} · ${formatTelemetryRange(range, zone)}`
+      : `${formatChineseDate(date)} · ${label} 遥测光变曲线`),
     region: null,
     instrument,
     coronal_hole: null,
@@ -459,11 +499,18 @@ export function buildTelemetryBookmarkInput(params: {
     asset: null,
     metadata: {
       label,
+      ...(range && {
+        start_ms: range.start,
+        end_ms: range.end,
+        time_zone: zone,
+        source_url: live?.source_url,
+        summary,
+      }),
       is_recent: telemetry?.is_recent ?? null,
       scale: telemetry?.live?.scale ?? null,
       unit: telemetry?.live?.unit ?? null,
       secondary_unit: telemetry?.live?.secondary_unit ?? null,
-      archive_plot_path: telemetry?.archive_plot_path ?? null,
+      archive_plot_path: telemetry?.date === date ? telemetry.archive_plot_path : null,
       external_live_url: telemetry?.external_live_url ?? null,
       caption: telemetry?.caption ?? null,
       ...(params.metadata ?? {}),
@@ -865,7 +912,9 @@ export function buildDatasetResearchPrompt(
   return lines.join("\n");
 }
 
-export function buildBookmarkResearchPrompt(bookmark: SolarObservationBookmark): string {
+export function buildBookmarkResearchPrompt(bookmark: SolarObservationBookmark, live?: SolarTelemetryResponse["live"]): ResearchDraft {
+  const range = telemetryRangeOf(bookmark);
+  if (range) return solarDraft(bookmark, range, bookmark.annotations, live);
   return [
     `请针对以下这条太阳活动观测收藏记录开展专项太阳物理分析：`,
     ``,

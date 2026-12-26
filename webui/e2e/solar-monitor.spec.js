@@ -174,6 +174,92 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript((value) => localStorage.setItem("jw-config", JSON.stringify(value)), config);
 });
 
+test("telemetry aligns cross-day ticks and reads both channels at the same sample", async ({ page }) => {
+  const start = Date.parse("2026-12-25T10:19:00+08:00");
+  const midnight = Date.parse("2026-12-26T00:00:00+08:00");
+  const gap = Date.parse("2026-12-26T06:00:00+08:00");
+  const end = Date.parse("2026-12-26T10:16:00+08:00");
+  const times = [start, ...Array.from({ length: 12 }, (_, i) => midnight + (i - 6) * 7_200_000), end];
+  const series = [
+    {
+      id: "long", label: "0.1–0.8 nm（长波）", color: "#dc2626",
+      points: times.map((t) => [t, t === midnight ? 4.2e-7 : 3e-7]),
+    },
+    {
+      id: "short", label: "0.05–0.4 nm（短波）", color: "#2563eb",
+      points: times.map((t) => [t, t === gap ? null : 1.8e-8]),
+    },
+  ];
+  await page.route(`${config.deploymentUrl}/api/solarmonitor/manifest*`, (route) =>
+    route.fulfill({ json: buildManifest("20261226") })
+  );
+  await page.route(`${config.deploymentUrl}/api/solarmonitor/telemetry/**`, (route) =>
+    route.fulfill({ json: { label: "GOES 软 X 射线通量", live: { scale: "log", unit: "W/m²", series } } })
+  );
+  await page.goto("/?view=solar");
+  await page.getByRole("button", { name: /软 X 射线通量/ }).click();
+  const dialog = page.getByRole("dialog", { name: "空间天气光变曲线监测" });
+  const chart = dialog.getByRole("img", { name: "空间天气交互式实时监测曲线" });
+  const ticks = chart.getByText(/^\d{2}:\d{2}$/);
+  const tip = dialog.getByRole("tooltip");
+  const hoverTick = async (text) => {
+    const tick = await chart.getByText(text, { exact: true }).boundingBox();
+    const plot = await chart.boundingBox();
+    await page.mouse.move(tick.x + tick.width / 2, plot.y + plot.height / 2);
+  };
+  await expect(ticks).toHaveText(["12:00", "15:00", "18:00", "21:00", "00:00", "03:00", "06:00", "09:00"]);
+  await expect(chart.getByText(/^\d{2}\/\d{2}$/)).toHaveText(["12/25", "12/26"]);
+  await hoverTick("00:00");
+  await expect(tip).toContainText("12/26 00:00");
+  await expect(tip).toContainText("北京时间 (UTC+8)");
+  await expect(tip).toContainText("4.20e-7 W/m²");
+  await expect(tip).toContainText("1.80e-8 W/m²");
+  await expect(chart.locator("circle")).toHaveCount(2);
+  await hoverTick("06:00");
+  await expect(tip).toContainText("暂无数据");
+  await expect(chart.locator("circle")).toHaveCount(1);
+  await page.mouse.move(0, 0);
+  await expect(tip).toBeHidden();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(ticks).toHaveText(["12:00", "18:00", "00:00", "06:00"]);
+  await hoverTick("00:00");
+  await expect(tip).toContainText("12/26 00:00");
+});
+
+test("hourly ACE telemetry keeps a month of dates legible at narrow and desktop widths", async ({ page }) => {
+  const start = Date.parse("2026-11-26T04:00:00Z");
+  const times = Array.from({ length: 718 }, (_, i) => start + i * 3_600_000);
+  const live = {
+    scale: "linear", unit: "km/s", secondary_unit: "p/cm³",
+    series: [
+      { id: "speed", label: "太阳风速度", color: "#ea580c", points: times.map((t) => [t, 425]) },
+      { id: "density", label: "质子数密度", color: "#0284c7", axis: "secondary", points: times.map((t) => [t, 2.75]) },
+    ],
+  };
+  await page.route(`${config.deploymentUrl}/api/solarmonitor/manifest*`, (route) =>
+    route.fulfill({ json: buildManifest("20261226") })
+  );
+  await page.route(`${config.deploymentUrl}/api/solarmonitor/telemetry/**`, (route) =>
+    route.fulfill({ json: { label: "ACE 太阳风等离子体", live } })
+  );
+  await page.goto("/?view=solar");
+  await page.getByRole("button", { name: "UTC", exact: true }).click();
+  await page.getByRole("button", { name: /太阳风等离子体/ }).click();
+  const chart = page.getByRole("img", { name: "空间天气交互式实时监测曲线" });
+  const dates = chart.getByText(/^\d{2}\/\d{2}$/);
+  for (const width of [1280, 430, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect.poll(() => dates.evaluateAll((labels) => {
+      const boxes = labels.map((label) => label.getBoundingClientRect());
+      return boxes.length >= 2 && boxes.every((box, i) => i === 0 || box.left >= boxes[i - 1].right + 8);
+    })).toBe(true);
+    await expect(chart.getByText("00:00", { exact: true })).toHaveCount(0);
+  }
+  await chart.hover();
+  await expect(page.getByRole("tooltip")).toContainText(/\d{2}\/\d{2} \d{2}:\d{2}UTC/);
+});
+
 test("SolarMonitor observatory delivers complete feature parity in Chinese", async ({ page }) => {
   const requestedDates = [];
   await page.route(`${config.deploymentUrl}/api/solarmonitor/manifest*`, (route) => {

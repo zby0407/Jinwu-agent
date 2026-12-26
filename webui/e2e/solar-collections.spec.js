@@ -234,11 +234,7 @@ test.beforeEach(async ({ page }) => {
   await page.route("**/api/jw-config", (route) => route.fulfill({ json: { desktopManaged: false } }));
   await page.route(`${config.deploymentUrl}/**`, (route) => route.abort());
   await page.addInitScript((value) => localStorage.setItem("jw-config", JSON.stringify(value)), config);
-});
 
-test("Solar collections: bookmarking across views, structured annotations, datasets, exports & Jinwu research launch", async ({
-  page,
-}) => {
   let bmSeq = 0;
   let annSeq = 0;
   let dsSeq = 0;
@@ -315,8 +311,10 @@ test("Solar collections: bookmarking across views, structured annotations, datas
   );
 
   await page.route(`${config.deploymentUrl}/api/solarmonitor/telemetry/**`, (route) => {
-    const inst = new URL(route.request().url()).pathname.split("/").pop();
-    const base = Date.parse("2026-12-07T08:00:00Z");
+    const url = new URL(route.request().url());
+    const inst = url.pathname.split("/").pop();
+    const week = url.searchParams.get("window") === "7d";
+    const base = Date.parse("2026-12-07T16:00:00Z");
     return route.fulfill({
       json: {
         status: "ok",
@@ -333,12 +331,16 @@ test("Solar collections: bookmarking across views, structured annotations, datas
               label: "0.1–0.8 nm（长波）",
               color: "#dc2626",
               points: [
+                ...(week ? Array.from({ length: 166 }, (_, i) => [base - (168 - i) * 3_600_000, (i + 1) * 1e-8]) : []),
+                [base - 7_200_000, 1e-4],
                 [base - 3_600_000, 1.1e-6],
                 [base, 4.2e-5],
+                [base + 3_600_000, 1.8e-6],
+                [base + 7_200_000, 2e-4],
               ],
             },
           ],
-          source_url: "https://services.swpc.noaa.gov/",
+          source_url: `https://services.swpc.noaa.gov/xrays-${week ? 7 : 1}-day.json`,
         },
         live_error: null,
         archive_plot_path: `/api/solarmonitor/plot/${inst}/20261207`,
@@ -610,7 +612,11 @@ test("Solar collections: bookmarking across views, structured annotations, datas
 
   await page.goto("/?view=solar");
   await expect(page.getByRole("heading", { name: "太阳活动监测", level: 2 })).toBeVisible();
+});
 
+test("Solar collections: bookmarking across views, structured annotations, datasets, exports & Jinwu research launch", async ({
+  page,
+}) => {
   // 1) Bookmark from Multi-band image grid (SolarImageGrid)
   const grid = page.getByRole("region", { name: "多波段太阳观测总览" });
   const hmiBmBtn = grid.getByRole("button", { name: "收藏 HMI 磁图" });
@@ -816,4 +822,252 @@ test("Solar collections: bookmarking across views, structured annotations, datas
   expect(draftText).toContain("探究 NOAA 13664 在 X4.0 耀斑爆发前后的磁场复杂度演化与极紫外日冕响应。");
   expect(draftText).toContain("δ 型黑子中性线附近存在持续磁通浮现与剪切运动。");
   expect(draftText).toContain("请重点分析 δ 型黑子中性线剪切与 X4.0 耀斑峰值的因果时序。");
+});
+
+test("Telemetry selections survive reload, keep annotations separate and open an editable research draft", async ({ page }) => {
+  await page.getByRole("button", { name: /软 X 射线通量/ }).click();
+  const modal = page.getByRole("dialog", { name: "空间天气光变曲线监测" });
+  const chart = modal.getByRole("img", { name: "空间天气交互式实时监测曲线" });
+  const range = modal.getByRole("group", { name: "已选时段" });
+  const interval = "2026/12/07 23:00 – 2026/12/08 01:00 北京时间";
+  await expect(chart).toBeVisible();
+  const box = await chart.boundingBox();
+  const move = (fraction) => page.mouse.move(box.x + box.width * fraction, box.y + box.height / 2);
+
+  await modal.getByRole("button", { name: "收藏光变" }).click();
+  await expect(modal.getByRole("button", { name: "已收藏" })).toBeVisible();
+  await move(0.5);
+  await expect(modal).toContainText("4.20e-5");
+  await page.mouse.down();
+  await move(1.1);
+  await expect(range).toContainText("00:00 – 02:00");
+  await expect(modal).not.toContainText("4.20e-5");
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await expect(range).toBeHidden();
+  await move(0.5);
+  await expect(modal).toContainText("4.20e-5");
+
+  await move(0.74);
+  await page.mouse.down();
+  await move(0.30);
+  await page.mouse.up();
+  // Crossing the time labels should not leave a stale readout over the selection.
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height - 8);
+  await move(0.5);
+  await expect(range).toContainText(interval);
+  await expect(modal).not.toContainText("4.20e-5");
+  await range.getByRole("button", { name: "收藏时段" }).click();
+  await expect(range.getByRole("button", { name: "已收藏时段" })).toBeVisible();
+  await range.getByRole("button", { name: "批注时段" }).click();
+  const drawer = page.getByRole("dialog", { name: "观测记录收藏与批注" });
+  await expect(drawer).toContainText(interval);
+  await drawer.getByLabel("新增批注内容").fill("检查午夜的峰值");
+  await drawer.getByRole("button", { name: "添加批注" }).click();
+  await expect(drawer).toContainText("1 条");
+  await page.keyboard.press("Escape");
+  await expect(range).toContainText(interval);
+  await range.getByRole("button", { name: "取消选择" }).click();
+  await move(0.30);
+  await page.mouse.down();
+  await move(0.5);
+  await page.mouse.up();
+  await range.getByRole("button", { name: "收藏时段", exact: true }).click();
+  await expect(range.getByRole("button", { name: "已收藏时段" })).toBeVisible();
+
+  await page.reload();
+  await page.getByRole("tab", { name: /收藏与数据集/ }).click();
+  const collections = page.getByRole("region", { name: "科研收藏与自建数据集工作区" });
+  await expect(collections).toContainText("3 条观测收藏");
+  const card = collections.locator("article", { hasText: "检查午夜的峰值" });
+  await expect(card).toContainText(interval);
+  await card.getByRole("button", { name: "定位原观测" }).click();
+  await expect(chart).toBeVisible();
+  await expect(range).toContainText(interval);
+  await range.getByRole("button", { name: "询问 Agent" }).click();
+  const composer = page.getByRole("textbox", { name: "消息" });
+  await expect(composer).toBeEditable();
+  await expect(composer).toHaveValue(/^请分析[^\n]+GenUI[^\n]+$/);
+  const reference = page.getByRole("group", { name: "太阳观测引用" });
+  await expect(reference).toContainText(interval);
+  await reference.getByRole("button", { name: /GOES 软 X 射线通量/ }).click();
+  const preview = page.getByRole("dialog", { name: "GOES 软 X 射线通量" });
+  await expect(preview).toContainText("检查午夜的峰值");
+  const visual = page.frameLocator('iframe[title="选区数据分析"]');
+  await expect(visual.locator("#stats")).toContainText("3 个有效点");
+  await expect(visual.locator("#read")).toContainText("00:00 北京时间");
+  await expect(visual.locator("#read")).toContainText("4.2e-5 W/m²");
+  await visual.getByRole("slider").press("ArrowLeft");
+  await expect(visual.locator("#read")).toContainText("23:00 北京时间");
+  await preview.getByRole("button", { name: "提出假设" }).click();
+  await expect(composer).toHaveValue(/提出可证伪的科学假设/);
+  await composer.fill("解释午夜峰值");
+  await reference.getByRole("button", { name: "移除观测引用" }).click();
+  await expect(reference).toHaveCount(0);
+  await expect(composer).toHaveValue("解释午夜峰值");
+});
+
+test("A custom telemetry window keeps exact local limits across zoom, bookmark and research", async ({ page }) => {
+  const weeks = [];
+  page.on("request", (req) => {
+    if (req.url().includes("window=7d")) weeks.push(req.url());
+  });
+  await page.getByRole("button", { name: /软 X 射线通量/ }).click();
+  const modal = page.getByRole("dialog", { name: "空间天气光变曲线监测" });
+  const chart = modal.getByRole("img", { name: "空间天气交互式实时监测曲线" });
+  const current = modal.getByRole("group", { name: "当前窗口" });
+  const selected = modal.getByRole("group", { name: "已选时段" });
+  const button = (name) => modal.getByRole("button", { name, exact: true });
+  await button("1 小时").click();
+  await expect(current).toContainText("2026/12/08 01:00 – 02:00 北京时间");
+  expect(weeks).toHaveLength(0);
+  await button("3 天").click();
+  await expect(current).toContainText("2026/12/05 02:00 – 2026/12/08 02:00 北京时间");
+  await button("自定义").click();
+  const start = modal.getByLabel("开始", { exact: true });
+  const end = modal.getByLabel("结束", { exact: true });
+  await start.fill("2026-12-04T23:20");
+  await end.fill("2026-12-04T21:00");
+  await button("应用窗口").click();
+  await expect(modal.getByRole("alert")).toContainText("晚于开始");
+  await end.fill("2026-12-05T00:15");
+  await button("应用窗口").click();
+  await expect(modal.getByRole("alert")).toContainText("有效采样点不足");
+  await end.fill("2026-12-05T03:05");
+  await button("应用窗口").click();
+  const label = "2026/12/04 23:20 – 2026/12/05 03:05 北京时间";
+  await expect(current).toContainText(label);
+  await button("收藏时段").click();
+  await expect(button("已收藏时段")).toBeVisible();
+  const box = await chart.boundingBox();
+  await page.mouse.move(box.x + box.width * 0.20, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.72, box.y + box.height / 2);
+  await page.mouse.up();
+  await expect(selected).toContainText("00:00 – 02:00");
+  await button("放大选区").click();
+  await expect(current).toContainText("00:00 – 02:00");
+  await chart.hover();
+  await expect(modal.getByRole("tooltip")).toContainText("12/05 01:00");
+  await button("恢复默认").click();
+  await expect(button("1 天")).toHaveAttribute("aria-selected", "true");
+  await expect(current).toBeHidden();
+  await page.reload();
+  await page.getByRole("tab", { name: /收藏与数据集/ }).click();
+  const card = page.locator("article", { hasText: label });
+  await expect(card).toContainText("2026年12月4日");
+  await page.route("**/telemetry/*?date=20261204", (route) =>
+    route.fulfill({ json: { date: "20261204", live: null, is_recent: false } })
+  );
+  await card.getByRole("button", { name: "定位原观测" }).click();
+  await expect(chart).toBeVisible();
+  await expect(selected).toContainText(label);
+  await button("放大选区").click();
+  await expect(current).toContainText(label);
+  await button("询问 Agent").click();
+  const composer = page.getByRole("textbox", { name: "消息" });
+  await expect(composer).toBeEditable();
+  await expect(page.getByRole("group", { name: "太阳观测引用" })).toContainText(label);
+  await page.getByRole("button", { name: /查看观测数据/ }).click();
+  await expect(page.frameLocator('iframe[title="选区数据分析"]').locator("#stats")).toContainText("4 个有效点");
+  await expect(page.getByRole("link", { name: "原始数据源" })).toHaveAttribute("href", /xrays-7-day.json/);
+});
+
+test("Solar research sends only the selected samples and reuses one snapshot after retry and reload", async ({ page }) => {
+  const turns = [], uploads = [], items = [];
+  await page.route("**/be/api/runtime-status", route => route.fulfill({ json: {
+    backendReady: true, agentRuntime: "codex", canSend: true, agent: { state: "ready" },
+  } }));
+  await page.route("**/api/workspace/bind", route => route.fulfill({ json: { binding: { workspace: "/tmp/observations" } } }));
+  await page.route("**/be/api/codex/threads", route => route.fulfill({ json: { threadId: route.request().postDataJSON().threadId } }));
+  await page.route("**/be/api/codex/threads/*", route => route.fulfill({ json: { items, messages: [] } }));
+  await page.route("**/api/workspace/upload?*", async route => {
+    const request = route.request();
+    const form = await new Response(request.postDataBuffer(), { headers: { "Content-Type": request.headers()["content-type"] } }).formData();
+    const file = form.get("files");
+    const name = file.name.replace(".csv", " (2).csv");
+    uploads.push({ name, text: await file.text(), thread: new URL(request.url()).searchParams.get("threadId") });
+    return route.fulfill({ json: { files: [{ name, path: `/inputs/${name}`, size: file.size }] } });
+  });
+  await page.route("**/api/workspace/file?*", route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get("path") !== `/inputs/${uploads[0].name}` || params.get("threadId") !== uploads[0].thread) return route.abort();
+    return route.fulfill({ body: uploads[0].text });
+  });
+  await page.route("**/be/api/codex/turns", route => {
+    const turn = route.request().postDataJSON();
+    turns.push(turn);
+    if (turns.length === 1) return route.fulfill({ status: 503, json: { error: "服务暂时不可用" } });
+    items.push({ type: "userMessage", id: `sent-${turns.length}`, content: [{ type: "text", text: turn.text }] });
+    return route.fulfill({ json: { turnId: `turn-${turns.length}` } });
+  });
+  await page.reload();
+  await page.getByRole("button", { name: /软 X 射线通量/ }).click();
+  const modal = page.getByRole("dialog", { name: "空间天气光变曲线监测" });
+  await modal.getByRole("button", { name: "1 小时", exact: true }).click();
+  await modal.getByRole("button", { name: "询问 Agent" }).click();
+  const composer = page.getByRole("textbox", { name: "消息", exact: true });
+  const question = "比较首尾的读数。";
+  await composer.fill(question);
+  expect(uploads).toHaveLength(0);
+  expect(turns).toHaveLength(0);
+  await composer.press("Enter");
+  await page.getByRole("button", { name: "重试发送" }).click();
+  await expect.poll(() => turns.length).toBe(2);
+  expect(uploads).toHaveLength(1);
+  expect(uploads[0].text.trim().split("\n")).toEqual([
+    'time_utc,"0.1–0.8 nm（长波） (W/m²)"', "2026-12-07T17:00:00.000Z,0.0000018", "2026-12-07T18:00:00.000Z,0.0002",
+  ]);
+  expect(turns[1].threadId).toBe(uploads[0].thread);
+  expect(turns[1].text).toBe(turns[0].text);
+  expect(turns[1].text).toContain(question);
+  expect(turns[1].text).toContain("2026-12-07T17:00:00.000Z");
+  expect(turns[1].text).toContain("2026-12-07T18:00:00.000Z");
+  expect(turns[1].text).toContain("最大值 0.0002 W/m²");
+  expect(turns[1].text).toContain(`- /inputs/${uploads[0].name}`);
+  items.push({
+    type: "agentMessage", id: "observation-answer", phase: "final",
+    text: '```genui\n<!-- title: 通道对比 -->\n<button data-genui-prompt="复核峰值">继续分析</button>\n```',
+  });
+  await page.reload();
+  const bubble = page.locator(".chat-user-message");
+  await expect(bubble.locator("p")).toHaveText(question);
+  await expect(bubble).not.toContainText("startUTC");
+  await composer.fill("保留这个问题");
+  await page.frameLocator('iframe[title="通道对比"]').getByRole("button", { name: "继续分析" }).click();
+  await expect(composer).toHaveValue("保留这个问题\n复核峰值");
+  await expect(page.getByRole("group", { name: "太阳观测引用" })).toHaveCount(2);
+  expect(turns).toHaveLength(2);
+  await composer.fill("");
+  await bubble.getByRole("button", { name: /查看观测数据/ }).click();
+  await page.getByRole("button", { name: "设计实验" }).click();
+  await expect(composer).toHaveValue(/^请设计验证实验/);
+  expect(turns).toHaveLength(2);
+  await page.getByRole("button", { name: "发送消息", exact: true }).click();
+  await expect.poll(() => turns.length).toBe(3);
+  expect(turns[2].threadId).toBe(uploads[0].thread);
+  expect(turns[2].text).toContain(`- /inputs/${uploads[0].name}`);
+  expect(uploads).toHaveLength(1);
+});
+
+test("UTC windows remain usable when the weekly feed fails", async ({ page }) => {
+  await page.route("**/telemetry/**window=7d", (route) => route.fulfill({ status: 502 }), { times: 1 });
+  await page.getByRole("button", { name: "UTC", exact: true }).click();
+  await page.getByRole("button", { name: /软 X 射线通量/ }).click();
+  const modal = page.getByRole("dialog", { name: "空间天气光变曲线监测" });
+  await modal.getByRole("button", { name: "7 天" }).click();
+  await expect(modal).toContainText("暂时无法读取 7 天数据");
+  await modal.getByRole("button", { name: "自定义" }).click();
+  const start = modal.getByLabel("开始", { exact: true });
+  await start.fill("2026-12-07T13:59");
+  await modal.getByRole("button", { name: "应用窗口" }).click();
+  await expect(modal.getByRole("alert")).toContainText("超出可用范围");
+  await modal.getByRole("button", { name: "重试" }).click();
+  await expect(modal.getByRole("group", { name: "当前窗口" })).toContainText("2026/11/30 18:00 – 2026/12/07 18:00 UTC");
+  await start.fill("2026-12-07T15:00");
+  await modal.getByRole("button", { name: "应用窗口" }).click();
+  await expect(modal.getByRole("group", { name: "当前窗口" })).toContainText("2026/12/07 15:00 – 18:00 UTC");
+  await modal.getByRole("button", { name: "SolarMonitor 归档图" }).click();
+  await expect(modal.getByRole("group", { name: "时间窗口" })).toBeHidden();
+  await expect(modal.getByRole("button", { name: "收藏光变" })).toBeVisible();
 });

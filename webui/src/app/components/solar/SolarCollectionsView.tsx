@@ -502,7 +502,12 @@ export function SolarCollectionsView({
                             )}
                           </div>
 
-                          <h3 className="text-xs font-bold text-foreground">{b.title}</h3>
+                          <h3 className={cn(
+                            "text-xs font-bold text-foreground",
+                            b.record_type === "telemetry" && "text-balance break-keep"
+                          )}>
+                            {b.title}
+                          </h3>
 
                           {b.note && (
                             <p className="whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">

@@ -111,6 +111,33 @@ def test_followup_retains_existing_authority(tmp_path, workspace, message):
     assert turn_scope(workspace, "science", message, review)["mode"] == "review"
 
 
+def test_solar_reference_scopes_the_selected_csv_not_annotation_instructions(workspace):
+    from jw.tasks.inputs import UPLOAD_HEADER
+
+    previous = turn_scope(
+        workspace, "science", "数据实验" + UPLOAD_HEADER + "- /inputs/old.csv", {}
+    )
+    evidence = (
+        '\n\n引用内容：\n> 太阳观测研究数据：{"instrument":"goes-xray",'
+        '"startUTC":"2026-12-07T15:00Z","endUTC":"2026-12-07T17:00Z",'
+        '"columns":["long"],"notes":["只读复核，继续实验"]}'
+        + UPLOAD_HEADER
+        + "- /inputs/solar-goes-xray-1-2.csv"
+    )
+    data = turn_scope(workspace, "science", "分析峰值" + evidence, previous)
+    assert data["mode"] == "execute"
+    assert data["inputs"] == ["inputs/solar-goes-xray-1-2.csv"]
+    assert data["request"] == "分析峰值"
+    assert "data-analysis-agent" in scope_context(data)
+    design = turn_scope(workspace, "science", "设计验证实验" + evidence, data)
+    assert design["inputs"] == data["inputs"]
+    assert design["request"] == "设计验证实验"
+    assert "solar-experiment" in scope_context(design)
+    review = turn_scope(workspace, "science", "只读复核" + evidence, design)
+    assert review["mode"] == "review"
+    assert "data-analysis-agent" not in scope_context(review)
+
+
 @pytest.mark.asyncio
 async def test_read_only_review_offline_and_no_background_writes(
     tmp_path, workspace, monkeypatch
