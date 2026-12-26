@@ -300,16 +300,15 @@ export function extractKilledPidsAtIndex(command: string): number[] {
   return pids;
 }
 
-function normalizeCommandForDedup(command: string): string {
-  return command.trim().replace(/\s+/g, " ");
-}
-
 function isCodexItemCompletedOrFailed(item: JsonObject): {
   done: boolean;
   failed: boolean;
 } {
   const status = typeof item.status === "string" ? item.status.toLowerCase() : "";
-  const failed = status === "failed" || status === "error";
+  const failed =
+    !["", "running", "inprogress", "in_progress", "completed"].includes(status) ||
+    (typeof item.exitCode === "number" && item.exitCode !== 0) ||
+    (isObject(item.result) && item.result.isError === true);
   const completed =
     status === "completed" ||
     typeof item.completedAtMs === "number" ||
@@ -351,11 +350,11 @@ export function extractCodexBackgroundCommands(
   options?: {
     threadId?: string | null;
     nowMs?: number;
-    liveThresholdMs?: number;
+    activeTurnId?: string | null;
   }
 ): BackgroundCommandItem[] {
   const nowMs = options?.nowMs ?? Date.now();
-  const liveThresholdMs = options?.liveThresholdMs ?? 8000;
+  const activeTurnId = options?.activeTurnId;
   const threadId = options?.threadId ?? null;
 
   const items: JsonObject[] = Array.isArray(codexItems)
@@ -367,8 +366,8 @@ export function extractCodexBackgroundCommands(
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i];
     if (item.type !== "commandExecution") continue;
-    const { done } = isCodexItemCompletedOrFailed(item);
-    if (!done) continue;
+    const { done, failed } = isCodexItemCompletedOrFailed(item);
+    if (!done || failed) continue;
     const command = typeof item.command === "string" ? item.command : "";
     if (!command) continue;
     for (const pid of extractKilledPidsAtIndex(command)) {
@@ -397,10 +396,9 @@ export function extractCodexBackgroundCommands(
       const { pid, logPath } = extractPidAndLogFromOutput(command, output);
 
       if (!done) {
-        const isBg = isBackgroundShellCommand(command);
-        const longRunning =
-          startedAtMs !== undefined && nowMs - startedAtMs >= liveThresholdMs;
-        if (!isBg && !longRunning) continue;
+        // An interrupted turn can leave its last item marked inProgress.
+        if (!activeTurnId || (item.turnId && item.turnId !== activeTurnId)) continue;
+        if (!isBackgroundShellCommand(command)) continue;
         results.push({
           id: `codex-live:${id}`,
           source: "codex_live",
@@ -424,8 +422,8 @@ export function extractCodexBackgroundCommands(
         continue;
       }
 
-      if (!failed && (exitCode === 0 || exitCode === null) && isDetachedShellCommand(command)) {
-        const killedAt = pid !== undefined ? killedAtByPid.get(pid) : undefined;
+      if (!failed && pid !== undefined && isDetachedShellCommand(command)) {
+        const killedAt = killedAtByPid.get(pid);
         const killed = killedAt !== undefined && killedAt > i;
         results.push({
           id: `codex-detached:${id}`,
@@ -469,7 +467,7 @@ export function extractCodexBackgroundCommands(
             : toolName;
       const output = textFromUnknownResult(item.result);
       const { pid, logPath } = extractPidAndLogFromOutput(command, output);
-      const { done, failed } = isCodexItemCompletedOrFailed(item);
+      if (pid === undefined || isCodexItemCompletedOrFailed(item).failed) continue;
       const name =
         typeof args.name === "string" && args.name.trim()
           ? args.name.trim()
@@ -481,7 +479,7 @@ export function extractCodexBackgroundCommands(
         command,
         pid,
         logPath,
-        status: failed ? "failed" : done ? "running" : "running",
+        status: "running",
         startedAtMs,
         elapsedSeconds:
           startedAtMs !== undefined
@@ -512,7 +510,7 @@ export function extractLangGraphBackgroundCommands(
     const role = typeof raw.type === "string" ? raw.type : typeof raw.role === "string" ? raw.role : "";
     if (role !== "tool") continue;
     const callId = typeof raw.tool_call_id === "string" ? raw.tool_call_id : "";
-    if (!callId) continue;
+    if (!callId || (raw.status && raw.status !== "success" && raw.status !== "completed")) continue;
     toolResults.set(callId, textFromUnknownResult(raw.content));
   }
 
@@ -531,6 +529,7 @@ export function extractLangGraphBackgroundCommands(
       if (!isBgTool && !isBgShell) continue;
       const output = callId ? toolResults.get(callId) ?? "" : "";
       const { pid, logPath } = extractPidAndLogFromOutput(command, output);
+      if (pid === undefined) continue;
       const startedAtMs =
         typeof raw.created_at === "number"
           ? raw.created_at
@@ -565,45 +564,26 @@ export function extractLangGraphBackgroundCommands(
 
 export function mergeBackgroundCommands(
   osProcesses: BackgroundCommandItem[],
-  traceCommands: BackgroundCommandItem[]
+  traceCommands: BackgroundCommandItem[],
+  pidAlive: Record<string, boolean>
 ): BackgroundCommandItem[] {
-  const merged: BackgroundCommandItem[] = [...osProcesses];
+  // Keep terminal registry entries in the deduplication set: their launcher
+  // traces must not bring them back, even if the OS has reused a PID.
+  const merged = osProcesses.filter((item) => item.status === "running");
   const seenIds = new Set(osProcesses.map((item) => item.id));
+  const seenPids = new Set(osProcesses.map((item) => item.pid));
 
   for (const candidate of traceCommands) {
-    if (seenIds.has(candidate.id)) continue;
-    const candidateNorm = normalizeCommandForDedup(candidate.command);
-    const duplicatesOs = osProcesses.some((osItem) => {
-      if (candidate.pid !== undefined && osItem.pid === candidate.pid) {
-        return true;
-      }
-      if (
-        candidateNorm &&
-        normalizeCommandForDedup(osItem.command) === candidateNorm
-      ) {
-        if (
-          candidate.startedAtMs !== undefined &&
-          osItem.startedAtMs !== undefined
-        ) {
-          return Math.abs(candidate.startedAtMs - osItem.startedAtMs) <= 10_000;
-        }
-        return candidate.source === "tool_call";
-      }
-      return false;
-    });
-    if (duplicatesOs) continue;
+    if (candidate.status !== "running" || seenIds.has(candidate.id)) continue;
+    const { pid } = candidate;
+    if (candidate.source !== "codex_live" && (pid === undefined || pidAlive[pid] !== true)) continue;
+    if (pid !== undefined && seenPids.has(pid)) continue;
+    if (pid !== undefined) seenPids.add(pid);
     seenIds.add(candidate.id);
     merged.push(candidate);
   }
 
-  merged.sort((a, b) => {
-    const aRunning = a.status === "running" ? 0 : 1;
-    const bRunning = b.status === "running" ? 0 : 1;
-    if (aRunning !== bRunning) return aRunning - bRunning;
-    return (b.startedAtMs ?? 0) - (a.startedAtMs ?? 0);
-  });
-
-  return merged;
+  return merged.sort((a, b) => (b.startedAtMs ?? 0) - (a.startedAtMs ?? 0));
 }
 
 export function formatElapsedSeconds(totalSeconds: number | undefined): string {
@@ -643,18 +623,14 @@ interface RawBackendBgProcess {
 
 function mapBackendProcess(raw: RawBackendBgProcess): BackgroundCommandItem {
   const status: BackgroundCommandStatus =
-    raw.status === "running" ||
-    raw.status === "exited" ||
-    raw.status === "stopped" ||
-    raw.status === "failed"
-      ? raw.status
-      : raw.returncode === null || raw.returncode === undefined
-        ? "running"
-        : raw.stopped
-          ? "stopped"
-          : raw.returncode === 0
-            ? "exited"
-            : "failed";
+    raw.stopped || raw.status === "stopped"
+      ? "stopped"
+      : raw.status === "exited" || raw.returncode === 0
+        ? "exited"
+        : raw.returncode == null && raw.finished_ts == null &&
+            (raw.status === "running" || (raw.status === undefined && raw.returncode === null))
+          ? "running"
+          : "failed";
   const outputTail =
     typeof raw.output_tail === "string" &&
     raw.output_tail !== "(no output yet)" &&

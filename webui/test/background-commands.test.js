@@ -58,7 +58,7 @@ test("extractKilledPidsAtIndex extracts integer PIDs from kill invocations", () 
   assert.deepEqual(extractKilledPidsAtIndex("echo kill 99"), [99]);
 });
 
-test("extractCodexBackgroundCommands surfaces live daemons, long-running commands, and detached processes with kill tracking", () => {
+test("only background commands qualify, regardless of foreground command duration", () => {
   const nowMs = 100_000;
   const items = [
     {
@@ -115,14 +115,13 @@ test("extractCodexBackgroundCommands surfaces live daemons, long-running command
     },
   ];
 
-  const extracted = extractCodexBackgroundCommands(items, { nowMs });
+  const extracted = extractCodexBackgroundCommands(items, { nowMs, activeTurnId: "current" });
   const byId = new Map(extracted.map((item) => [item.id, item]));
 
   assert.equal(byId.has("codex-live:c-short"), false);
   assert.equal(byId.get("codex-live:c-daemon")?.source, "codex_live");
   assert.equal(byId.get("codex-live:c-daemon")?.status, "running");
-  assert.equal(byId.get("codex-live:c-long")?.source, "codex_live");
-  assert.equal(byId.get("codex-live:c-long")?.status, "running");
+  assert.equal(byId.has("codex-live:c-long"), false);
 
   const alive = byId.get("codex-detached:c-det-alive");
   assert.equal(alive?.status, "running");
@@ -132,6 +131,24 @@ test("extractCodexBackgroundCommands surfaces live daemons, long-running command
   const killed = byId.get("codex-detached:c-det-killed");
   assert.equal(killed?.status, "stopped");
   assert.equal(killed?.pid, 88888);
+});
+
+test("a cancelled turn or a completed launcher is not proof of a running child", () => {
+  const base = { type: "commandExecution", turnId: "current", command: "nohup python run.py &" };
+  const items = [
+    { ...base, id: "previous", turnId: "old", status: "inProgress" },
+    { ...base, id: "no-pid", status: "completed", exitCode: 0 },
+    { ...base, id: "cancel", status: "cancelled", aggregatedOutput: "PID: 123" },
+    { ...base, id: "error", status: "failed", aggregatedOutput: "PID: 321" },
+    { ...base, id: "active", status: "inProgress" },
+    { type: "mcpToolCall", id: "tool", tool: "run_in_background", status: "completed", result: "PID: 678" },
+  ];
+  const running = (activeTurnId, alive) => mergeBackgroundCommands(
+    [], extractCodexBackgroundCommands(items, { activeTurnId }), alive
+  ).map(item => item.traceId);
+  assert.deepEqual(running("current", { 123: true, 321: true }), ["active"]);
+  assert.deepEqual(running(null, { 678: true }), ["tool"]);
+  assert.deepEqual(running(null, { 678: false }), []);
 });
 
 test("extractLangGraphBackgroundCommands detects run_in_background tool calls", () => {
@@ -160,7 +177,7 @@ test("extractLangGraphBackgroundCommands detects run_in_background tool calls", 
   assert.equal(result[0].logPath, "/tmp/sweep.log");
 });
 
-test("mergeBackgroundCommands deduplicates matching PIDs and orders running items first", () => {
+test("merged commands require live PIDs and exclude finished processes and their traces", () => {
   const osProcesses = [
     {
       id: "os-1",
@@ -210,11 +227,13 @@ test("mergeBackgroundCommands deduplicates matching PIDs and orders running item
     },
   ];
 
-  const merged = mergeBackgroundCommands(osProcesses, traceCommands);
+  traceCommands.push({ ...traceCommands[0], id: "old", pid: 1001 });
+  const merged = mergeBackgroundCommands(osProcesses, traceCommands, { 4242: true, 1001: true, 5151: true });
   assert.deepEqual(
     merged.map((item) => item.id),
-    ["codex-detached:other", "os-1", "os-done"]
+    ["codex-detached:other", "os-1"]
   );
+  assert.deepEqual(mergeBackgroundCommands([], traceCommands, {}), []);
 });
 
 test("unwrapShellWrapper unwraps bash -lc wrappers and excludes in-command wait fan-out", () => {
