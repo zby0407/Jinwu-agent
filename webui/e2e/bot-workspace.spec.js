@@ -11,6 +11,12 @@ async function screenshot(page, name) {
 const rail = page => page.getByRole("complementary", { name: "交付与任务" });
 const detail = page => page.getByRole("complementary", { name: "任务详情" });
 const botEntry = page => page.getByRole("button", { name: /金乌 bot/ }).first();
+const botMenu = page => page.getByRole("button", { name: "更多金乌 bot 操作" });
+
+async function openBotRail(page) {
+  await botMenu(page).click();
+  await page.getByRole("menuitem", { name: "交付与任务", exact: true }).click();
+}
 
 test("bot chat Markdown opens the collapsed mobile rail in the bot thread", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -63,13 +69,17 @@ test("bot entry opens a simple conversation with tasks and deliveries", async ({
   await expect(page.locator(".thread-list-title").filter({ hasText: "金乌 bot" })).toHaveCount(0);
 
   await botEntry(page).click();
-  await expect(page.getByRole("heading", { name: "金乌 bot", exact: true })).toBeVisible();
+  const heading = page.getByRole("heading", { name: "金乌 bot", exact: true });
+  await expect(heading.getByRole("img")).toBeVisible();
   await expect(page.getByTestId("bot-intro")).toBeVisible();
   await expect(rail(page)).toBeVisible();
   await expect(rail(page).getByRole("tab", { name: /任务/ })).toBeVisible();
   await expect(rail(page).getByTestId("bot-task-TASK-1")).toBeVisible();
   await expect(rail(page).getByTestId("bot-task-TASK-2")).toBeVisible();
-  await expect(page.getByRole("button", { name: /删除 bot 会话/ })).toHaveCount(0);
+  await botMenu(page).click();
+  await expect(page.getByRole("menuitem", { name: "收起交付与任务栏" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "删除 bot 会话" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
   const railBox = await rail(page).boundingBox();
   expect(railBox.width).toBeGreaterThan(280);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
@@ -109,7 +119,7 @@ for (const narrow of [false, true]) {
     if (narrow) await page.setViewportSize({ width: 360, height: 700 });
     const backend = await mockBotBackend(page);
     await page.goto("/?view=bot");
-    if (narrow) await page.getByRole("button", { name: "交付与任务" }).click();
+    if (narrow) await openBotRail(page);
     await rail(page).getByTestId("bot-task-TASK-2").click();
     await detail(page).getByRole("button", { name: "派发给会话" }).click();
     const dispatch = page.getByRole("dialog", { name: "派发任务", exact: true });
@@ -297,7 +307,7 @@ test("deleting the bot conversation pauses follow-up and can be resumed", async 
   });
   await page.goto("/?view=bot");
   await expect(page.getByRole("heading", { name: "金乌 bot", exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "更多金乌 bot 操作" }).click();
+  await botMenu(page).click();
   await page.getByRole("menuitem", { name: "删除 bot 会话" }).click();
   const dialog = page.getByRole("dialog", { name: "删除金乌 bot 会话" });
   await expect(dialog).toBeVisible();
@@ -318,12 +328,11 @@ test("narrow screens keep the bot rail reachable and the session list usable", a
   await page.getByRole("button", { name: /金乌 bot/ }).first().click();
   await expect(page.getByRole("heading", { name: "金乌 bot", exact: true })).toBeVisible();
   await expect(page.getByTestId("bot-intro")).toHaveCount(0);
-  await page.getByRole("button", { name: "交付与任务" }).click();
+  await openBotRail(page);
   await expect(rail(page)).toBeVisible();
   await expect(rail(page).getByTestId("bot-task-TASK-1")).toBeVisible();
+  await expect(rail(page)).toHaveCSS("width", "390px");
   await screenshot(page, "bot-mobile-rail");
-  const railBox = await rail(page).boundingBox();
-  expect(Math.round(railBox.width)).toBe(390);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
   await rail(page).getByRole("button", { name: "收起交付与任务栏" }).click();
   await expect(rail(page)).not.toBeVisible();
@@ -385,10 +394,12 @@ test("keyboard opens the bot conversation and closes the rail", async ({ page })
   await expect(page.getByTestId("bot-task-TASK-1")).toBeVisible();
   await page.getByTestId("bot-task-TASK-1").focus();
   await page.keyboard.press("Enter");
-  await expect(detail(page)).toBeVisible();
+  await expect(detail(page).getByRole("heading", { level: 2 })).toBeFocused();
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("complementary", { name: "任务详情" })).toBeHidden();
-  await expect(page.getByRole("button", { name: "交付与任务" })).toBeVisible();
+  await expect(detail(page)).toBeHidden();
+  await botMenu(page).press("Enter");
+  await page.getByRole("menuitem", { name: "交付与任务", exact: true }).press("Enter");
+  await expect(detail(page)).toBeVisible();
 });
 
 test("interrupted task offers a confirmed retry in the original conversation", async ({ page }) => {

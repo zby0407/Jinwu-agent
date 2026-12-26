@@ -1,23 +1,17 @@
 /* Bot header & progressive frosted blur over scrolled messages */
 .bot-head {
-  position: relative;
+  position: absolute;
+  inset: 0 0 auto;
   z-index: 15;
-  display: flex;
-  flex-shrink: 0;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  gap: 8px 16px;
-  padding: 16px 24px 12px;
-  color: var(--text-primary);
+  padding: 14px 18px 10px;
+  pointer-events: none;
 }
 .chat-content:has(> .bot-head) {
   --bot-blue: light-dark(#0072eb, #0072e5);
 
-  .bot-head {
-    position: absolute;
-    inset: 0 0 auto;
-    pointer-events: none;
-  }
   .bot-head::before {
     content: "";
     position: absolute;
@@ -47,15 +41,10 @@
       transparent 100%
     );
   }
-  .bot-head button,
-  .bot-head a,
-  .bot-head .bot-identity,
-  .bot-head .bot-head-status {
-    pointer-events: auto;
-  }
   [data-jw-chat-scroll-root] {
     padding-top: 4.5rem;
   }
+  &:has(> .bot-notice) [data-jw-chat-scroll-root] { padding-top: 0; }
   :is(.chat-user-message, .bot-incoming) {
     --bubble-fill: light-dark(#e9e9eb, #2c2c2e);
     background-color: var(--bubble-fill);
@@ -107,9 +96,6 @@
 
     [role=separator]:not(:hover) > span { opacity: 0; }
   }
-}
-.chat-content:has(> .bot-head .bot-paused-note) [data-jw-chat-scroll-root] {
-  padding-top: 6.75rem;
 }
 
 .bot-message { margin-bottom: 4px; }
@@ -184,64 +170,42 @@
   span { color: inherit; }
 }
 
-.bot-identity { display: flex; min-width: 0; align-items: center; gap: 10px; }
+.bot-head h1 { grid-column: 2; }
 .bot-avatar {
-  width: 30px;
-  height: 30px;
-  flex-shrink: 0;
   border-radius: 50%;
   object-fit: cover;
   box-shadow: 0 0 0 1px var(--canvas-border), 0 1px 3px #0f172414;
 }
-.bot-identity-text { min-width: 0; }
-.bot-identity-text h1 { overflow: hidden; color: var(--text-primary); font-size: 14.5px; font-weight: 650; letter-spacing: -.015em; text-overflow: ellipsis; white-space: nowrap; }
-.bot-identity-text p { margin-top: 1px; color: var(--text-tertiary); font-size: 11.5px; }
-.bot-identity-text p[data-status=busy] { color: var(--text-secondary); }
-.bot-identity-text p[data-status=paused] { color: var(--text-warning); }
-.bot-head-status { display: flex; min-width: 0; align-items: center; gap: 8px; margin-left: auto; }
-.bot-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 9px;
-  border: 1px solid var(--canvas-border);
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--canvas-bg) 80%, transparent);
-  backdrop-filter: blur(8px);
+.bot-head .bot-head-more {
+  justify-self: end;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  pointer-events: auto;
   color: var(--text-secondary);
-  font-size: 11px;
-  font-weight: 500;
-  white-space: nowrap;
 }
-.bot-status-dot { width: 6px; height: 6px; border-radius: 50%; background: #4a9c72; }
-.bot-status[data-status=idle] {
-  border-color: color-mix(in srgb, #4a9c72 28%, var(--canvas-border));
-  background: color-mix(in srgb, #4a9c72 9%, var(--canvas-bg));
+.bot-head-more[aria-expanded=true] { background: var(--surface-hover); }
+.bot-head-more:focus-visible { outline: 2px solid var(--text-tertiary); }
+.bot-notice {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin: 4.5rem 1.25rem 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
 }
-.bot-status[data-status=busy] {
-  border-color: color-mix(in srgb, #3b82f6 28%, var(--canvas-border));
-  background: color-mix(in srgb, #3b82f6 9%, var(--canvas-bg));
-}
-.bot-status[data-status=busy] .bot-status-dot { background: #3b82f6; }
-.bot-status[data-status=interrupted] {
-  border-color: color-mix(in srgb, #c08a3e 32%, var(--canvas-border));
-  background: color-mix(in srgb, #c08a3e 10%, var(--canvas-bg));
-}
-.bot-status[data-status=interrupted] .bot-status-dot { background: #c08a3e; }
-.bot-status[data-status=error] {
-  border-color: color-mix(in srgb, #c24b40 32%, var(--canvas-border));
-  background: color-mix(in srgb, #c24b40 10%, var(--canvas-bg));
-}
-.bot-status[data-status=error] .bot-status-dot { background: #c24b40; }
+.bot-notice[role=alert] { color: var(--text-error); }
 
-.bot-resume { padding: 4px 10px; border: 1px solid var(--canvas-border); border-radius: 8px; background: var(--canvas-bg); color: var(--text-primary); font-size: 12px; font-weight: 500; transition: background-color 140ms ease, border-color 140ms ease; }
+.bot-resume { flex-shrink: 0; padding: 4px 10px; border: 1px solid var(--canvas-border); border-radius: 8px; background: var(--canvas-bg); color: var(--text-primary); font-size: 12px; font-weight: 500; transition: background-color 140ms ease, border-color 140ms ease; }
 .bot-resume:hover { background: var(--surface-hover); border-color: var(--text-tertiary); }
 .bot-resume:disabled { opacity: .5; }
 .bot-resume:focus-visible { outline: 2px solid var(--text-tertiary); outline-offset: 2px; }
 .bot-text-button { display: inline-flex; align-items: center; gap: 4px; padding: 4px 6px; border-radius: 6px; color: var(--text-secondary); font-size: 12px; transition: background-color 140ms ease, color 140ms ease; }
 .bot-text-button:hover { background: var(--surface-hover); color: var(--text-primary); }
 .bot-text-button:focus-visible { outline: 2px solid var(--text-tertiary); outline-offset: 2px; }
-.bot-paused-note { flex-basis: 100%; color: var(--text-tertiary); font-size: 11px; line-height: 1.7; }
 
 .bot-connecting { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--text-tertiary); font-size: 12.5px; }
 .bot-connecting .bot-text-button { text-decoration: underline; text-underline-offset: 3px; }
@@ -1169,9 +1133,7 @@ button.bot-swarm-head:focus-visible { outline: 2px solid var(--text-tertiary); o
 .bot-error button { color: var(--text-secondary); font-size: 11px; text-decoration: underline; text-underline-offset: 3px; }
 
 @media (max-width: 767px) {
-  .bot-head { padding: 12px 16px 10px; }
-  .bot-identity-text p { display: none; }
-  .bot-status { display: none; }
+  .bot-head { padding: 8px 10px; }
   .bot-empty-wrap { min-height: 40vh; }
   .bot-intro h2 { font-size: 20px; }
   .bot-rail-body { padding: 10px 10px 20px; }
