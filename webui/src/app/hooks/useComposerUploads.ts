@@ -13,6 +13,18 @@ interface UploadSession {
   tail: Promise<UploadedWorkspaceFile[]>;
 }
 
+export async function uploadWorkspaceInputs(threadId: string, files: File[]) {
+  const formData = new FormData();
+  files.forEach((file) => formData.append("files", file));
+  const response = await fetch(`/api/workspace/upload?${new URLSearchParams({ threadId })}`, {
+    method: "POST", body: formData,
+  });
+  const data = (await response.json()) as { files?: UploadedWorkspaceFile[]; error?: string };
+  if (!response.ok || !data.files?.length) throw new Error(data.error || "文件上传失败。");
+  window.dispatchEvent(new CustomEvent("jw:workspace-upload", { detail: { threadId } }));
+  return data.files;
+}
+
 export function useComposerUploads(
   threadId: string | null,
   reserveWorkspaceThreadId: () => string,
@@ -49,23 +61,9 @@ export function useComposerUploads(
           if (!binding?.workspace) throw new Error("无法绑定任务工作区。");
           setWorkspaceDir(binding.workspace);
           setBoundThreadId(current.id);
-          const formData = new FormData();
-          files.forEach((file) => formData.append("files", file));
-          const response = await fetch(
-            `/api/workspace/upload?${new URLSearchParams({ threadId: current.id })}`,
-            { method: "POST", body: formData }
-          );
-          const data = (await response.json()) as {
-            files?: UploadedWorkspaceFile[];
-            error?: string;
-          };
+          const uploaded = await uploadWorkspaceInputs(current.id, files);
           if (current !== session.current) return [];
-          const uploaded = data.files;
-          if (!response.ok || !uploaded?.length) {
-            throw new Error(data.error || "文件上传失败。");
-          }
           setPendingFiles((pending) => [...pending, ...uploaded]);
-          window.dispatchEvent(new CustomEvent("jw:workspace-upload", { detail: { threadId: current.id } }));
           if (!options?.silent) {
             toast.success(`已将 ${uploaded.length} 个文件上传到工作区。`);
           }

@@ -1,4 +1,5 @@
 import { getConfig } from "@/lib/config";
+import { solarDraft, summarizeTelemetry, type ResearchDraft } from "@/lib/solarData";
 import {
   SWPC_EVENT_TYPE_ZH,
   findRegionKey,
@@ -477,25 +478,7 @@ export function buildTelemetryBookmarkInput(params: {
   const { date, instrument, telemetry, range, zone } = params;
   const label = params.label ?? telemetry?.label ?? instrument;
   const live = telemetry?.live;
-  const summary = range && live ? live.series.map((series) => {
-    const unit = series.axis === "secondary" ? live.secondary_unit : live.unit;
-    const label = series.label.replace(` (${unit})`, "");
-    let count = 0;
-    let peak = -Infinity;
-    let peakTime = 0;
-    let min = Infinity;
-    for (const [time, value] of series.points) {
-      if (time < range.start || time > range.end || value === null || !Number.isFinite(value)) continue;
-      count++;
-      min = Math.min(min, value);
-      if (value > peak) {
-        peak = value;
-        peakTime = time;
-      }
-    }
-    if (!count) return `${label}：无有效读数`;
-    return `${label}：${count} 个有效点，最小值 ${Number(min.toPrecision(5))}，最大值 ${Number(peak.toPrecision(5))} ${unit ?? ""}（${new Date(peakTime).toISOString()}）`;
-  }).join("\n") : null;
+  const summary = range && live ? summarizeTelemetry(live, range) : null;
 
   return {
     record_key: makeRecordKey({
@@ -929,26 +912,9 @@ export function buildDatasetResearchPrompt(
   return lines.join("\n");
 }
 
-export function buildTelemetryRangePrompt(
-  input: CreateBookmarkInput,
-  range: TelemetryRange,
-  annotations: SolarAnnotation[] = []
-): string {
-  const meta = input.metadata;
-  return [
-    "请分析这段曲线的变化。哪些特征可能与太阳活动有关？",
-    `图表：${input.title}（${input.instrument}）`,
-    `UTC：${new Date(range.start).toISOString()} 至 ${new Date(range.end).toISOString()}`,
-    meta?.summary,
-    input.note && `备注：${input.note}`,
-    ...annotations.map((a) => `批注：${a.text}`),
-    meta?.source_url && `数据源（滚动更新）：${meta.source_url}`,
-  ].filter(Boolean).join("\n");
-}
-
-export function buildBookmarkResearchPrompt(bookmark: SolarObservationBookmark): string {
+export function buildBookmarkResearchPrompt(bookmark: SolarObservationBookmark, live?: SolarTelemetryResponse["live"]): ResearchDraft {
   const range = telemetryRangeOf(bookmark);
-  if (range) return buildTelemetryRangePrompt(bookmark, range, bookmark.annotations);
+  if (range) return solarDraft(bookmark, range, bookmark.annotations, live);
   return [
     `请针对以下这条太阳活动观测收藏记录开展专项太阳物理分析：`,
     ``,

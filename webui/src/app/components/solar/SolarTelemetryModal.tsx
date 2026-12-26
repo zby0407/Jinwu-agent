@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import { useTelemetryWindow } from "./SolarTelemetryWindow";
+import { solarDraft, type ResearchDraft } from "@/lib/solarData";
 import {
   Activity,
   BookOpen,
@@ -21,7 +22,6 @@ import {
 } from "@/components/kubai-icons";
 import {
   buildTelemetryBookmarkInput,
-  buildTelemetryRangePrompt,
   formatTelemetryRange,
   makeRecordKey,
   type CreateBookmarkInput,
@@ -411,8 +411,8 @@ export function TelemetryModal({
   onChangeInstrument: (next: TelemetryInstrument) => void;
   onDateChange: (ymd: string) => void;
   onToggleBookmark: (input: CreateBookmarkInput) => void;
-  onOpenAnnotation: (input: CreateBookmarkInput) => void;
-  onAskJinwu?: (prompt: string) => void;
+  onOpenAnnotation: (input: CreateBookmarkInput, live?: SolarTelemetryResponse["live"]) => void;
+  onAskJinwu?: (draft: ResearchDraft) => void;
   onClose: () => void;
 }) {
   const {
@@ -424,6 +424,7 @@ export function TelemetryModal({
   const { range: selected, covered, clear } = selection;
   const range = selected ?? (preferArchive ? null : windowRange);
   const summaryOnly = selected && !covered;
+  const selectedLive = range && !summaryOnly ? live : null;
   // The same interval can be reached from different days of the rolling feed.
   const observationDate = range ? dateToYmd(new Date(range.start)) : date;
   const bookmark = bookmarksByKey.get(
@@ -464,7 +465,7 @@ export function TelemetryModal({
         <Star className={cn("hidden size-3.5 sm:block", bookmark && "fill-amber-400 text-amber-500")} aria-hidden="true" />
         {range ? (bookmark ? "已收藏时段" : "收藏时段") : (bookmark ? "已收藏" : "收藏光变")}
       </button>
-      <button type="button" onClick={() => onOpenAnnotation(observation())} className="sm-key">
+      <button type="button" onClick={() => onOpenAnnotation(observation(), selectedLive)} className="sm-key">
         <PencilLine className="hidden size-3.5 sm:block" aria-hidden="true" />
         {range ? "批注时段" : "批注"}
         {bookmark && bookmark.annotations.length > 0 && (
@@ -475,7 +476,7 @@ export function TelemetryModal({
         <button
           type="button"
           className="sm-key sm-key-primary"
-          onClick={() => onAskJinwu(buildTelemetryRangePrompt(observation(), range, bookmark?.annotations))}
+          onClick={() => onAskJinwu(solarDraft(observation(), range, bookmark?.annotations, selectedLive, zone))}
         >
           <MessageSquareText className="hidden size-3.5 sm:block" aria-hidden="true" />
           询问 Agent

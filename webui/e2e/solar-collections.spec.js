@@ -887,12 +887,24 @@ test("Telemetry selections survive reload, keep annotations separate and open an
   await range.getByRole("button", { name: "询问 Agent" }).click();
   const composer = page.getByRole("textbox", { name: "消息" });
   await expect(composer).toBeEditable();
-  const draft = await composer.inputValue();
-  expect(draft).toContain("GOES 软 X 射线通量");
-  expect(draft).toContain("2026-12-07T15:00:00.000Z 至 2026-12-07T17:00:00.000Z");
-  expect(draft).toContain("0.1–0.8 nm（长波）：3 个有效点");
-  expect(draft).toContain("最大值 0.000042 W/m²");
-  expect(draft).toContain("检查午夜的峰值");
+  await expect(composer).toHaveValue(/^请分析[^\n]+GenUI[^\n]+$/);
+  const reference = page.getByRole("group", { name: "太阳观测引用" });
+  await expect(reference).toContainText(interval);
+  await reference.getByRole("button", { name: /GOES 软 X 射线通量/ }).click();
+  const preview = page.getByRole("dialog", { name: "GOES 软 X 射线通量" });
+  await expect(preview).toContainText("检查午夜的峰值");
+  const visual = page.frameLocator('iframe[title="选区数据分析"]');
+  await expect(visual.locator("#stats")).toContainText("3 个有效点");
+  await expect(visual.locator("#read")).toContainText("00:00 北京时间");
+  await expect(visual.locator("#read")).toContainText("4.2e-5 W/m²");
+  await visual.getByRole("slider").press("ArrowLeft");
+  await expect(visual.locator("#read")).toContainText("23:00 北京时间");
+  await preview.getByRole("button", { name: "提出假设" }).click();
+  await expect(composer).toHaveValue(/提出可证伪的科学假设/);
+  await composer.fill("解释午夜峰值");
+  await reference.getByRole("button", { name: "移除观测引用" }).click();
+  await expect(reference).toHaveCount(0);
+  await expect(composer).toHaveValue("解释午夜峰值");
 });
 
 test("A custom telemetry window keeps exact local limits across zoom, bookmark and research", async ({ page }) => {
@@ -955,10 +967,87 @@ test("A custom telemetry window keeps exact local limits across zoom, bookmark a
   await button("询问 Agent").click();
   const composer = page.getByRole("textbox", { name: "消息" });
   await expect(composer).toBeEditable();
-  const draft = await composer.inputValue();
-  expect(draft).toContain("2026-12-04T15:20:00.000Z 至 2026-12-04T19:05:00.000Z");
-  expect(draft).toContain("4 个有效点");
-  expect(draft).toContain("xrays-7-day.json");
+  await expect(page.getByRole("group", { name: "太阳观测引用" })).toContainText(label);
+  await page.getByRole("button", { name: /查看观测数据/ }).click();
+  await expect(page.frameLocator('iframe[title="选区数据分析"]').locator("#stats")).toContainText("4 个有效点");
+  await expect(page.getByRole("link", { name: "原始数据源" })).toHaveAttribute("href", /xrays-7-day.json/);
+});
+
+test("Solar research sends only the selected samples and reuses one snapshot after retry and reload", async ({ page }) => {
+  const turns = [], uploads = [], items = [];
+  await page.route("**/be/api/runtime-status", route => route.fulfill({ json: {
+    backendReady: true, agentRuntime: "codex", canSend: true, agent: { state: "ready" },
+  } }));
+  await page.route("**/api/workspace/bind", route => route.fulfill({ json: { binding: { workspace: "/tmp/observations" } } }));
+  await page.route("**/be/api/codex/threads", route => route.fulfill({ json: { threadId: route.request().postDataJSON().threadId } }));
+  await page.route("**/be/api/codex/threads/*", route => route.fulfill({ json: { items, messages: [] } }));
+  await page.route("**/api/workspace/upload?*", async route => {
+    const request = route.request();
+    const form = await new Response(request.postDataBuffer(), { headers: { "Content-Type": request.headers()["content-type"] } }).formData();
+    const file = form.get("files");
+    const name = file.name.replace(".csv", " (2).csv");
+    uploads.push({ name, text: await file.text(), thread: new URL(request.url()).searchParams.get("threadId") });
+    return route.fulfill({ json: { files: [{ name, path: `/inputs/${name}`, size: file.size }] } });
+  });
+  await page.route("**/api/workspace/file?*", route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get("path") !== `/inputs/${uploads[0].name}` || params.get("threadId") !== uploads[0].thread) return route.abort();
+    return route.fulfill({ body: uploads[0].text });
+  });
+  await page.route("**/be/api/codex/turns", route => {
+    const turn = route.request().postDataJSON();
+    turns.push(turn);
+    if (turns.length === 1) return route.fulfill({ status: 503, json: { error: "服务暂时不可用" } });
+    items.push({ type: "userMessage", id: `sent-${turns.length}`, content: [{ type: "text", text: turn.text }] });
+    return route.fulfill({ json: { turnId: `turn-${turns.length}` } });
+  });
+  await page.reload();
+  await page.getByRole("button", { name: /软 X 射线通量/ }).click();
+  const modal = page.getByRole("dialog", { name: "空间天气光变曲线监测" });
+  await modal.getByRole("button", { name: "1 小时", exact: true }).click();
+  await modal.getByRole("button", { name: "询问 Agent" }).click();
+  const composer = page.getByRole("textbox", { name: "消息", exact: true });
+  const question = "比较首尾的读数。";
+  await composer.fill(question);
+  expect(uploads).toHaveLength(0);
+  expect(turns).toHaveLength(0);
+  await composer.press("Enter");
+  await page.getByRole("button", { name: "重试发送" }).click();
+  await expect.poll(() => turns.length).toBe(2);
+  expect(uploads).toHaveLength(1);
+  expect(uploads[0].text.trim().split("\n")).toEqual([
+    'time_utc,"0.1–0.8 nm（长波） (W/m²)"', "2026-12-07T17:00:00.000Z,0.0000018", "2026-12-07T18:00:00.000Z,0.0002",
+  ]);
+  expect(turns[1].threadId).toBe(uploads[0].thread);
+  expect(turns[1].text).toBe(turns[0].text);
+  expect(turns[1].text).toContain(question);
+  expect(turns[1].text).toContain("2026-12-07T17:00:00.000Z");
+  expect(turns[1].text).toContain("2026-12-07T18:00:00.000Z");
+  expect(turns[1].text).toContain("最大值 0.0002 W/m²");
+  expect(turns[1].text).toContain(`- /inputs/${uploads[0].name}`);
+  items.push({
+    type: "agentMessage", id: "observation-answer", phase: "final",
+    text: '```genui\n<!-- title: 通道对比 -->\n<button data-genui-prompt="复核峰值">继续分析</button>\n```',
+  });
+  await page.reload();
+  const bubble = page.locator(".chat-user-message");
+  await expect(bubble.locator("p")).toHaveText(question);
+  await expect(bubble).not.toContainText("startUTC");
+  await composer.fill("保留这个问题");
+  await page.frameLocator('iframe[title="通道对比"]').getByRole("button", { name: "继续分析" }).click();
+  await expect(composer).toHaveValue("保留这个问题\n复核峰值");
+  await expect(page.getByRole("group", { name: "太阳观测引用" })).toHaveCount(2);
+  expect(turns).toHaveLength(2);
+  await composer.fill("");
+  await bubble.getByRole("button", { name: /查看观测数据/ }).click();
+  await page.getByRole("button", { name: "设计实验" }).click();
+  await expect(composer).toHaveValue(/^请设计验证实验/);
+  expect(turns).toHaveLength(2);
+  await page.getByRole("button", { name: "发送消息", exact: true }).click();
+  await expect.poll(() => turns.length).toBe(3);
+  expect(turns[2].threadId).toBe(uploads[0].thread);
+  expect(turns[2].text).toContain(`- /inputs/${uploads[0].name}`);
+  expect(uploads).toHaveLength(1);
 });
 
 test("UTC windows remain usable when the weekly feed fails", async ({ page }) => {

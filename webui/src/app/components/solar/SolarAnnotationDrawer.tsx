@@ -34,12 +34,14 @@ import {
   type SolarObservationBookmark,
   type SolarResearchDataset,
 } from "@/lib/solarCollections";
-import { formatChineseDate } from "@/lib/solarMonitor";
+import type { ResearchDraft } from "@/lib/solarData";
+import { formatChineseDate, type SolarTelemetryResponse } from "@/lib/solarMonitor";
 import { cn } from "@/lib/utils";
 
 export type SolarAnnotationDrawerProps = {
   open: boolean;
   target: CreateBookmarkInput | null;
+  live?: SolarTelemetryResponse["live"];
   existingBookmark: SolarObservationBookmark | null;
   datasets: SolarResearchDataset[];
   onClose: () => void;
@@ -47,7 +49,7 @@ export type SolarAnnotationDrawerProps = {
   onDeleted: (bookmarkId: string) => void;
   onAddToDataset: (datasetId: string, bookmarkId: string) => Promise<void>;
   onCreateDatasetFromBookmark: (bookmarkId: string) => void;
-  onAskJinwu?: (prompt: string) => void;
+  onAskJinwu?: (draft: ResearchDraft) => void;
 };
 
 const ANNOTATION_CATEGORIES: SolarAnnotationCategory[] = [
@@ -85,6 +87,7 @@ function uniqueTags(tags: string[]): string[] {
 export function SolarAnnotationDrawer({
   open,
   target,
+  live,
   existingBookmark,
   datasets,
   onClose,
@@ -364,7 +367,7 @@ export function SolarAnnotationDrawer({
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     };
-    onAskJinwu(buildBookmarkResearchPrompt(synthetic));
+    onAskJinwu(buildBookmarkResearchPrompt(synthetic, live));
   };
 
   const annotations = existingBookmark?.annotations ?? [];

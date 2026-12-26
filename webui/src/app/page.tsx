@@ -43,6 +43,7 @@ import { DataCenter } from "@/app/components/DataCenter";
 import { UsageStatistics } from "@/app/components/UsageStatistics";
 import { SolarActivity, type SolarTab } from "@/app/components/SolarActivity";
 import { liveSolarSections, type LiveSolarTarget } from "@/lib/solarLive";
+import type { ResearchDraft } from "@/lib/solarData";
 import { ConversationTaskChip, taskPanelSlotId, TaskWorkspace } from "@/app/components/tasks/TaskWorkspace";
 import { BotWorkspace, botRailSlotId } from "@/app/components/bot/BotWorkspace";
 import { BotHeader } from "@/app/components/bot/BotHeader";
@@ -158,7 +159,7 @@ function HomePageInner({
     : 352;
   const workspaceWidth = fitWidth(preferredWorkspaceWidth ?? workspaceDefault, workspaceMin, workspaceMaxWidth);
   const [chatSessionRevision, setChatSessionRevision] = useState(0);
-  const [chatDraft, setChatDraft] = useState("");
+  const [chatDraft, setChatDraft] = useState<ResearchDraft>("");
   useEffect(() => {
     const updateLayout = () => {
       const width = window.innerWidth;
@@ -279,7 +280,7 @@ function HomePageInner({
       window.removeEventListener(TASK_LINK_EVENT, onOpenTaskLink);
     };
   }, [config, setBotRailOpen, setTaskId, setView, view]);
-  const openResearchDraft = useCallback((prompt: string) => {
+  const openResearchDraft = useCallback((prompt: ResearchDraft) => {
     startNewChat();
     setChatDraft(prompt);
   }, [startNewChat]);
