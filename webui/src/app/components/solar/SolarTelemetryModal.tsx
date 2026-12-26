@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import { useTelemetrySelection } from "./SolarTelemetrySelection";
 import {
@@ -34,7 +34,6 @@ import {
   fetchSolarMonitorEvents,
   fetchSolarMonitorTelemetry,
   formatChineseDate,
-  formatTimestampMs,
   plotImageSrc,
   safeExternalUrl,
   shiftYmd,
@@ -82,27 +81,34 @@ function InteractiveTelemetryChart({
   zone: SolarTimeZone;
   selection: ReturnType<typeof useTelemetrySelection>;
 }) {
+  const svgRef = useRef<SVGSVGElement>(null);
+  const [width, setWidth] = useState(720);
   const [cursor, setCursor] = useState<number | null>(null);
   const isLog = data.scale === "log";
   const primarySeries = data.series.filter((s) => s.axis !== "secondary");
   const secondarySeries = data.series.filter((s) => s.axis === "secondary");
+  const compact = width < 620;
+  const height = Math.round(Math.max(240, Math.min(320, width * 0.4)));
+  const [left, right, top, bottom] = [48, width - (secondarySeries.length ? 42 : 28), 14, height - 44];
+  const zoneLabel = zone === "UTC" ? "UTC" : "北京时间 (UTC+8)";
+  const offset = zone === "UTC" ? 0 : 8 * 3_600_000;
 
   const bounds = useMemo(() => {
-    const allTimes: number[] = [];
+    const times = new Set<number>();
     const primaryVals: number[] = [];
     const secondaryVals: number[] = [];
     for (const s of data.series) {
       for (const [t, v] of s.points) {
-        allTimes.push(t);
+        times.add(t);
         if (v !== null && Number.isFinite(v)) {
           if (s.axis === "secondary") secondaryVals.push(v);
           else primaryVals.push(isLog ? Math.log10(v) : v);
         }
       }
     }
-    if (allTimes.length < 2 || primaryVals.length === 0) return null;
-    const start = Math.min(...allTimes);
-    const end = Math.max(...allTimes);
+    if (times.size < 2 || primaryVals.length === 0) return null;
+    const start = Math.min(...times);
+    const end = Math.max(...times);
     let pMin = Math.min(...primaryVals);
     let pMax = Math.max(...primaryVals);
     if (isLog) {
@@ -119,8 +125,17 @@ function InteractiveTelemetryChart({
       sMin = 0;
       sMax = Math.max(5, Math.ceil(Math.max(...secondaryVals) * 1.15));
     }
-    return { start, end, pMin, pMax, sMin, sMax };
+    return { start, end, pMin, pMax, sMin, sMax, times: Array.from(times) };
   }, [data.series, isLog]);
+
+  useEffect(() => {
+    if (!bounds || !svgRef.current) return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width > 0) setWidth(Math.round(entry.contentRect.width));
+    });
+    observer.observe(svgRef.current);
+    return () => observer.disconnect();
+  }, [bounds]);
 
   const yTicks = useMemo(() => {
     if (!bounds) return [];
@@ -132,29 +147,6 @@ function InteractiveTelemetryChart({
     return Array.from({ length: 5 }, (_, i) => bounds.pMin + i * step);
   }, [bounds, isLog]);
 
-  const xTicks = useMemo(() => {
-    if (!bounds) return [];
-    const count = 5;
-    return Array.from(
-      { length: count },
-      (_, i) => bounds.start + ((bounds.end - bounds.start) * i) / (count - 1)
-    );
-  }, [bounds]);
-
-  const nearestReadout = useMemo(() => {
-    if (cursor === null) return null;
-    return data.series.map((s) => {
-      let best: [number, number] | null = null;
-      for (const [t, v] of s.points) {
-        if (v === null) continue;
-        if (!best || Math.abs(t - cursor) < Math.abs(best[0] - cursor)) {
-          best = [t, v];
-        }
-      }
-      return { series: s, point: best };
-    });
-  }, [cursor, data.series]);
-
   if (!bounds) {
     return (
       <p className="rounded-lg bg-muted/50 px-4 py-8 text-center text-xs text-muted-foreground">
@@ -163,9 +155,31 @@ function InteractiveTelemetryChart({
     );
   }
 
-  const [left, right, top, bottom] = [56, secondarySeries.length ? 654 : 684, 14, 244];
   const x = (t: number) =>
-    left + ((t - bounds.start) / Math.max(1, bounds.end - bounds.start)) * (right - left);
+    left + ((t - bounds.start) / (bounds.end - bounds.start)) * (right - left);
+  const stamp = (t: number) => {
+    const iso = new Date(t + offset).toISOString();
+    return { date: iso.slice(5, 10).replace("-", "/"), time: iso.slice(11, 16) };
+  };
+  // Use clock intervals that divide the local day, leaving room for centered HH:mm labels.
+  const slots = Math.max(2, Math.min(9, Math.floor((right - left) / 54)));
+  const minMinutes = (bounds.end - bounds.start) / 60_000 / slots;
+  const minutes = [1, 2, 5, 10, 15, 20, 30, 60, 120, 180, 240, 360, 480, 720];
+  const step = (minutes.find((m) => m >= minMinutes) ?? 1440) * 60_000;
+  const first = Math.ceil((bounds.start + offset) / step) * step - offset;
+  const xTicks = [];
+  for (let t = first; t <= bounds.end; t += step) {
+    const { date, time } = stamp(t);
+    const midnight = time === "00:00";
+    xTicks.push({ t, xx: x(t), time, midnight, date: t === first || midnight ? date : null });
+  }
+
+  const pointerTime = (ev: React.PointerEvent<SVGSVGElement>) => {
+    const rect = ev.currentTarget.getBoundingClientRect();
+    const svgX = ((ev.clientX - rect.left) / rect.width) * width;
+    if (svgX < left || svgX > right) return null;
+    return bounds.start + ((svgX - left) / (right - left)) * (bounds.end - bounds.start);
+  };
   const yPrimary = (v: number) => {
     const val = isLog ? Math.log10(v) : v;
     const clamped = Math.min(bounds.pMax, Math.max(bounds.pMin, val));
@@ -201,53 +215,81 @@ function InteractiveTelemetryChart({
     return String(Math.round(val));
   };
 
+  // Use one sample time for every channel. A missing value must not borrow a neighbouring reading.
+  const hover = cursor === null ? null : { x: x(cursor), ...stamp(cursor) };
+  const tipPosition = !hover || compact ? undefined
+    : hover.x < width / 2 ? { left: hover.x + 28 } : { right: width - hover.x + 28 };
+  const readings = data.series.map((s) => {
+    const secondary = s.axis === "secondary";
+    const unit = secondary ? data.secondary_unit : data.unit;
+    const label = s.label.replace(` (${unit})`, "");
+    const value = cursor === null ? null : (s.points.find(([t]) => t === cursor)?.[1] ?? null);
+    const y = value === null ? null : secondary ? ySecondary(value) : yPrimary(value);
+    const display = value === null ? "—" : isLog && !secondary ? value.toExponential(2) : value;
+    return { id: s.id, color: s.color, label, unit, display, y };
+  });
+
   return (
-    <div className="sm-well p-3">
-      <div className="mb-1.5 flex min-h-5 flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex flex-wrap items-center gap-3">
+    <div className="sm-well relative p-3">
+      {!compact && (
+        <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-foreground">
           {data.series.map((s) => (
-            <span key={s.id} className="inline-flex items-center gap-1.5 text-foreground">
+            <span key={s.id} className="inline-flex items-center gap-1.5">
               <span className="h-0.5 w-3.5 rounded" style={{ background: s.color }} />
-              <span>{s.label}</span>
+              {s.label}
             </span>
           ))}
-        </div>
-        {nearestReadout && cursor !== null ? (
-          <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-muted-foreground">
-            <span>{formatTimestampMs(cursor, zone)}</span>
-            {nearestReadout.map(({ series, point }) => (
-              <span key={series.id} style={{ color: series.color }} className="font-semibold">
-                {point
-                  ? isLog
-                    ? point[1].toExponential(2)
-                    : point[1].toFixed(1)
-                  : "—"}
-              </span>
-            ))}
-          </div>
-        ) : (
-          <span className="text-[11px] text-muted-foreground">
-            移动鼠标查看精确时刻读数（单位：{data.unit}）
+          <span className="ml-auto text-[12px] text-muted-foreground">
+            {zoneLabel}{!secondarySeries.length && ` · ${data.unit}`} · 悬停查看读数
           </span>
-        )}
-      </div>
+        </div>
+      )}
+      {(compact || hover) && (
+        <div
+          role={hover ? "tooltip" : undefined}
+          className={cn(
+            "pointer-events-none space-y-1 text-[12px] leading-5 text-foreground",
+            compact
+              ? "mb-2"
+              : "absolute top-1/2 z-10 max-w-[47%] -translate-y-1/2 rounded-lg border border-border bg-popover px-3 py-2 shadow-md"
+          )}
+          style={tipPosition}
+        >
+          <div className="flex items-center justify-between gap-2 border-b border-border pb-1 tabular-nums">
+            <strong>{hover ? `${hover.date} ${hover.time}` : "悬停查看读数"}</strong>
+            <span className="text-muted-foreground">{zoneLabel}</span>
+          </div>
+          {readings.map(({ id, color, label, unit, display, y }) => (
+            <div key={id} className="flex flex-wrap items-center gap-x-2">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="size-2 shrink-0 rounded-full" style={{ background: color }} />
+                {label}
+              </span>
+              <span className="ml-auto text-right font-mono font-semibold">
+                {hover && y === null ? "暂无数据" : (
+                  <><span className="inline-block min-w-[7ch]">{display}</span> {unit}</>
+                )}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
 
       <svg
-        viewBox="0 0 720 272"
-        className="block w-full select-none text-muted-foreground"
+        ref={svgRef}
+        viewBox={`0 0 ${width} ${height}`}
+        className="block w-full cursor-crosshair select-none text-muted-foreground"
         role="img"
         aria-label="空间天气交互式实时监测曲线"
-        onMouseMove={(ev) => {
+        onPointerMove={(ev) => {
           if (selection.blocksHover()) return;
-          const rect = ev.currentTarget.getBoundingClientRect();
-          const svgX = ((ev.clientX - rect.left) / rect.width) * 720;
-          if (svgX < left || svgX > right) {
-            setCursor(null);
-          } else {
-            setCursor(bounds.start + ((svgX - left) / (right - left)) * (bounds.end - bounds.start));
-          }
+          const time = pointerTime(ev);
+          setCursor(time === null ? null : bounds.times.reduce((best, t) =>
+            Math.abs(t - time) < Math.abs(best - time) ? t : best
+          ));
         }}
-        onMouseLeave={() => setCursor(null)}
+        onPointerLeave={() => setCursor(null)}
+        onPointerCancel={() => setCursor(null)}
       >
         {yTicks.map((tick) => {
           const yy = bottom - ((tick - bounds.pMin) / Math.max(0.1, bounds.pMax - bounds.pMin)) * (bottom - top);
@@ -294,19 +336,21 @@ function InteractiveTelemetryChart({
           </g>
         )}
 
-        {xTicks.map((t, idx) => (
-          <g key={t}>
-            <line x1={x(t)} x2={x(t)} y1={bottom} y2={bottom + 4} stroke="var(--color-text-tertiary)" />
-            <text
-              x={x(t)}
-              y={bottom + 18}
-              textAnchor={idx === 0 ? "start" : idx === xTicks.length - 1 ? "end" : "middle"}
-              fontSize="10.5"
-              fill="currentColor"
-              fontFamily="monospace"
-            >
-              {formatTimestampMs(t, zone)}
-            </text>
+        {xTicks.map(({ t, xx, date, time, midnight }) => (
+          <g key={t} transform={`translate(${xx} 0)`} textAnchor="middle" fontFamily="monospace" fontSize="12">
+            <line
+              y1={top} y2={bottom}
+              stroke={midnight ? "var(--color-text-tertiary)" : "var(--color-border)"}
+              strokeOpacity={midnight ? 0.55 : 1}
+              strokeDasharray={midnight ? "4 3" : "2 4"}
+            />
+            <line y1={bottom} y2={bottom + 4} stroke="var(--color-text-tertiary)" />
+            {(!hover || Math.abs(hover.x - xx) > 48) && (
+              <>
+                <text y={bottom + 19} fill="var(--color-text-secondary)">{time}</text>
+                {date && <text y={bottom + 36} fill="var(--color-text-primary)" fontWeight="600">{date}</text>}
+              </>
+            )}
           </g>
         ))}
 
@@ -335,16 +379,16 @@ function InteractiveTelemetryChart({
           />
         ))}
 
-        {cursor !== null && (
-          <line
-            x1={x(cursor)}
-            x2={x(cursor)}
-            y1={top}
-            y2={bottom}
-            stroke="var(--color-text-primary)"
-            strokeOpacity="0.4"
-            strokeDasharray="3 3"
-          />
+        {hover && (
+          <g pointerEvents="none" textAnchor="middle" fontFamily="monospace" fontSize="12" fontWeight="600">
+            <line x1={hover.x} x2={hover.x} y1={top} y2={bottom + 5} stroke="var(--color-text-primary)" strokeWidth="1.5" />
+            {readings.map(({ id, color, y }) => y !== null && (
+              <circle key={id} cx={hover.x} cy={y} r="4.5" fill={color} stroke="var(--color-background)" strokeWidth="2" />
+            ))}
+            <rect x={hover.x - 26} y={bottom + 4} width="52" height="20" rx="5" fill="var(--color-text-primary)" />
+            <text x={hover.x} y={bottom + 19} fill="var(--color-background)">{hover.time}</text>
+            <text x={hover.x} y={bottom + 36} fill="var(--color-text-primary)">{hover.date}</text>
+          </g>
         )}
         {selection.renderBrush({ left, right, top, bottom, x, clearHover: () => setCursor(null) })}
       </svg>
