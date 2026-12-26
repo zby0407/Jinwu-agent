@@ -2819,6 +2819,28 @@ button {
   background-color: var(--canvas-bg);
 }
 
+/* Bot and task headers already fade the conversation. Clip the fade to the
+   trace so it can't cover the preceding question or the following answer. */
+.chat-content:not(:has(> .bot-head, > .task-conversation-chips)) .chat-trace {
+  overflow-y: clip;
+
+  &::before {
+    content: "";
+    display: block;
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    pointer-events: none;
+    /* Keep the fade above the trace at rest. Leave a transparent tail inside
+       the clip so Chromium paints the sticky layer on the first scroll. */
+    height: 2rem;
+    margin: -1.75rem 0 -0.25rem;
+    background: linear-gradient(to bottom, color-mix(in srgb, var(--canvas-bg) 90%, transparent), transparent);
+    backdrop-filter: blur(12px) saturate(135%);
+    mask-image: linear-gradient(to bottom, black, rgb(0 0 0 / 60%) 45%, transparent 1.75rem);
+  }
+}
+
 .chat-content:has(> .task-conversation-chips) {
   .chat-workspace-controls {
     position: absolute;
