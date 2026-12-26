@@ -20,7 +20,7 @@ export function BotHeader({ info, railLabel, resuming, deleting, onToggleRail, o
   const paused = info?.paused === true;
   return <>
     <header className="bot-head" aria-label="金乌 bot">
-      <h1><Image src="/jw-logo.jpg" alt="金乌 bot" width={34} height={34} className="bot-avatar" priority /></h1>
+      <h1><Image src="/jw-logo.jpg" alt="金乌 bot" width={40} height={40} className="bot-avatar" priority /></h1>
       <DropdownMenu.Root modal={false}>
         <DropdownMenu.Trigger asChild>
           <button type="button" className="task-icon-button bot-head-more" aria-label="更多金乌 bot 操作"><Ellipsis size={20} /></button>
