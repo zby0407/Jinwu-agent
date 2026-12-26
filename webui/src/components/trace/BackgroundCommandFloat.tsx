@@ -82,6 +82,7 @@ export function BackgroundCommandFloat({
   const autoScrollRef = useRef(true);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pollRef = useRef<AbortController | null>(null);
+  const pendingOpenRef = useRef<OpenBgCommandFloatDetail | null>(null);
 
   const traceCommands = useMemo(() => {
     const codex = extractCodexBackgroundCommands(codexItems, { threadId, activeTurnId });
@@ -113,20 +114,34 @@ export function BackgroundCommandFloat({
     if (minimized) setOffset({ x: 0, y: 0 });
   }, [minimized, selectedId, selected?.id]);
 
+  const selectCommand = useCallback((id: string | null) => {
+    pendingOpenRef.current = null;
+    autoScrollRef.current = true;
+    setSelectedId(id);
+  }, []);
+
   useEffect(() => {
-    const onOpen = (event: Event) => {
-      const detail = (event as CustomEvent<OpenBgCommandFloatDetail>).detail ?? {};
-      const match = commands.find((item) =>
+    const open = (detail: OpenBgCommandFloatDetail) => {
+      const matches = (item: BackgroundCommandItem) =>
         (detail.id && item.id === detail.id) ||
         (detail.traceId && item.traceId === detail.traceId) ||
         (detail.pid !== undefined && item.pid === detail.pid) ||
-        (!detail.traceId && detail.pid === undefined && detail.command?.trim() === item.command.trim())
-      );
-      if (match) setSelectedId(match.id);
+        (!detail.traceId && detail.pid === undefined && detail.command?.trim() === item.command.trim());
+      const match = commands.find(matches);
+      if (match) return selectCommand(match.id);
+
+      // A trace can be clickable before the first PID check comes back.
+      const trace = traceCommands.find(matches);
+      pendingOpenRef.current =
+        trace?.status === "running" && trace.pid !== undefined && pidAlive[trace.pid] === undefined
+          ? detail
+          : null;
     };
+    if (pendingOpenRef.current) open(pendingOpenRef.current);
+    const onOpen = (event: Event) => open((event as CustomEvent<OpenBgCommandFloatDetail>).detail ?? {});
     window.addEventListener(OPEN_BG_COMMAND_FLOAT_EVENT, onOpen);
     return () => window.removeEventListener(OPEN_BG_COMMAND_FLOAT_EVENT, onOpen);
-  }, [commands]);
+  }, [commands, traceCommands, pidAlive, selectCommand]);
 
   useEffect(() => {
     if (!hasRunning) return;
@@ -325,7 +340,7 @@ export function BackgroundCommandFloat({
       <div className="pointer-events-none absolute inset-x-0 bottom-full z-30 mb-2.5 flex justify-center px-2 [container-type:inline-size] sm:px-3">
         <button
           type="button"
-          onClick={() => setSelectedId(selected.id)}
+          onClick={() => selectCommand(selected.id)}
           aria-label="展开后台命令浮窗"
           aria-expanded={false}
           data-testid="bg-command-float-pill"
@@ -392,7 +407,7 @@ export function BackgroundCommandFloat({
             </button>
             <button
               type="button"
-              onClick={() => setSelectedId(null)}
+              onClick={() => selectCommand(null)}
               aria-label="最小化浮窗"
               aria-expanded={true}
               title="收起为浮标"
@@ -413,10 +428,7 @@ export function BackgroundCommandFloat({
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => {
-                    setSelectedId(item.id);
-                    autoScrollRef.current = true;
-                  }}
+                  onClick={() => selectCommand(item.id)}
                   className={cn(
                     "inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] transition-colors",
                     active

@@ -95,6 +95,33 @@ test("interrupting a turn drops its live command but keeps a verified detached p
   await expect(pill.or(page.getByTestId("bg-command-float-panel"))).toHaveCount(0);
 });
 
+test("opening a detached command waits for its PID check and selects the requested job", async ({ page }) => {
+  await mockBotBackend(page);
+  const items = [
+    { type: "commandExecution", id: "child", turnId: "current", status: "completed", command: "python sweep.py & echo $!", aggregatedOutput: "4321" },
+  ];
+  await page.route(`**/be/api/codex/threads/${normalThreadId}`, route =>
+    route.fulfill({ json: { items, activeTurnId: "current" } })
+  );
+  let release;
+  const checked = new Promise(resolve => { release = resolve; });
+  await page.route("**/be/api/background-processes?*", async route => {
+    const pid = new URL(route.request().url()).searchParams.get("pids");
+    if (pid) await checked;
+    return route.fulfill({ json: {
+      processes: [{ process_id: "other", name: "另一条命令", status: "running", started_ts: 100 }],
+      pid_alive: pid ? { [pid]: true } : {},
+    } });
+  });
+  await page.goto(`/?threadId=${normalThreadId}`);
+  await page.getByTitle("在浮窗中查看").click();
+  const panel = page.getByTestId("bg-command-float-panel");
+  await expect(panel).toHaveCount(0);
+  release();
+  await expect(panel).toContainText("PID 4321");
+  await expect(panel).toContainText("2 运行中");
+});
+
 test("a late refresh cannot reopen a different conversation's commands", async ({ page }) => {
   await mockTaskBackend(page);
   const job = { process_id: "a", name: "活动区检查", status: "running", origin_thread_id: taskThreadId };

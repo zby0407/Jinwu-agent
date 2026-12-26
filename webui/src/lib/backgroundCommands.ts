@@ -691,45 +691,40 @@ export async function fetchBackgroundProcessSnapshot(
   }
 ): Promise<BackgroundProcessSnapshot> {
   const base = config.deploymentUrl.replace(/\/+$/, "");
-  const params = new URLSearchParams();
-  if (options?.threadId) params.set("thread_id", options.threadId);
-  if (options?.includeAll) params.set("all", "true");
-  if (typeof options?.tailBytes === "number") {
-    params.set("tail_bytes", String(options.tailBytes));
-  }
-  if (Array.isArray(options?.checkPids) && options.checkPids.length > 0) {
-    const uniquePids = Array.from(
-      new Set(
-        options.checkPids.filter((pid) => Number.isInteger(pid) && pid > 0)
-      )
-    ).slice(0, 32);
-    if (uniquePids.length > 0) {
-      params.set("pids", uniquePids.join(","));
-    }
-  }
-  const query = params.toString();
-  const response = await fetch(
-    `${base}/api/background-processes${query ? `?${query}` : ""}`,
-    {
+  const pids = Array.from(
+    new Set(options?.checkPids?.filter((pid) => Number.isInteger(pid) && pid > 0))
+  );
+  const pidAlive: Record<string, boolean> = {};
+  // The API checks at most 32 PIDs per request. Only the final request needs
+  // the process logs, and we still need that snapshot when there are no PIDs.
+  const batchSize = 32;
+  for (let offset = 0; ; offset += batchSize) {
+    const last = offset + batchSize >= pids.length;
+    const params = new URLSearchParams();
+    if (options?.threadId) params.set("thread_id", options.threadId);
+    if (options?.includeAll) params.set("all", "true");
+    const tailBytes = last ? options?.tailBytes : 0;
+    if (tailBytes !== undefined) params.set("tail_bytes", String(tailBytes));
+    if (pids.length) params.set("pids", pids.slice(offset, offset + batchSize).join(","));
+    const query = params.toString();
+    const response = await fetch(`${base}/api/background-processes${query ? `?${query}` : ""}`, {
       method: "GET",
       headers: buildAuthHeaders(config.langsmithApiKey),
       signal: options?.signal,
       cache: "no-store",
-    }
-  );
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status}`);
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = (await response.json()) as {
+      processes?: RawBackendBgProcess[];
+      pid_alive?: Record<string, boolean>;
+    };
+    Object.assign(pidAlive, data.pid_alive);
+    if (!last) continue;
+    const processes = Array.isArray(data.processes)
+      ? data.processes.map(mapBackendProcess)
+      : [];
+    return { processes, pidAlive };
   }
-  const data = (await response.json()) as {
-    processes?: RawBackendBgProcess[];
-    pid_alive?: Record<string, boolean>;
-  };
-  const processes = Array.isArray(data.processes)
-    ? data.processes.map(mapBackendProcess)
-    : [];
-  const pidAlive =
-    data.pid_alive && typeof data.pid_alive === "object" ? data.pid_alive : {};
-  return { processes, pidAlive };
 }
 
 export async function fetchBackgroundProcesses(
