@@ -2819,7 +2819,47 @@ button {
   background-color: var(--canvas-bg);
 }
 
+/* A titled chat has one fade for both messages and traces. While the title
+   is unavailable, keep the fade local to the trace. Bot and task headers
+   provide their own overlays. */
+.chat-content:not(:has(> .bot-head, > .task-conversation-chips)) {
+  .chat-workspace-controls:has(> .chat-thread-title)::after,
+  &:not(:has(.chat-thread-title)) .chat-trace::before {
+    content: "";
+    pointer-events: none;
+    background: linear-gradient(to bottom, color-mix(in srgb, var(--canvas-bg) 90%, transparent), transparent);
+    backdrop-filter: blur(12px) saturate(135%);
+    mask-image: linear-gradient(to bottom, black, rgb(0 0 0 / 60%) 45%, transparent);
+  }
+
+  .chat-workspace-controls:has(> .chat-thread-title)::after {
+    position: absolute;
+    inset: 100% 0 auto;
+    /* Match the message list's pt-3 so the first message is clear at rest. */
+    height: 0.75rem;
+  }
+
+  &:not(:has(.chat-thread-title)) .chat-trace {
+    overflow-y: clip;
+
+    &::before {
+      display: block;
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      /* Leave a transparent tail inside the clip for Chromium's first paint. */
+      height: 2rem;
+      margin: -1.75rem 0 -0.25rem;
+      mask-image: linear-gradient(to bottom, black, rgb(0 0 0 / 60%) 45%, transparent 1.75rem);
+    }
+  }
+}
+
 .chat-content:has(> .task-conversation-chips) {
+  .chat-thread-title {
+    display: none;
+  }
+
   .chat-workspace-controls {
     position: absolute;
     inset: 0 0 auto;

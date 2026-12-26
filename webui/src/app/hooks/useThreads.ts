@@ -41,15 +41,18 @@ export function useThreads(props: {
   status?: ThreadStatus;
   limit?: number;
   loadAll?: boolean;
+  untilThreadId?: string;
+  watchTitles?: boolean;
   runtime?: string;
 }) {
   const pageSize = props.loadAll ? MAX_PAGE_SIZE : props.limit || DEFAULT_PAGE_SIZE;
   const contextRuntime = useRuntimeStatus().agentRuntime;
   const effectiveRuntime = props.runtime ?? contextRuntime;
+  const enabled = props.enabled !== false && effectiveRuntime === "codex";
 
   const threads = useSWRInfinite(
     (pageIndex: number, previousPageData: ThreadItem[] | null) => {
-      if (props.enabled === false || effectiveRuntime !== "codex") return null;
+      if (!enabled) return null;
 
       const config = getConfig();
       if (!config) {
@@ -121,17 +124,34 @@ export function useThreads(props: {
     }
   );
 
+  const { data, size, setSize, isValidating, error, mutate } = threads;
+  // The header and history share a cache unless the sidebar uses a different
+  // sort or status filter. Refresh each query only once per title change.
+  useEffect(() => {
+    if (!enabled || !props.watchTitles) return;
+    const historyKey = JSON.stringify([props.loadAll, pageSize, props.status]);
+    const refresh = (event: Event) => {
+      const refreshed = (event as CustomEvent<Set<string>>).detail;
+      if (refreshed?.has(historyKey)) return;
+      refreshed?.add(historyKey);
+      void mutate();
+    };
+    window.addEventListener(THREAD_TITLE_UPDATED_EVENT, refresh);
+    return () => window.removeEventListener(THREAD_TITLE_UPDATED_EVENT, refresh);
+  }, [enabled, props.watchTitles, props.loadAll, pageSize, props.status, mutate]);
+
   // The list API paginates globally. A project's eighth thread can be on
   // any later page, so fill grouped views progressively in full-size batches.
-  const { data, size, setSize, isValidating, error } = threads;
   useEffect(() => {
     if (!props.loadAll || isValidating || error || data?.length !== size) return;
     const last = data.at(-1);
     if (last?.length !== pageSize) return;
+    // The header shares the sidebar cache, but doesn't need the remaining history.
+    if (props.untilThreadId && data.some(page => page.some(t => t.id === props.untilThreadId))) return;
     // Stop if a server ignores the offset and repeats a full page.
     if (last[0].id === data.at(-2)?.[0]?.id) return;
     void setSize(size + 1);
-  }, [props.loadAll, pageSize, data, size, setSize, isValidating, error]);
+  }, [props.loadAll, props.untilThreadId, pageSize, data, size, setSize, isValidating, error]);
 
   return threads;
 }
@@ -331,11 +351,11 @@ const threadTitleManager = createThreadTitleManager({
   },
 });
 
-export const THREAD_TITLE_UPDATED_EVENT = "jw:thread-title-updated";
+const THREAD_TITLE_UPDATED_EVENT = "jw:thread-title-updated";
 
 function notifyThreadTitleUpdated() {
   if (typeof window !== "undefined") {
-    window.dispatchEvent(new Event(THREAD_TITLE_UPDATED_EVENT));
+    window.dispatchEvent(new CustomEvent(THREAD_TITLE_UPDATED_EVENT, { detail: new Set<string>() }));
   }
 }
 

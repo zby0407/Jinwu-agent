@@ -132,14 +132,18 @@ test("switching conversations discards late details and keeps ordinary assignmen
   await page.route(`**/be/api/tasks/${parent.id}`, route => { pending = route; });
   await page.goto(threadURL);
   await chip(page).click();
+  const title = page.locator(".chat-workspace-controls").getByRole("heading");
+  await expect(title).toBeHidden();
   await expect(page.getByRole("button", { name: /TASK-4/ })).toHaveCount(0);
   await expect.poll(() => Boolean(pending)).toBe(true);
   await page.getByText("太阳风数据整理", { exact: true }).first().click();
   await expect(page).toHaveURL(new RegExp(`threadId=${otherTaskThreadId}`));
   await pending.fulfill({ json: { task: parent, workspace_revision: 1 } }).catch(() => {});
   await expect(page.locator(".task-conversation-chips")).toHaveCount(0);
+  await expect(title).toHaveText("太阳风数据整理");
   await page.getByText("活动区预报误差分析", { exact: true }).first().click();
   await expect(chip(page)).toHaveAttribute("aria-expanded", "false");
+  await expect(title).toBeHidden();
   await page.getByRole("button", { name: /TASK-3/ }).click();
   await expect(page).toHaveURL(new RegExp(`taskId=${backend.tasks[1].id}`));
 });

@@ -1501,7 +1501,7 @@ function TraceMessage({ message }: { message: ThreadMessage }) {
 
   return (
     <MessagePrimitive.Root className="mb-4 flex justify-start">
-      <div className="min-w-0 max-w-full flex-1 text-foreground">
+      <div className="chat-trace min-w-0 max-w-full flex-1 text-foreground">
         <TraceGroupShell
           open={open}
           active={active}

@@ -64,7 +64,7 @@ import {
   projectIdFromWorkspacePath,
 } from "@/lib/projectSelection";
 import { useActiveProjectId, useProjects } from "@/app/hooks/useProjects";
-import { generateAutomaticThreadTitle } from "@/app/hooks/useThreads";
+import { generateAutomaticThreadTitle, useThreads } from "@/app/hooks/useThreads";
 import { useStickToBottom } from "use-stick-to-bottom";
 import { FilesPopover } from "@/app/components/TasksFilesSidebar";
 import { useQueryState } from "nuqs";
@@ -306,6 +306,17 @@ const getStatusIcon = (status: TodoItem["status"], className?: string) => {
       );
   }
 };
+
+const ChatThreadTitle = React.memo(function ChatThreadTitle({ threadId }: { threadId: string }) {
+  const { data } = useThreads({ loadAll: true, untilThreadId: threadId, watchTitles: true });
+  const title = data?.flat().find(thread => thread.id === threadId && thread.kind === "chat")?.title;
+
+  return title ? (
+    <h2 className="chat-thread-title mr-auto min-w-0 truncate text-sm font-medium text-foreground/85" title={title}>
+      {title}
+    </h2>
+  ) : null;
+});
 
 export const CodexChatInterface = React.memo<ChatInterfaceProps>(
   ({
@@ -2097,7 +2108,8 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         <SelectionActionMenu containerRef={scrollRef} />
         <ImageLightbox />
         {onToggleWorkspace && (
-          <div className="chat-workspace-controls relative z-10 flex shrink-0 justify-end px-4 pt-2 sm:px-5">
+          <div className="chat-workspace-controls relative z-10 flex shrink-0 items-center justify-end gap-3 px-4 pt-2 sm:px-5">
+            {threadId && <ChatThreadTitle threadId={threadId} />}
             <button
               id="workspace-sidebar-toggle"
               type="button"
@@ -2109,7 +2121,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
               aria-pressed={Boolean(workspaceOpen)}
               data-testid="workspace-sidebar-toggle"
               className={cn(
-                "inline-flex size-8 items-center justify-center rounded-full border shadow-sm backdrop-blur-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "inline-flex size-8 shrink-0 items-center justify-center rounded-full border shadow-sm backdrop-blur-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 workspaceOpen
                   ? "border-[var(--brand)]/35 bg-[var(--brand)]/10 text-[var(--brand)]"
                   : "border-border/70 bg-background/80 text-muted-foreground hover:bg-accent/80 hover:text-foreground"
