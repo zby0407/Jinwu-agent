@@ -107,8 +107,16 @@ async def solarmonitor_telemetry(request: Request) -> JSONResponse:
         return JSONResponse(
             {"error": f"unknown telemetry instrument: {instrument}"}, status_code=404
         )
+    window = request.query_params.get("window")
+    if window is not None and (window != "7d" or not instrument.startswith("goes-")):
+        return JSONResponse(
+            {"error": "unsupported telemetry window", "code": "invalid_window"},
+            status_code=400,
+        )
     try:
-        result = await asyncio.to_thread(fetch_telemetry, instrument, date)
+        result = await asyncio.to_thread(
+            fetch_telemetry, instrument, date, week=window == "7d"
+        )
     except ValueError as exc:
         return JSONResponse(
             {"error": str(exc), "code": "invalid_date"}, status_code=400

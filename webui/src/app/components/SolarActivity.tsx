@@ -21,6 +21,7 @@ import {
   TelemetryModal,
 } from "@/app/components/solar/SolarTelemetryModal";
 import type { LiveSolarTarget } from "@/lib/solarLive";
+import type { ResearchDraft } from "@/lib/solarData";
 import {
   buildActiveRegionBookmarkInput,
   buildCoronalHoleBookmarkInput,
@@ -28,17 +29,18 @@ import {
   buildDatasetResearchPrompt,
   buildFullDiskBookmarkInput,
   buildSwpcEventBookmarkInput,
-  buildTelemetryBookmarkInput,
   deleteSolarBookmark,
   deleteSolarDataset,
   fetchSolarBookmarks,
   fetchSolarDatasets,
   makeRecordKey,
+  telemetryRangeOf,
   updateSolarDataset,
   upsertSolarBookmark,
   type CreateBookmarkInput,
   type SolarObservationBookmark,
   type SolarResearchDatasetDetail,
+  type TelemetryRange,
 } from "@/lib/solarCollections";
 import {
   MIN_SM_DATE,
@@ -48,6 +50,7 @@ import {
   shiftYmd,
   utcTodayYmd,
   type RegionLookupMatch,
+  type SolarTelemetryResponse,
   type SolarTimeZone,
   type SolarViewMode,
   type TelemetryInstrument,
@@ -56,7 +59,7 @@ import {
 export type SolarTab = "live" | "cycle";
 
 type ActiveModal =
-  | { kind: "telemetry"; instrument: TelemetryInstrument }
+  | { kind: "telemetry"; instrument: TelemetryInstrument; range?: TelemetryRange | null }
   | { kind: "events" }
   | { kind: "motd" }
   | { kind: "help" }
@@ -76,7 +79,7 @@ export function SolarActivity({
   onTab?: (tab: SolarTab) => void;
   liveTarget?: LiveSolarTarget;
   onSelectLive?: (target: LiveSolarTarget) => void;
-  onAskJinwu?: (prompt: string) => void;
+  onAskJinwu?: (draft: ResearchDraft) => void;
 }) {
   const [requestedDate, setRequestedDate] = useState<string | null>(null);
   const [mode, setMode] = useState<SolarViewMode>("index");
@@ -89,7 +92,11 @@ export function SolarActivity({
   const [modal, setModal] = useState<ActiveModal>(null);
   const [warningDismissed, setWarningDismissed] = useState<boolean>(false);
 
-  const [annotationTarget, setAnnotationTarget] = useState<CreateBookmarkInput | null>(null);
+  const [annotation, setAnnotation] = useState<{
+    input: CreateBookmarkInput;
+    live?: SolarTelemetryResponse["live"];
+  } | null>(null);
+  const annotationTarget = annotation?.input ?? null;
   const [datasetDialog, setDatasetDialog] = useState<{
     open: boolean;
     initialSelectedIds?: string[];
@@ -173,9 +180,9 @@ export function SolarActivity({
   );
 
   const handleOpenAnnotation = useCallback(
-    (inputOrBookmark: CreateBookmarkInput | SolarObservationBookmark) => {
-      if (isObservationBookmark(inputOrBookmark)) {
-        setAnnotationTarget({
+    (inputOrBookmark: CreateBookmarkInput | SolarObservationBookmark, live?: SolarTelemetryResponse["live"]) => {
+      const input = isObservationBookmark(inputOrBookmark)
+        ? {
           record_key: inputOrBookmark.record_key,
           record_type: inputOrBookmark.record_type,
           date: inputOrBookmark.date,
@@ -188,10 +195,9 @@ export function SolarActivity({
           metadata: inputOrBookmark.metadata,
           note: inputOrBookmark.note,
           tags: inputOrBookmark.tags,
-        });
-      } else {
-        setAnnotationTarget(inputOrBookmark);
-      }
+        }
+        : inputOrBookmark;
+      setAnnotation({ input, live });
     },
     []
   );
@@ -277,6 +283,7 @@ export function SolarActivity({
         setModal({
           kind: "telemetry",
           instrument: (bookmark.instrument as TelemetryInstrument) || "goes-xray",
+          range: telemetryRangeOf(bookmark),
         });
         break;
       case "daily_snapshot":
@@ -351,6 +358,9 @@ export function SolarActivity({
   const handleDateChange = useCallback((nextYmd: string) => {
     setRequestedDate(nextYmd);
     setZoomOn(false);
+    setModal((current) => current?.kind === "telemetry" && current.range
+      ? { kind: "telemetry", instrument: current.instrument }
+      : current);
   }, []);
 
   const handleToday = useCallback(() => {
@@ -957,46 +967,18 @@ export function SolarActivity({
 
       {modal?.kind === "telemetry" && (
         <TelemetryModal
+          key={`${modal.instrument}:${activeDate}`}
           instrument={modal.instrument}
           date={activeDate}
           today={today}
           zone={zone}
-          isBookmarked={bookmarksByKey.has(
-            makeRecordKey({
-              record_type: "telemetry",
-              date: activeDate,
-              instrument: modal.instrument,
-            })
-          )}
-          annotationCount={
-            bookmarksByKey.get(
-              makeRecordKey({
-                record_type: "telemetry",
-                date: activeDate,
-                instrument: modal.instrument,
-              })
-            )?.annotations.length ?? 0
-          }
+          initialRange={modal.range ?? null}
+          bookmarksByKey={bookmarksByKey}
           onChangeInstrument={(instrument) => setModal({ kind: "telemetry", instrument })}
           onDateChange={handleDateChange}
-          onToggleBookmark={(instrument, label) =>
-            void handleToggleBookmark(
-              buildTelemetryBookmarkInput({
-                date: activeDate,
-                instrument,
-                label,
-              })
-            )
-          }
-          onOpenAnnotation={(instrument, label) =>
-            handleOpenAnnotation(
-              buildTelemetryBookmarkInput({
-                date: activeDate,
-                instrument,
-                label,
-              })
-            )
-          }
+          onToggleBookmark={handleToggleBookmark}
+          onOpenAnnotation={handleOpenAnnotation}
+          onAskJinwu={onAskJinwu}
           onClose={() => setModal(null)}
         />
       )}
@@ -1054,9 +1036,10 @@ export function SolarActivity({
       <SolarAnnotationDrawer
         open={Boolean(annotationTarget)}
         target={annotationTarget}
+        live={annotation?.live}
         existingBookmark={activeAnnotationBookmark}
         datasets={datasets}
-        onClose={() => setAnnotationTarget(null)}
+        onClose={() => setAnnotation(null)}
         onSaved={(saved) => {
           void mutateBookmarks(
             (prev) => [saved, ...(prev ?? []).filter((b) => b.id !== saved.id)],
@@ -1071,7 +1054,7 @@ export function SolarActivity({
         }}
         onAddToDataset={handleAddBookmarkToDataset}
         onCreateDatasetFromBookmark={(bookmarkId) => {
-          setAnnotationTarget(null);
+          setAnnotation(null);
           setDatasetDialog({
             open: true,
             initialSelectedIds: [bookmarkId],
@@ -1080,7 +1063,7 @@ export function SolarActivity({
         onAskJinwu={
           onAskJinwu
             ? (prompt) => {
-                setAnnotationTarget(null);
+                setAnnotation(null);
                 onAskJinwu(prompt);
                 toast.success("已将观测记录载入科研对话工作台");
               }

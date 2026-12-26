@@ -5,6 +5,8 @@ import { v4 as uuidv4 } from "uuid";
 import type { ChatMessage as Message } from "@/lib/chatMessage";
 import type { TodoItem } from "@/app/types/types";
 import { bindThreadWorkspace } from "@/lib/workspaceBinding.js";
+import { uploadWorkspaceInputs } from "./useComposerUploads";
+import { formatMessageWithFiles, splitMessageFiles } from "@/lib/chatFeedback";
 import { getActiveProjectId } from "@/lib/projectSelection";
 import { getResearchMode, setResearchMode } from "@/lib/researchMode";
 import { parseReasoningEffort, type ReasoningEffort } from "@/lib/reasoningEffort";
@@ -24,6 +26,7 @@ interface OutgoingTurn {
   threadId: string | null;
   origin: string | null;
   content: string;
+  pendingUpload?: File;
   priorUsers: Set<string>;
   turnId?: string;
   error?: string;
@@ -501,7 +504,6 @@ export function useCodexChat({
     codexFetch(url, init, modelOverride?.model_provider === CHATGPT), [modelOverride]);
 
   const startTurn = useCallback(async (attempt: OutgoingTurn) => {
-    const { content } = attempt;
     const originLoadSeq = threadLoadSeqRef.current;
     const current = () => mountedRef.current && sendingRef.current === attempt &&
       (currentThreadIdRef.current === attempt.threadId || currentThreadIdRef.current === attempt.origin);
@@ -535,10 +537,20 @@ export function useCodexChat({
     }
     await effortWrite.current;
     if (!current()) return;
+    // Generated data belongs to the confirmed turn, not to an editable draft.
+    // Reuse the actual server-assigned name on retry, including collision suffixes.
+    if (attempt.pendingUpload) {
+      const uploaded = await uploadWorkspaceInputs(id, [attempt.pendingUpload]);
+      if (!current()) return;
+      const { body, names } = splitMessageFiles(attempt.content);
+      attempt.content = formatMessageWithFiles(body, [...names.map(name => ({ path: `/inputs/${name}` })), ...uploaded]);
+      delete attempt.pendingUpload;
+      setOutgoing({ ...attempt });
+    }
     setResearchMode(id, researchMode);
     const response = await mutate(`${apiBase()}/api/codex/turns`, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ threadId: id, text: content, cwd, model, provider, researchMode, approvalMode: "auto" }),
+      body: JSON.stringify({ threadId: id, text: attempt.content, cwd, model, provider, researchMode, approvalMode: "auto" }),
     });
     const payload = await response.json().catch(() => null);
     if (!current()) return;
@@ -551,13 +563,14 @@ export function useCodexChat({
     if (!finishedTurns.current.has(payload.turnId)) setActiveTurnId(payload.turnId);
   }, [mutate, modelOverride, selectResponseThread, threadId]);
 
-  const sendMessage = useCallback(async (content: string) => {
+  const sendMessage = useCallback(async (content: string, pendingUpload?: File) => {
     if (sendingRef.current) return;
     const attempt: OutgoingTurn = {
       id: uuidv4(),
       threadId,
       origin: threadId,
       content,
+      pendingUpload,
       priorUsers: new Set(items.filter((item) => item.type === "userMessage").map((item) => item.id)),
     };
     sendingRef.current = attempt;

@@ -5,6 +5,7 @@ import {
   ActionBarPrimitive,
   MessagePrimitive,
   ThreadPrimitive,
+  useAui,
   useAuiState,
   type DataMessagePartProps,
   type ImageMessagePartProps,
@@ -15,8 +16,12 @@ import {
 } from "@assistant-ui/react";
 import { Archive, Bot, Brain, Check, ChevronLeft, ChevronRight, Copy, ExternalLink, Globe, ListChecks, LoaderCircle as Loader2, MessageSquareText, Pencil, PencilLine as FilePenLine, Quote, RotateCcw, Terminal, Undo2, Wrench } from "@/components/kubai-icons";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
+import { GenuiProvider, useGenuiAction } from "@/app/components/GenuiProvider";
 import { ChatAttachment } from "@/app/components/ChatAttachment";
+import { SolarDataReference } from "@/app/components/solar/SolarDataReference";
+import { formatSolarMessage, splitSolarMessage, type SolarReference } from "@/lib/solarData";
 import { splitFeedbackQuotes, splitMessageFiles } from "@/lib/chatFeedback";
+import { parseSwarmCommand } from "@/lib/composerCommands";
 import { dispatchFileLink } from "@/lib/fileLink";
 import { cn } from "@/lib/utils";
 import { copyText } from "@/lib/clipboard";
@@ -59,6 +64,7 @@ type JsonObject = Record<string, unknown>;
 
 type CodexThreadRenderContextValue = {
   threadId: string | null;
+  onSolarQuestion?: (question: string, solar: SolarReference) => void;
   onEditUserMessage?: (messageId: string, text: string) => Promise<void> | void;
   onWithdrawUserMessage?: (messageId: string, text: string) => Promise<void> | void;
   onForkAssistantMessage?: (messageId: string) => Promise<boolean | void> | boolean | void;
@@ -85,11 +91,16 @@ function stringifyDetail(value: unknown): string {
 }
 
 function UserTextPart({ text }: TextMessagePartProps) {
-  const { body: prompt, names } = splitMessageFiles(text);
+  const { threadId, onSolarQuestion } = useContext(CodexThreadRenderContext);
+  const selection = splitSolarMessage(text);
+  const { body: prompt, names } = selection
+    ? { body: selection.text, names: selection.files.map(file => file.name) }
+    : splitMessageFiles(text);
   const feedback = splitFeedbackQuotes(prompt);
   const body = feedback?.body ?? prompt;
   return (
     <>
+      {selection && <SolarDataReference solar={selection.solar} threadId={threadId} onQuestion={onSolarQuestion} />}
       {feedback?.quotes.map((quote, index) => (
         <blockquote
           key={index}
@@ -114,14 +125,31 @@ function UserTextPart({ text }: TextMessagePartProps) {
 }
 
 function AssistantTextPart({ text }: TextMessagePartProps) {
-  const { threadId } = useContext(CodexThreadRenderContext);
+  const { threadId, onSolarQuestion } = useContext(CodexThreadRenderContext);
+  const aui = useAui();
+  const send = useGenuiAction();
+  // A chart in an older answer refers to that turn's snapshot, not the last
+  // attachment in the thread. Skip intermediate trace and progress messages.
+  const followUp = (question: string) => {
+    if (parseSwarmCommand(question)) return send?.(question);
+    const { messages } = aui.thread().getState();
+    for (let i = aui.message().getState().index - 1; i >= 0; i--) {
+      if (messages[i].role !== "user") continue;
+      const selection = splitSolarMessage(userText(messages[i]));
+      if (selection && onSolarQuestion) return onSolarQuestion(question, selection.solar);
+      break;
+    }
+    send?.(question);
+  };
   return (
     <div data-jw-assistant-selectable="true">
-      <MarkdownContent
-        content={text}
-        className="prose-sm max-w-none text-[15px] leading-[1.78] tracking-[0.005em]"
-        genuiSessionId={threadId ?? undefined}
-      />
+      <GenuiProvider onAction={followUp}>
+        <MarkdownContent
+          content={text}
+          className="prose-sm max-w-none text-[15px] leading-[1.78] tracking-[0.005em]"
+          genuiSessionId={threadId ?? undefined}
+        />
+      </GenuiProvider>
     </div>
   );
 }
@@ -1037,15 +1065,18 @@ function TaskActivityMessage({ text }: { text: string }) {
 
 function UserMessage({ message }: { message: ThreadMessage }) {
   const {
+    threadId,
     onEditUserMessage,
     onWithdrawUserMessage,
     messageActionsDisabled,
   } = useContext(CodexThreadRenderContext);
   const text = userText(message);
+  const selection = splitSolarMessage(text);
+  const editable = selection?.text ?? text;
   const local = message.metadata.custom.jwKind;
 
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(text);
+  const [draft, setDraft] = useState(editable);
   const [submitting, setSubmitting] = useState(false);
 
   const submitEdit = async () => {
@@ -1053,7 +1084,7 @@ function UserMessage({ message }: { message: ThreadMessage }) {
     if (!next || submitting || !onEditUserMessage) return;
     setSubmitting(true);
     try {
-      await onEditUserMessage(message.id, next);
+      await onEditUserMessage(message.id, selection ? formatSolarMessage(next, selection.solar, selection.files) : next);
       setEditing(false);
     } catch {
       // The parent reports the transport/runtime error; keep the editor open so
@@ -1074,6 +1105,7 @@ function UserMessage({ message }: { message: ThreadMessage }) {
         )}>
           {editing ? (
             <div>
+              {selection && <SolarDataReference solar={selection.solar} threadId={threadId} />}
               <textarea
                 value={draft}
                 autoFocus
@@ -1085,7 +1117,7 @@ function UserMessage({ message }: { message: ThreadMessage }) {
                     void submitEdit();
                   } else if (event.key === "Escape") {
                     event.preventDefault();
-                    setDraft(text);
+                    setDraft(editable);
                     setEditing(false);
                   }
                 }}
@@ -1096,7 +1128,7 @@ function UserMessage({ message }: { message: ThreadMessage }) {
                 <button
                   type="button"
                   onClick={() => {
-                    setDraft(text);
+                    setDraft(editable);
                     setEditing(false);
                   }}
                   disabled={submitting}
@@ -1140,7 +1172,7 @@ function UserMessage({ message }: { message: ThreadMessage }) {
               title="编辑消息：在气泡内修改并重新发送"
               disabled={messageActionsDisabled || !onEditUserMessage}
               onClick={() => {
-                setDraft(text);
+                setDraft(editable);
                 setEditing(true);
               }}
               className="inline-flex h-7 items-center gap-1 rounded-full px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
@@ -1536,6 +1568,7 @@ function TraceMessage({ message }: { message: ThreadMessage }) {
 
 export const CodexAssistantThread = React.memo(function CodexAssistantThread({
   threadId,
+  onSolarQuestion,
   onEditUserMessage,
   onWithdrawUserMessage,
   onForkAssistantMessage,
@@ -1544,19 +1577,9 @@ export const CodexAssistantThread = React.memo(function CodexAssistantThread({
   messageActionsDisabled,
   getMessageBranches,
   onSelectBranch,
-}: {
-  threadId: string | null;
-  onEditUserMessage?: (messageId: string, text: string) => Promise<void> | void;
-  onWithdrawUserMessage?: (messageId: string, text: string) => Promise<void> | void;
-  onForkAssistantMessage?: (messageId: string) => Promise<boolean | void> | boolean | void;
-  onRegenerateAssistantMessage?: (messageId: string) => Promise<boolean | void> | boolean | void;
-  getRegenerationBlockReason?: (messageId: string) => string | null;
-  messageActionsDisabled?: boolean;
-  getMessageBranches?: CodexThreadRenderContextValue["getMessageBranches"];
-  onSelectBranch?: CodexThreadRenderContextValue["onSelectBranch"];
-}) {
+}: CodexThreadRenderContextValue) {
   return (
-    <CodexThreadRenderContext.Provider value={{ threadId, onEditUserMessage, onWithdrawUserMessage, onForkAssistantMessage, onRegenerateAssistantMessage, getRegenerationBlockReason, messageActionsDisabled, getMessageBranches, onSelectBranch }}>
+    <CodexThreadRenderContext.Provider value={{ threadId, onSolarQuestion, onEditUserMessage, onWithdrawUserMessage, onForkAssistantMessage, onRegenerateAssistantMessage, getRegenerationBlockReason, messageActionsDisabled, getMessageBranches, onSelectBranch }}>
       <ThreadPrimitive.Root className="contents">
         <ThreadPrimitive.Messages>
           {({ message }) => {

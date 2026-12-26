@@ -197,6 +197,34 @@ def test_solarmonitor_http_routes_end_to_end() -> None:
         assert r_bad.status_code == 404
 
 
+@pytest.mark.parametrize(
+    ("instrument", "feed", "days", "energy"),
+    [
+        ("goes-xray", "xrays", 1, "0.1-0.8nm"),
+        ("goes-proton", "integral-protons", 3, ">=10 MeV"),
+        ("goes-electron", "integral-electrons", 3, ">=2 MeV"),
+    ],
+)
+def test_goes_week_window_is_opt_in(instrument, feed, days, energy) -> None:
+    client = TestClient(app)
+    url = f"/api/solarmonitor/telemetry/{instrument}"
+
+    def fake_open(url: str, _limit: int) -> tuple[bytes, str]:
+        value = 7 if url.endswith("-7-day.json") else 1
+        row = {"time_tag": "2026-12-01T00:00:00Z", "energy": energy, "flux": value}
+        return json.dumps([row]).encode(), "application/json"
+
+    with patch.object(sm, "_open", side_effect=fake_open):
+        normal = client.get(url).json()["live"]
+        week = client.get(url, params={"window": "7d"}).json()["live"]
+        assert normal["source_url"].endswith(f"/{feed}-{days}-day.json")
+        assert normal["series"][0]["points"][0][1] == 1
+        assert week["source_url"].endswith(f"/{feed}-7-day.json")
+        assert week["series"][0]["points"][0][1] == 7
+        assert client.get(url, params={"window": "30d"}).status_code == 400
+        assert client.get(url + "?date=20200101&window=7d").json()["live"] is None
+
+
 def test_disk_cache_survives_memory_clear_and_serves_304() -> None:
     png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x01" * 32
     calls = 0

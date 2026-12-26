@@ -856,8 +856,9 @@ def _swpc_json(path: str) -> list[dict[str, Any]]:
     return _cached(f"sm:swpc:{path}", TELEMETRY_TTL, load)
 
 
-def _build_goes_xray_series() -> dict[str, Any]:
-    rows = _swpc_json("json/goes/primary/xrays-1-day.json")
+def _build_goes_xray_series(week: bool) -> dict[str, Any]:
+    path = f"json/goes/primary/xrays-{7 if week else 1}-day.json"
+    rows = _swpc_json(path)
     long_band: dict[int, float | None] = {}
     short_band: dict[int, float | None] = {}
     for row in rows:
@@ -888,12 +889,13 @@ def _build_goes_xray_series() -> dict[str, Any]:
                 "points": [[t, short_band[t]] for t in sorted(short_band)],
             },
         ],
-        "source_url": f"{SWPC_BASE}/json/goes/primary/xrays-1-day.json",
+        "source_url": f"{SWPC_BASE}/{path}",
     }
 
 
-def _build_goes_proton_series() -> dict[str, Any]:
-    rows = _swpc_json("json/goes/primary/integral-protons-3-day.json")
+def _build_goes_proton_series(week: bool) -> dict[str, Any]:
+    path = f"json/goes/primary/integral-protons-{7 if week else 3}-day.json"
+    rows = _swpc_json(path)
     channels = (
         (">=10 MeV", "#dc2626"),
         (">=50 MeV", "#2563eb"),
@@ -918,12 +920,13 @@ def _build_goes_proton_series() -> dict[str, Any]:
         "scale": "log",
         "unit": "pfu",
         "series": series,
-        "source_url": f"{SWPC_BASE}/json/goes/primary/integral-protons-3-day.json",
+        "source_url": f"{SWPC_BASE}/{path}",
     }
 
 
-def _build_goes_electron_series() -> dict[str, Any]:
-    rows = _swpc_json("json/goes/primary/integral-electrons-3-day.json")
+def _build_goes_electron_series(week: bool) -> dict[str, Any]:
+    path = f"json/goes/primary/integral-electrons-{7 if week else 3}-day.json"
+    rows = _swpc_json(path)
     samples: dict[int, float | None] = {}
     for row in rows:
         tag = row.get("time_tag")
@@ -943,7 +946,7 @@ def _build_goes_electron_series() -> dict[str, Any]:
                 "points": [[t, samples[t]] for t in sorted(samples)],
             }
         ],
-        "source_url": f"{SWPC_BASE}/json/goes/primary/integral-electrons-3-day.json",
+        "source_url": f"{SWPC_BASE}/{path}",
     }
 
 
@@ -1021,10 +1024,12 @@ def _build_ace_mag_series() -> dict[str, Any]:
     }
 
 
-_LIVE_BUILDERS: dict[str, Callable[[], dict[str, Any]]] = {
+_GOES_BUILDERS: dict[str, Callable[[bool], dict[str, Any]]] = {
     "goes-xray": _build_goes_xray_series,
     "goes-proton": _build_goes_proton_series,
     "goes-electron": _build_goes_electron_series,
+}
+_ACE_BUILDERS: dict[str, Callable[[], dict[str, Any]]] = {
     "ace-plasma": _build_ace_plasma_series,
     "ace-mag": _build_ace_mag_series,
 }
@@ -1043,7 +1048,11 @@ def fetch_plot(
 
 
 def fetch_telemetry(
-    instrument: str, date: str | None = None, *, now: datetime | None = None
+    instrument: str,
+    date: str | None = None,
+    *,
+    week: bool = False,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     """Return interactive live SWPC time-series (when recent) plus archive plot metadata."""
     if instrument not in _PLOT_SPECS:
@@ -1054,9 +1063,12 @@ def fetch_telemetry(
 
     live_data: dict[str, Any] | None = None
     live_error: str | None = None
-    if recent and instrument in _LIVE_BUILDERS:
+    if recent:
         try:
-            live_data = _LIVE_BUILDERS[instrument]()
+            if instrument in _GOES_BUILDERS:
+                live_data = _GOES_BUILDERS[instrument](week)
+            elif instrument in _ACE_BUILDERS:
+                live_data = _ACE_BUILDERS[instrument]()
         except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
             live_error = str(exc) or exc.__class__.__name__
 
