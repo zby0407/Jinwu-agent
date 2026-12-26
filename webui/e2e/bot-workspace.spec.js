@@ -171,11 +171,19 @@ test("bot task activity messages are not shown as user input", async ({ page }) 
 
 test("bot streams into one bubble until a tool separates replies and keeps one folded process", async ({ page }) => {
   await mockBotBackend(page);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.addInitScript(() => {
     window.EventSource = class {
       constructor() { window.events = this; }
       close() {}
     };
+    // Capture even short-lived entry animations at insertion, before assertions run.
+    window.bubbleEntries = new Set();
+    new MutationObserver(() => {
+      for (const bubble of document.querySelectorAll('[data-testid="bot-agent-bubble"]')) {
+        for (const animation of bubble.getAnimations()) window.bubbleEntries.add(animation);
+      }
+    }).observe(document, { childList: true, subtree: true });
   });
   const turnId = "comparison";
   const items = [
@@ -190,6 +198,7 @@ test("bot streams into one bubble until a tool separates replies and keeps one f
   const toggle = chat.getByRole("button", { name: /展开过程|收起过程/ });
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
   await expect(chat.getByRole("status")).toHaveText("正在查看任务进度");
+  expect(await page.evaluate(() => window.bubbleEntries.size)).toBe(0);
   await toggle.focus();
   const emit = (...events) => page.evaluate(batch => {
     for (const event of batch) window.events.onmessage({ data: JSON.stringify(event) });
@@ -241,9 +250,22 @@ test("bot streams into one bubble until a tool separates replies and keeps one f
   await expect(chat.getByRole("button", { name: "重新生成回答" })).toHaveCount(1);
   await toggle.click();
   await expect(bubbles).toHaveText([...updates, answer.text]);
+  expect(await page.evaluate(() => window.bubbleEntries.size)).toBe(3);
+
+  // Hold history until the loading state has painted on a fresh page.
+  let release;
+  const history = new Promise(resolve => { release = resolve; });
+  await page.route(`**/be/api/codex/threads/${botThreadId}`, async route => {
+    await history;
+    await route.fallback();
+  });
   await page.reload();
+  await expect(chat.getByText("加载中…", { exact: true })).toBeVisible();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  release();
   await expect(bubbles).toHaveText([...updates, answer.text]);
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(await page.evaluate(() => window.bubbleEntries.size)).toBe(0);
 });
 
 test("Bot only exposes actions for the hovered message and keeps them reachable", async ({ page }) => {

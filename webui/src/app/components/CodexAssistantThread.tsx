@@ -1381,7 +1381,7 @@ function AssistantMessage({ message }: { message: ThreadMessage }) {
   return (
     <MessagePrimitive.Root className={isBotReply ? "bot-message flex justify-start" : "mb-6 flex justify-start"}>
       <div className="min-w-0 w-full flex-1 text-foreground">
-        {isBotReply ? <BotBubble actionable={showActions}>{parts}</BotBubble> : parts}
+        {isBotReply ? <BotBubble id={message.id} actionable={showActions}>{parts}</BotBubble> : parts}
         {showActions && message.id && (
           <AssistantReplyActionBar
             key={`codex-actions:${threadId ?? "new"}:${message.id}`}

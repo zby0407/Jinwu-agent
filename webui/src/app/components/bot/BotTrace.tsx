@@ -49,11 +49,17 @@ export function BotBubbleMotion({ children }: { children: ReactNode }) {
   return <BotBubbleRef.Provider value={enter}>{children}</BotBubbleRef.Provider>;
 }
 
-export function BotBubble({ children, live, actionable }: { children: ReactNode; live?: boolean; actionable?: boolean }) {
+export function BotBubble({ id, children, live, actionable }: {
+  id: string;
+  children: ReactNode;
+  live?: boolean;
+  actionable?: boolean;
+}) {
   const bubbleRef = useContext(BotBubbleRef);
   return (
     <div
       ref={bubbleRef}
+      data-bubble-id={id}
       tabIndex={actionable ? -1 : undefined}
       data-testid="bot-agent-bubble"
       role={live ? "status" : undefined}
@@ -116,11 +122,13 @@ export function BotTrace({ message, status, isFailed, Text, children }: {
     <MessagePrimitive.Root className="mb-2 min-w-0">
       <div className="bot-updates space-y-1">
         {bubbles.map((bubble, index) => (
-          <BotBubble key={bubble.id} live={running && index === bubbles.length - 1}>
+          <BotBubble key={bubble.id} id={bubble.id} live={running && index === bubbles.length - 1}>
             <Text text={bubble.text} />
           </BotBubble>
         ))}
-        {running && !bubbles.length && <BotBubble live>{progress}</BotBubble>}
+        {running && !bubbles.length && message.role === "assistant" && (
+          <BotBubble id={`progress:${message.metadata.runId}`} live>{progress}</BotBubble>
+        )}
       </div>
       <button
         type="button"

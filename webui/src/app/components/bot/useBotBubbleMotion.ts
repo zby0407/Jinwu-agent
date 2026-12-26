@@ -1,19 +1,27 @@
-import { createContext, useCallback, useEffect, useRef, type RefCallback } from "react";
+import { createContext, useCallback, useRef, type RefCallback } from "react";
+import { useChatContext } from "@/providers/ChatProvider";
 
 export const BotBubbleRef = createContext<RefCallback<HTMLDivElement> | null>(null);
 
 export function useBotBubbleMotion() {
-  const ready = useRef(false);
+  const { codexItems, codexActiveTurnId } = useChatContext();
+  // ChatInterface mounts the keyed list after loading the snapshot. The
+  // assistant runtime may publish those same items to the DOM much later.
+  const seen = useRef<Set<string> | null>(null);
+  if (!seen.current) {
+    seen.current = new Set(codexItems.map(item => String(item.id)));
+    if (codexActiveTurnId) seen.current.add(`progress:${codexActiveTurnId}`);
+  }
   const sending = useRef<Animation | null>(null);
-  useEffect(() => {
-    // The runtime publishes the loaded history from its parent effect, after
-    // the message list mounts. Skip that entire first frame, including refs.
-    const frame = requestAnimationFrame(() => { ready.current = true; });
-    return () => cancelAnimationFrame(frame);
-  }, []);
 
   return useCallback((node: HTMLDivElement | null) => {
-    if (!node || !ready.current || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (!node) return;
+    const id = node.dataset.bubbleId;
+    if (id) {
+      if (seen.current?.has(id)) return;
+      seen.current?.add(id);
+    }
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const outgoing = node.classList.contains("chat-user-message");
     if (outgoing && !node.dataset.sending) {
       // A server echo can replace the optimistic node mid-flight with a new ID.
