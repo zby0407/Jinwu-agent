@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import re
 import sqlite3
 import threading
 import time
@@ -28,6 +27,7 @@ from jw.workspace_git import checkpoint_workspace_git, ensure_workspace_git
 from .chatgpt import CHATGPT, ChatGPTSession, require_local_chat
 from .client import CodexAppServerClient, CodexRpcError
 from .hook import _bot_instructions, _update_research_question
+from .network import requested_network as _user_requested_network_access
 from .tool_menu import progressive_enabled, thread_tools
 from .process import (
     MIN_CODEX_VERSION,
@@ -122,44 +122,6 @@ def _check_response(response: dict, mapped: tuple[str, str] | None) -> None:
         raise UnsupportedCodexModelError("执行服务未确认所选模型账号，已取消请求。")
 
 
-_NETWORK_OPT_OUT_MARKERS = (
-    "只用本地",
-    "仅用本地",
-    "仅使用本地",
-    "只使用本地",
-    "只用附件",
-    "不要下载",
-    "禁止联网",
-    "不联网",
-    "不要访问网络",
-    "离线",
-    "local only",
-    "不要联网",
-    "不用联网",
-    "无需联网",
-    "不需要联网",
-    "离线完成",
-    "offline",
-    "do not use the network",
-    "no internet",
-)
-_NETWORK_REQUEST_MARKERS = (
-    "联网",
-    "下载",
-    "在线检索",
-    "在线搜索",
-    "公开数据",
-    "公开来源",
-    "http://",
-    "https://",
-    "download",
-    "online",
-    "internet",
-    "web search",
-    "fetch ",
-)
-
-
 def _workspace_permissions(cwd: str) -> dict[str, Any]:
     root = Path(cwd)
     if root.parent.name != "runs" and not (root / "inputs").is_dir():
@@ -181,34 +143,6 @@ def _workspace_permissions(cwd: str) -> dict[str, Any]:
             },
         }
     }
-
-
-def _user_requested_network_access(text: str) -> bool:
-    """Whether the user explicitly asked this turn to use the network."""
-    text = text.partition("\n\nWorkspace files uploaded for this request:")[0]
-    if text.startswith("请处理以下任务，并把进度和最终结果写回任务卡片。"):
-        try:
-            task, _ = json.JSONDecoder().raw_decode(
-                text.split("任务上下文 JSON\n", 1)[1]
-            )
-            if isinstance(task.get("network"), bool):
-                return task["network"]
-            text = " ".join(
-                str(task.get(k) or "") for k in ("title", "description", "instructions")
-            )
-        except (IndexError, ValueError, AttributeError):
-            return False
-    if re.search(
-        r"(?:不(?:要|必|允许|能|用|需(?:要)?)?|禁止|无需|勿)(?:使用|从|访问|查找)?(?:联网|下载|公开来源|公开数据|上网)",
-        text,
-    ):
-        return False
-    lowered = text.lower()
-    if any(marker in lowered or marker in text for marker in _NETWORK_OPT_OUT_MARKERS):
-        return False
-    return any(
-        marker in lowered or marker in text for marker in _NETWORK_REQUEST_MARKERS
-    )
 
 
 def _text_from_user_content(content: Any) -> str:
@@ -909,8 +843,10 @@ class CodexRuntimeService:
         except Exception:
             pass
         approval_policy = "never"
-        online = scope.get("mode") != "notification" and _user_requested_network_access(
-            command or text
+        online = (
+            scope.get("mode", "execute") == "execute"
+            and not scope.get("retired")
+            and _user_requested_network_access(command or text)
         )
         # Codex retains effort across turns. Explicitly restore the configured
         # default when a conversation stops overriding it.
@@ -953,6 +889,7 @@ class CodexRuntimeService:
                 network=params.get("permissions") == "jw-online"
                 or bool(params.get("sandboxPolicy", {}).get("networkAccess")),
                 question=scope.get("goal") or text,
+                request=command or text,
                 uploads=scope.get("inputs") or uploaded_paths(text),
             )
 

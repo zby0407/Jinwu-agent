@@ -208,14 +208,17 @@ def test_shared_tools_and_presets_do_not_expand_whitelists():
 
 
 def test_direct_adapter_keeps_public_defaults_and_host_identity(tmp_path, monkeypatch):
-    def capture(tool, values, config, timeout_seconds):
+    def capture(tool, values, config=None, *, timeout_seconds):
         return values, timeout_seconds
 
     monkeypatch.setattr(bridge, "_invoke_tool", capture)
     assert bridge.jw_kb_context("planning")[0]["limit"] == 8
     values, timeout = bridge.jw_kb_probe_run("entry", workspace=str(tmp_path))
     assert values["agent"] == "codex" and values["argv"] == [] and timeout == 630
-    assert bridge.jw_lit_search("offline")[1] == 25
+    assert bridge.jw_lit_fetch("cached", workspace=str(tmp_path))[1] == 25
+    state = {"thread_id": "main", "network": True, "request": "请联网检索日冕环。"}
+    monkeypatch.setattr(bridge, "_wiki_caller", lambda *_: (tmp_path, state, "turn"))
+    assert bridge.jw_lit_search("coronal loop damping")[1] == 25
     with pytest.raises(TypeError):
         bridge.jw_kb_read("entry", agent="critic-agent")
 

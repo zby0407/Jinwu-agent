@@ -12,6 +12,8 @@ from contextlib import closing
 from contextvars import ContextVar
 from pathlib import Path
 
+from .network import local_only, request_text
+
 
 active_session = ContextVar("jw_session", default="")
 
@@ -80,6 +82,7 @@ def save_scope(
     thread_id: str = "",
     network: bool = False,
     question: str = "",
+    request: str = "",
     uploads: list[str] | None = None,
 ) -> None:
     """Store turn authority outside the writable run. Never key it on cwd alone."""
@@ -88,11 +91,18 @@ def save_scope(
     thread_id = thread_id or scope["thread_id"]
     if scope and scope["thread_id"] != thread_id:
         raise ValueError("研究范围与会话不符")
+    current = request_text(request or scope.get("request") or question)
     state = dict(
         thread_id=thread_id,
         session_id=session_id,
         scope=scope,
-        network=network,
+        network=(
+            network is True
+            and scope.get("mode", "execute") == "execute"
+            and not scope.get("retired")
+            and not local_only(current)
+        ),
+        request=current[:4200],
         question=question[:4200],
         uploads=uploads or [],
     )
@@ -115,6 +125,8 @@ def session_state(workspace: Path | None, session_id: str) -> dict:
     state = _read_control(_control_path(Path(root), workspace, "thread", thread))
     if state.get("session_id") != session_id or state.get("thread_id") != thread:
         return {}
+    if not state.get("request"):
+        state["network"] = False
     return state
 
 

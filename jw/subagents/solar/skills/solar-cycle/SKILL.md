@@ -66,9 +66,15 @@ force every specialist to run:
   inspect registered inputs, validate the design, prepare/execute immutable
   attempts, verify results, and finalize. Embedded copies of unbound input data
   are invalid.
-- `solar-knowledge`: bind the parent research question and task-supplied distillation
-  focus before literature search. Use `lit_bind_task → lit_search → lit_fetch →
-  lit_distill`; do not bypass it with a generic knowledge proposal.
+- `solar-knowledge` is read-only. Compare the existing claim and its range with
+  frozen evidence; report what cannot be inferred, counterevidence and the next
+  discriminating check. Treat `pending_evidence` as limits, not findings. Only
+  an authorized parent records impacts or binds a new candidate focus; never
+  bypass quote grounding with a generic proposal.
+  If a gap, disagreement or counterexample changes the current decision,
+  return the question to the parent. The parent can use `jw_lit_inquire` then
+  `jw_lit_compare` for one in-scope check, local first, public academic terms
+  only with this turn's network permission. No background follow-on task.
 
 Parent agents accept honest draft, partial, checkpointed, published, and blocked
 results. They must not describe a draft as published, repackage prose as an

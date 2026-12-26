@@ -112,6 +112,9 @@ RESEARCH_GROUPS = {
         "jw_kb_benchmark_audit",
     ),
     "literature": (
+        "jw_lit_inquire",
+        "jw_lit_compare",
+        "jw_lit_impact_record",
         "jw_lit_bind_task",
         "jw_lit_bundle_build",
         "jw_lit_bundle_read",

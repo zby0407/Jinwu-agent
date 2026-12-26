@@ -77,6 +77,7 @@ def run_bot_tool(
         root = Path(base).expanduser().resolve()
         from jw.bot.research import COMMAND_OPERATIONS, authorize_swarm
         from jw.bot.service import bot_actor, bot_thread_id
+        from jw.codex_runtime.network import public_searches
 
         service = TaskService(root)
         actor = bot_actor(root)
@@ -99,7 +100,9 @@ def run_bot_tool(
             actor = authorize_swarm(
                 service, thread_id, turn, operation, arguments, wake
             )
-            if operation == "swarm_survey" and not turn.get("network"):
+            if operation == "swarm_survey" and not public_searches(
+                turn, arguments.get("queries")
+            ):
                 arguments = {**arguments, "allow_network": False}
         if operation == "schedule":
             from jw.bot.schedule import handle_schedule
@@ -167,7 +170,11 @@ def run_bot_tool(
                 to_year=int(arguments.get("to_year") or 0),
                 sort=str(arguments.get("sort") or "recent"),
                 include_kb=bool(arguments.get("include_kb", True)),
-                allow_network=bool(arguments.get("allow_network", True)),
+                allow_network=(
+                    arguments.get("allow_network", True) is True
+                    and not wake
+                    and public_searches(turn or {}, queries)
+                ),
                 kb_query_text=str(arguments.get("query") or ""),
             )
         if operation == "swarms":

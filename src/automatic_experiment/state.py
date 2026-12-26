@@ -88,10 +88,13 @@ def exclusive_file_lock(path: Path) -> Iterator[None]:
 def task_workspace(root: str | Path) -> Iterator[None]:
     """Scope automatic-experiment persistence to one parent task workspace."""
 
+    from knowledge_base.scope import project_scope
+
     resolved = Path(root).expanduser().resolve()
     token = _TASK_WORKSPACE_ROOT.set(resolved)
     try:
-        yield
+        with project_scope(resolved):
+            yield
     finally:
         _TASK_WORKSPACE_ROOT.reset(token)
 

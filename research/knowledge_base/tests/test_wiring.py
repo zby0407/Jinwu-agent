@@ -21,6 +21,7 @@ for candidate in (str(SRC), str(ROOT)):
         sys.path.insert(0, candidate)
 
 from knowledge_base import service as kb_service  # noqa: E402
+from knowledge_base.scope import project_scope  # noqa: E402
 from knowledge_base.store import KnowledgeStore  # noqa: E402
 from research_planner.harness import (  # noqa: E402
     build_natural_planner_request,
@@ -46,6 +47,7 @@ class WiringTestCase(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="kb_wiring_test_")
+        self.enterContext(project_scope(self.tmp))
         self._old_env = {
             key: os.environ.get(key) for key in ("JW_DATA_DIR", "JW_KB_EXPORT_DIR")
         }
@@ -330,28 +332,29 @@ class TestExperimentGroundingGate(WiringTestCase):
 # ----------------------------------------------------------------------
 class TestFinalizeWriteback(WiringTestCase):
     def test_finalize_writes_finding_candidate_back(self):
+        from automatic_experiment import executor
         from automatic_experiment import service as exp_service
         from research.experiment.tests import helpers as exp_helpers
 
+        runtime = executor.runtime_environment_snapshot()
+        if not runtime["ready"]:
+            self.skipTest(
+                "experiment sandbox prerequisites unavailable: "
+                f"{runtime['diagnostic'] or runtime['package_mismatches'] or 'missing launcher'}"
+            )
         req = exp_helpers.request(task_name="unit_kb_writeback")
         run_id, attempt_id = exp_helpers.create_ready_run(req)
         self.addCleanup(lambda: TestExperimentGroundingGate._cleanup_run(run_id))
-        # 本用例验证的是 finalize 写回契约，不是沙箱本身。沙箱后端按平台分化
-        # （macOS seatbelt / Linux bubblewrap / Windows WSL bridge）：缺少后端或
-        # 宿主拒绝执行时 execute() 返回非零退出码，不支持该平台时直接抛
-        # ExecutionError。两种情况都跳过，而不是假装写回契约已被验证。
-        try:
-            executed = exp_service.execute(run_id, attempt_id)
-        except Exception as exc:  # backend availability is environmental
-            self.skipTest(f"experiment sandbox unavailable in this environment: {exc}")
-        exit_code = executed.get("execution_facts", {}).get("host_process_exit_code")
-        if exit_code not in (None, 0):
-            self.skipTest(
-                f"experiment sandbox unavailable in this environment "
-                f"(host exit {exit_code})"
-            )
+        executed = exp_service.execute(run_id, attempt_id)
+        facts = executed["execution_facts"]
+        self.assertEqual(facts["host_process_exit_code"], 0, executed["diagnostic"])
+        self.assertEqual(facts["sandbox_exit_code"], 0)
+        self.assertEqual(facts["execution_backend"], runtime["execution_backend"])
         preview = exp_service.verify(run_id, attempt_id, None)
         self.assertEqual(preview["status"], "assessment_required")
+        self.assertEqual(
+            preview["verified_artifact_evidence"][0]["parsed_json"]["mean"], 2.5
+        )
         verified = exp_service.verify(run_id, attempt_id, exp_helpers.assessment())
         self.assertEqual(verified["outcome"], "completed_interpretable")
 

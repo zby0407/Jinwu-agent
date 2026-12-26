@@ -16,6 +16,15 @@ if str(SRC) not in sys.path:
 from automatic_experiment import executor  # noqa: E402
 
 
+def test_macos_snapshot_identifies_execution_backend_even_without_python(monkeypatch):
+    monkeypatch.setattr(executor, "IS_MACOS", True)
+    monkeypatch.setattr(executor.sandbox_macos, "sandbox_python", lambda: None)
+    runtime = executor.runtime_environment_snapshot()
+    assert not runtime["ready"]
+    assert runtime["host_os"] == "macos"
+    assert runtime["execution_backend"] == runtime["backend"] == "macos_seatbelt"
+
+
 def test_windows_uses_registered_default_or_explicit_distribution(monkeypatch):
     monkeypatch.setattr(executor, "IS_WINDOWS", True)
     monkeypatch.delenv("AE_WSL_DISTRO", raising=False)
