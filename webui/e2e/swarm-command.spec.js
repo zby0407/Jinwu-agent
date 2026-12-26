@@ -3,6 +3,7 @@ import { botThreadId, mockBotBackend, normalThreadId } from "./helpers/bot-backe
 
 const renders = process.env.SWARM_SCREENSHOT_DIR;
 const composer = page => page.getByRole("textbox", { name: "消息", exact: true });
+const highlight = page => page.locator("[data-jw-composer-command]");
 const send = page => page.getByRole("button", { name: "发送消息", exact: true });
 const quote = "/swarm 确认启动";
 
@@ -33,10 +34,12 @@ for (const bot of [false, true]) {
     if (renders) await page.screenshot({ path: `${renders}/${view}-menu.png`, animations: "disabled" });
     await input.fill(bot ? "/ sw" : "/sw");
     await expect(option).toHaveAttribute("aria-selected", "true");
+    await expect(highlight(page)).toHaveCount(0);
     if (renders) await page.screenshot({ path: `${renders}/${view}-suggestion.png`, animations: "disabled" });
     if (bot) await option.click();
     else await input.press("Tab");
     await expect(input).toHaveValue("/swarm ");
+    await expect(highlight(page)).toHaveText("/swarm");
     await expect(input).toBeFocused();
     await expect(page.getByText(/请填写研究任务，例如/)).toBeVisible();
     if (renders) await page.screenshot({ path: `${renders}/${view}-completion.png`, animations: "disabled" });
@@ -51,11 +54,59 @@ for (const bot of [false, true]) {
     expect(turns()).toEqual([]);
     const text = bot ? "/ swarm 先出方案：优化校准，等我审核" : "/swarm 针对当前模型提出两个创新点并行验证";
     await input.fill(text);
+    await expect(highlight(page)).toHaveText(bot ? "/ swarm" : "/swarm");
     if (bot) await send(page).click();
     else await input.press("Enter");
     await expect.poll(turns).toEqual([expect.objectContaining({ threadId: bot ? botThreadId : normalThreadId, text })]);
+    await expect(highlight(page)).toHaveCount(0);
   });
 }
+
+test("editing a goal highlights just the command and sends only the committed objective", async ({ page }) => {
+  const turns = await setup(page, false);
+  const goals = [];
+  await page.route("**/be/api/codex/goal", route => {
+    goals.push(route.request().postDataJSON());
+    return route.fulfill({ json: {} });
+  });
+  const input = composer(page);
+  await input.pressSequentially("/goal");
+  await expect(highlight(page)).toHaveText("/goal");
+  await input.press("Backspace");
+  await expect(highlight(page)).toHaveCount(0);
+  await page.getByRole("option", { name: /^\/goal / }).click();
+  await expect(input).toHaveValue("/goal ");
+  const objective = "整理 /swarm 的结果";
+  await page.keyboard.insertText(objective);
+  await input.dispatchEvent("keydown", { key: "Enter", keyCode: 229, isComposing: true });
+  await expect(input).toHaveValue(`/goal ${objective}`);
+  await expect(highlight(page)).toHaveText("/goal");
+  expect(goals).toEqual([]);
+  await input.press("Enter");
+  await expect.poll(() => goals).toEqual([{ threadId: normalThreadId, action: "set", objective }]);
+  await expect(highlight(page)).toHaveCount(0);
+  expect(turns()).toEqual([]);
+});
+
+test("a path, example, disabled option or invalid argument is not a command", async ({ page }) => {
+  await setup(page, false);
+  const input = composer(page);
+  for (const text of [
+    "/Users/me/goal", "/goal/report", "/swarm.md", "/swarm任务", "解释 /goal",
+    "/unknown", "/plan", "/usage extra", "/model a b c",
+  ]) {
+    await input.fill(text);
+    await expect(highlight(page), text).toHaveCount(0);
+  }
+  await input.fill("/review");
+  await expect(highlight(page)).toHaveText("/review");
+  await input.press("Escape");
+  await expect(highlight(page)).toHaveCount(0);
+  await input.fill("  / SwArM 比较数据");
+  await expect(highlight(page)).toHaveText("/ SwArM");
+  await input.fill("/model reset");
+  await expect(highlight(page)).toHaveText("/model");
+});
 
 test("ordinary language, embedded examples and explicit confirmation keep their original text", async ({ page }) => {
   await page.addInitScript(() => {
@@ -112,7 +163,10 @@ for (const command of [true, false]) {
       document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, clientX: rect.x, clientY: rect.y }));
     });
     await page.locator("[data-jw-selection-action=quote]").click();
+    await input.fill("/goal 总结这段话");
+    await expect(highlight(page)).toHaveCount(0);
     await input.fill("/swarm");
+    await expect(highlight(page)).toHaveText("/swarm");
     await send(page).click();
     await expect(page.getByText("请在 /swarm 后填写研究任务。").first()).toBeVisible();
     await expect(page.locator("[data-jw-pending-quote]")).toHaveCount(1);
