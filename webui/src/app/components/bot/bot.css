@@ -11,6 +11,8 @@
   color: var(--text-primary);
 }
 .chat-content:has(> .bot-head) {
+  --bot-blue: light-dark(#0072eb, #0072e5);
+
   .bot-head {
     position: absolute;
     inset: 0 0 auto;
@@ -54,9 +56,132 @@
   [data-jw-chat-scroll-root] {
     padding-top: 4.5rem;
   }
+  :is(.chat-user-message, .bot-incoming) {
+    --bubble-fill: light-dark(#e9e9eb, #2c2c2e);
+    background-color: var(--bubble-fill);
+    position: relative;
+    max-width: 82%;
+    border-radius: 20px;
+    padding: 8px 15px;
+    font-size: 16px;
+    line-height: 1.45;
+    box-shadow: none;
+    transform-origin: bottom left;
+
+    > p, .prose { font-size: inherit; line-height: inherit; }
+
+    /* Paint the tip outside the bubble without widening its scrollable area. */
+    &::after {
+      content: "";
+      position: absolute;
+      bottom: 0;
+      left: 0;
+      width: 16px;
+      height: 18px;
+      background-color: inherit;
+      box-shadow: -5px 0 var(--bubble-fill);
+      clip-path: path("M0 0 C0 9 0 14 -5 17.6 Q5 18 11 12 L15 0 Z");
+    }
+  }
+  .bot-updates .bot-incoming:not(:last-child)::after { content: none; }
+  .chat-user-message {
+    --bubble-fill: var(--bot-blue);
+    --color-user-message: white;
+    transform-origin: bottom right;
+
+    &::after { left: auto; right: 0; transform: scaleX(-1); }
+
+    :is(blockquote, li > span) {
+      background: rgb(0 0 0 / 12%);
+      color: inherit;
+      svg { color: inherit; }
+    }
+  }
+  .chat-composer-surface {
+    margin-bottom: 6px;
+    padding-inline: 6px;
+    border: 0;
+    background: none;
+    backdrop-filter: none;
+    box-shadow: none;
+
+    [role=separator]:not(:hover) > span { opacity: 0; }
+  }
 }
 .chat-content:has(> .bot-head .bot-paused-note) [data-jw-chat-scroll-root] {
   padding-top: 6.75rem;
+}
+
+.bot-message { margin-bottom: 4px; }
+.bot-message-actions {
+  width: fit-content;
+  max-width: 100%;
+  flex-wrap: wrap;
+  padding-top: 2px;
+  opacity: 0;
+  pointer-events: none;
+}
+.bot-message :is(.chat-user-message, .bot-incoming):hover + .bot-message-actions,
+.bot-message-actions:is(:hover, :has(:focus-visible)) {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: none) {
+  .bot-message:focus-within .bot-message-actions { opacity: 1; pointer-events: auto; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .bot-message-actions { transition: opacity 130ms ease; }
+  /* Avoid flashing a detached receipt while its bubble is still flying in. */
+  .bot-message [data-sending] + [role=status] { animation: fadeIn 120ms 300ms backwards; }
+}
+
+.bot-compose-plus {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  margin-bottom: 2px;
+  border-radius: 50%;
+  background: light-dark(#efeff0, #303035);
+  color: var(--text-secondary);
+}
+.bot-compose-plus:enabled:hover { background: light-dark(#e4e4e7, #404045); }
+.bot-compose-field {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: flex-end;
+  border-radius: 24px;
+  background: var(--canvas-bg);
+  box-shadow: inset 0 0 0 1px light-dark(#c7c7cc, #47474c);
+}
+.bot-compose-field:focus-within { box-shadow: inset 0 0 0 1.5px var(--bot-blue); }
+.bot-compose-field textarea {
+  min-width: 0;
+  flex: 1;
+  padding: 10px 4px 10px 16px;
+  font-size: 16px;
+  caret-color: var(--bot-blue);
+}
+.bot-compose-field > button {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  margin: 5px 5px 5px 0;
+  background: var(--bot-blue);
+  color: white;
+  box-shadow: none;
+}
+.bot-compose-field > button:enabled:hover { filter: brightness(.92); }
+.bot-compose-field > button:disabled { opacity: .5; }
+.bot-compose-tools .chat-composer-control:not(:hover, [aria-expanded=true], [data-tone=warning], [data-tone=error], [data-tone=critical]) {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  color: var(--text-secondary);
+
+  span { color: inherit; }
 }
 
 .bot-identity { display: flex; min-width: 0; align-items: center; gap: 10px; }

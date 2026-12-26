@@ -485,6 +485,7 @@ function HomePageInner({
                     >
                       <CodexChatInterface
                         initialDraft={chatDraft}
+                        botView={botView}
                         emptyState={botView ? <BotEmptyState onUsePrompt={text => { botComposer.current?.setText(text); botComposer.current?.focus(); }} /> : undefined}
                         onComposerReady={botView ? registerBotComposer : undefined}
                         onNavigate={handleDashboardNav}

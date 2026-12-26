@@ -12,6 +12,7 @@ import {
   type ReasoningMessagePartProps,
   type TextMessagePartProps,
   type ThreadMessage,
+  type ToolCallMessagePart,
   type ToolCallMessagePartProps,
 } from "@assistant-ui/react";
 import { Archive, Bot, Brain, Check, ChevronLeft, ChevronRight, Copy, ExternalLink, Globe, ListChecks, LoaderCircle as Loader2, MessageSquareText, Pencil, PencilLine as FilePenLine, Quote, RotateCcw, Terminal, Undo2, Wrench } from "@/components/kubai-icons";
@@ -27,6 +28,8 @@ import { cn } from "@/lib/utils";
 import { copyText } from "@/lib/clipboard";
 import { AssistantForkButton } from "@/app/components/AssistantForkButton";
 import { AssistantWikiIngestButton } from "@/app/components/AssistantWikiIngestButton";
+import { BotBubble, BotBubbleMotion, BotTrace } from "@/app/components/bot/BotTrace";
+import { BotBubbleRef } from "@/app/components/bot/useBotBubbleMotion";
 import { TaskActivityCard } from "@/app/components/bot/TaskActivityCard";
 import { TASK_ACTIVITY_PREFIX } from "@/lib/taskActivity";
 import { SubAgentCallGroup } from "@/app/components/SubAgentCallCard";
@@ -124,7 +127,7 @@ function UserTextPart({ text }: TextMessagePartProps) {
   );
 }
 
-function AssistantTextPart({ text }: TextMessagePartProps) {
+function AssistantTextPart({ text }: { text: string }) {
   const { threadId, onSolarQuestion } = useContext(CodexThreadRenderContext);
   const aui = useAui();
   const send = useGenuiAction();
@@ -156,9 +159,13 @@ function AssistantTextPart({ text }: TextMessagePartProps) {
 
 function TraceTextPart({ text }: TextMessagePartProps) {
   const { threadId } = useContext(CodexThreadRenderContext);
+  const botTrace = useAuiState(state => Boolean(state.message.metadata.custom.botStatus));
   const [open, setOpen] = useState(false);
   const normalized = text.replace(/\s+/g, " ").trim();
-  const foldable = normalized.length > 140 || text.includes("\n");
+  // The streaming placeholder isn't an update. Let even short entries open
+  // in the narrower Bot record dialog, where the preview may be truncated.
+  if (botTrace && !normalized) return null;
+  const foldable = botTrace || normalized.length > 140 || text.includes("\n");
 
   return (
     <TraceStepRow
@@ -434,7 +441,7 @@ function summarizePayload(payload: unknown): string | null {
   return null;
 }
 
-function toolFailed(props: ToolCallMessagePartProps): boolean {
+function toolFailed(props: ToolCallMessagePart): boolean {
   if (props.isError === true) return true;
   const result = isObject(props.result) ? props.result : {};
   if (props.toolName === "commandExecution" && typeof result.exitCode === "number" && result.exitCode !== 0) {
@@ -1074,6 +1081,7 @@ function UserMessage({ message }: { message: ThreadMessage }) {
   const selection = splitSolarMessage(text);
   const editable = selection?.text ?? text;
   const local = message.metadata.custom.jwKind;
+  const bubbleRef = useContext(BotBubbleRef);
 
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(editable);
@@ -1097,12 +1105,17 @@ function UserMessage({ message }: { message: ThreadMessage }) {
   if (text.startsWith(TASK_ACTIVITY_PREFIX)) return <TaskActivityMessage text={text} />;
 
   return (
-    <MessagePrimitive.Root className="group mb-5 flex justify-end">
-      <div className="min-w-0 max-w-[85%]">
-        <div className={cn(
-          "chat-user-message rounded-2xl rounded-br-md px-4 py-2.5 shadow-sm",
-          editing && "w-[min(36rem,72vw)] max-w-full"
-        )}>
+    <MessagePrimitive.Root className={bubbleRef ? "bot-message flex justify-end" : "group mb-5 flex justify-end"}>
+      <div className={bubbleRef ? "flex min-w-0 w-full flex-col items-end" : "min-w-0 max-w-[85%]"}>
+        <div
+          ref={bubbleRef}
+          tabIndex={bubbleRef ? -1 : undefined}
+          data-sending={bubbleRef && local === "sending" ? true : undefined}
+          className={cn(
+            "chat-user-message rounded-2xl rounded-br-md px-4 py-2.5 shadow-sm",
+            editing && "w-[min(36rem,72vw)] max-w-full"
+          )}
+        >
           {editing ? (
             <div>
               {selection && <SolarDataReference solar={selection.solar} threadId={threadId} />}
@@ -1155,7 +1168,7 @@ function UserMessage({ message }: { message: ThreadMessage }) {
             等待确认…
           </div>
         ) : !editing && local !== "failed" && (
-          <ActionBarPrimitive.Root className="mt-1 flex justify-end gap-1 opacity-75 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+          <ActionBarPrimitive.Root className={bubbleRef ? "bot-message-actions flex justify-end gap-1" : "mt-1 flex justify-end gap-1 opacity-75 transition-opacity focus-within:opacity-100 group-hover:opacity-100"}>
             <MessageBranchSwitcher messageId={message.id} kind="消息" />
             <ActionBarPrimitive.Copy
               copiedDuration={1600}
@@ -1283,7 +1296,7 @@ function AssistantReplyActionBar({
   };
 
   return (
-    <div className="mt-1 flex items-center gap-1">
+    <div className={cn("flex items-center gap-1", message.metadata.custom.jwKind === "bot-answer" ? "bot-message-actions" : "mt-1")}>
       <MessageBranchSwitcher messageId={message.id} kind="回答" />
       <button
         type="button"
@@ -1347,24 +1360,28 @@ function AssistantMessage({ message }: { message: ThreadMessage }) {
   const { threadId } = useContext(CodexThreadRenderContext);
   const fullText = extractAssistantText(message);
   const isStreaming = message.status?.type === "running";
-  const isUpdate = message.metadata?.custom?.jwKind === "codex-update";
+  const kind = message.metadata.custom.jwKind;
+  const isBotReply = kind === "bot-answer" && Boolean(fullText);
   const showActions =
-    Boolean(fullText) && !isStreaming && !isUpdate && Boolean(message.id);
+    Boolean(fullText) && !isStreaming && kind !== "codex-update" && Boolean(message.id);
+  const parts = (
+    <MessagePrimitive.Parts
+      components={{
+        Text: AssistantTextPart,
+        Image: CodexImagePart,
+        data: { by_name: { "jw-image": CodexImageDataPart } },
+        Reasoning: ReasoningPart,
+        ToolGroup,
+        ReasoningGroup,
+        tools: { Fallback: CodexAnyToolPart },
+      }}
+    />
+  );
 
   return (
-    <MessagePrimitive.Root className="mb-6 flex justify-start">
+    <MessagePrimitive.Root className={isBotReply ? "bot-message flex justify-start" : "mb-6 flex justify-start"}>
       <div className="min-w-0 w-full flex-1 text-foreground">
-        <MessagePrimitive.Parts
-          components={{
-            Text: AssistantTextPart,
-            Image: CodexImagePart,
-            data: { by_name: { "jw-image": CodexImageDataPart } },
-            Reasoning: ReasoningPart,
-            ToolGroup,
-            ReasoningGroup,
-            tools: { Fallback: CodexAnyToolPart },
-          }}
-        />
+        {isBotReply ? <BotBubble id={message.id} actionable={showActions}>{parts}</BotBubble> : parts}
         {showActions && message.id && (
           <AssistantReplyActionBar
             key={`codex-actions:${threadId ?? "new"}:${message.id}`}
@@ -1475,6 +1492,27 @@ function TraceMessage({ message }: { message: ThreadMessage }) {
   const subAgentRuns = toolParts
     .filter((part) => part.toolName === "jwSubagent")
     .map((part) => toolPartToSubAgentRun(part as ToolCallMessagePartProps));
+  const parts = (
+    <MessagePrimitive.Parts
+      components={{
+        Text: TraceTextPart,
+        Image: CodexImagePart,
+        data: { by_name: { "jw-image": CodexImageDataPart } },
+        Reasoning: ReasoningPart,
+        tools: { Fallback: CodexAnyToolPart },
+      }}
+    />
+  );
+  const subAgents = subAgentRuns.length > 0 && <SubAgentCallGroup runs={subAgentRuns} />;
+  const { botStatus } = message.metadata.custom;
+  if (typeof botStatus === "string") {
+    return (
+      <BotTrace message={message} status={botStatus} isFailed={toolFailed} Text={AssistantTextPart}>
+        {parts}
+        {subAgents}
+      </BotTrace>
+    );
+  }
   const runningTool = runningTraceTool(message);
   const latestTool = runningTool ?? toolParts[toolParts.length - 1];
   const latestLabel = latestTool
@@ -1483,9 +1521,7 @@ function TraceMessage({ message }: { message: ThreadMessage }) {
   const lastToolLabel = toolParts.length
     ? toolTitle(toolParts[toolParts.length - 1] as ToolCallMessagePartProps)
     : null;
-  const hasError = toolParts.some((part) =>
-    toolFailed(part as ToolCallMessagePartProps)
-  );
+  const hasError = toolParts.some(toolFailed);
   const recoveredError = hasError && hasFollowingAnswer;
   const stepCount = message.content.length;
   const elapsedLabel = formatElapsedDuration(traceDurationMs(message));
@@ -1549,18 +1585,10 @@ function TraceMessage({ message }: { message: ThreadMessage }) {
           }
         >
           <div className="space-y-0.5" title={subheading}>
-            <MessagePrimitive.Parts
-              components={{
-                Text: TraceTextPart,
-                Image: CodexImagePart,
-                data: { by_name: { "jw-image": CodexImageDataPart } },
-                Reasoning: ReasoningPart,
-                tools: { Fallback: CodexAnyToolPart },
-              }}
-            />
+            {parts}
           </div>
         </TraceGroupShell>
-        {subAgentRuns.length > 0 && <SubAgentCallGroup runs={subAgentRuns} />}
+        {subAgents}
       </div>
     </MessagePrimitive.Root>
   );
@@ -1568,6 +1596,7 @@ function TraceMessage({ message }: { message: ThreadMessage }) {
 
 export const CodexAssistantThread = React.memo(function CodexAssistantThread({
   threadId,
+  botView,
   onSolarQuestion,
   onEditUserMessage,
   onWithdrawUserMessage,
@@ -1577,16 +1606,19 @@ export const CodexAssistantThread = React.memo(function CodexAssistantThread({
   messageActionsDisabled,
   getMessageBranches,
   onSelectBranch,
-}: CodexThreadRenderContextValue) {
+}: CodexThreadRenderContextValue & { botView?: boolean }) {
+  const messages = (
+    <ThreadPrimitive.Messages>
+      {({ message }) => {
+        if (message.role === "user") return <UserMessage message={message} />;
+        return message.metadata.custom.jwKind === "codex-trace" ? <TraceMessage message={message} /> : <AssistantMessage message={message} />;
+      }}
+    </ThreadPrimitive.Messages>
+  );
   return (
     <CodexThreadRenderContext.Provider value={{ threadId, onSolarQuestion, onEditUserMessage, onWithdrawUserMessage, onForkAssistantMessage, onRegenerateAssistantMessage, getRegenerationBlockReason, messageActionsDisabled, getMessageBranches, onSelectBranch }}>
       <ThreadPrimitive.Root className="contents">
-        <ThreadPrimitive.Messages>
-          {({ message }) => {
-            if (message.role === "user") return <UserMessage message={message} />;
-            return message.metadata.custom.jwKind === "codex-trace" ? <TraceMessage message={message} /> : <AssistantMessage message={message} />;
-          }}
-        </ThreadPrimitive.Messages>
+        {botView ? <BotBubbleMotion key={threadId}>{messages}</BotBubbleMotion> : messages}
       </ThreadPrimitive.Root>
     </CodexThreadRenderContext.Provider>
   );
