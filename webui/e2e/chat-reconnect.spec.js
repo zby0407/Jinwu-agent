@@ -950,7 +950,7 @@ test("codex traces collapse as one group after the final answer", async ({ page,
   await expect(page.getByRole("heading", { name: "最终总结" })).toBeVisible();
 });
 
-test("plain chat fades only the trace at the scroll edge and restores it at the top", async ({ page, baseURL }) => {
+test("the chat title stays clear as the trace and answer fade at the scroll edge", async ({ page, baseURL }) => {
   const answer = CODEX_ITEMS.at(-1);
   await installBackend(page, baseURL, {
     codex: true,
@@ -960,6 +960,8 @@ test("plain chat fades only the trace at the scroll edge and restores it at the 
   // Compare the same text in one browser run, without the animated dot pattern.
   await page.addStyleTag({ content: ".chat-workspace-background { visibility: hidden; }" });
   const root = page.locator("[data-jw-chat-scroll-root]");
+  const title = page.getByRole("heading", { name: "隔离回放测试" });
+  await expect(title).toBeVisible();
   const trace = page.getByRole("button", { name: /执行轨迹/ });
   await expect(page.getByText("观测记录。", { exact: true }).last()).toBeInViewport({ ratio: 1 });
   await root.evaluate(el => el.scrollTop = 0);
@@ -974,15 +976,18 @@ test("plain chat fades only the trace at the scroll edge and restores it at the 
   };
   // Only sample the text side, away from the workspace button's shadow.
   const capture = async row => page.screenshot({ clip: { ...await row.boundingBox(), width: 200 } });
+  const clearTitle = await capture(title);
   const clearStep = await capture(step);
   const clearHeading = await capture(heading);
 
   await scrollToEdge(step);
   expect((await capture(step)).equals(clearStep)).toBe(false);
   await scrollToEdge(heading);
-  expect((await capture(heading)).equals(clearHeading)).toBe(true);
+  expect((await capture(heading)).equals(clearHeading)).toBe(false);
+  expect((await capture(title)).equals(clearTitle)).toBe(true);
   await root.evaluate(el => el.scrollTop = 0);
   expect((await capture(step)).equals(clearStep)).toBe(true);
+  expect((await capture(heading)).equals(clearHeading)).toBe(true);
 });
 
 test("codex native versions switch snapshots without starting turns", async ({ page, baseURL }) => {

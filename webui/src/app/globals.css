@@ -2819,25 +2819,39 @@ button {
   background-color: var(--canvas-bg);
 }
 
-/* Bot and task headers already fade the conversation. Clip the fade to the
-   trace so it can't cover the preceding question or the following answer. */
-.chat-content:not(:has(> .bot-head, > .task-conversation-chips)) .chat-trace {
-  overflow-y: clip;
-
-  &::before {
+/* A titled chat has one fade for both messages and traces. While the title
+   is unavailable, keep the fade local to the trace. Bot and task headers
+   provide their own overlays. */
+.chat-content:not(:has(> .bot-head, > .task-conversation-chips)) {
+  .chat-workspace-controls:has(> .chat-thread-title)::after,
+  &:not(:has(.chat-thread-title)) .chat-trace::before {
     content: "";
-    display: block;
-    position: sticky;
-    top: 0;
-    z-index: 1;
     pointer-events: none;
-    /* Keep the fade above the trace at rest. Leave a transparent tail inside
-       the clip so Chromium paints the sticky layer on the first scroll. */
-    height: 2rem;
-    margin: -1.75rem 0 -0.25rem;
     background: linear-gradient(to bottom, color-mix(in srgb, var(--canvas-bg) 90%, transparent), transparent);
     backdrop-filter: blur(12px) saturate(135%);
-    mask-image: linear-gradient(to bottom, black, rgb(0 0 0 / 60%) 45%, transparent 1.75rem);
+    mask-image: linear-gradient(to bottom, black, rgb(0 0 0 / 60%) 45%, transparent);
+  }
+
+  .chat-workspace-controls:has(> .chat-thread-title)::after {
+    position: absolute;
+    inset: 100% 0 auto;
+    /* Match the message list's pt-3 so the first message is clear at rest. */
+    height: 0.75rem;
+  }
+
+  &:not(:has(.chat-thread-title)) .chat-trace {
+    overflow-y: clip;
+
+    &::before {
+      display: block;
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      /* Leave a transparent tail inside the clip for Chromium's first paint. */
+      height: 2rem;
+      margin: -1.75rem 0 -0.25rem;
+      mask-image: linear-gradient(to bottom, black, rgb(0 0 0 / 60%) 45%, transparent 1.75rem);
+    }
   }
 }
 
