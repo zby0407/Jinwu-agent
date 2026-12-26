@@ -1430,8 +1430,7 @@ class QwenHarnessClient:
         if not queries:
             raise ValueError("queries must not be empty")
         input_text = (
-            f"Research question: {research_question}\nFocus: {focus}\n"
-            + "Queries:\n"
+            "Queries:\n"
             + "\n".join(f"- {query}" for query in queries)
             + "\nSearch first, then extract the original pages. Preserve source URLs and locators."
         )

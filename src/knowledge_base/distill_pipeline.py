@@ -13,7 +13,8 @@ from typing import Any
 
 from . import literature, service
 from .contracts import QUOTE_MAX_WORDS
-from .store import KnowledgeStore
+from .revisit import matching_questions, observation_quote
+from .store import UNDISTILLED, KnowledgeStore
 
 _HIGH_VALUE_SIGNALS: tuple[tuple[str, re.Pattern[str], float], ...] = (
     ("jw_fd", re.compile(r"(?i)\bjw[-_]?fd\b"), 4.5),
@@ -72,14 +73,6 @@ _METRIC_NUMBER_RE = re.compile(
 )
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?。！？])\s+")
 
-_PRIMARY_CONTENT_FIELD = {
-    "concept": "definition",
-    "mechanism": "claim",
-    "data_source": "collection_method",
-    "experiment_paradigm": "design",
-    "hypothesis_template": "structure",
-}
-
 
 def score_lit_source_priority(row: dict[str, Any]) -> tuple[float, list[str]]:
     """Score an undistilled literature source for benchmark/SOTA value."""
@@ -131,19 +124,16 @@ def prioritize_distill_queue(
     limit: int = 15,
     domain: str = "",
 ) -> list[dict[str, Any]]:
-    """Return undistilled preferred sources ranked by scientific & benchmark value."""
+    """Rank distinct undistilled evidence versions, including non-preferred updates."""
 
     limit = max(1, min(int(limit), 50))
     rows = store._conn.execute(
-        """
-        SELECT source_id, family_id, provider, title, authors, year, doi, url,
+        f"""
+        SELECT source_id, family_id, revision, source_version, provider, title, authors, year, doi, url,
                abstract, is_refereed, is_retracted, fetched_at, distilled_entry_id
         FROM lit_sources
-        WHERE COALESCE(is_retracted, 0) = 0
-          AND COALESCE(is_preferred, 1) = 1
-          AND (distilled_entry_id IS NULL OR distilled_entry_id = '')
-          AND abstract IS NOT NULL AND length(trim(abstract)) >= 80
-        ORDER BY COALESCE(year, 0) DESC, source_id DESC
+        WHERE {UNDISTILLED} AND length(trim(abstract)) > 0
+        ORDER BY last_seen_at DESC, COALESCE(year, 0) DESC, source_id DESC
         LIMIT 250
         """
     ).fetchall()
@@ -152,11 +142,6 @@ def prioritize_distill_queue(
     scored: list[tuple[float, dict[str, Any]]] = []
     for raw in rows:
         item = dict(raw)
-        if store._conn.execute(
-            "SELECT 1 FROM lit_distillations WHERE family_id = ? LIMIT 1",
-            (item.get("family_id") or "",),
-        ).fetchone():
-            continue
         score, tags = score_lit_source_priority(item)
         if domain_q == "flare_forecast" and not (
             {"jw_fd", "surya", "swan_sf", "flare_forecast", "cme_limb"} & set(tags)
@@ -180,13 +165,12 @@ def prioritize_distill_queue(
         )
     )
     deduped: list[dict[str, Any]] = []
-    seen_titles: set[str] = set()
+    seen: set[tuple[str, str]] = set()
     for _, item in scored:
-        tkey = re.sub(r"[^a-z0-9]+", " ", str(item.get("title") or "").lower()).strip()
-        if tkey and tkey in seen_titles:
+        key = (item["family_id"], item["revision"])
+        if key in seen:
             continue
-        if tkey:
-            seen_titles.add(tkey)
+        seen.add(key)
         deduped.append(item)
         if len(deduped) >= limit:
             break
@@ -229,21 +213,6 @@ def _extract_verbatim_quote(abstract: str, max_words: int = 32) -> str:
         return best_sentence
     end_pos = matches[cap - 1].end()
     return best_sentence[:end_pos].strip()
-
-
-def _infer_entry_type(title: str, abstract: str, tags: list[str]) -> str:
-    blob = f"{title} {abstract}".lower()
-    if any(
-        k in blob
-        for k in ("dataset", "benchmark", "catalog", "jw-fd", "suryabench", "swan-sf")
-    ):
-        return "data_source"
-    if any(
-        k in blob
-        for k in ("verification", "leakage", "ablation", "pre-registered", "protocol")
-    ):
-        return "experiment_paradigm"
-    return "concept"
 
 
 def _build_task_focus(title: str, tags: list[str]) -> tuple[str, str]:
@@ -300,7 +269,12 @@ def run_distill_batch(
         tags = list(item.get("priority_tags") or [])
         priority_score = float(item.get("priority_score") or 0.0)
 
-        quote = _extract_verbatim_quote(abstract)
+        checks = [
+            (q, passage)
+            for q in matching_questions(item)
+            if (passage := observation_quote(item, q))
+        ]
+        quote = checks[0][1] if checks else _extract_verbatim_quote(abstract)
         if not quote or len(quote.split()) < 4:
             summary["skipped"] += 1
             continue
@@ -314,13 +288,15 @@ def run_distill_batch(
             continue
 
         question, focus = _build_task_focus(title, tags)
+        if checks:
+            question = f"{title[:160]}：{checks[0][0]['question']}"
+            focus = question
         binding = literature.bind_distill_task(question, focus, run_id=run_id)
-        entry_type = _infer_entry_type(title, abstract, tags)
-        primary_field = _PRIMARY_CONTENT_FIELD[entry_type]
+        entry_type = "hypothesis_template"
         year = item.get("year") or ""
-        claim_text = f"[{year}] {title}: {quote}" if year else f"{title}: {quote}"
+        claim_text = f"待核问题：{question} 能否在同一适用范围复核摘要原句「{quote}」？"
         content = {
-            primary_field: {
+            "structure": {
                 "text": claim_text,
                 "quote": quote,
                 "location": "abstract",
@@ -332,7 +308,7 @@ def run_distill_batch(
                 store,
                 source_id,
                 entry_type,
-                title[:180],
+                f"待核：{title[:175]}",
                 content,
                 focus=focus,
                 research_question=question,
@@ -356,59 +332,41 @@ def run_distill_batch(
         impact_ids: list[int] = []
         patch_ids: list[str] = []
         if create_impacts:
-            search_q = f"{title} {' '.join(tags[:4])}"
-            canonical_hits = store.search(search_q, status="canonical", limit=2)
-            for target in canonical_hits:
-                target_id = str(target["id"])
-                target_type = str(target.get("type") or "")
-                target_field = _PRIMARY_CONTENT_FIELD.get(target_type)
-                if not target_field:
+            for check, passage in checks:
+                target_id = check["entry_id"]
+                target = store.get_entry(target_id)
+                if not target or target["status"] != "canonical":
                     continue
-                relation = "qualifies" if "leakage_audit" in tags else "extends"
                 try:
                     impact_res = literature.record_literature_entry_impact(
                         store,
                         source_id=source_id,
                         entry_id=target_id,
-                        relation=relation,
-                        affected_fields=[target_field],
+                        relation="needs_check",
+                        affected_fields=["valid_range"],
                         scope={
                             "year": year,
-                            "priority_score": priority_score,
-                            "tags": tags[:6],
+                            "question": check["question"],
+                            "next_check": check["next_check"],
                         },
-                        quote=quote,
+                        quote=passage,
                         location="abstract",
-                        rationale=(
-                            f"Priority {priority_score:.1f} paper '{title[:100]}' {relation} "
-                            f"canonical entry {target_id}."
-                        ),
-                        confidence="medium" if item.get("is_refereed") else "low",
+                        rationale=check["restriction"],
                     )
                     impact_id = int(impact_res["impact"]["id"])
                     impact_ids.append(impact_id)
                     summary["impacts_recorded"] += 1
 
                     if create_patches and priority_score >= patch_min_priority:
-                        existing_text = str(
-                            (target.get("content") or {}).get(target_field) or ""
-                        )
-                        addition = (
-                            f"\n\n### 文献进展待审补充 ({source_id}, {year})\n"
-                            f'- {title}: "{quote}"'
-                        )
                         patch_res = service.propose_literature_patch(
                             store,
                             impact_id,
-                            field_updates={target_field: existing_text + addition},
-                            rationale=(
-                                f"Automated proposal_only patch from high-priority literature "
-                                f"{source_id} (score={priority_score:.1f}); requires human review."
-                            ),
+                            field_updates={},
+                            valid_range=f"{target['valid_range']}；待核：{check['next_check']}",
+                            rationale=f"仅提议核查适用范围：{source_id}。{check['question']}",
                         )
                         patch_ids.append(str(patch_res["patch"]["patch_id"]))
                         summary["patches_proposed"] += 1
-                    break
                 except Exception as exc:
                     summary["errors"].append(
                         {

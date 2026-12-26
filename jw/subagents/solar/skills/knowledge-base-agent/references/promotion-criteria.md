@@ -1,6 +1,8 @@
 # 晋升标准（§4.9.6 证据门）
 
-candidate → canonical 只有证据门一条路：
+先区分核查对象和程序门禁。教材定义、常数与公式要核原页和勘误；数据版本要核发布记录、
+清单与字段差异，不能用两次阅读充当实验。实验结论才要求独立复现。非实验材料的核查
+交给人工审稿，不填虚构 run，也不因此获得自动晋升。`kb_promote` 的程序门禁保持不变：
 
 1. **显式跨运行复现**（cross_run_reproduction）：通过 `kb_record_reproduction` 为条目
    登记 ≥2 个不同 run_id 的独立证据，每条都要带可定位的 evidence_ref（报告、产物、
@@ -21,7 +23,7 @@ DOI 只证明文献身份，不证明条目主张被直接支持。单篇文献�
 主张被另一个 run 复现时落到同一条 candidate 并自动登记 `entry_reproduction_evidence`
 （evidence_ref 形如 `run://<run_id>/record.json#sha256:<hash>`）；两个独立 run 齐备即由
 编译器调用同一个证据门自动晋升，冲突未解决时同样被阻断。实验主张不需要手工建条或手工
-登记复现——`kb_record_reproduction` 留给文献/概念类条目和补充证据。
+登记复现——`kb_record_reproduction` 只用于补充真正可定位的独立实验。
 
 要点：
 

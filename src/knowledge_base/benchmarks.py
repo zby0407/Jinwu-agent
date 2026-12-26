@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .seed import builtin_wiki_dir
+from .store import KnowledgeStore
 
 SCHEMA_VERSION = "benchmark-registry-v1"
 
@@ -121,6 +122,52 @@ def _record_blob(rec: dict[str, Any]) -> str:
     return " ".join(parts).lower()
 
 
+def _names_dataset(record: dict[str, Any], text: str) -> bool:
+    return any(
+        re.search(rf"(?<![a-z0-9]){re.escape(name)}(?![a-z0-9])", text, re.I)
+        for name in [record["dataset"], *record.get("dataset_aliases", [])]
+        if name
+    )
+
+
+def named_benchmark_dependencies(query: str) -> set[str]:
+    return {
+        entry_id
+        for record in load_benchmark_registry()
+        if _names_dataset(record, query)
+        for entry_id in record.get("wiki_ids", [])
+    }
+
+
+def page_benchmark_dependencies(entry: dict[str, Any]) -> set[str]:
+    """Resolve direct registry links and pages quoting a registered score."""
+    content = entry.get("content") or entry.get("excerpt") or {}
+    scores = [
+        (line, {float(n) for n in values})
+        for line in "\n".join(map(str, content.values())).casefold().splitlines()
+        if (values := re.findall(r"(?<![\d.])\d+\.\d+(?!\d)", line))
+    ]
+    dependencies = set()
+    for record in load_benchmark_registry():
+        ids = record.get("wiki_ids", [])
+        if entry["id"] in ids or any(
+            not numbers.isdisjoint(baseline.get("metrics", {}).values())
+            and (
+                _names_dataset(record, line)
+                or any(
+                    name.casefold() in line
+                    for name in [baseline["name"], *baseline.get("aliases", [])]
+                    if name
+                )
+            )
+            for line, numbers in scores
+            for tier in ("tier1_baselines", "tier2_strong_baselines")
+            for baseline in record.get(tier, [])
+        ):
+            dependencies.update(ids)
+    return dependencies
+
+
 def lookup_benchmarks(
     query: str = "",
     *,
@@ -129,6 +176,7 @@ def lookup_benchmarks(
     domain: str = "",
     limit: int = 6,
     benchmarks_dir: str | Path | None = None,
+    store: KnowledgeStore | None = None,
 ) -> dict[str, Any]:
     """Deterministically look up registered datasets, Tier-1/Tier-2 baselines, and pitfalls."""
 
@@ -195,6 +243,27 @@ def lookup_benchmarks(
         {k: v for k, v in rec.items() if not k.startswith("_")}
         for _, rec in scored[:limit]
     ]
+    if store is not None:
+        from .revisit import dependency_constraints
+
+        for item in matches:
+            checks = dependency_constraints(store, set(item.get("wiki_ids", [])))
+            if checks:
+                item["pending_evidence"] = checks
+                item["known_pitfalls"] = [
+                    note
+                    for note in item.get("known_pitfalls", [])
+                    if not re.search(r"\b(?:TSS|AUC|HSS|F1|MCC)\b.*\d\.\d", note, re.I)
+                ]
+                for tier in ("tier1_baselines", "tier2_strong_baselines"):
+                    item[tier] = [
+                        {
+                            "name": b["name"],
+                            "aliases": b.get("aliases", []),
+                            "metrics": {},
+                        }
+                        for b in item.get(tier, [])
+                    ]
     return {
         "schema_version": SCHEMA_VERSION,
         "status": "ok" if matches else "empty",
@@ -225,6 +294,7 @@ def audit_claim_against_benchmarks(
     input_modality: str = "",
     claim_text: str = "",
     benchmarks_dir: str | Path | None = None,
+    store: KnowledgeStore | None = None,
 ) -> dict[str, Any]:
     """Audit an experiment's baselines, protocol, and wording against the SOTA registry.
 
@@ -239,6 +309,7 @@ def audit_claim_against_benchmarks(
         task=task,
         limit=3,
         benchmarks_dir=benchmarks_dir,
+        store=store,
     )
     if not lookup["benchmarks"]:
         return {
@@ -354,7 +425,8 @@ def audit_claim_against_benchmarks(
     has_overclaim = bool(_OVERCLAIM_RE.search(claim_text or ""))
     no_tier2_tested = bool(tier2) and not matched_tier2
     if (
-        no_tier2_tested
+        ref.get("pending_evidence")
+        or no_tier2_tested
         or (weak_flags and not matched_tier2)
         or (trailing_strong_sota and has_overclaim)
     ):
@@ -392,8 +464,12 @@ def audit_claim_against_benchmarks(
         )
     )
 
+    if ref.get("pending_evidence"):
+        wording_cap = "基准有未决证据，禁止移用成绩或据此宣称领先。"
+        actions[:0] = [c["text"] for c in ref["pending_evidence"]]
     return {
         "schema_version": SCHEMA_VERSION,
+        "pending_evidence": ref.get("pending_evidence", []),
         "verdict": verdict,
         "benchmark_id": ref["benchmark_id"],
         "dataset": ref["dataset"],
