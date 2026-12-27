@@ -16,6 +16,7 @@ from jw.literature_credentials import credential_value
 
 _ARXIV_API = "https://export.arxiv.org/api/query"
 _OPENALEX_API = "https://api.openalex.org"
+MISSING_ABSTRACT = "（OpenAlex 未提供全文摘要，请点击原文链接查看。）"
 _ATOM_NS = {
     "atom": "http://www.w3.org/2005/Atom",
     "arxiv": "http://arxiv.org/schemas/atom",
@@ -355,7 +356,7 @@ def collect_papers(
                 continue
             known.update(keys)
             if paper["provider"] == "openalex" and not paper["abstract"]:
-                paper["abstract"] = "（OpenAlex 未提供全文摘要，请点击原文链接查看。）"
+                paper["abstract"] = MISSING_ABSTRACT
             papers.append(paper)
             if len(papers) == limit:
                 break

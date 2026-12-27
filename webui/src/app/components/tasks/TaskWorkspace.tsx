@@ -30,6 +30,7 @@ export function TaskWorkspace({ config, panelSize, onOpenThread, onBack }: { con
   const [collapsedSwarms, setCollapsedSwarms] = useState<Set<string>>(() => new Set());
   const workspace = useWorkspaceTasks(client, filters, selectedId);
   const [panelSlot, setPanelSlot] = useState<HTMLElement | null>(null);
+  const splitSize = panelSize && panelSize.maxWidth > panelSize.minWidth ? panelSize : undefined;
   const focusPanel = useRef(false);
   const claimPanelFocus = useCallback(() => { const claim = focusPanel.current; focusPanel.current = false; return claim; }, []);
   const openTask = (id: string) => { focusPanel.current = true; void setSelectedId(id); };
@@ -173,7 +174,7 @@ export function TaskWorkspace({ config, panelSize, onOpenThread, onBack }: { con
     </div>;
   }
 
-  return <ChatSurface visible><main className="task-workspace" aria-label="任务管理">
+  return <ChatSurface visible><main className="task-workspace" aria-label="任务管理" inert={Boolean(selectedId) && !splitSize}>
     <header className="task-page-header">
       <div><button type="button" className="task-text-button task-back" onClick={onBack}><ArrowLeft size={14} />返回会话</button><div className="task-page-heading"><h1>任务</h1><span>{workspace.tasks.length}</span></div></div>
       <div className="task-header-actions"><div className="task-view-switch" role="group" aria-label="任务视图"><button type="button" aria-pressed={view === "list"} onClick={() => changeView("list")}><ListTodo size={15} /><span>列表</span></button><button type="button" aria-pressed={view === "kanban"} onClick={() => changeView("kanban")}><Columns size={15} /><span>看板</span></button></div><button type="button" data-create-task className="task-button task-button-primary" onClick={() => setCreating(true)}><Plus size={16} /><span>新建任务</span></button></div>
@@ -211,7 +212,7 @@ export function TaskWorkspace({ config, panelSize, onOpenThread, onBack }: { con
         })}
       </div>}
     </div>
-    {panelSlot && createPortal(<TaskPanel open={Boolean(selectedId)} label="任务详情" code={workspace.detail?.task.code} status={workspace.detail?.task.status} size={panelSize} onClose={closeDetail}>
+    {panelSlot && createPortal(<TaskPanel open={Boolean(selectedId)} label="任务详情" code={workspace.detail?.task.code} status={workspace.detail?.task.status} size={splitSize} onClose={closeDetail}>
       {selectedId && <TaskDetail key={selectedId} data={workspace.detail} loading={workspace.loading} error={error} client={client} conversations={workspace.conversations} claimFocus={claimPanelFocus} onAction={(kind, task) => setAction({ kind, task })} onStatus={(task, status) => void changeStatus(task, status)} onSaved={accept} onRefresh={workspace.refresh} onOpenThread={onOpenThread} onSelectTask={openTask} />}
     </TaskPanel>, panelSlot)}
     {creating && <CreateTaskDialog client={client} onClose={() => setCreating(false)} onSaved={response => { accept(response); setCreating(false); openTask(response.task.id); }} />}

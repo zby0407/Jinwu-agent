@@ -6,9 +6,12 @@ import { BookMarked, BookOpen, Bot, Calendar, Check, ChevronDown, ChevronRight, 
 import {
   fetchDailyPapers,
   refreshDailyPapers,
+  fetchDailyPaperBrief,
+  type DailyPaperIssue,
   translateDailyPaper,
   type DailyPaper,
 } from "@/lib/dailyPapers";
+import type { ChatDraft } from "@/lib/researchMessage";
 import {
   addKbSource,
   fetchKbEntries,
@@ -86,7 +89,7 @@ export function DailyPapersView({
   onAskJinwu,
   onOpenWiki,
 }: {
-  onAskJinwu: (prompt: string) => void;
+  onAskJinwu: (draft: ChatDraft) => void;
   onOpenWiki: () => void;
 }) {
   const { backendReady: connected } = useRuntimeStatus();
@@ -161,6 +164,7 @@ export function DailyPapersView({
 
   // UI state
   const [viewMode, setViewMode] = useState<"issue" | "favorites">("issue");
+  const [mobilePanel, setMobilePanel] = useState<"toc" | "inspector" | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedPaperId, setSelectedPaperId] = useState<string | null>(null);
   const [readSet, setReadSet] = useState<Set<string>>(() => loadStringSet(READ_STATE_KEY));
@@ -387,19 +391,8 @@ export function DailyPapersView({
   };
 
   const handleAskPaper = (paper: DailyPaper) => {
-    const prompt = [
-      `请帮我精读并拆解这篇论文，结合我们当前研究给出可执行的验证思路：`,
-      `- 标题：${paper.title}`,
-      paper.authors.length ? `- 作者：${paper.authors.join(", ")}` : "",
-      paper.published ? `- 日期：${paper.published}` : "",
-      paper.url ? `- 链接：${paper.url}` : "",
-      ``,
-      `摘要：`,
-      paper.abstract,
-    ]
-      .filter(Boolean)
-      .join("\n");
-    onAskJinwu(prompt);
+    const translated = showZhIds.has(paper.id) && (translations[paper.id]?.title_zh || paper.title_zh);
+    onAskJinwu({ paper: { ...paper, title_zh: translated || undefined, abstract_zh: undefined } });
   };
 
   const handleToggleTranslate = async (paper: DailyPaper) => {
@@ -491,21 +484,15 @@ export function DailyPapersView({
     }
   };
 
-  const aiBriefText = useMemo(() => {
-    if (!activeIssue) return "";
-    if (activeIssue.ai_brief) return activeIssue.ai_brief;
-    const topics = (activeIssue.topics ?? []).slice(0, 4).join("、") || "太阳物理与机器学习";
-    const cats = Array.from(
-      new Set(activeIssue.papers.flatMap(p => p.categories ?? [])),
-    ).slice(0, 4);
-    const catText = cats.length ? cats.join("、") : "太阳活动与时序建模";
-    return `本期共收录 ${activeIssue.papers.length} 篇最新文献，围绕「${topics}」展开，核心热点集中在 ${catText} 等方向。建议优先浏览高相关论文，并一键沉淀至文献库或 LLM Wiki。`;
-  }, [activeIssue]);
-
   const scrollToPaper = (paperId: string) => {
     setSelectedPaperId(paperId);
-    const el = document.getElementById(`daily-paper-${paperId}`);
-    if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+    setMobilePanel(null);
+    // A guide link can restore a paper that the current search has hidden.
+    requestAnimationFrame(() => {
+      const el = document.getElementById(`daily-paper-${paperId}`);
+      el?.focus({ preventScroll: true });
+      el?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
   };
 
   return (
@@ -514,8 +501,8 @@ export function DailyPapersView({
       aria-label="每日论文"
     >
       {/* Top Editorial Bar */}
-      <header className="flex h-[54px] shrink-0 items-center justify-between gap-4 border-b border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] px-5">
-        <div className="flex min-w-0 items-center gap-3">
+      <header className="flex h-[54px] shrink-0 items-center justify-between gap-4 border-b border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] px-5 max-sm:overflow-x-auto max-sm:px-3">
+        <div className="flex min-w-0 items-center gap-3 max-sm:sr-only">
           <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[var(--papers-accent-solid,#1d4ed8)]/10 text-[var(--papers-accent,#1d4ed8)]">
             <Newspaper className="size-4" aria-hidden="true" />
           </div>
@@ -536,7 +523,7 @@ export function DailyPapersView({
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2 max-sm:w-full max-sm:justify-between max-sm:gap-1 max-sm:[&>button]:px-1.5 max-sm:[&>button>svg]:hidden">
           {filteredPapers.length > 0 && (
             <button
               type="button"
@@ -632,9 +619,9 @@ export function DailyPapersView({
           </button>
         </div>
       ) : (
-        <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[270px_minmax(0,1fr)_340px]">
+        <div className="flex min-h-0 flex-1 flex-col lg:grid lg:grid-cols-[270px_minmax(0,1fr)_340px]">
           {/* Left Column: Mode Switch, Issue Switcher & Paper TOC */}
-          <aside className="flex min-h-0 flex-col border-r border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)]">
+          <aside className="flex min-h-0 flex-col overflow-y-auto border-r border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] max-lg:max-h-[45%] max-lg:shrink-0 max-lg:border-b">
             <div className="border-b border-[var(--color-border,#e2e8f0)] p-3">
               <div className="mb-2.5 grid grid-cols-2 gap-1 rounded-lg bg-[var(--papers-muted,#f1f5f9)] p-0.5">
                 <button
@@ -706,10 +693,19 @@ export function DailyPapersView({
               </div>
             </div>
 
-            <div className="min-h-0 flex-1 overflow-y-auto p-2">
-              <div className="px-2 py-1 text-[11px] font-medium text-[var(--color-text-secondary,#64748b)]">
-                {viewMode === "favorites" ? "收藏目录" : "本期目录"} ({filteredPapers.length})
-              </div>
+            <div className="relative flex shrink-0 items-center justify-between px-4 py-2 text-xs lg:pt-3 lg:pb-1 lg:text-[11px] lg:text-[var(--color-text-secondary)]">
+              {viewMode === "favorites" ? "收藏目录" : "本期目录"} ({filteredPapers.length})
+              <button
+                type="button"
+                aria-label="论文目录"
+                aria-expanded={mobilePanel === "toc"}
+                onClick={() => setMobilePanel(mobilePanel === "toc" ? null : "toc")}
+                className="after:absolute after:inset-0 lg:hidden"
+              >
+                <ChevronDown className={`size-4 ${mobilePanel === "toc" ? "rotate-180" : ""}`} />
+              </button>
+            </div>
+            <div className={`min-h-0 overflow-y-auto p-2 lg:flex-1 ${mobilePanel === "toc" ? "" : "max-lg:hidden"}`}>
               <ul className="space-y-1">
                 {filteredPapers.map((paper, idx) => {
                   const selected = activePaper?.id === paper.id;
@@ -773,35 +769,20 @@ export function DailyPapersView({
           </aside>
 
           {/* Center Column: Structured Paper Cards */}
-          <section className="min-h-0 overflow-y-auto px-6 py-6 lg:px-10">
+          <section
+            key={viewMode === "issue" ? activeIssue?.brief?.key ?? activeIssue?.id : "favorites"}
+            className="min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-5 xl:px-6"
+          >
             <div className="mx-auto max-w-[820px] space-y-4 pb-16">
-              {/* Animated Rainbow AI Brief Card (Issue Mode) */}
-              {viewMode === "issue" && aiBriefText && (
-                <div className="ai-brief-rainbow-shell">
-                  <div className="ai-brief-rainbow-inner">
-                    <div className="mb-1.5 flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold tracking-wide text-[var(--papers-accent,#1d4ed8)]">
-                        <Sparkles className="size-3.5" aria-hidden="true" />
-                        AI 导读 · 本期研究方向概览
-                      </span>
-                      {activeIssue?.topics && activeIssue.topics.length > 0 && (
-                        <div className="flex flex-wrap items-center gap-1">
-                          {activeIssue.topics.slice(0, 3).map(t => (
-                            <span
-                              key={t}
-                              className="rounded-full bg-[var(--papers-muted,#f1f5f9)] px-2 py-0.5 text-[10px] font-medium text-[var(--color-text-secondary,#475569)]"
-                            >
-                              {t}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                    <p className="text-[13.5px] leading-relaxed text-[var(--color-text-primary,#1e293b)]">
-                      {aiBriefText}
-                    </p>
-                  </div>
-                </div>
+              {viewMode === "issue" && activeIssue && (
+                <DailyPaperBrief
+                  issue={activeIssue}
+                  onReload={() => void mutateDaily()}
+                  onPaper={id => {
+                    setSearchQuery("");
+                    scrollToPaper(id);
+                  }}
+                />
               )}
 
               {/* Favorites Empty State */}
@@ -845,6 +826,7 @@ export function DailyPapersView({
                   <article
                     key={paper.id}
                     id={`daily-paper-${paper.id}`}
+                    tabIndex={-1}
                     onClick={() => setSelectedPaperId(paper.id)}
                     className={`cursor-pointer rounded-2xl border bg-[var(--color-surface,#ffffff)] p-6 transition-all ${
                       selected
@@ -987,6 +969,7 @@ export function DailyPapersView({
                             setWikiTitle(paper.title);
                             setWikiBody(paper.abstract);
                             setWikiFormOpen(true);
+                            setMobilePanel("inspector");
                           }}
                           className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
                             inWiki
@@ -1001,9 +984,10 @@ export function DailyPapersView({
                         <button
                           type="button"
                           onClick={() => handleAskPaper(paper)}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] px-2.5 py-1.5 text-xs font-medium text-[var(--color-text-primary,#0f172a)] transition-colors hover:bg-[var(--papers-muted,#f1f5f9)]"
+                          title={`引用《${paper.title}》到 Agent，编辑后发送`}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-50 px-2.5 py-1.5 text-xs font-medium text-[var(--papers-accent)] transition-colors hover:bg-blue-100 focus-visible:ring-2 focus-visible:ring-current dark:bg-blue-400/10 dark:hover:bg-blue-400/20"
                         >
-                          <Bot className="size-3.5 text-[var(--papers-accent,#1d4ed8)]" />
+                          <Bot className="size-3.5" />
                           就这篇问金乌
                         </button>
                       </div>
@@ -1028,12 +1012,22 @@ export function DailyPapersView({
           </section>
 
           {/* Right Column: Paper Inspector & Closed-Loop Actions */}
-          <aside className="flex min-h-0 flex-col border-l border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)]">
+          <aside className="flex min-h-0 flex-col border-l border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] max-lg:max-h-[45%] max-lg:shrink-0 max-lg:border-t">
+            <div className="relative flex shrink-0 items-center gap-3 px-4 py-3 text-xs lg:px-5 lg:pt-5 lg:pb-0 lg:text-[11px] lg:text-[var(--color-text-secondary)]">
+              <span className="shrink-0">论文操作台</span>
+              <button
+                type="button"
+                aria-label="论文操作台"
+                aria-expanded={mobilePanel === "inspector"}
+                onClick={() => setMobilePanel(mobilePanel === "inspector" ? null : "inspector")}
+                className="flex min-w-0 flex-1 items-center gap-3 after:absolute after:inset-0 lg:hidden"
+              >
+                <span className="flex-1 truncate text-left text-[var(--color-text-secondary)]">{activePaper?.title}</span>
+                <ChevronDown className={`size-4 ${mobilePanel === "inspector" ? "" : "rotate-180"}`} />
+              </button>
+            </div>
             {activePaper ? (
-              <div className="min-h-0 flex-1 overflow-y-auto p-5">
-                <div className="text-[11px] font-medium tracking-wide text-[var(--color-text-secondary,#64748b)] uppercase">
-                  论文操作台
-                </div>
+              <div className={`min-h-0 overflow-y-auto p-5 lg:flex-1 lg:pt-0 ${mobilePanel === "inspector" ? "" : "max-lg:hidden"}`}>
                 <h3 className="mt-1.5 text-sm leading-snug font-semibold text-[var(--color-text-primary,#0f172a)]">
                   {activePaper.title}
                 </h3>
@@ -1220,7 +1214,7 @@ export function DailyPapersView({
                 </div>
               </div>
             ) : (
-              <div className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--color-text-secondary,#64748b)]">
+              <div className={`flex flex-1 items-center justify-center p-6 text-xs text-[var(--color-text-secondary,#64748b)] ${mobilePanel === "inspector" ? "" : "max-lg:hidden"}`}>
                 选择左侧或中间的一篇论文查看操作台
               </div>
             )}
@@ -1228,5 +1222,94 @@ export function DailyPapersView({
         </div>
       )}
     </main>
+  );
+}
+
+function DailyPaperBrief({ issue, onPaper, onReload }: {
+  issue: DailyPaperIssue;
+  onPaper: (id: string) => void;
+  onReload: () => void;
+}) {
+  const { brief, papers } = issue;
+  const retry = React.useRef(false);
+  const { data, error, isValidating, mutate } = useSWR(
+    brief && papers.length && !["generated", "insufficient"].includes(brief.status)
+      ? ["/api/daily-papers/brief", issue.id, brief.key] as const : null,
+    ([, id, key]) => fetchDailyPaperBrief(id, key, retry.current),
+    {
+      revalidateOnMount: brief?.status === "pending" ? undefined : false,
+      revalidateOnFocus: false,
+      revalidateOnReconnect: false,
+      revalidateIfStale: false,
+      shouldRetryOnError: false,
+      onSuccess: result => { if (result.status === "stale") onReload(); },
+    },
+  );
+  const guide = data ?? brief;
+  if (!papers.length || guide?.status !== "generated") {
+    const pending = isValidating || (!error && guide?.status === "pending");
+    const stale = guide?.status === "stale";
+    const message = !papers.length ? "本期没有论文。"
+      : !guide ? "当前服务未提供 AI 导读。"
+      : stale ? "本期论文已更新。"
+      : guide.status === "insufficient" ? "本期没有可用摘要，请直接查看原文。"
+      : guide.status === "unavailable" ? "模型不可用，请检查金乌的模型配置。"
+      : "生成失败，可先阅读下方论文。";
+    return (
+      <div role="status" className="paper-brief flex flex-wrap items-center gap-2">
+        {pending ? (
+          <><Loader2 className="size-4 animate-spin" />正在根据 {brief?.abstract_count} 篇摘要生成导读…</>
+        ) : (
+          <>
+            <strong>导读未生成</strong>
+            <span>{message}</span>
+            {guide && papers.length > 0 && guide.status !== "insufficient" && (
+              <button type="button" onClick={() => {
+                if (stale) return onReload();
+                retry.current = true;
+                void mutate();
+              }}>{stale ? "更新列表" : "重试生成"}</button>
+            )}
+          </>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <section className="paper-brief" aria-label="本期 AI 导读">
+      <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs">
+        <h2 className="inline-flex items-center gap-1.5 font-semibold text-[var(--papers-accent)]">
+          <Sparkles className="size-4" />AI 导读
+        </h2>
+        <span>{issue.date} · 基于 {guide.abstract_count} 篇摘要
+          {papers.length > guide.abstract_count && ` · ${papers.length - guide.abstract_count} 篇缺摘要`}
+        </span>
+      </div>
+      <p className="mt-2 text-sm leading-relaxed font-medium text-[var(--color-text-primary)]">{guide.summary}</p>
+      <h3 className="mt-4 text-xs font-semibold">优先阅读</h3>
+      <ol>
+        {guide.picks.map(pick => {
+          const index = papers.findIndex(p => p.id === pick.paper_id);
+          const paper = papers[index];
+          if (!paper) return null;
+          return (
+            <li key={paper.id}>
+              <button type="button" title={paper.title} onClick={() => onPaper(paper.id)}>
+                <span className="shrink-0 font-mono">#{index + 1}</span>
+                <span className="line-clamp-2 leading-snug">{paper.title}</span>
+                <ChevronRight className="size-3.5 shrink-0" />
+              </button>
+              <p className="text-[var(--color-text-primary)]">{pick.finding}</p>
+              <p>推荐理由：{pick.reason}</p>
+              <details>
+                <summary>摘要原句</summary>
+                <blockquote>{pick.evidence}</blockquote>
+              </details>
+            </li>
+          );
+        })}
+      </ol>
+    </section>
   );
 }

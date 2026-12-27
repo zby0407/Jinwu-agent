@@ -14,6 +14,7 @@ from typing import Any
 
 from filelock import FileLock, Timeout
 
+from jw.daily_paper_brief import brief_state, generate_brief
 from jw.daily_paper_sources import collect_papers, paper_keys
 
 BEIJING = timezone(timedelta(hours=8))
@@ -138,11 +139,54 @@ def snapshot(state: dict) -> dict:
     records = state["records"]
     return {
         "preferences": state["preferences"],
-        "issues": state["issues"],
+        "issues": [issue | {"brief": brief_state(issue)} for issue in state["issues"]],
         "records": records,
         "next_run": _stamp(scheduled) if scheduled else None,
         "running": bool(records and records[0]["status"] == "running"),
     }
+
+
+def read_brief(body: dict) -> dict:
+    issue_id, key = body.get("issue_id"), body.get("key")
+    if (
+        not isinstance(issue_id, str)
+        or not isinstance(key, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", key)
+    ):
+        raise InvalidPreferences("请指定论文期次和批次")
+
+    def current(state: dict) -> dict | None:
+        return next(
+            (
+                i
+                for i in state["issues"]
+                if i["id"] == issue_id and brief_state(i)["key"] == key
+            ),
+            None,
+        )
+
+    # Only readers of this exact batch wait on the model. Never hold the shared
+    # store lock during inference, nor write back a snapshot taken before it.
+    with FileLock(f"{store_path()}.{key}.lock", timeout=50):
+        issue = current(load())
+        if issue is None:
+            return {"status": "stale"}
+        brief = brief_state(issue)
+        retry = body.get("retry") is True and brief["status"] in (
+            "failed",
+            "unavailable",
+        )
+        if brief["status"] != "pending" and not retry:
+            return brief
+        result = generate_brief(issue, brief)
+        with state_lock():
+            state = load()
+            issue = current(state)
+            if issue is None:
+                return {"status": "stale"}
+            issue["brief"] = result
+            save(state)
+        return result
 
 
 def update_preferences(body: dict) -> dict:
@@ -323,12 +367,13 @@ def _run(body: dict, automatic: bool) -> dict | None:
         issue = _publish(state, day, record, papers) if papers else None
         state["records"][0] = record
         save(state)
+        result = snapshot(state)
         return {
             "status": "ok",
-            "issue": issue,
+            "issue": result["issues"][0] if issue else None,
             "record": record,
             "kb_sync": kb,
-            **snapshot(state),
+            **result,
         }
 
 

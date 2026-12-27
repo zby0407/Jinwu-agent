@@ -60,7 +60,7 @@ export function TaskPanel({ open, label, code, status, size, onClose, children }
     transitionDuration: dragging ? "0ms" : `${slideDuration}ms`,
   } as CSSProperties;
 
-  return <aside className="chat-workspace-dock task-detail-dock" data-open={shown} style={style} aria-label={label} hidden={!keepContent}
+  return <aside className="chat-workspace-dock task-detail-dock" data-open={shown} data-overlay={!size} style={style} aria-label={label} hidden={!keepContent}
     onKeyDown={event => {
       if (event.key !== "Escape" || event.defaultPrevented || !open || !event.currentTarget.contains(event.target as Node)) return;
       event.preventDefault();
@@ -92,6 +92,7 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
   const [mutationError, setMutationError] = useState("");
   const [filter, setFilter] = useState<TimelineFilter>("all");
   const titleRef = useRef<HTMLHeadingElement>(null);
+  const postedComment = useRef<string | null>(null);
   const focused = useRef(false);
   const task = data?.task;
 
@@ -113,11 +114,11 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
     return () => window.cancelAnimationFrame(frame);
   }, [task, claimFocus]);
 
-  async function mutate(operation: () => Promise<TaskResponse>, after?: () => void) {
+  async function mutate<T extends TaskResponse>(operation: () => Promise<T>, after?: (response: T) => void) {
     if (busy) return;
     setBusy(true);
     setMutationError("");
-    try { onSaved(await operation()); after?.(); }
+    try { const response = await operation(); onSaved(response); after?.(response); }
     catch (cause) {
       if (cause instanceof TaskApiError && cause.code === "revision_conflict") {
         onRefresh();
@@ -149,7 +150,12 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
 
   function submitComment(event?: FormEvent) {
     event?.preventDefault();
-    if (task && (comment.trim() || artifacts.length)) void mutate(() => client.comment(task.id, { body: comment, artifacts }), () => { setComment(""); setArtifacts([]); });
+    if (!task || (!comment.trim() && !artifacts.length)) return;
+    void mutate(() => client.comment(task.id, { body: comment, artifacts }), response => {
+      postedComment.current = response.comment.id;
+      setComment("");
+      setArtifacts([]);
+    });
   }
 
   if (!task) return <div className="task-panel-body"><div className="task-panel-scroll"><div className="task-empty" role="status">{loading ? <><div className="task-loading-mark" />正在加载任务…</> : <>{error || "无法加载任务"}<button type="button" className="task-button" onClick={onRefresh}>重新加载</button></>}</div></div></div>;
@@ -168,7 +174,9 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
   return <FileOriginContext.Provider value={{ threadId: task.assigned_thread_id, readOnly: true }}>
   <div className="task-panel-body">
     <div className="task-panel-scroll">
+      {!editor && <h2 ref={titleRef} tabIndex={-1} className="task-detail-title">{task.title}</h2>}
       <div className="task-panel-toolbar">
+        {!editor && <p><span>{task.code}</span><time dateTime={task.created_at} title={new Date(task.created_at).toLocaleString("zh-CN")}>{relativeTime(task.created_at)}</time></p>}
         {closed ? <button className="task-pill" disabled={busy} type="button" onClick={() => void mutate(() => client.reopen(task.id, { expected_revision: task.revision }))}><RotateCcw size={14} />重开任务</button> : <>
           <button className="task-pill" disabled={busy || Boolean(dispatchBlocked)} type="button" onClick={() => onAction("dispatch", task)}><Send size={14} />{dispatch?.state === "interrupted" ? "重新派发" : "派发给会话"}</button>
           <button className="task-pill task-pill-primary" disabled={busy} type="button" onClick={() => onAction("complete", task)}><Check size={14} />完成任务</button>
@@ -182,16 +190,13 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
         </DropdownMenu.Root>
       </div>
 
-      {editor ? <form className="task-form task-inline-editor" onSubmit={saveEdit}>
+      {editor && <form className="task-form task-inline-editor" onSubmit={saveEdit}>
         <label htmlFor="task-edit-title">标题</label><input id="task-edit-title" autoFocus required maxLength={240} value={editor.title} onChange={event => setEditor({ ...editor, title: event.target.value })} />
         {editor.remote.title !== undefined && <p className="task-hint task-remote-value">最新标题：{editor.remote.title}</p>}
         <label htmlFor="task-edit-description">描述</label><textarea id="task-edit-description" rows={6} maxLength={100000} value={editor.description} onChange={event => setEditor({ ...editor, description: event.target.value })} />
         {editor.remote.description !== undefined && <div className="task-hint task-remote-value"><p>最新描述：</p><pre>{editor.remote.description || "（空）"}</pre></div>}
         <div className="task-dialog-actions"><button type="button" className="task-button" disabled={busy} onClick={() => setEditor(null)}>放弃编辑</button><button type="submit" className="task-button task-button-primary" disabled={busy || !editor.title.trim()}>保存修改</button></div>
-      </form> : <header className="task-panel-heading">
-        <h2 ref={titleRef} tabIndex={-1} className="task-detail-title">{task.title}</h2>
-        <p><span>{task.code}</span><span aria-hidden="true">·</span><time dateTime={task.created_at} title={new Date(task.created_at).toLocaleString("zh-CN")}>{relativeTime(task.created_at)}</time></p>
-      </header>}
+      </form>}
 
       {mutationError && <p role="alert" className="task-error task-panel-alert">{mutationError}</p>}
 
@@ -209,44 +214,31 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
 
       {!editor && <div className="task-description">{task.description ? <CollapsibleTaskMarkdown content={task.description} maxHeight={220} /> : <button type="button" className="task-text-button" onClick={() => setEditor(editorFor(task))}>添加描述…</button>}</div>}
 
-      {task.swarm && task.swarm.role === "parent" && <section className="task-dispatch-state task-swarm-section" aria-label="并行研究集群">
-        <div>
-          <strong>{task.swarm.code} · 并行研究集群</strong>
+      {task.swarm?.role === "parent" && <section className="task-swarm-section" aria-label="并行研究集群">
+        <header>
+          <h3>{task.swarm.code} · 并行研究集群</h3>
           <span>{task.swarm.progress.settled}/{task.swarm.progress.total} 收敛 · 文献 {task.swarm.paper_count}</span>
-        </div>
+        </header>
         {task.swarm.synthesis?.recommended_branch && task.swarm.synthesis.recommended_branch !== "none" && <p>推荐分支：<strong>{task.swarm.synthesis.recommended_branch}</strong></p>}
-        {task.swarm.branches && task.swarm.branches.length > 0 && <SwarmBranches branches={task.swarm.branches} onSelectTask={onSelectTask} />}
-        {task.swarm.synthesis?.comparison_table && task.swarm.synthesis.comparison_table.length > 0 && <div style={{ overflowX: "auto", marginTop: "8px" }}>
-          <table style={{ width: "100%", fontSize: "12px", borderCollapse: "collapse" }}>
-            <thead><tr><th align="left">分支</th><th align="left">结果</th><th align="left">指标</th><th align="left">相对基线</th><th align="left">判定</th></tr></thead>
-            <tbody>{task.swarm.synthesis.comparison_table.map(row => (
-              <tr key={row.branch_key}><td>{row.branch_key}</td><td>{row.outcome}</td><td>{row.key_metrics}</td><td>{row.vs_baseline}</td><td>{row.verdict}</td></tr>
-            ))}</tbody>
-          </table>
-        </div>}
-        {task.swarm.papers && task.swarm.papers.length > 0 && <details style={{ marginTop: "6px" }}><summary>检索文献依据 · {task.swarm.papers.length}</summary>
-          <ul style={{ margin: "4px 0 0 16px", fontSize: "12px" }}>{task.swarm.papers.map(paper => (
+        <SwarmBranches branches={task.swarm.branches} comparisons={task.swarm.synthesis?.comparison_table} onSelectTask={onSelectTask} />
+        {task.swarm.papers && task.swarm.papers.length > 0 && <details><summary>检索文献依据 · {task.swarm.papers.length}</summary>
+          <ul>{task.swarm.papers.map(paper => (
             <li key={paper.id}><strong>[{paper.id}]</strong> {paper.url ? <a href={paper.url} target="_blank" rel="noreferrer">{paper.title}</a> : paper.title} {paper.year ? `(${paper.year})` : ""}</li>
           ))}</ul>
         </details>}
-        {task.swarm.deferred_ideas && task.swarm.deferred_ideas.length > 0 && <details style={{ marginTop: "4px" }}><summary>暂缓方向（超边界） · {task.swarm.deferred_ideas.length}</summary>
-          <ul style={{ margin: "4px 0 0 16px", fontSize: "12px" }}>{task.swarm.deferred_ideas.map((idea, idx) => (
+        {task.swarm.deferred_ideas && task.swarm.deferred_ideas.length > 0 && <details><summary>暂缓方向（超边界） · {task.swarm.deferred_ideas.length}</summary>
+          <ul>{task.swarm.deferred_ideas.map((idea, idx) => (
             <li key={idx}><strong>{idea.title}</strong>：{idea.reason}</li>
           ))}</ul>
         </details>}
       </section>}
 
-      {task.swarm && task.swarm.role === "branch" && <section className="task-dispatch-state task-swarm-section" aria-label="所属研究集群">
-        <div>
-          <strong>{task.swarm.code} · 分支 {task.swarm.branch_key ?? ""}</strong>
+      {task.swarm?.role === "branch" && <section className="task-swarm-section" aria-label="所属研究集群">
+        <header>
+          <h3>{task.swarm.code} · 分支 {task.swarm.branch_key}</h3>
           {task.swarm.parent_task_id && onSelectTask && <button type="button" className="task-text-button" onClick={() => onSelectTask(task.swarm!.parent_task_id!)}>← 返回父任务 {task.swarm.parent_task_code ?? ""}</button>}
-        </div>
-        {task.swarm.siblings && task.swarm.siblings.length > 0 && <div style={{ display: "flex", flexWrap: "wrap", gap: "4px", marginTop: "4px" }}>
-          <span style={{ fontSize: "12px" }}>兄弟分支：</span>
-          {task.swarm.siblings.map(sib => (
-            <button key={sib.branch_key} type="button" className="task-text-button" style={{ fontSize: "12px" }} disabled={!sib.task_id || !onSelectTask} onClick={() => sib.task_id && onSelectTask?.(sib.task_id)}>{sib.branch_key} ({sib.branch_state})</button>
-          ))}
-        </div>}
+        </header>
+        {task.swarm.siblings?.length ? <><p>同组分支</p><SwarmBranches branches={task.swarm.siblings} onSelectTask={onSelectTask} /></> : null}
       </section>}
 
       {dispatch && <section className="task-dispatch-state" data-state={dispatch.state} aria-label="派发状态"><div><span className="task-dispatch-dot" /><strong>{dispatchNames[dispatch.state]}</strong><button type="button" className="task-text-button" onClick={() => onOpenThread(dispatch.thread_id)}>查看会话<ExternalLink size={12} /></button></div>
@@ -265,7 +257,12 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
         <div className="task-timeline-header"><h3>活动</h3>
           <div className="task-segmented" role="group" aria-label="筛选活动">{([["all", "全部"], ["comments", "评论"], ["agents", "Agent"]] as const).map(([id, name]) => <button key={id} type="button" aria-pressed={filter === id} onClick={() => setFilter(id)}>{name}</button>)}</div>
         </div>
-        {timeline.map(item => item.comment ? <article key={item.id} className="task-comment">
+        {timeline.map(item => item.comment ? <article key={item.id} className="task-comment" ref={node => {
+          if (node && postedComment.current === item.id) {
+            postedComment.current = null;
+            node.scrollIntoView({ block: "end" });
+          }
+        }}>
           <div className="task-timeline-heading"><span className="task-author-avatar" data-actor={item.author.kind}>{item.author.kind === "bot" ? <Image src="/jw-logo.jpg" alt="" width={20} height={20} /> : item.author.kind === "agent" ? "AI" : item.author.kind === "user" ? "你" : "·"}</span><strong>{actorName(item.author)}</strong><time dateTime={item.date} title={new Date(item.date).toLocaleString("zh-CN")}>{relativeTime(item.date)}</time></div>
           <div className="task-comment-body">{item.comment.body && <CollapsibleTaskMarkdown content={item.comment.body} maxHeight={280} />}<ArtifactList artifacts={item.comment.artifacts} client={client} /></div>
         </article> : <div key={item.id} className="task-activity">

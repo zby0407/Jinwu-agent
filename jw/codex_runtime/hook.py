@@ -19,6 +19,7 @@ from jw.codex_runtime.research_control import (
     active_session as _SESSION,
     session_state,
     shared_task,
+    split_research_references,
 )
 from jw.codex_runtime.tool_menu import SUBSCRIPTION_BLOCKED, preferred_tools
 
@@ -382,7 +383,10 @@ def _update_research_question(workspace: Path | None, prompt: str) -> None:
         or str(task.get("research_question") or "").strip()
     ):
         return
-    task["research_question"] = prompt.strip()
+    from jw.tasks.inputs import uploaded_paths
+
+    question, _, paper = split_research_references(prompt, uploaded_paths(prompt))
+    task["research_question"] = (question if paper else prompt).strip()
     try:
         _write_json(path, task)
     except OSError:

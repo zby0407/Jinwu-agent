@@ -32,13 +32,22 @@ export interface DailyPaper {
   abstract_zh?: string;
 }
 
+type PaperBrief = { key: string; abstract_count: number } & (
+  | { status: "pending" | "insufficient" | "failed" | "unavailable" }
+  | {
+      status: "generated";
+      summary: string;
+      picks: { paper_id: string; finding: string; reason: string; evidence: string }[];
+    }
+);
+
 export interface DailyPaperIssue {
   id: string;
   date: string;
   title: string;
   topics: string[];
   query: string;
-  ai_brief?: string;
+  brief?: PaperBrief;
   fetched_at: string;
   papers: DailyPaper[];
 }
@@ -111,6 +120,20 @@ export async function fetchDailyPapers(): Promise<DailyPapersState> {
     throw new Error(`HTTP ${res.status}`);
   }
   return res.json();
+}
+
+export async function fetchDailyPaperBrief(issueId: string, key: string, retry: boolean) {
+  const { baseUrl, headers } = apiBase();
+  const res = await fetch(`${baseUrl}/api/daily-papers/brief`, {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify({ issue_id: issueId, key, retry }),
+    signal: AbortSignal.timeout(60000),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const result: PaperBrief | { status: "stale" } = await res.json();
+  if (result.status === "stale" || result.key !== key) return { status: "stale" } as const;
+  return result;
 }
 
 export async function refreshDailyPapers(

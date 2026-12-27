@@ -86,6 +86,10 @@ async def refresh_daily_papers(request: Request) -> JSONResponse:
     return await _submit(request, daily_papers.refresh)
 
 
+async def generate_brief(request: Request) -> JSONResponse:
+    return await _submit(request, daily_papers.read_brief)
+
+
 async def update_preferences(request: Request) -> JSONResponse:
     return await _submit(request, daily_papers.update_preferences)
 
@@ -147,6 +151,7 @@ async def translate_paper(request: Request) -> JSONResponse:
 
 DAILY_PAPERS_ROUTES = [
     Route("/api/daily-papers", get_daily_papers, methods=["GET"]),
+    Route("/api/daily-papers/brief", generate_brief, methods=["POST"]),
     Route("/api/daily-papers/refresh", refresh_daily_papers, methods=["POST"]),
     Route("/api/daily-papers/preferences", update_preferences, methods=["PUT"]),
     Route("/api/daily-papers/translate", translate_paper, methods=["POST"]),

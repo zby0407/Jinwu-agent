@@ -212,11 +212,14 @@ def test_migration_history_translation_and_dedup(client, monkeypatch):
     )
     state = client.get(API).json()
     assert state["records"] == []
-    assert state["issues"] == [old]
+    brief = state["issues"][0]["brief"]
+    assert brief["status"] == "insufficient"
+    assert state["issues"] == [old | {"brief": brief}]
+    assert daily.load()["issues"] == [old]
     assert state["preferences"]["limit"] == 6
     assert state["preferences"]["time"] == "09:00"
     daily.collect_papers.return_value = ([paper("3")], ["openalex"], [])
-    assert tick()["issues"][1] == old
+    assert tick()["issues"][1] == state["issues"][0]
     assert daily.collect_papers.call_args.args[2] == daily.paper_keys(paper())
     monkeypatch.setattr(daily_papers_api, "_translate_to_zh", lambda text: "太阳")
     assert (
@@ -228,6 +231,134 @@ def test_migration_history_translation_and_dedup(client, monkeypatch):
     )
     assert daily.load()["issues"][1]["papers"][0]["title_zh"] == "太阳"
     assert len(daily.load()["records"]) == 1
+
+
+@pytest.fixture
+def brief_request(client, monkeypatch):
+    model = Mock()
+    monkeypatch.setattr("jw.llm.models.get_chat_model", model)
+    monkeypatch.setenv("JW_AUXILIARY_MODEL", "editor")
+    pick = {
+        "paper": 2,
+        "finding": "两次脉冲相隔约三分钟。",
+        "reason": "可对比两次脉冲的间隔。",
+        "evidence": "Pulses were about three minutes apart.",
+    }
+    model.return_value.invoke.return_value.text = json.dumps(
+        {"summary": "本期关注脉冲间隔。", "picks": [pick]}
+    )
+    daily.save(
+        {
+            "issues": [
+                {
+                    "id": "a",
+                    "ai_brief": "旧统计",
+                    "papers": [
+                        paper() | {"abstract": sources.MISSING_ABSTRACT},
+                        paper("2") | {"abstract": pick["evidence"]},
+                    ],
+                },
+                {"id": "b", "papers": [paper("3") | {"abstract": "Other day"}]},
+            ]
+        }
+    )
+    issue = client.get(API).json()["issues"][0]
+    assert issue["brief"]["status"] == "pending"
+    model.assert_not_called()
+    return model, {"issue_id": "a", "key": issue["brief"]["key"]}
+
+
+def test_brief_uses_only_stored_abstracts_and_survives_concurrent_readers(
+    client, brief_request
+):
+    model, body = brief_request
+    started, resume = threading.Event(), threading.Event()
+
+    def invoke(messages):
+        started.set()
+        assert resume.wait(5)
+        return model.return_value.invoke.return_value
+
+    model.return_value.invoke.side_effect = invoke
+    with ThreadPoolExecutor() as pool:
+        first = pool.submit(
+            client.post, API + "/brief", json=body | {"papers": [paper("injected")]}
+        )
+        try:
+            assert started.wait(5)
+            second = pool.submit(client.post, API + "/brief", json=body)
+            assert client.put(API + "/preferences", json={"topics": ["new"]}).is_success
+        finally:
+            resume.set()
+        result = first.result().json()
+        assert result == second.result().json()
+    assert result["status"] == "generated" and result["abstract_count"] == 1
+    assert result["picks"][0]["paper_id"] == paper("2")["id"]
+    assert model.call_args.kwargs["model"] == "editor"
+    assert model.return_value.invoke.call_count == 1
+    prompt = model.return_value.invoke.call_args.args[0][1][1]
+    assert "Pulses were" in prompt
+    assert not any(
+        s in prompt for s in ("injected", "Other day", "旧统计", paper()["title"])
+    )
+    state = daily.load()
+    assert state["preferences"]["topics"] == ["new"] and state["records"] == []
+    assert state["issues"][0]["brief"] == result
+    state["issues"][0]["papers"][1]["title_zh"] = "译文"
+    daily.save(state)
+    assert client.get(API).json()["issues"][0]["brief"] == result
+    state["issues"][0]["papers"][1]["abstract"] = "Corrected abstract."
+    daily.save(state)
+    assert client.get(API).json()["issues"][0]["brief"]["status"] == "pending"
+    assert client.post(API + "/brief", json=body).json()["status"] == "stale"
+    daily.collect_papers.assert_not_called()
+
+
+def test_brief_drops_late_results_and_skips_missing_abstracts(client, brief_request):
+    model, body = brief_request
+
+    def replace_batch(messages):
+        state = daily.load()
+        state["issues"][0]["papers"][1]["abstract"] = "  "
+        daily.save(state)
+        return model.return_value.invoke.return_value
+
+    model.return_value.invoke.side_effect = replace_batch
+    assert client.post(API + "/brief", json=body).json()["status"] == "stale"
+    assert "brief" not in daily.load()["issues"][0]
+    brief = client.get(API).json()["issues"][0]["brief"]
+    assert brief["status"] == "insufficient"
+    assert (
+        client.post(
+            API + "/brief", json=body | {"key": brief["key"], "retry": True}
+        ).json()
+        == brief
+    )
+    assert model.return_value.invoke.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "invalid", [{"paper": 1}, {"paper": 9}, {"evidence": "Invented result"}]
+)
+def test_brief_rejects_ungrounded_picks_and_retries_only_on_request(
+    client, brief_request, invalid
+):
+    model, body = brief_request
+    valid = model.return_value.invoke.return_value.text
+    bad = json.loads(valid)
+    bad["picks"][0].update(invalid)
+    model.return_value.invoke.return_value.text = json.dumps(bad)
+    result = client.post(API + "/brief", json=body).json()
+    assert result["status"] == "failed" and "picks" not in result
+    assert client.post(API + "/brief", json=body).json() == result
+    assert model.return_value.invoke.call_count == 1
+    model.side_effect = ValueError("secret")
+    retry = body | {"retry": True}
+    assert client.post(API + "/brief", json=retry).json()["status"] == "unavailable"
+    assert "secret" not in client.get(API).text
+    model.side_effect = None
+    model.return_value.invoke.return_value.text = valid
+    assert client.post(API + "/brief", json=retry).json()["status"] == "generated"
 
 
 def test_legacy_large_preferences_and_history_limits(client):
