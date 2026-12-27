@@ -31,8 +31,11 @@ import {
 } from "@/app/components/ComposerCommandMenu";
 import {
   getComposerTrigger,
+  goalCommandPrefix,
+  infoCommandPattern,
   parseSwarmCommand,
   replaceComposerRange,
+  swarmCommandPrefix,
 } from "@/lib/composerCommands";
 import {
   filterWorkspaceMentionFiles,
@@ -64,7 +67,7 @@ import {
   projectIdFromWorkspacePath,
 } from "@/lib/projectSelection";
 import { useActiveProjectId, useProjects } from "@/app/hooks/useProjects";
-import { generateAutomaticThreadTitle } from "@/app/hooks/useThreads";
+import { generateAutomaticThreadTitle, useThreads } from "@/app/hooks/useThreads";
 import { useStickToBottom } from "use-stick-to-bottom";
 import { FilesPopover } from "@/app/components/TasksFilesSidebar";
 import { useQueryState } from "nuqs";
@@ -100,15 +103,17 @@ import {
 import { SelectionActionMenu } from "@/app/components/SelectionActionMenu";
 import { PendingAnnotationsBar } from "@/app/components/PendingAnnotationsBar";
 import { ChatAttachment } from "@/app/components/ChatAttachment";
+import { PaperReferenceCard } from "@/app/components/PaperReferenceCard";
 import { SolarDataReference } from "@/app/components/solar/SolarDataReference";
-import { formatSolarMessage, solarFile, solarQuestions, splitSolarMessage, type ResearchDraft, type SolarReference } from "@/lib/solarData";
+import type { DailyPaper } from "@/lib/dailyPapers";
+import { formatResearchMessage, splitResearchMessage, type ChatDraft } from "@/lib/researchMessage";
+import { solarFile, solarQuestions, type SolarReference } from "@/lib/solarData";
 import { ImageLightbox } from "@/app/components/ImageLightbox";
 import { BackgroundCommandFloat } from "@/components/trace/BackgroundCommandFloat";
 import {
   buildFeedbackMessage,
   buildFileFeedbackPrompt,
   FILE_FEEDBACK_EVENT,
-  formatMessageWithFiles,
   hasPendingFeedback,
   type FileFeedbackDetail,
   type FeedbackSubmitResult,
@@ -141,7 +146,7 @@ type DashboardNavTarget =
   | { view: "projects" };
 
 interface ChatInterfaceProps {
-  initialDraft?: ResearchDraft;
+  initialDraft?: ChatDraft;
   // Open the Agents board from the composer's running indicator.
   onShowAgents?: () => void;
   // Navigate to a memory tab / the schedule view from the empty-state dashboard.
@@ -223,6 +228,64 @@ function ChatFeedbackBridge({
   return null;
 }
 
+function ComposerTextarea({
+  botView,
+  commandItems,
+  ...props
+}: React.ComponentPropsWithRef<"textarea"> & { botView?: boolean; commandItems: ComposerMenuItem[] }) {
+  const feedback = useChatFeedback();
+  const backdrop = useRef<HTMLDivElement>(null);
+  const text = typeof props.value === "string" ? props.value : "";
+  const input = text.trim();
+  let command = swarmCommandPrefix.exec(input)?.[0];
+  if (!command && !hasPendingFeedback(feedback)) {
+    command =
+      goalCommandPrefix.exec(input)?.[0] ?? infoCommandPattern.exec(input)?.[0];
+    if (!command && parseModelCommand(input)) command = "/model";
+  }
+  // Menu-only actions count only while an exact, enabled option is offered.
+  if (!command && commandItems.some(({ disabled, id }) => !disabled && id === input)) {
+    command = input;
+  }
+
+  // Paint only the backing behind the token. The native textarea still draws
+  // all visible text, the caret, selections and IME composition.
+  const layout = botView ? "py-2.5 pl-4 pr-1 text-base leading-6" : "px-3.5 pb-2 pt-2.5 text-sm leading-6 sm:px-4";
+  return (
+    <div className={cn("relative overflow-hidden", botView ? "min-w-0 flex-1" : "flex-none")}>
+      <div
+        ref={backdrop}
+        aria-hidden="true"
+        className={cn(
+          layout,
+          "pointer-events-none absolute inset-0 select-none whitespace-pre-wrap break-words text-transparent forced-colors:hidden"
+        )}
+      >
+        {command && (
+          <>
+            {text.slice(0, text.indexOf("/"))}
+            <span
+              data-jw-composer-command
+              className="-ml-0.5 rounded-[5px] bg-sky-500/15 py-px pl-0.5 pr-px ring-1 ring-sky-600/40 dark:bg-sky-400/20 dark:ring-sky-300/50"
+            >
+              {command}
+            </span>
+          </>
+        )}
+      </div>
+      <textarea
+        {...props}
+        className={cn(layout, "relative block", props.className)}
+        onScroll={({ currentTarget }) => {
+          if (backdrop.current) {
+            backdrop.current.style.transform = `translateY(${-currentTarget.scrollTop}px)`;
+          }
+        }}
+      />
+    </div>
+  );
+}
+
 function ComposerSendButton({
   botView,
   canSend,
@@ -284,6 +347,7 @@ interface QueuedMessage {
   text: string;
   files: UploadedWorkspaceFile[];
   solar?: SolarReference;
+  paper?: DailyPaper;
   threadId: string | null;
 }
 
@@ -312,6 +376,17 @@ const getStatusIcon = (status: TodoItem["status"], className?: string) => {
       );
   }
 };
+
+const ChatThreadTitle = React.memo(function ChatThreadTitle({ threadId }: { threadId: string }) {
+  const { data } = useThreads({ loadAll: true, untilThreadId: threadId, watchTitles: true });
+  const title = data?.flat().find(thread => thread.id === threadId && thread.kind === "chat")?.title;
+
+  return title ? (
+    <h2 className="chat-thread-title mr-auto min-w-0 truncate text-sm font-medium text-foreground/85" title={title}>
+      {title}
+    </h2>
+  ) : null;
+});
 
 export const CodexChatInterface = React.memo<ChatInterfaceProps>(
   ({
@@ -352,6 +427,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
 
     const [input, setInput] = useState("");
     const [solar, setSolar] = useState<SolarReference>();
+    const [paper, setPaper] = useState<DailyPaper>();
     const emptySwarm = parseSwarmCommand(input) === "empty";
     const composerThreadRef = useRef(threadId);
     useEffect(() => {
@@ -360,7 +436,10 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       if (previousThreadId !== null && previousThreadId !== threadId) {
         setComposerText("");
       }
-      if (previousThreadId !== threadId) setSolar(undefined);
+      if (previousThreadId !== threadId) {
+        setSolar(undefined);
+        setPaper(undefined);
+      }
     }, [setComposerText, threadId]);
     const [composerHeight, setComposerHeight] = useState(44);
     const [composerCaret, setComposerCaret] = useState(0);
@@ -718,9 +797,8 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     const { pendingFiles, setPendingFiles, isUploadingFiles, uploadWorkspaceFiles, boundThreadId } =
       useComposerUploads(threadId, reserveWorkspaceThreadId, displayedProjectId, setWorkspaceDir);
 
-    const sendComposed = useCallback(({ text, files, solar }: Pick<QueuedMessage, "text" | "files" | "solar">) => {
-      if (solar) return sendMessage(formatSolarMessage(text, solar, files), solarFile(solar));
-      return sendMessage(formatMessageWithFiles(text, files));
+    const sendComposed = useCallback((message: Pick<QueuedMessage, "text" | "files" | "solar" | "paper">) => {
+      return sendMessage(formatResearchMessage(message.text, message), message.solar && solarFile(message.solar));
     }, [sendMessage]);
 
     const autoFireInFlightRef = useRef(false);
@@ -1138,7 +1216,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     }, [goalCommand, goalStatusText]);
 
     const executeGoalSlashCommand = useCallback(async (messageText: string): Promise<boolean> => {
-      const argument = messageText.replace(/^\/goal(?:\s+|$)/, "").trim();
+      const argument = messageText.replace(goalCommandPrefix, "").trim();
       if (!argument) return executeGoalAction("get");
       if (argument === "pause") return executeGoalAction("pause");
       if (argument === "resume") return executeGoalAction("resume");
@@ -1171,7 +1249,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         }
 
         if (!hasPendingFeedback) {
-          const infoCommand = rawTrimmed.match(/^\/(usage|mcp|skills|memories|copy)$/);
+          const infoCommand = rawTrimmed.match(infoCommandPattern);
           if (infoCommand) {
             const kind = infoCommand[1] === "memories" ? "memory" : infoCommand[1];
             void executeCodexInfoCommand(kind as "usage" | "mcp" | "skills" | "memory" | "copy").then((ok) => {
@@ -1179,7 +1257,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
             });
             return { accepted: true } as const;
           }
-          if (/^\/goal(?:\s|$)/.test(rawTrimmed)) {
+          if (goalCommandPrefix.test(rawTrimmed)) {
             void executeGoalSlashCommand(rawTrimmed).then((ok) => {
               if (ok) setInput("");
             });
@@ -1223,41 +1301,34 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
           setModelPickerOpen(true);
           return { accepted: false, reason: "blocked" } as const;
         }
+        const composed = { text: messageText, files: pendingFiles, solar, paper };
         // Agent busy → queue it. The queue drains and sends
         // automatically once this turn finishes (or is stopped); the message is
         // appended as the next turn — it never replaces what's already running.
         if (isLoading) {
+          const id = (queueIdRef.current += 1);
           setQueuedMessages((prev) => [
             ...prev,
-            {
-              id: (queueIdRef.current += 1),
-              text: messageText,
-              files: pendingFiles,
-              solar,
-              threadId,
-            },
+            { ...composed, id, threadId },
           ]);
-          setComposerText("");
-          setPendingFiles([]);
-          setSolar(undefined);
-          feedbackRef.current.clearAll();
-          return { accepted: true, queued: true } as const;
+        } else {
+          migrateAutoApproveForCreatedThreadRef.current =
+            threadId === null && autoApprove;
+          if (threadId === null && !pendingAutoTitleRef.current) {
+            pendingAutoTitleRef.current = {
+              context: messageText,
+              runtime: runtime.agentRuntime ?? "codex",
+              modelOverride,
+            };
+          }
+          void sendComposed(composed);
         }
-        migrateAutoApproveForCreatedThreadRef.current =
-          threadId === null && autoApprove;
-        if (threadId === null && !pendingAutoTitleRef.current) {
-          pendingAutoTitleRef.current = {
-            context: messageText,
-            runtime: runtime.agentRuntime ?? "codex",
-            modelOverride,
-          };
-        }
-        void sendComposed({ text: messageText, files: pendingFiles, solar });
         setComposerText("");
         setPendingFiles([]);
         setSolar(undefined);
+        setPaper(undefined);
         feedbackRef.current.clearAll();
-        return { accepted: true } as const;
+        return { accepted: true, queued: isLoading } as const;
       },
       [
         applyModelCommand,
@@ -1278,6 +1349,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         runtime.agentRuntime,
         sendComposed,
         solar,
+        paper,
         setComposerText,
         threadId,
       ]
@@ -1336,6 +1408,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       setComposerText(target.text);
       setPendingFiles(target.files);
       setSolar(target.solar);
+      setPaper(target.paper);
       requestAnimationFrame(() => {
         const el = textareaRef.current;
         if (el) {
@@ -1635,6 +1708,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
           replaceActiveComposerToken("");
           setComposerText("");
           setSolar(undefined);
+          setPaper(undefined);
           void setThreadId(null);
           return;
         case "/mention":
@@ -1700,7 +1774,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         // ↑ on an empty composer pulls the most recent queued message back to edit.
         if (
           e.key === "ArrowUp" &&
-          input.length === 0 && !solar &&
+          input.length === 0 && !solar && !paper &&
           queuedMessagesRef.current.length > 0
         ) {
           e.preventDefault();
@@ -1737,6 +1811,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         isUploadingFiles,
         input,
         solar,
+        paper,
         emptySwarm,
         selectComposerCommand,
         submitMessageText,
@@ -1796,9 +1871,14 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
 
     useEffect(() => {
       if (!initialDraft) return;
+      if (typeof initialDraft !== "string" && "paper" in initialDraft) {
+        setPaper(initialDraft.paper);
+        focusComposerTextarea();
+        return;
+      }
       setSolar(typeof initialDraft === "string" ? undefined : initialDraft.solar);
       handleSuggestedPrompt(typeof initialDraft === "string" ? initialDraft : initialDraft.text);
-    }, [handleSuggestedPrompt, initialDraft]);
+    }, [focusComposerTextarea, handleSuggestedPrompt, initialDraft]);
 
     // Auto-approve: when enabled, approve any pending tool-execution interrupt
     // for the rest of this conversation (each interrupt is handled once).
@@ -1950,8 +2030,9 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         const result = await withdrawMessage(messageId);
         setQueuedMessages([]);
         const original = typeof result?.text === "string" ? result.text : text;
-        const restored = splitSolarMessage(original);
+        const restored = splitResearchMessage(original);
         setSolar(restored?.solar);
+        setPaper(restored?.paper);
         if (restored) setPendingFiles(restored.files);
         setComposerText(restored?.text ?? original);
         requestAnimationFrame(() => textareaRef.current?.focus());
@@ -2095,7 +2176,11 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     const composerInput = (
       <ComposerPrimitive.Input
         render={
-          <textarea style={botView || solar ? { fieldSizing: "content", minHeight: composerHeight } : { height: composerHeight }} />
+          <ComposerTextarea
+            botView={botView}
+            commandItems={commandItems}
+            style={botView || solar ? { fieldSizing: "content", minHeight: composerHeight } : { height: composerHeight }}
+          />
         }
         ref={textareaRef}
         onKeyDown={handleKeyDown}
@@ -2115,11 +2200,13 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
             ? "请先响应上方请求以继续…"
             : isThreadLoading
             ? "正在准备会话，完成后即可发送…"
+            : paper
+            ? "关于这篇论文，你想问什么？"
             : isLoading
             ? botView ? "本轮结束后发送…" : "输入后续消息，将在当前轮次完成后发送…"
             : "向金乌提问……"
         }
-        className="font-inherit max-h-[45vh] min-h-11 w-full flex-none resize-none overflow-y-auto border-0 bg-transparent px-3.5 pb-2 pt-2.5 text-sm leading-6 text-foreground outline-none placeholder:text-secondary focus:border-transparent focus:shadow-none focus:outline-none focus:ring-0 focus:ring-offset-0 disabled:cursor-not-allowed sm:px-4"
+        className="font-inherit max-h-[45vh] min-h-11 w-full resize-none overflow-y-auto border-0 bg-transparent text-foreground outline-none placeholder:text-secondary focus:border-transparent focus:shadow-none focus:outline-none focus:ring-0 focus:ring-offset-0 disabled:cursor-not-allowed"
         rows={botView ? 1 : 2}
       />
     );
@@ -2196,7 +2283,8 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         <SelectionActionMenu containerRef={scrollRef} />
         <ImageLightbox />
         {onToggleWorkspace && (
-          <div className="chat-workspace-controls relative z-10 flex shrink-0 justify-end px-4 pt-2 sm:px-5">
+          <div className="chat-workspace-controls relative z-10 flex shrink-0 items-center justify-end gap-3 px-4 pt-2 sm:px-5">
+            {threadId && <ChatThreadTitle threadId={threadId} />}
             <button
               id="workspace-sidebar-toggle"
               type="button"
@@ -2208,7 +2296,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
               aria-pressed={Boolean(workspaceOpen)}
               data-testid="workspace-sidebar-toggle"
               className={cn(
-                "inline-flex size-8 items-center justify-center rounded-full border shadow-sm backdrop-blur-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "inline-flex size-8 shrink-0 items-center justify-center rounded-full border shadow-sm backdrop-blur-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 workspaceOpen
                   ? "border-[var(--brand)]/35 bg-[var(--brand)]/10 text-[var(--brand)]"
                   : "border-border/70 bg-background/80 text-muted-foreground hover:bg-accent/80 hover:text-foreground"
@@ -2298,13 +2386,15 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         </div>
 
         <div className="relative flex-shrink-0 bg-transparent">
-          <BackgroundCommandFloat
-            codexItems={codexItems}
-            messages={messages}
-            threadId={threadId}
-            isLoading={isLoading}
-            visible={visible}
-          />
+          {threadId && visible !== false && !isThreadLoading && (
+            <BackgroundCommandFloat
+              key={threadId}
+              codexItems={codexItems}
+              messages={messages}
+              threadId={threadId}
+              activeTurnId={codexActiveTurnId}
+            />
+          )}
           {questionCardQuestions && (
             <div className="relative z-20 mx-auto mb-2 w-[calc(100%-16px)] max-w-[960px] px-2 sm:w-[calc(100%-24px)]">
               <QuestionCard
@@ -2360,7 +2450,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                 <AnimatePresence initial={false}>
                 {queuedListExpanded && queuedMessages.map((q, index) => {
                   const editBlocked =
-                    input.trim().length > 0 || pendingFiles.length > 0 || Boolean(solar);
+                    input.trim().length > 0 || pendingFiles.length > 0 || Boolean(solar || paper);
                   return (
                     <motion.div
                       key={q.id}
@@ -2428,6 +2518,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                           {q.text}
                         </span>
                         {q.solar && <span className="text-xs text-muted-foreground">{q.solar.meta.label}</span>}
+                        {q.paper && <span className="truncate text-xs text-muted-foreground">{q.paper.title_zh || q.paper.title}</span>}
                         {q.files.length > 0 && (
                           <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
                             <Paperclip
@@ -2862,6 +2953,14 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                 setSolar(undefined);
                 focusComposerTextarea();
               }} />}
+              {paper && (
+                <div className="mx-3 mt-2.5 min-w-0">
+                  <PaperReferenceCard paper={paper} onRemove={() => {
+                    setPaper(undefined);
+                    focusComposerTextarea();
+                  }} />
+                </div>
+              )}
               {pendingFiles.length > 0 && (
                 <div
                   aria-label="已附加文件"

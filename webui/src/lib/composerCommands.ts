@@ -6,11 +6,15 @@ export type ComposerTrigger = {
   swarmAlias?: boolean;
 };
 
+export const swarmCommandPrefix = /^\/[ \t]*swarm(?=\s|$)/i;
+export const goalCommandPrefix = /^\/goal(?=\s|$)/;
+export const infoCommandPattern = /^\/(usage|mcp|skills|memories|copy)$/;
+
 const feedbackBoundary = /\r?\n\r?\n(?=引用(?:内容|片段 1)：\r?\n> |请根据以下(?:文本批注修改上述回复|图片批注(?:（图 1）)?修改图像)：|文件(?:引用|批注)（|Workspace files uploaded for this request:\r?\n- )/;
 
 export function parseSwarmCommand(text: string): "empty" | "task" | null {
   const input = text.trim();
-  const prefix = /^\/[ \t]*swarm(?=\s|$)/i.exec(input);
+  const prefix = swarmCommandPrefix.exec(input);
   if (!prefix) return null;
   const [task] = input.slice(prefix[0].length).split(feedbackBoundary, 1);
   return task.trim() && !task.trimStart().startsWith(">") ? "task" : "empty";
