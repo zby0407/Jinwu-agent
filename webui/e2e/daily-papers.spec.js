@@ -53,7 +53,9 @@ async function setup(page) {
       state = { ...state, preferences: body, next_run: body.enabled ? `2026-12-23T${body.time}:00+08:00` : null };
       return route.fulfill({ json: state });
     }
-    const record = { ...delivered, id: `manual${calls.length}`, trigger: "manual", status: "empty", count: 0, issue_id: null, papers: [], kb_sync: null };
+    const retry = state.records.find(item => item.id === body.retry_id);
+    if (!retry) state.preferences = { ...state.preferences, ...body };
+    const record = { ...delivered, preferences: retry?.preferences ?? state.preferences, id: `manual${calls.length}`, trigger: "manual", status: "empty", count: 0, issue_id: null, papers: [], kb_sync: null };
     state = { ...state, records: [record, ...state.records] };
     return route.fulfill({ json: { ...state, record, issue: null } });
   });
@@ -91,7 +93,7 @@ test("original daily papers reader and inspector", async ({ page }) => {
   await expect(page.getByRole("article")).toHaveCount(3);
   await expect(page.getByText("论文操作台")).toBeVisible();
   await expect(page.getByRole("button", { name: "推送设置" })).toHaveCount(0);
-  await expect(page.getByText("推送记录")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "推送记录" })).toHaveCount(0);
   await expect(page.getByRole("heading", { level: 1, name: issue.title })).toBeVisible();
   await expect(page.getByRole("article").first()).toContainText("已在文献库");
   await shot(page, "default");
@@ -121,59 +123,91 @@ test("original daily papers reader and inspector", async ({ page }) => {
 
 async function openSettings(page) {
   await page.getByRole("button", { name: "研究主题", exact: true }).click();
-  await page.getByRole("button", { name: "推送设置", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "推送设置" });
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toHaveAccessibleName("研究主题");
+  await expect(dialog.getByRole("textbox", { name: "关注关键词" })).toBeVisible();
   await expect(dialog.getByRole("switch")).toBeVisible();
   return dialog;
 }
 
-test("daily papers saves schedule and journals independently of manual fetch", async ({ page }) => {
+test("one dialog saves topics, filters and schedule independently of manual fetch", async ({ page }) => {
   const calls = await setup(page);
   await page.clock.setFixedTime(new Date("2026-12-22T04:00:00Z"));
   await page.setViewportSize({ width: 1440, height: 940 });
   await page.goto("/?view=papers");
-  await page.getByRole("button", { name: "研究主题", exact: true }).click();
-  await expect(page.getByRole("button", { name: "推送设置" })).toHaveCount(1);
-  await expect(page.getByText("关注关键词：")).toBeVisible();
-  await shot(page, "entry");
-  await page.getByRole("button", { name: "推送设置" }).click();
-  const dialog = page.getByRole("dialog", { name: "推送设置" });
+  const dialog = await openSettings(page);
   await expect(dialog).toContainText("下次 2026-12-23 09:00");
+  await expect(dialog.getByLabel("arXiv 高级查询")).toBeDisabled();
   await shot(page, "settings");
+  await dialog.getByRole("button", { name: "移除 sunspot" }).click();
+  await dialog.getByRole("textbox", { name: "关注关键词" }).fill("  CME  ");
+  await dialog.getByLabel("每次拉取").selectOption("15");
+  await dialog.getByLabel("发表时间").selectOption("7");
+  await dialog.getByRole("textbox", { name: "排除词" }).fill("simulation");
   await page.getByRole("button", { name: "移除 Solar Physics" }).click();
-  await page.getByLabel("指定期刊", { exact: true }).fill("0038-0938");
-  await page.getByLabel("指定期刊", { exact: true }).press("Enter");
+  await dialog.getByRole("textbox", { name: "指定期刊" }).fill("0038-0938");
+  await dialog.getByRole("textbox", { name: "指定期刊" }).press("Enter");
   await page.getByRole("switch").click();
   await page.getByLabel("每日推送时间").fill("08:35");
   await page.getByRole("button", { name: "保存偏好" }).click();
   await expect(dialog).toContainText("已暂停自动推送");
-  expect(calls).toEqual([{ ...preferences, enabled: false, time: "08:35", journals: ["The Astrophysical Journal", "0038-0938"] }]);
+  const saved = { ...preferences, topics: ["solar flare", "CME"], exclude: ["review", "simulation"], days: 7, limit: 15, enabled: false, time: "08:35", journals: ["The Astrophysical Journal", "0038-0938"] };
+  expect(calls).toEqual([saved]);
   await page.reload();
   await openSettings(page);
   await expect(dialog.getByRole("switch")).not.toBeChecked();
   await expect(page.getByLabel("每日推送时间")).toHaveValue("08:35");
+  await expect(dialog.getByRole("button", { name: "移除 CME" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "移除 simulation" })).toBeVisible();
+  await expect(dialog.getByLabel("每次拉取")).toHaveValue("15");
+  await expect(dialog.getByLabel("发表时间")).toHaveValue("7");
   await page.getByRole("button", { name: "清空指定期刊" }).click();
+  await expect(dialog.getByLabel("arXiv 高级查询")).toBeEnabled();
   await page.getByRole("switch").click();
   await page.getByRole("button", { name: "保存偏好" }).click();
   await expect(dialog).toContainText("下次 2026-12-23 08:35");
   expect(calls[1].journals).toEqual([]);
-  await page.keyboard.press("Escape");
-  await expect(dialog).not.toBeVisible();
-  await page.getByPlaceholder("添加关键词后回车…").fill("CME");
+  await expect(dialog.getByRole("status")).toHaveText("已保存偏好");
+  await page.getByPlaceholder("添加关键词后回车…").fill("sunspot");
+  await expect(dialog.getByText("已保存偏好")).not.toBeVisible();
   await page.getByPlaceholder("添加关键词后回车…").press("Enter");
-  await page.getByLabel("每次拉取").selectOption("15");
-  await page.getByRole("button", { name: "推送设置" }).click();
-  await expect(dialog).toContainText("CME · 每次 15 篇");
+  await dialog.getByLabel("每次拉取").selectOption("6");
+  await dialog.getByRole("button", { name: "推送记录" }).click();
+  await dialog.getByRole("button", { name: "返回设置" }).click();
+  await expect(dialog.getByLabel("每次拉取")).toHaveValue("6");
+  await expect(dialog.getByRole("button", { name: "移除 sunspot" })).toBeVisible();
+  await dialog.getByRole("button", { name: "保存并立即拉取" }).click();
+  await expect(dialog).toContainText("没有符合条件的新论文");
+  expect(calls[2]).toEqual({ ...saved, topics: [...saved.topics, "sunspot"], limit: 6, journals: [], enabled: true });
   await page.keyboard.press("Escape");
   await expect(dialog).not.toBeVisible();
-  await expect(page.getByLabel("每次拉取")).toHaveValue("15");
-  await expect(page.getByRole("button", { name: "移除 CME" })).toBeVisible();
-  await page.getByRole("button", { name: "保存并立即拉取" }).click();
-  await expect(page.getByText("暂无新增论文")).toBeVisible();
-  expect(calls[2]).toEqual({ topics: [...preferences.topics, "CME"], limit: 15 });
   await expect(page.getByRole("article")).toHaveCount(3);
+});
+
+test("undo and dismiss do not leak draft keywords or constraints into a manual fetch", async ({ page }) => {
+  const calls = await setup(page);
+  await page.goto("/?view=papers");
+  const dialog = await openSettings(page);
+  await dialog.getByRole("button", { name: "清空关注关键词" }).click();
+  await expect(dialog.getByRole("button", { name: "保存偏好" })).toBeEnabled();
+  await dialog.getByRole("button", { name: "清空指定期刊" }).click();
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "保存并立即拉取" })).toBeDisabled();
+  await dialog.getByLabel("arXiv 高级查询").fill("cat:astro-ph.SR");
+  await expect(dialog.getByRole("button", { name: "保存偏好" })).toBeEnabled();
+  await dialog.getByRole("button", { name: "撤销修改" }).click();
+  await expect(dialog.getByRole("button", { name: "移除 sunspot" })).toBeVisible();
+  await dialog.getByRole("textbox", { name: "关注关键词" }).fill("CME");
+  await dialog.getByRole("button", { name: "添加关注关键词" }).click();
+  await dialog.getByLabel("每次拉取").selectOption("20");
+  await page.keyboard.press("Escape");
+  await openSettings(page);
+  await expect(dialog.getByRole("button", { name: "移除 CME" })).toHaveCount(0);
+  await expect(dialog.getByLabel("每次拉取")).toHaveValue("10");
+  await dialog.getByRole("button", { name: "关闭研究主题" }).click();
   await page.getByRole("button", { name: "拉取今日论文" }).click();
-  await expect.poll(() => calls.length).toBe(4);
+  await expect(page.getByText("暂无新增论文")).toBeVisible();
+  expect(calls).toEqual([{}]);
 });
 
 test("original narrow dark reader", async ({ page }) => {
@@ -206,6 +240,11 @@ test("inbox summary and delivery history inside push settings", async ({ page })
   await page.setViewportSize({ width: 390, height: 844 });
   await openSettings(page);
   await shot(page, "narrow-settings");
+  await panel.getByLabel("每日推送时间").scrollIntoViewIfNeeded();
+  await expect(panel.getByLabel("每日推送时间")).toBeInViewport({ ratio: 1 });
+  await expect(panel.getByRole("button", { name: "保存偏好" })).toBeInViewport({ ratio: 1 });
+  await panel.getByRole("switch").click();
+  await shot(page, "narrow-schedule");
   await panel.getByRole("button", { name: "推送记录" }).click();
   await panel.getByRole("button", { name: /失败/ }).click();
   await expect(panel).toContainText(failure.errors[0]);
@@ -214,9 +253,8 @@ test("inbox summary and delivery history inside push settings", async ({ page })
   await expect(panel).toContainText("没有符合条件的新论文");
   expect(calls).toEqual([{ retry_id: failure.id }]);
   await panel.getByRole("button", { name: "返回设置" }).click();
-  await expect(panel.getByRole("switch")).toBeVisible();
-  await panel.getByRole("button", { name: "关闭推送设置" }).click();
-  await page.getByRole("button", { name: "研究主题", exact: true }).click();
-  await expect(page.getByRole("button", { name: "推送设置" })).toHaveCount(0);
+  await expect(panel.getByRole("switch")).not.toBeChecked();
+  await panel.getByRole("button", { name: "关闭研究主题" }).click();
+  await expect(panel).not.toBeVisible();
   await expect(page.getByRole("article").first()).toBeVisible();
 });
