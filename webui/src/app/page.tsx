@@ -487,7 +487,15 @@ function HomePageInner({
                   in the background. Cost is bounded: only the *current*
                   thread's state is held; no accumulation per switch. */}
                 <ChatSurface visible={showChat}>
-                    {botView && <BotHeader info={bot.info} railOpen={botRailOpen || !!markdown.preview} resuming={bot.resuming} deleting={deletingBot} onShowRail={() => setBotRailOpen(true)} onResume={() => { void bot.resume(); }} onDelete={deleteBotConversation} />}
+                    {botView && <BotHeader
+                      info={bot.info}
+                      railLabel={markdown.preview ? "关闭预览" : botRailOpen ? "收起交付与任务栏" : "交付与任务"}
+                      onToggleRail={markdown.preview ? markdown.requestClose : () => setBotRailOpen(open => !open)}
+                      resuming={bot.resuming}
+                      deleting={deletingBot}
+                      onResume={() => { void bot.resume(); }}
+                      onDelete={deleteBotConversation}
+                    />}
                     <ConversationTaskChip config={config} threadId={threadId} visible={showChat && !botView} onOpenTask={id => { void setTaskId(id); void setView("tasks"); }} />
                     {botThreadReady ? <ChatProvider
                       key={chatSessionRevision}
@@ -495,6 +503,7 @@ function HomePageInner({
                     >
                       <CodexChatInterface
                         initialDraft={chatDraft}
+                        botView={botView}
                         emptyState={botView ? <BotEmptyState onUsePrompt={text => { botComposer.current?.setText(text); botComposer.current?.focus(); }} /> : undefined}
                         onComposerReady={botView ? registerBotComposer : undefined}
                         onNavigate={handleDashboardNav}

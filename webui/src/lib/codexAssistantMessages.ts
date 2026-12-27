@@ -459,6 +459,11 @@ function agentMessageIsVisible(item: CodexItem, unphasedVisibleIds: Set<string>)
   return unphasedVisibleIds.has(String(item.id || ""));
 }
 
+export type BotTraceState = {
+  turnStatuses: Readonly<Record<string, string>>;
+  waiting: boolean;
+};
+
 /** Convert persisted Codex app-server items into assistant-ui thread messages.
  *
  * Consecutive execution items are grouped into one assistant message so
@@ -468,7 +473,8 @@ function agentMessageIsVisible(item: CodexItem, unphasedVisibleIds: Set<string>)
 export function codexItemsToThreadMessages(
   items: readonly unknown[],
   backendMessages: readonly Message[] = [],
-  activeRunId?: string | null
+  activeRunId?: string | null,
+  botTrace?: BotTraceState
 ): ThreadMessageLike[] {
   items = collapseSubagentToolItems(items);
   const unphasedVisibleIds = visibleUnphasedAgentMessageIds(items);
@@ -480,18 +486,24 @@ export function codexItemsToThreadMessages(
   const out: ThreadMessageLike[] = [];
   let trace: CodexItem[] = [];
 
-  const flushTrace = () => {
+  const flushTrace = (hasAnswer = false) => {
     if (trace.length === 0) return;
     const parts = trace.map(tracePart).filter((part) => part !== null);
     if (parts.length > 0) {
+      const runId = typeof trace[0].turnId === "string" ? trace[0].turnId : undefined;
+      const custom: Record<string, unknown> = { jwKind: "codex-trace" };
+      if (botTrace) {
+        const active = !hasAnswer && activeRunId && runId === activeRunId;
+        custom.botStatus = active
+          ? botTrace.waiting ? "waiting" : "running"
+          : (runId && botTrace.turnStatuses[runId]) || (hasAnswer ? "completed" : "ended");
+        custom.stepTimes = Object.fromEntries(trace.map(item => [item.id, item.startedAtMs ?? item.completedAtMs]));
+      }
       out.push({
         id: `codex-trace-${String(trace[0].id)}`,
         role: "assistant",
         content: parts,
-        metadata: {
-          runId: typeof trace[0].turnId === "string" ? trace[0].turnId : undefined,
-          custom: { jwKind: "codex-trace" },
-        },
+        metadata: { runId, custom },
       });
     }
     trace = [];
@@ -524,7 +536,9 @@ export function codexItemsToThreadMessages(
           Boolean(activeRunId) &&
           typeof raw.turnId === "string" &&
           raw.turnId === activeRunId;
-        if (inActiveTurn) {
+        // Bot renders utterances from the ordered trace so tool boundaries
+        // stay intact both while streaming and when reloading a finished turn.
+        if (inActiveTurn && !botTrace) {
           flushTrace();
           out.push({
             id,
@@ -540,7 +554,7 @@ export function codexItemsToThreadMessages(
         trace.push({ ...raw, text });
         continue;
       }
-      flushTrace();
+      flushTrace(Boolean(text.trim()));
       out.push({
         id,
         role: "assistant",
@@ -552,6 +566,7 @@ export function codexItemsToThreadMessages(
             : { type: "incomplete", reason: "other" },
         metadata: {
           runId: typeof raw.turnId === "string" ? raw.turnId : undefined,
+          custom: botTrace ? { jwKind: "bot-answer" } : undefined,
         },
       });
       continue;
