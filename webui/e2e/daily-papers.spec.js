@@ -83,6 +83,65 @@ async function shot(page, name) {
   }
 }
 
+test("guide follows the visible batch, retries independently and opens a filtered-out paper", async ({ page }) => {
+  const other = await setup(page);
+  const pending = { status: "pending", key: "original", abstract_count: 3 };
+  const previous = { id: "2026-12-20", date: "2026-12-20", papers: [papers[2]],
+    brief: { status: "insufficient", key: "previous", abstract_count: 0 } };
+  const snapshot = brief => ({ preferences, records: [], issues: [{ ...issue, brief }, previous] });
+  const pick = { paper_id: papers[1].id, finding: "日冕环冷却顺序约束了能量释放时标。",
+    reason: "可比较多个紫外波段。", evidence: papers[1].abstract };
+  const generated = { ...pending, status: "generated", summary: "本期关注日冕环冷却。", picks: [pick] };
+  const calls = [];
+  let release;
+  const slow = new Promise(resolve => { release = resolve; });
+  await page.route("**/be/api/daily-papers", route => route.fulfill({ json: snapshot(pending) }));
+  await page.route("**/be/api/daily-papers/brief", async route => {
+    const body = route.request().postDataJSON();
+    calls.push(body);
+    if (body.key === pending.key) {
+      await slow;
+      return route.fulfill({ json: generated });
+    }
+    return route.fulfill({ json: { ...generated, key: body.key, summary: "更新后的发现。" } });
+  });
+  await page.goto("/?view=papers");
+  await expect(page.getByText(/正在根据 3 篇摘要/)).toBeVisible();
+  await expect(page.getByRole("article")).toHaveCount(3);
+  const select = page.getByLabel("选择每日论文期数");
+  await select.selectOption(previous.id);
+  const arrived = page.waitForResponse("**/be/api/daily-papers/brief");
+  release();
+  await arrived;
+  await expect(page.getByText(/本期没有可用摘要/)).toBeVisible();
+  await expect(page.getByText(generated.summary)).toHaveCount(0);
+  await select.selectOption(issue.id);
+  const guide = page.getByRole("region", { name: "本期 AI 导读" });
+  await expect(guide).toContainText(pick.reason);
+  await guide.getByText("摘要原句").click();
+  await expect(guide.getByRole("blockquote")).toHaveText(pick.evidence);
+  await page.getByPlaceholder("筛选标题、作者、摘要…").fill("sunspot");
+  await expect(page.getByRole("article")).toHaveCount(1);
+  await guide.getByRole("button", { name: /#2/ }).click();
+  await expect(page.getByRole("article").nth(1)).toBeFocused();
+  await expect(page.locator(".daily-papers-view aside").last()).toContainText(papers[1].title);
+  await page.route("**/be/api/daily-papers/refresh", route => route.fulfill({ json: {
+    ...snapshot({ ...pending, key: "updated", status: "failed" }), record: delivered,
+  } }));
+  await page.getByRole("button", { name: "拉取今日论文" }).click();
+  await expect(guide).toHaveCount(0);
+  await expect(page.getByText("导读未生成")).toBeVisible();
+  await page.getByRole("button", { name: "重试生成" }).click();
+  await expect(guide).toContainText("更新后的发现。");
+  await page.getByRole("button", { name: /收藏夹/ }).click();
+  await expect(guide).toHaveCount(0);
+  expect(calls).toEqual([
+    { issue_id: issue.id, key: pending.key, retry: false },
+    { issue_id: issue.id, key: "updated", retry: true },
+  ]);
+  expect(other).toEqual([]);
+});
+
 test("original daily papers reader and inspector", async ({ page }) => {
   await setup(page);
   await page.clock.setFixedTime(new Date("2026-12-22T04:00:00Z"));
