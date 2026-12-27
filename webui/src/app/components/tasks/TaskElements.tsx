@@ -6,7 +6,7 @@ import { MarkdownSidebar } from "@/app/hooks/useMarkdownSidebar";
 import { isMarkdownFile } from "@/lib/fileLink";
 import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, CircleAlert, Download, Eye, FileText, Plus, ChartBar, Search, Trash } from "@/components/kubai-icons";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import type { TaskActor, TaskArtifact, TaskArtifactInput, TaskClient, TaskConversation, TaskPriority, TaskResult, TaskStatus, TaskSwarmBranch } from "@/lib/tasks";
+import type { TaskActor, TaskArtifact, TaskArtifactInput, TaskClient, TaskConversation, TaskPriority, TaskResult, TaskStatus, TaskSwarmBranch, TaskSwarmComparisonRow } from "@/lib/tasks";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
 import type { WorkspaceEntry } from "@/app/api/workspace/route";
 
@@ -105,14 +105,29 @@ const branchStates: Record<string, string> = {
   failed: "失败", interrupted: "已中断", canceled: "已取消", superseded: "已失效", unknown: "状态未知",
 };
 
-export function SwarmBranches({ branches, onSelectTask }: { branches: TaskSwarmBranch[]; onSelectTask?: (id: string) => void }) {
+export function SwarmBranches({ branches = [], comparisons = [], onSelectTask }: {
+  branches?: TaskSwarmBranch[]; comparisons?: TaskSwarmComparisonRow[]; onSelectTask?: (id: string) => void;
+}) {
+  // The report can order branches differently or cover only part of the task list.
+  const rows = [
+    ...comparisons.map(result => ({ result, branch: branches.find(b => b.branch_key === result.branch_key) })),
+    ...branches.filter(b => !comparisons.some(row => row.branch_key === b.branch_key)).map(branch => ({ branch, result: null })),
+  ];
+  if (!rows.length) return null;
   return <ul className="task-swarm-branches" aria-label="验证分支">
-    {branches.map(({ branch_key, task_id, title, task_code, branch_state }) => <li key={branch_key}>
-      <button type="button" disabled={!task_id || !onSelectTask} onClick={() => task_id && onSelectTask?.(task_id)}>
-        <span className="task-code" title={branch_key}>{branch_key}</span>
-        <span>{task_code && <span className="task-code">{task_code} · </span>}{title}</span>
-        <span data-state={branch_state}>{branchStates[branch_state] ?? branch_state}</span>
-      </button>
+    {rows.map(({ branch, result }, index) => <li key={`${result?.branch_key ?? branch?.branch_key}-${index}`}>
+      {branch ? <button type="button" disabled={!branch.task_id || !onSelectTask} onClick={() => branch.task_id && onSelectTask?.(branch.task_id)}>
+        <span className="task-code" title={branch.branch_key}>{branch.branch_key}</span>
+        <span>{branch.task_code && <span className="task-code">{branch.task_code} · </span>}{branch.title}</span>
+        <span data-state={branch.branch_state}>{branchStates[branch.branch_state] ?? branch.branch_state}</span>
+      </button> : <code>{result?.branch_key}</code>}
+      {result && <dl className="task-swarm-comparison">
+        <dt>{result.verdict ? "判定" : "结果"}</dt>
+        <dd className="task-swarm-verdict"><span data-outcome={result.outcome}>{result.outcome}</span>{result.verdict && <strong>{result.verdict}</strong>}</dd>
+        {result.key_metrics && <><dt>核心指标</dt><dd>{result.key_metrics}</dd></>}
+        {result.vs_baseline && <><dt>相对基线</dt><dd>{result.vs_baseline}</dd></>}
+        {result.statistical_note && <><dt>统计说明</dt><dd>{result.statistical_note}</dd></>}
+      </dl>}
     </li>)}
   </ul>;
 }

@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { mkdir } from "node:fs/promises";
-import { mockTaskBackend, otherTaskThreadId, taskThreadId } from "./helpers/task-backend.js";
+import { mockTaskBackend, otherTaskThreadId, taskFixture, taskThreadId } from "./helpers/task-backend.js";
 
 const renders = process.env.TASK_SCREENSHOT_DIR;
 const settled = page => page.locator(".task-detail-dock:not([hidden])").evaluateAll(docks => docks.every(dock => Math.abs(dock.getBoundingClientRect().width - dock.querySelector(".task-detail-drawer").getBoundingClientRect().width) < 1));
@@ -170,6 +170,60 @@ test("filters, edits, polling failures and dispatch error states", async ({ page
   backend.failPolling(false);
   await page.getByRole("button", { name: "重新加载", exact: true }).click();
   await expect(page.locator(".task-page-error")).toHaveCount(0);
+});
+
+test("swarm results stay with their task across drawer sizes and a new comment is visible above the composer", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1440, height: 800 });
+  const backend = await mockTaskBackend(page);
+  const parent = taskFixture(4, "done");
+  const child = { ...taskFixture(5, "done"), title: "稳健损失与区间校准", parent_task_id: parent.id };
+  const key = "robust_loss_calibration_trajectory_18_cross_validation";
+  const metrics = "LAD MAE 38.771；Huber 40.23；Cauchy WLS 40.32；OLS 基线 40.332";
+  parent.swarm = {
+    code: "SWARM-1", role: "parent", progress: { settled: 2, total: 2 }, paper_count: 0,
+    branches: [
+      { branch_key: key, task_code: child.code, task_id: child.id, title: child.title, branch_state: "done" },
+      { branch_key: "temporal_physics_fe", task_id: null, title: "前周物理特征回测", branch_state: "done" },
+    ],
+    synthesis: { comparison_table: [
+      { branch_key: "temporal_physics_fe", outcome: "neutral", verdict: "需要更多样本" },
+      { branch_key: key, outcome: "negative", verdict: "H3 未成立", key_metrics: metrics, vs_baseline: "降 3.87%，未达 5% 门槛", statistical_note: "8/14 胜" },
+    ] },
+  };
+  backend.tasks.push(parent, child);
+  backend.agentComment(parent.id, "逐折误差与敏感性分析。".repeat(40));
+  await page.goto(`/?view=tasks&taskId=${parent.id}`);
+  const drawer = detail(page);
+  const branch = drawer.getByRole("listitem").filter({ has: page.getByRole("button", { name: /稳健损失与区间校准/ }) });
+  for (const value of [key, "negative", "H3 未成立", metrics, "降 3.87%，未达 5% 门槛", "8/14 胜"]) {
+    await expect(branch).toContainText(value);
+  }
+  await expect(branch).not.toContainText("需要更多样本");
+  const resize = page.getByRole("separator", { name: "调整任务详情宽度" });
+  for (const width of [560, 304, 390]) {
+    if (width === 390) await page.setViewportSize({ width, height: 740 });
+    else await resize.press(width === 560 ? "End" : "Home");
+    await expect(drawer).toHaveCSS("width", `${width}px`);
+    await expect(branch.getByText(metrics, { exact: true })).toBeVisible();
+    const clipped = await branch.evaluate(el => [el, ...el.querySelectorAll("*")]
+      .filter(node => node.clientWidth && (node.scrollWidth > node.clientWidth + 1 || node.scrollHeight > node.clientHeight + 1))
+      .map(node => [node.tagName, node.className, node.scrollWidth - node.clientWidth, node.scrollHeight - node.clientHeight]));
+    expect(clipped, `Branch overflow at ${width}px`).toEqual([]);
+  }
+  const input = drawer.getByRole("textbox", { name: "添加评论" });
+  await input.fill("保留 **38.771** 的完整精度。");
+  await input.press("Control+Enter");
+  await expect(input).toHaveValue("");
+  const comment = drawer.getByRole("article").filter({ hasText: "保留 38.771 的完整精度。" });
+  await expect(comment).toBeInViewport({ ratio: 0.99 });
+  const box = await comment.boundingBox();
+  expect(box.y + box.height).toBeLessThan((await drawer.locator(".task-composer").boundingBox()).y);
+  await page.setViewportSize({ width: 768, height: 780 });
+  await expect.poll(() => drawer.evaluate(el => el.clientWidth)).toBeGreaterThanOrEqual(304);
+  await expect(drawer).toBeInViewport({ ratio: 0.99 });
+  await branch.getByRole("button").click();
+  await expect(drawer.getByRole("heading", { name: child.title })).toBeVisible();
 });
 
 test("comment attachments follow the selected conversation", async ({ page }) => {

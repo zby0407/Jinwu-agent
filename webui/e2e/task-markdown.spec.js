@@ -68,12 +68,16 @@ for (const viewport of [
     await expect(markdown.locator(".katex")).toHaveCount(4);
     await expect(markdown.locator(".katex-display")).toHaveCount(1);
     await expect(markdown.locator(".katex-error")).toHaveCount(0);
+    await detail.getByRole("button", { name: "展开全部" }).click();
+    await expect(
+      detail.getByRole("button", { name: "收起内容" })
+    ).toHaveAttribute("aria-expanded", "true");
     await page.evaluate(() => document.fonts.ready);
     const layout = await markdown.evaluate((element) => {
       const content = element.getBoundingClientRect();
-      const container = element.parentElement.getBoundingClientRect();
-      const following =
-        element.parentElement.nextElementSibling.getBoundingClientRect();
+      const body = element.closest(".task-collapsible-body");
+      const container = body.getBoundingClientRect();
+      const following = body.nextElementSibling.getBoundingClientRect();
       return {
         contentBottom: content.bottom,
         containerBottom: container.bottom,
