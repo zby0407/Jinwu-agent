@@ -2624,52 +2624,34 @@ button {
 }
 
 
-/* Daily Papers — animated rainbow AI brief card */
-@keyframes ai-rainbow-spin {
-  0% {
-    transform: translate(-50%, -50%) rotate(0deg);
-  }
-  100% {
-    transform: translate(-50%, -50%) rotate(360deg);
-  }
-}
-
-.ai-brief-rainbow-shell {
-  position: relative;
-  overflow: hidden;
+/* Daily Papers: links use the same paper numbers as the reader. */
+.paper-brief {
+  padding: 16px 20px;
+  border: 1px solid var(--color-border);
   border-radius: 16px;
-  padding: 2px;
-  box-shadow: 0 6px 24px -10px rgba(99, 102, 241, 0.35);
-}
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
 
-.ai-brief-rainbow-shell::before {
-  content: "";
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 220%;
-  aspect-ratio: 1 / 1;
-  background: conic-gradient(
-    from 0deg,
-    #ff3b6b,
-    #ff9500,
-    #ffd60a,
-    #34c759,
-    #00c7be,
-    #0a84ff,
-    #af52de,
-    #ff3b6b
-  );
-  animation: ai-rainbow-spin 4.5s linear infinite;
-  z-index: 0;
-}
+  &:is(section) {
+    background: linear-gradient(155deg, color-mix(in srgb, var(--papers-accent) 6%, transparent), transparent 40%), var(--color-surface);
+    border-color: color-mix(in srgb, var(--papers-accent) 22%, var(--color-border));
+  }
+  h2 { font-size: 16px; }
+  p { margin-bottom: 0; }
+  ol { padding: 0; }
+  li { margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--color-border); }
+  button, summary { cursor: pointer; color: var(--papers-accent); }
+  button { display: flex; align-items: center; gap: 6px; max-width: 100%; font-weight: 600; }
+  li button { margin-bottom: 4px; text-align: left; }
+  li button > :first-child { padding: 0 5px; background: color-mix(in srgb, currentColor 9%, transparent); border-radius: 5px; }
+  summary { width: fit-content; margin-top: 3px; font-size: 12px; }
+  button:hover, summary:hover { text-decoration: underline; text-underline-offset: 3px; }
+  blockquote { margin-top: 6px; padding: 6px 12px; border-left: 2px solid var(--papers-accent); background: var(--papers-muted); }
 
-.ai-brief-rainbow-inner {
-  position: relative;
-  z-index: 1;
-  border-radius: 14px;
-  background: var(--color-surface, #ffffff);
-  padding: 18px 20px;
+  @media (width < 640px) { padding: 12px 14px; }
 }
 
 
