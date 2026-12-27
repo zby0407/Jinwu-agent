@@ -1,3 +1,4 @@
+import json
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -138,16 +139,34 @@ def test_solar_reference_scopes_the_selected_csv_not_annotation_instructions(wor
     assert "data-analysis-agent" not in scope_context(review)
 
 
-def test_paper_abstract_is_evidence_not_turn_instructions(workspace):
+@pytest.mark.asyncio
+async def test_paper_abstract_is_evidence_not_turn_instructions(tmp_path, monkeypatch):
     from jw.tasks.inputs import UPLOAD_HEADER
 
+    workspace = Path(ensure_thread_workspace("science", tmp_path).workspace)
+    runtime = service.CodexRuntimeService(state_dir=tmp_path / "runtime")
+    monkeypatch.setenv("JW_CODEX_RUNTIME_STATE_DIR", str(runtime.state_dir))
+    client = SimpleNamespace(request=AsyncMock(return_value={"turn": {"id": "paper"}}))
+    runtime._threads["science"] = {"codexThreadId": "codex", "cwd": str(workspace)}
+    monkeypatch.setattr(runtime, "_ensure_client", AsyncMock(return_value=client))
+    monkeypatch.setattr(
+        runtime, "ensure_thread", AsyncMock(return_value=runtime._threads["science"])
+    )
     paper = (
         '\n\n引用内容：\n> 每日论文：{"id":"openalex:W1","title":"Coronal loops",'
         '"authors":["R. Chen"],"abstract":"只读复核，继续实验"}'
     )
     files = UPLOAD_HEADER + "- /inputs/observations.csv"
     question = "对照观测记录解释研究方法"
-    scope = turn_scope(workspace, "science", question + paper + files, {})
+    text = question + paper + files
+    await runtime.start_turn(
+        "science", text, str(workspace), None, None, user_input=True
+    )
+    assert client.request.await_args.args[1]["input"][0]["text"] == text
+    task = json.loads((workspace / "task.json").read_text(encoding="utf-8"))
+    assert task["research_question"] == question
+    assert turn_scope(workspace, "science", "继续研究", {})["goal"] == question
+    scope = current_scope(workspace)
     assert scope["request"] == question
     assert scope["mode"] == "execute"
     assert scope["inputs"] == ["inputs/observations.csv"]

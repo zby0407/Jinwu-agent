@@ -171,6 +171,24 @@ def _before_reference(body: str, label: str, fields: set[str]) -> str | None:
     return question if isinstance(ref, dict) and fields <= ref.keys() else None
 
 
+def split_research_references(text: str, inputs: list[str]) -> tuple[str, bool, bool]:
+    """Return the question and solar/paper flags in reverse composer order."""
+    from jw.tasks.inputs import UPLOAD_HEADER
+
+    body = text.rpartition(UPLOAD_HEADER)[0] if inputs else text
+    without_solar = _before_reference(
+        body, "太阳观测研究数据", {"instrument", "startUTC", "endUTC", "columns"}
+    )
+    question = _before_reference(
+        without_solar or body, "每日论文", {"id", "title", "authors", "abstract"}
+    )
+    return (
+        question or without_solar or text,
+        without_solar is not None,
+        question is not None,
+    )
+
+
 def turn_scope(
     workspace: Path,
     thread_id: str,
@@ -182,7 +200,7 @@ def turn_scope(
 ) -> dict:
     from jw.bot.research import command_action, swarm_followup
     from jw.bot.service import WAKE_MARKER, bot_thread_id
-    from jw.tasks.inputs import UPLOAD_HEADER, uploaded_paths
+    from jw.tasks.inputs import uploaded_paths
 
     bot = len(workspace.parents) >= 4 and thread_id == bot_thread_id(
         workspace.parents[3]
@@ -241,20 +259,10 @@ def turn_scope(
     if not task.get("thread_id") and not binding and not previous:
         return {}
     inputs = binding["inputs"] if dispatch_prompt else uploaded_paths(text)
-    # Abstracts and chart notes are evidence, not instructions. Peel them off
-    # in reverse composer order only for scope; the model gets the full turn.
+    # Abstracts and chart notes are evidence, not instructions.
     solar = paper = False
     if not dispatch_prompt and not command:
-        body = text.rpartition(UPLOAD_HEADER)[0] if inputs else text
-        without_solar = _before_reference(
-            body, "太阳观测研究数据", {"instrument", "startUTC", "endUTC", "columns"}
-        )
-        question = _before_reference(
-            without_solar or body, "每日论文", {"id", "title", "authors", "abstract"}
-        )
-        solar = without_solar is not None
-        paper = question is not None
-        text = question or without_solar or text
+        text, solar, paper = split_research_references(text, inputs)
     goal = (
         binding.get("goal")
         or command
