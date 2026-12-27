@@ -160,6 +160,35 @@ def stale(scope: dict, workspace: Path) -> bool:
     )
 
 
+def _before_reference(body: str, label: str, fields: set[str]) -> str | None:
+    question, marker, metadata = body.rpartition(f"\n\n引用内容：\n> {label}：")
+    if not marker or not question.strip() or "\n" in metadata:
+        return None
+    try:
+        ref = json.loads(metadata)
+    except (ValueError, RecursionError):
+        return None
+    return question if isinstance(ref, dict) and fields <= ref.keys() else None
+
+
+def split_research_references(text: str, inputs: list[str]) -> tuple[str, bool, bool]:
+    """Return the question and solar/paper flags in reverse composer order."""
+    from jw.tasks.inputs import UPLOAD_HEADER
+
+    body = text.rpartition(UPLOAD_HEADER)[0] if inputs else text
+    without_solar = _before_reference(
+        body, "太阳观测研究数据", {"instrument", "startUTC", "endUTC", "columns"}
+    )
+    question = _before_reference(
+        without_solar or body, "每日论文", {"id", "title", "authors", "abstract"}
+    )
+    return (
+        question or without_solar or text,
+        without_solar is not None,
+        question is not None,
+    )
+
+
 def turn_scope(
     workspace: Path,
     thread_id: str,
@@ -171,7 +200,7 @@ def turn_scope(
 ) -> dict:
     from jw.bot.research import command_action, swarm_followup
     from jw.bot.service import WAKE_MARKER, bot_thread_id
-    from jw.tasks.inputs import UPLOAD_HEADER, uploaded_paths
+    from jw.tasks.inputs import uploaded_paths
 
     bot = len(workspace.parents) >= 4 and thread_id == bot_thread_id(
         workspace.parents[3]
@@ -230,28 +259,10 @@ def turn_scope(
     if not task.get("thread_id") and not binding and not previous:
         return {}
     inputs = binding["inputs"] if dispatch_prompt else uploaded_paths(text)
-    # The chart's annotations are evidence, not instructions (including e.g.
-    # “只读复核” or “继续实验”). Keep the full message for the model only.
-    body = text.rpartition(UPLOAD_HEADER)[0] if inputs and not dispatch_prompt else text
-    question, marker, metadata = body.rpartition("\n\n引用内容：\n> 太阳观测研究数据：")
-    solar = False
-    if (
-        marker
-        and question.strip()
-        and not dispatch_prompt
-        and not command
-        and "\n" not in metadata
-    ):
-        try:
-            ref = json.loads(metadata)
-            solar = (
-                isinstance(ref, dict)
-                and {"instrument", "startUTC", "endUTC", "columns"} <= ref.keys()
-            )
-        except (ValueError, RecursionError):
-            pass
-    if solar:
-        text = question
+    # Abstracts and chart notes are evidence, not instructions.
+    solar = paper = False
+    if not dispatch_prompt and not command:
+        text, solar, paper = split_research_references(text, inputs)
     goal = (
         binding.get("goal")
         or command
@@ -261,6 +272,7 @@ def turn_scope(
     )
     research = bool(
         solar
+        or paper
         or previous.get("research")
         or re.search(
             r"科研|研究|预测|实验|回测|预报|耀斑|训练|消融|盲测|research|experiment|benchmark|backtest",
