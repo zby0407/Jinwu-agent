@@ -139,6 +139,33 @@ test("first send is visible before binding; canonical creation keeps the queue, 
   await expect(input).toHaveValue("下一条草稿");
 });
 
+test("first send updates the mobile chat title without opening history", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 760 });
+  await mockBotBackend(page);
+  const metadata = {};
+  const preview = "帮我核对太阳风观测记录";
+  const generated = "太阳风数据复核";
+  await page.route("**/be/api/codex/threads", route => route.fulfill({ json: { threadId: normalThreadId } }));
+  await page.route("**/be/api/codex/threads/list*", route => route.fulfill({ json: {
+    threads: [{ id: normalThreadId, title: metadata.title || preview }],
+  } }));
+  await page.route(`**/be/api/codex/threads/${normalThreadId}/metadata`, route => {
+    if (route.request().method() === "PATCH") Object.assign(metadata, route.request().postDataJSON());
+    return route.fulfill({ json: { ...metadata, applied: true } });
+  });
+  let generation;
+  await page.route("**/be/api/thread-titles/generate", route => { generation = route; });
+  await page.goto("/");
+  const heading = page.locator(".chat-workspace-controls").getByRole("heading");
+  await expect(heading).toHaveCount(0);
+  await page.getByRole("textbox", { name: "消息", exact: true }).fill(preview);
+  await page.keyboard.press("Enter");
+  await expect.poll(() => Boolean(generation)).toBe(true);
+  await expect(heading).toHaveText(preview);
+  await generation.fulfill({ json: { title: generated } });
+  await expect(heading).toHaveText(generated);
+});
+
 test("bot shows failed send separately; retry never replaces newer text", async ({ page }) => {
   const { input, turns, bubbles, submit, pending, emit, confirm } = await setup(page);
   await page.goto("/?view=bot");

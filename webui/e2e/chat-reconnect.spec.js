@@ -950,6 +950,46 @@ test("codex traces collapse as one group after the final answer", async ({ page,
   await expect(page.getByRole("heading", { name: "最终总结" })).toBeVisible();
 });
 
+test("the chat title stays clear as the trace and answer fade at the scroll edge", async ({ page, baseURL }) => {
+  const answer = CODEX_ITEMS.at(-1);
+  await installBackend(page, baseURL, {
+    codex: true,
+    codexItems: [...CODEX_ITEMS.slice(0, -1), { ...answer, text: answer.text + "\n\n观测记录。".repeat(30) }],
+  });
+  await page.goto(`/?threadId=${THREAD_ID}`);
+  // Compare the same text in one browser run, without the animated dot pattern.
+  await page.addStyleTag({ content: ".chat-workspace-background { visibility: hidden; }" });
+  const root = page.locator("[data-jw-chat-scroll-root]");
+  const title = page.getByRole("heading", { name: "隔离回放测试" });
+  await expect(title).toBeVisible();
+  const trace = page.getByRole("button", { name: /执行轨迹/ });
+  await expect(page.getByText("观测记录。", { exact: true }).last()).toBeInViewport({ ratio: 1 });
+  await root.evaluate(el => el.scrollTop = 0);
+  await trace.click();
+  await page.mouse.move(0, 0);
+  const step = page.getByRole("button", { name: /运行命令 cat cycles\.txt/ });
+  const heading = page.getByRole("heading", { name: "最终总结" });
+  const top = (await root.boundingBox()).y;
+  const scrollToEdge = async row => {
+    await root.evaluate((el, dy) => el.scrollBy(0, dy), (await row.boundingBox()).y - top);
+    await expect.poll(async () => (await row.boundingBox()).y).toBe(top);
+  };
+  // Only sample the text side, away from the workspace button's shadow.
+  const capture = async row => page.screenshot({ clip: { ...await row.boundingBox(), width: 200 } });
+  const clearTitle = await capture(title);
+  const clearStep = await capture(step);
+  const clearHeading = await capture(heading);
+
+  await scrollToEdge(step);
+  expect((await capture(step)).equals(clearStep)).toBe(false);
+  await scrollToEdge(heading);
+  expect((await capture(heading)).equals(clearHeading)).toBe(false);
+  expect((await capture(title)).equals(clearTitle)).toBe(true);
+  await root.evaluate(el => el.scrollTop = 0);
+  expect((await capture(step)).equals(clearStep)).toBe(true);
+  expect((await capture(heading)).equals(clearHeading)).toBe(true);
+});
+
 test("codex native versions switch snapshots without starting turns", async ({ page, baseURL }) => {
   const backend = await installBackend(page, baseURL, { codex: true, codexBranches: true });
   await page.goto(`/?threadId=${THREAD_ID}`);
