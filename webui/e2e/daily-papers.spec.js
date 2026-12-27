@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { mockBotBackend } from "./helpers/bot-backend.js";
+import { botThreadId, mockBotBackend, normalThreadId } from "./helpers/bot-backend.js";
 
 const preferences = {
   enabled: true, time: "09:00", topics: ["solar flare", "sunspot"], query: "",
@@ -117,6 +117,127 @@ test("original daily papers reader and inspector", async ({ page }) => {
   await expect(page.getByRole("article")).toContainText(papers[0].title);
   await page.getByPlaceholder("在收藏夹中搜索…").fill("unmatched");
   await expect(page.getByRole("article")).toHaveCount(0);
+});
+
+test("changing papers preserves the Agent draft and upload through send, edit and withdrawal", async ({ page }) => {
+  await setup(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const turns = [];
+  const items = [];
+  const snapshot = () => ({ thread: { threadId: normalThreadId }, items, messages: [] });
+  const file = { name: "flux.csv", path: "/inputs/flux.csv", size: 3 };
+  await page.route("**/api/workspace/upload?*", route => route.fulfill({ json: { files: [file] } }));
+  await page.route(`**/be/api/codex/threads/${normalThreadId}`, route => route.fulfill({ json: snapshot() }));
+  await page.route(/\/be\/api\/codex\/(turns|messages\/edit)$/, route => {
+    const turn = route.request().postDataJSON();
+    turns.push(turn);
+    items[0] = { type: "userMessage", id: "question", content: [{ type: "text", text: turn.text }] };
+    return route.fulfill({ json: turn.messageId ? { threadId: normalThreadId, snapshot: snapshot() } : { turnId: "first" } });
+  });
+  await page.route("**/be/api/codex/messages/withdraw", route => route.fulfill({ json: { text: items.pop().content[0].text } }));
+  await page.goto(`/?threadId=${normalThreadId}`);
+  const input = page.getByRole("textbox", { name: "消息", exact: true });
+  const draft = "对照观测记录";
+  await input.fill(draft);
+  await page.locator('input[type="file"][multiple]').setInputFiles({ name: file.name, mimeType: "text/csv", buffer: Buffer.from("1,2") });
+  const uploads = page.getByLabel("已附加文件");
+  await expect(uploads).toContainText(file.name);
+  const open = page.getByRole("button", { name: "每日论文", exact: true });
+  const card = page.locator(".chat-composer-surface").getByRole("group", { name: "论文引用" });
+  await open.click();
+  await page.getByRole("article").nth(1).getByRole("button", { name: "就这篇问金乌" }).click();
+  await expect(card).toContainText(papers[1].title);
+  await open.click();
+  const first = page.getByRole("article").first();
+  await first.getByRole("button", { name: "翻译中文" }).click();
+  await expect(first).toContainText("耀斑前的磁通量演化");
+  await page.getByRole("button", { name: "就这篇论文问金乌" }).click();
+  await expect(card).toContainText("耀斑前的磁通量演化");
+  await expect(input).toHaveValue(draft);
+  await expect(uploads).toContainText(file.name);
+  expect(turns).toHaveLength(0);
+  const question = "对照观测记录，磁通量何时开始上升？";
+  await input.fill(question);
+  await input.press("Enter");
+  await expect.poll(() => turns.length).toBe(1);
+  const attachment = "\n\nWorkspace files uploaded for this request:\n- /inputs/flux.csv";
+  expect(turns[0].threadId).toBe(normalThreadId);
+  expect(turns[0].text.split("\n\n")[0]).toBe(question);
+  expect(turns[0].text).toContain(papers[0].abstract);
+  expect(turns[0].text).toContain(papers[0].url);
+  expect(turns[0].text).not.toContain(papers[1].title);
+  expect(turns[0].text.endsWith(attachment)).toBe(true);
+  await expect(card).toHaveCount(0);
+  await page.reload();
+  const bubble = page.locator(".chat-user-message");
+  await expect(bubble.locator("p")).toHaveText(question);
+  await expect(bubble).toContainText(file.name);
+  await expect(bubble).not.toContainText(papers[0].abstract);
+  await page.getByRole("button", { name: "编辑消息" }).click();
+  const editor = page.getByRole("textbox", { name: "编辑消息" });
+  await expect(editor).toHaveValue(question);
+  const revision = "用哪组磁图可以复核？";
+  await editor.fill(revision);
+  await page.getByRole("button", { name: "保存并发送" }).click();
+  await expect(bubble.locator("p")).toHaveText(revision);
+  expect(turns[1].text).toBe(turns[0].text.replace(question, revision));
+  await page.getByRole("button", { name: "撤回消息" }).click();
+  await card.getByRole("button", { name: "移除论文引用" }).click();
+  await expect(input).toHaveValue(revision);
+  await expect(uploads).toContainText(file.name);
+  await page.getByRole("button", { name: "发送消息", exact: true }).click();
+  await expect.poll(() => turns[2]?.text).toBe(revision + attachment);
+});
+
+test("leaving the bot opens a fresh Agent draft with the chosen paper", async ({ page }) => {
+  await setup(page);
+  await page.goto("/?view=bot");
+  const input = page.getByRole("textbox", { name: "消息", exact: true });
+  await input.fill("只给 bot 的任务");
+  await page.getByRole("button", { name: "每日论文", exact: true }).click();
+  await page.getByRole("article").last().getByRole("button", { name: "就这篇问金乌" }).click();
+  await expect(page).toHaveURL(url => !url.searchParams.has("threadId") && !url.searchParams.has("view"));
+  await expect(input).toHaveValue("");
+  await input.fill("两半球的黑子活动有何差别？");
+  const sent = page.waitForRequest("**/be/api/codex/turns");
+  await input.press("Enter");
+  const turn = (await sent).postDataJSON();
+  expect(turn.threadId).toBeTruthy();
+  expect(turn.threadId).not.toBe(botThreadId);
+  expect(turn.text).toContain(papers[2].title);
+  expect(turn.text).not.toContain("只给 bot 的任务");
+});
+
+test("narrow paper handoff previews the clicked article and sends only on confirmation", async ({ page }) => {
+  await setup(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const turns = [];
+  await page.route("**/be/api/codex/turns", route => {
+    turns.push(route.request().postDataJSON().text);
+    return route.fallback();
+  });
+  await page.goto("/?view=papers");
+  await page.getByRole("article").nth(1).getByRole("button", { name: "就这篇问金乌" }).click();
+  const input = page.getByRole("textbox", { name: "消息", exact: true });
+  const ref = page.getByRole("group", { name: "论文引用" });
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue("");
+  await expect(ref).toContainText(papers[1].title);
+  await expect(ref.getByRole("button", { name: "移除论文引用" })).toBeInViewport();
+  await ref.getByRole("button", { name: /查看论文/ }).click();
+  const preview = page.getByRole("dialog", { name: papers[1].title });
+  await expect(preview).toContainText(papers[1].abstract);
+  await expect(preview.getByRole("link")).toHaveAttribute("href", papers[1].url);
+  await preview.getByRole("button", { name: "关闭" }).click();
+  const question = "冷却时间是如何估算的？";
+  await input.fill(question);
+  expect(turns).toHaveLength(0);
+  await page.getByRole("button", { name: "发送消息", exact: true }).click();
+  await expect.poll(() => turns.length).toBe(1);
+  const [body, reference] = turns[0].split("\n\n引用内容：\n> 每日论文：");
+  expect(body).toBe(question);
+  expect(JSON.parse(reference)).toMatchObject(papers[1]);
+  await expect(page.locator(".chat-user-message p")).toHaveText(question);
 });
 
 async function openSettings(page) {

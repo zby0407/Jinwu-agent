@@ -18,8 +18,10 @@ import { Archive, Bot, Brain, Check, ChevronLeft, ChevronRight, Copy, ExternalLi
 import { MarkdownContent } from "@/app/components/MarkdownContent";
 import { GenuiProvider, useGenuiAction } from "@/app/components/GenuiProvider";
 import { ChatAttachment } from "@/app/components/ChatAttachment";
+import { PaperReferenceCard } from "@/app/components/PaperReferenceCard";
 import { SolarDataReference } from "@/app/components/solar/SolarDataReference";
-import { formatSolarMessage, splitSolarMessage, type SolarReference } from "@/lib/solarData";
+import { formatResearchMessage, splitResearchMessage } from "@/lib/researchMessage";
+import { splitSolarMessage, type SolarReference } from "@/lib/solarData";
 import { splitFeedbackQuotes, splitMessageFiles } from "@/lib/chatFeedback";
 import { parseSwarmCommand } from "@/lib/composerCommands";
 import { dispatchFileLink } from "@/lib/fileLink";
@@ -92,7 +94,7 @@ function stringifyDetail(value: unknown): string {
 
 function UserTextPart({ text }: TextMessagePartProps) {
   const { threadId, onSolarQuestion } = useContext(CodexThreadRenderContext);
-  const selection = splitSolarMessage(text);
+  const selection = splitResearchMessage(text);
   const { body: prompt, names } = selection
     ? { body: selection.text, names: selection.files.map(file => file.name) }
     : splitMessageFiles(text);
@@ -100,7 +102,8 @@ function UserTextPart({ text }: TextMessagePartProps) {
   const body = feedback?.body ?? prompt;
   return (
     <>
-      {selection && <SolarDataReference solar={selection.solar} threadId={threadId} onQuestion={onSolarQuestion} />}
+      {selection?.solar && <SolarDataReference solar={selection.solar} threadId={threadId} onQuestion={onSolarQuestion} />}
+      {selection?.paper && <div className="mb-2"><PaperReferenceCard paper={selection.paper} /></div>}
       {feedback?.quotes.map((quote, index) => (
         <blockquote
           key={index}
@@ -1071,12 +1074,13 @@ function UserMessage({ message }: { message: ThreadMessage }) {
     messageActionsDisabled,
   } = useContext(CodexThreadRenderContext);
   const text = userText(message);
-  const selection = splitSolarMessage(text);
+  const selection = splitResearchMessage(text);
   const editable = selection?.text ?? text;
   const local = message.metadata.custom.jwKind;
 
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(editable);
+  const [editPaper, setEditPaper] = useState(selection?.paper);
   const [submitting, setSubmitting] = useState(false);
 
   const submitEdit = async () => {
@@ -1084,7 +1088,7 @@ function UserMessage({ message }: { message: ThreadMessage }) {
     if (!next || submitting || !onEditUserMessage) return;
     setSubmitting(true);
     try {
-      await onEditUserMessage(message.id, selection ? formatSolarMessage(next, selection.solar, selection.files) : next);
+      await onEditUserMessage(message.id, selection ? formatResearchMessage(next, { ...selection, paper: editPaper }) : next);
       setEditing(false);
     } catch {
       // The parent reports the transport/runtime error; keep the editor open so
@@ -1105,7 +1109,13 @@ function UserMessage({ message }: { message: ThreadMessage }) {
         )}>
           {editing ? (
             <div>
-              {selection && <SolarDataReference solar={selection.solar} threadId={threadId} />}
+              {selection?.solar && <SolarDataReference solar={selection.solar} threadId={threadId} />}
+              {editPaper && <div className="mb-2"><PaperReferenceCard paper={editPaper} onRemove={() => setEditPaper(undefined)} /></div>}
+              {selection?.paper && selection.files.length > 0 && (
+                <div className="mb-2 flex flex-wrap gap-1.5">
+                  {selection.files.map(file => <ChatAttachment key={file.path} name={file.name} />)}
+                </div>
+              )}
               <textarea
                 value={draft}
                 autoFocus
@@ -1173,6 +1183,7 @@ function UserMessage({ message }: { message: ThreadMessage }) {
               disabled={messageActionsDisabled || !onEditUserMessage}
               onClick={() => {
                 setDraft(editable);
+                setEditPaper(selection?.paper);
                 setEditing(true);
               }}
               className="inline-flex h-7 items-center gap-1 rounded-full px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"

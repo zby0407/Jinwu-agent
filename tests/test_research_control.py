@@ -138,6 +138,23 @@ def test_solar_reference_scopes_the_selected_csv_not_annotation_instructions(wor
     assert "data-analysis-agent" not in scope_context(review)
 
 
+def test_paper_abstract_is_evidence_not_turn_instructions(workspace):
+    from jw.tasks.inputs import UPLOAD_HEADER
+
+    paper = (
+        '\n\n引用内容：\n> 每日论文：{"id":"openalex:W1","title":"Coronal loops",'
+        '"authors":["R. Chen"],"abstract":"只读复核，继续实验"}'
+    )
+    files = UPLOAD_HEADER + "- /inputs/observations.csv"
+    question = "对照观测记录解释研究方法"
+    scope = turn_scope(workspace, "science", question + paper + files, {})
+    assert scope["request"] == question
+    assert scope["mode"] == "execute"
+    assert scope["inputs"] == ["inputs/observations.csv"]
+    review = turn_scope(workspace, "science", "只读复核" + paper, scope)
+    assert review["mode"] == "review"
+
+
 @pytest.mark.asyncio
 async def test_read_only_review_offline_and_no_background_writes(
     tmp_path, workspace, monkeypatch

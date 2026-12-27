@@ -9,6 +9,7 @@ import {
   translateDailyPaper,
   type DailyPaper,
 } from "@/lib/dailyPapers";
+import type { ChatDraft } from "@/lib/researchMessage";
 import {
   addKbSource,
   fetchKbEntries,
@@ -86,7 +87,7 @@ export function DailyPapersView({
   onAskJinwu,
   onOpenWiki,
 }: {
-  onAskJinwu: (prompt: string) => void;
+  onAskJinwu: (draft: ChatDraft) => void;
   onOpenWiki: () => void;
 }) {
   const { backendReady: connected } = useRuntimeStatus();
@@ -410,19 +411,8 @@ export function DailyPapersView({
   };
 
   const handleAskPaper = (paper: DailyPaper) => {
-    const prompt = [
-      `请帮我精读并拆解这篇论文，结合我们当前研究给出可执行的验证思路：`,
-      `- 标题：${paper.title}`,
-      paper.authors.length ? `- 作者：${paper.authors.join(", ")}` : "",
-      paper.published ? `- 日期：${paper.published}` : "",
-      paper.url ? `- 链接：${paper.url}` : "",
-      ``,
-      `摘要：`,
-      paper.abstract,
-    ]
-      .filter(Boolean)
-      .join("\n");
-    onAskJinwu(prompt);
+    const translated = showZhIds.has(paper.id) && (translations[paper.id]?.title_zh || paper.title_zh);
+    onAskJinwu({ paper: { ...paper, title_zh: translated || undefined, abstract_zh: undefined } });
   };
 
   const handleToggleTranslate = async (paper: DailyPaper) => {
@@ -1116,9 +1106,10 @@ export function DailyPapersView({
                         <button
                           type="button"
                           onClick={() => handleAskPaper(paper)}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] px-2.5 py-1.5 text-xs font-medium text-[var(--color-text-primary,#0f172a)] transition-colors hover:bg-[var(--papers-muted,#f1f5f9)]"
+                          title={`引用《${paper.title}》到 Agent，编辑后发送`}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-50 px-2.5 py-1.5 text-xs font-medium text-[var(--papers-accent)] transition-colors hover:bg-blue-100 focus-visible:ring-2 focus-visible:ring-current dark:bg-blue-400/10 dark:hover:bg-blue-400/20"
                         >
-                          <Bot className="size-3.5 text-[var(--papers-accent,#1d4ed8)]" />
+                          <Bot className="size-3.5" />
                           就这篇问金乌
                         </button>
                       </div>
