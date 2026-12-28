@@ -1334,6 +1334,7 @@ def sci_data_acquire_only(
             catalog,
             policy=policy,
             workdir=target / "sources",
+            workspace=workspace,
             contract=contract,
         )
         receipt = {

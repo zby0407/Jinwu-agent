@@ -372,6 +372,7 @@ export async function resetGeneratedWorkspace(
     "context_snapshot.json",
     ".git",
     ".gitignore",
+    ".worktrees", // A retry must not discard active experiments.
   ]);
   const entries = await fs.readdir(workspace, { withFileTypes: true });
 
@@ -380,6 +381,16 @@ export async function resetGeneratedWorkspace(
     const target = resolve(workspace, entry.name);
     if (target === workspace || !target.startsWith(workspace + sep)) {
       throw new Error("无法重置任务工作区之外的路径。" );
+    }
+    // Keep immutable originals referenced by experiment records and snapshots.
+    if (entry.name === "scientific_data" && entry.isDirectory()) {
+      if (await fs.realpath(target) !== target) throw new Error("科学数据目录无效。");
+      for (const name of await fs.readdir(target)) {
+        if (name.toLowerCase() !== "objects") {
+          await fs.rm(join(target, name), { recursive: true, force: true });
+        }
+      }
+      continue;
     }
     // rm removes a symlink itself rather than following it. The workspace path
     // above is already canonical and containment-checked by getWorkspaceDir.
@@ -581,6 +592,13 @@ export function isEditableTextFile(name: string): boolean {
   return EDITABLE_EXTS.has(extOf(name));
 }
 
+function assertMutableWorkspaceFile(workspace: string, target: string): void {
+  const segments = relative(workspace, target).toLowerCase().split(sep);
+  if (segments[0] === "scientific_data" && segments[1] === "objects") {
+    throw new Error("科学数据原件只读，请将修改保存在工作目录。");
+  }
+}
+
 /**
  * Overwrite an existing workspace text file (atomic temp + rename). Preserves
  * the original file's permission bits so the agent's files keep their mode.
@@ -616,6 +634,7 @@ export async function writeWorkspaceFile(
   // safeResolve canonicalizes + requires existence, so editing is overwrite-only
   // and a symlink can't redirect the write outside the workspace.
   const target = await safeResolve(workspaceDir, relPath);
+  assertMutableWorkspaceFile(workspaceDir, target);
   // Validate the RESOLVED target's extension too (defends against a parent
   // symlink redirecting the basename), not just the requested name.
   if (!isEditableTextFile(basename(target))) {
@@ -655,7 +674,7 @@ export async function deleteWorkspaceFile(
   // escapes the workspace). We then act on the LEXICAL path so deleting a
   // symlink unlinks the link itself, not its target — lstat/rm don't follow the
   // final-component symlink.
-  await safeResolve(workspaceDir, relPath);
+  assertMutableWorkspaceFile(workspaceDir, await safeResolve(workspaceDir, relPath));
   const lexical = resolveInside(workspaceDir, relPath);
   const st = await fs.lstat(lexical);
   if (st.isDirectory()) throw new Error("只能删除文件。" );

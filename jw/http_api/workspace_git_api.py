@@ -25,6 +25,7 @@ from jw.workspace_git import (
     exp_branch_archive,
     exp_branch_compare,
     exp_branch_promote,
+    exp_branch_snapshot,
     exp_branch_start,
 )
 from jw.workspaces import read_binding
@@ -637,6 +638,13 @@ async def mutate_workspace_experiment(request: Request) -> JSONResponse:
                 payload.get("metrics"),
                 Path(binding.project_shared),
             )
+        elif action == "snapshot":
+            result = await asyncio.to_thread(
+                exp_branch_snapshot,
+                workspace,
+                str(payload.get("branch", "")),
+                str(payload.get("message", "")),
+            )
         elif action == "compare":
             result = await asyncio.to_thread(
                 exp_branch_compare, workspace, payload.get("branches")
@@ -658,8 +666,13 @@ async def mutate_workspace_experiment(request: Request) -> JSONResponse:
             )
         else:
             return _json({"error": "未知实验操作。"}, status_code=400)
-    except (ValueError, RuntimeError) as exc:
+    except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
         return _json({"error": str(exc)}, status_code=400)
+    if result.get("status") in {"error", "disabled", "unavailable", "skipped"}:
+        return _json(
+            {"error": result.get("error") or result.get("reason") or "实验操作失败。"},
+            status_code=400,
+        )
     return _json(result)
 
 

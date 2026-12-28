@@ -72,7 +72,9 @@ def test_input_permission_profiles_and_guard_scope(tmp_path):
     profiles = _workspace_permissions(str(run))["config"]["permissions"]
     for name, online in (("jw-online", True), ("jw-local", False)):
         assert profiles[name]["network"]["enabled"] is online
-        assert profiles[name]["filesystem"][":workspace_roots"]["inputs"] == "read"
+        roots = profiles[name]["filesystem"][":workspace_roots"]
+        assert roots["inputs"] == "read"
+        assert roots["scientific_data/objects"] == "read"
     for command in (
         "cp --target-directory=inputs work/a",
         "cp -tinputs work/a",

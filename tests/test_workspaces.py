@@ -815,3 +815,36 @@ def test_stale_metadata_lock_is_taken_over(tmp_path):
 
     assert json.loads(target.read_text(encoding="utf-8")) == {"joined": True}
     assert not lock_path.exists()
+
+
+def test_registered_releases_reuse_only_verified_project_data(tmp_path, monkeypatch):
+    from jw import workspaces
+
+    base = tmp_path / "ws"
+    data = base / "projects/default/shared/data"
+    source = tmp_path / "observations.csv"
+    source.write_bytes(b"x,y\n1,2\n")
+    cloned = []
+    original = workspaces.clone_file
+
+    def capture(path, destination):
+        cloned.append(path)
+        original(path, destination)
+
+    monkeypatch.setattr(workspaces, "clone_file", capture)
+
+    def register(name):
+        return register_project_data_file(
+            base, source, name, dataset_id=name, provenance={"version": name}
+        )
+
+    first = register("first.csv")
+    second = register("second.csv")
+    assert first["sha256"] == second["sha256"]
+    assert first["provenance_ref"] != second["provenance_ref"]
+    assert cloned[-1] == data / "first.csv"
+    assert not (data / "first.csv").samefile(data / "second.csv")
+    (data / "first.csv").write_bytes(b"changed")
+    assert (data / "second.csv").read_bytes() == source.read_bytes()
+    register("third.csv")
+    assert cloned[-1] == data / "second.csv"

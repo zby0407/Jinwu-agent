@@ -42,6 +42,8 @@ runs/<run_id>/
 ├── inputs/         用户上传或项目注入的源材料，原则上只读
 ├── work/           分析代码、笔记、中间文件和实验过程
 ├── deliverables/   唯一面向用户的交付区；侧边栏“产物”优先展示这里
+├── scientific_data/objects/sha256/  按需创建，保存按内容寻址的只读原件
+├── .worktrees/     活跃实验的临时工作目录
 ├── task.json       系统绑定的任务范围记录（界面中默认隐藏）
 └── .git/           该运行目录的原生 git 历史，turn 完成后自动 checkpoint
 ```
@@ -69,6 +71,30 @@ hash 校验绑定到当前任务，不通过搜索历史 run 隐式继承上下�
 当前冻结输入包括 WDC-SILSO Version 2.0、MWO/WSO 极区场、WSO 当前极区场和 NOAA
 F10.7 月度数据。来源与许可证见
 [`projects/default/shared/DATA_LICENSES.md`](../projects/default/shared/DATA_LICENSES.md)。
+
+## 实验快照和只读原件
+
+自动检查点在暂存前检查新增、修改及已暂存的路径。单文件超过 32 MiB 时跳过该版本，返回 `oversized_skipped`。文件仍在磁盘上。已经手工暂存的大文件会退出暂存区，历史 Git 对象不会被自动清理。实验合入和归档会拒绝仍有未提交成果的工作区。遇到超限结果时，先把需要长期保存的内容移至持久存储，在实验中留下可复核的引用和校验值。
+
+同一任务工作区内，`sci_data_acquire_only`、`sci_data_run` 和网页发现按完整 SHA-256 复用原件，来源和获取时间仍分别记录。回执中的 `object_ref` 相对于任务目录，读取时校验路径与摘要。相同内容不会授予其他任务网络权限，也不能作为独立证据重复计数。旧回执仍按原路径读取。独立导出的自包含复算包保留原始文件。
+
+通过实验面板的“保存快照”、MCP 的 `exp_branch_snapshot` 或工作区实验接口的 `snapshot` 操作，可以单独提交一个活跃分支。Python 调用使用 `jw.workspace_git.GitExperimentWorkspace`。
+
+```python
+from jw.workspace_git import GitExperimentWorkspace
+
+experiments = GitExperimentWorkspace(run_directory)
+experiments.create()
+experiments.snapshot("固定实验基线")
+trial = experiments.fork("control")
+# 在 trial["worktree"] 中执行实验并保存结果。
+experiments.snapshot("保存对照结果", branch=trial["branch"])
+comparison = experiments.compare(["control"])
+```
+
+确认结果后用 `promote("control")` 合入，或用 `destroy("control", reason="保留对照")` 打标签归档并移除临时工作目录。分支从任务当前 Git 提交派生，另以 `input_objects` 记录上传文件的哈希，涵盖未进入 Git 的大输入。实验的 `inputs/` 仍是原路径的只读文件。支持写时复制的文件系统优先使用私有克隆，其他环境使用独立副本。项目级登记数据按同样方式复用已核验的相同版本，分别保留路径和来源。
+
+**备份整个任务时请同时保留 `scientific_data/objects/` 和 Git 历史。** 原件不进入 Git。分支内新采集的原件在保存快照、合入或归档时校验并保留至任务目录。归档后，可从标签恢复回执并通过 `sci_data_inspect` 核验。删除仍被引用的原件会阻断复核。当前不会自动清理历史原件。
 
 ## 科研工具代码
 

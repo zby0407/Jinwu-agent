@@ -148,3 +148,34 @@ test("the project tree merges only verified chat runs and preserves same-name pr
     [a.run_id]
   );
 });
+
+test("scientific originals survive retries and reject writes through the file API", async (t) => {
+  const base = await fs.realpath(await fs.mkdtemp(join(tmpdir(), "jw-data-objects-")));
+  t.after(() => fs.rm(base, { recursive: true, force: true }));
+  t.mock.method(globalThis, "fetch", async () => Response.json({ workspaceDir: base }));
+  const api = await load("lib/server/workspace", {
+    "@/lib/server/workspace-binding-registry.js": registry,
+    "@/lib/server/origin-guard.js": await import("../src/lib/server/origin-guard.js"),
+    "@/lib/server/project-inputs.js": await import("../src/lib/server/project-inputs.js"),
+    "@/lib/server/file-lock.js": await import("../src/lib/server/file-lock.js"),
+    "@/lib/server/jwPaths": {
+      jwConfigDir: () => base,
+      workspaceSidecarPath: () => join(base, "sidecar"),
+    },
+  });
+  const binding = await registry.bindingFor(base, "private", "alpha", "2026-12-10", { shared: false });
+  await registry.publishWorkspaceBinding(binding);
+  const root = binding.workspace;
+  const file = "scientific_data/objects/sha256/ab/input.txt";
+  await fs.mkdir(join(root, "scientific_data/objects/sha256/ab"), { recursive: true });
+  await fs.mkdir(join(root, ".worktrees/trial"), { recursive: true });
+  await fs.writeFile(join(root, file), "original");
+  await fs.writeFile(join(root, "scientific_data/derived.txt"), "temporary");
+  await fs.writeFile(join(root, ".worktrees/trial/draft.txt"), "in progress");
+  await assert.rejects(api.writeWorkspaceFile(root, file, "edited"), /只读/);
+  await assert.rejects(api.deleteWorkspaceFile(root, file), /只读/);
+  await api.resetGeneratedWorkspace("private");
+  assert.equal(await fs.readFile(join(root, file), "utf8"), "original");
+  assert.equal(await fs.readFile(join(root, ".worktrees/trial/draft.txt"), "utf8"), "in progress");
+  await assert.rejects(fs.stat(join(root, "scientific_data/derived.txt")), { code: "ENOENT" });
+});

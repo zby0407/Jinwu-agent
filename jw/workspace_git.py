@@ -1,24 +1,26 @@
-"""Native git checkpointing for isolated JW task workspaces.
+"""Native Git checkpoints and experiment worktrees for JW tasks.
 
-The workspace remains a normal directory that the agent can inspect and use with
-standard git commands.  JW only adds three pieces of automation: initialize the
-repository, provide a conservative local ignore file, and create best-effort
-checkpoints after model turns. Normal inputs, receipts, scripts, reports and
-figures are tracked; runtime noise and individual oversized files are excluded.
+Commit task changes without staging oversized blobs. Experiments reuse pinned
+scientific inputs while their Git histories and mutable files stay separate.
 """
 
 from __future__ import annotations
 
-import os
-import json
 import hashlib
+import json
+import os
 import re
 import shutil
+import stat
 import subprocess
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from filelock import FileLock
+
+from jw.data_objects import OBJECTS, DataObjects, clone_file, sha256_file
 
 MAX_TRACKED_FILE_BYTES = 32 * 1024 * 1024
 _MANAGED_BEGIN = "# BEGIN JW WORKSPACE MANAGED"
@@ -36,6 +38,9 @@ def _managed_gitignore_block() -> str:
 # the checkpoint size guard below excludes individual oversized binary/data files.
 large_tool_results/
 conversation_history/
+
+# Read-only originals are retained by their SHA-256 references in receipts.
+/{OBJECTS}/
 
 # Runtime and dependency noise.
 .worktrees/
@@ -87,40 +92,71 @@ def _ensure_gitignore(workspace: Path) -> None:
     path.write_text(f"{text}{separator}\n{block}", encoding="utf-8")
 
 
-def _unstage_oversized_files(workspace: Path) -> list[str]:
-    """Remove oversized working files from the index after ``git add -A``.
+def _stage_checkpoint(workspace: Path, *, exclude_inputs: bool = False) -> list[str]:
+    """Exclude large files before Git can write their contents as loose blobs."""
 
-    Git cannot express a size limit in .gitignore. Scientific tasks can produce
-    very large intermediate tables or arrays; those remain in the workspace but
-    should not make every checkpoint expensive. The limit is deliberately high
-    so normal reports, figures, scripts and small data packages are versioned.
-    """
+    def run(*args: str, paths: list[bytes] | None = None) -> bytes:
+        # Binary, NUL-separated paths preserve newlines and non-UTF8 names.
+        result = subprocess.run(
+            ["git", "-C", str(workspace), *args],
+            input=b"".join(p + b"\0" for p in (paths or [])),
+            capture_output=True,
+            timeout=20,
+        )
+        if result.returncode:
+            raise OSError(
+                result.stderr.decode("utf-8", "replace").strip() or "git staging failed"
+            )
+        return result.stdout
 
-    listed = _git(workspace, ["diff", "--cached", "--name-only", "-z"])
-    if listed.returncode != 0:
-        return []
-    skipped: list[str] = []
-    for relative in listed.stdout.split("\0"):
-        if not relative:
+    candidates = run("ls-files", "-z", "--modified", "--others", "--exclude-standard")
+    staged = run("diff", "--cached", "--name-only", "--no-renames", "-z")
+    candidates += staged
+    skipped = []
+    for name in dict.fromkeys(candidates.split(b"\0")):
+        if not name:
             continue
-        path = workspace / relative
         try:
-            if not path.is_file() or path.stat().st_size <= MAX_TRACKED_FILE_BYTES:
-                continue
-        except OSError:
-            continue
-        restored = _git(workspace, ["restore", "--staged", "--", relative])
-        if restored.returncode != 0:
-            _git(workspace, ["reset", "-q", "--", relative])
-        skipped.append(relative)
-    return skipped
+            info = (workspace / os.fsdecode(name)).lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue  # git add -A must still record deletions.
+        if stat.S_ISREG(info.st_mode) and info.st_size > MAX_TRACKED_FILE_BYTES:
+            skipped.append(name)
+
+    exclusions = [b":(exclude,literal)" + p for p in skipped]
+    if exclude_inputs:
+        if any(p.startswith(b"inputs/") for p in staged.split(b"\0")):
+            raise ValueError("experiment inputs cannot be staged")
+        exclusions.append(b":(exclude,literal)inputs")
+    if exclusions:
+        # An earlier manual add may already have staged these paths. Reset only
+        # their index entries, never the files themselves or unrelated edits.
+        options = ("--pathspec-from-file=-", "--pathspec-file-nul")
+        already_staged = set(staged.split(b"\0")).intersection(skipped)
+        if already_staged:
+            run(
+                "--literal-pathspecs",
+                "reset",
+                "-q",
+                "--no-refresh",
+                *options,
+                paths=sorted(already_staged),
+            )
+        run(
+            "add",
+            "-A",
+            *options,
+            paths=[b".", *exclusions],
+        )
+    else:
+        run("add", "-A", "--", ".")
+    return [os.fsdecode(name) for name in skipped]
 
 
-def _commit_staged_changes(workspace: Path, message: str) -> dict[str, Any]:
-    add = _git(workspace, ["add", "-A", "--", "."], timeout=20)
-    if add.returncode != 0:
-        return _result(True, "error", error=add.stderr.strip() or "git add failed")
-    skipped = _unstage_oversized_files(workspace)
+def _commit_staged_changes(
+    workspace: Path, message: str, *, exclude_inputs: bool = False
+) -> dict[str, Any]:
+    skipped = _stage_checkpoint(workspace, exclude_inputs=exclude_inputs)
     diff = _git(workspace, ["diff", "--cached", "--quiet", "--"])
     if diff.returncode == 0:
         return _result(True, "no_changes", oversized_skipped=skipped)
@@ -215,31 +251,6 @@ def _ensure_workspace_git_locked(workspace: Path) -> dict[str, Any]:
         return _result(False, "error", reason=f"{type(exc).__name__}: {exc}")
 
 
-def ensure_workspace_git(workspace: str | Path) -> dict[str, Any]:
-    """Initialize native git in one task workspace, best-effort and local-only."""
-
-    root = Path(workspace).expanduser().resolve()
-    with _LOCK:
-        return _ensure_workspace_git_locked(root)
-
-
-def checkpoint_workspace_git(workspace: str | Path, message: str) -> dict[str, Any]:
-    """Create one best-effort checkpoint commit for the current workspace state."""
-
-    root = Path(workspace).expanduser().resolve()
-    with _LOCK:
-        ensured = _ensure_workspace_git_locked(root)
-        if not ensured.get("enabled"):
-            return ensured
-        try:
-            return _commit_staged_changes(
-                root,
-                message.strip() or "Checkpoint task workspace",
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            return _result(True, "error", error=f"{type(exc).__name__}: {exc}")
-
-
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -254,9 +265,13 @@ def _experiment_name(value: str) -> str:
 
 
 def _experiment_path(workspace: Path, branch: str) -> Path:
-    if not branch.startswith(_EXPERIMENT_PREFIX):
+    name = branch.removeprefix(_EXPERIMENT_PREFIX)
+    if name == branch or name != _experiment_name(name):
         raise ValueError("invalid experiment branch")
-    return workspace / ".worktrees" / branch[len(_EXPERIMENT_PREFIX) :]
+    path = workspace / ".worktrees" / name
+    if path.resolve() != path:
+        raise ValueError("experiment worktrees cannot follow symlinks")
+    return path
 
 
 def _read_experiments(workspace: Path) -> list[dict[str, Any]]:
@@ -290,27 +305,97 @@ def _experiment_git(
     return _git(workspace, args, timeout=timeout)
 
 
-def _protect_inputs(workspace: Path) -> None:
+def _input_files(workspace: Path) -> list[Path]:
     inputs = workspace / "inputs"
+    if inputs.is_symlink():
+        raise ValueError("experiment inputs cannot follow symlinks")
+    if not inputs.exists():
+        return []
     if not inputs.is_dir():
-        return
-    for path in [inputs, *inputs.rglob("*")]:
-        try:
-            mode = path.stat().st_mode
-            path.chmod(mode & ~0o222)
-        except OSError:
-            continue
+        raise ValueError("invalid inputs directory")
+    files = []
+    for path in inputs.rglob("*"):
+        mode = path.lstat().st_mode
+        if stat.S_ISREG(mode):
+            files.append(path)
+        elif not stat.S_ISDIR(mode):
+            raise ValueError("experiment inputs must be regular files")
+    return sorted(files)
 
 
-def _unprotect_inputs(workspace: Path) -> None:
-    inputs = workspace / "inputs"
-    if not inputs.is_dir():
-        return
-    for path in [*inputs.rglob("*"), inputs]:
-        try:
-            path.chmod(path.stat().st_mode | 0o200)
-        except OSError:
+def _prepare_inputs(root: Path, worktree: Path) -> dict[str, str]:
+    """Pin each input by digest. Private views keep the legacy inputs/ layout."""
+    store = DataObjects(root)
+    refs = {}
+    if (worktree / "inputs").exists() or (worktree / "inputs").is_symlink():
+        raise ValueError("unexpected inputs in new worktree")
+    files = _input_files(root)
+    if (root / "inputs").is_dir():
+        (worktree / "inputs").mkdir()
+    for source in files:
+        relative = source.relative_to(root)
+        digest = sha256_file(source)
+        original, _ = store.put(source, digest)
+        target = worktree / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        clone_file(original, target)
+        target.chmod(0o444)
+        refs[relative.as_posix()] = digest
+    inputs = worktree / "inputs"
+    if inputs.exists():
+        for path in [*inputs.rglob("*"), inputs]:
+            if path.is_dir():
+                path.chmod(path.stat().st_mode & ~0o222)
+    return refs
+
+
+def _remove_worktree(root: Path, worktree: Path) -> None:
+    inputs = worktree / "inputs"
+    if inputs.is_dir() and not inputs.is_symlink():
+        for path in [inputs, *inputs.rglob("*")]:
+            info = path.lstat()
+            if stat.S_ISDIR(info.st_mode) or (
+                os.name == "nt" and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+            ):
+                path.chmod(info.st_mode | 0o200)
+    removed = _experiment_git(root, ["worktree", "remove", "--force", str(worktree)])
+    if removed.returncode != 0 and worktree.exists():
+        raise RuntimeError(
+            removed.stderr.strip() or "experiment worktree cleanup failed"
+        )
+
+
+def _active_experiment(records: list[dict[str, Any]], branch: str) -> dict[str, Any]:
+    for record in records:
+        if (
+            record.get("branch") in {branch, f"{_EXPERIMENT_PREFIX}{branch}"}
+            and record.get("status") == "active"
+        ):
+            return record
+    raise ValueError("active experiment branch not found")
+
+
+def _require_clean(path: Path, label: str, refs: dict[str, str]) -> None:
+    status = _experiment_git(
+        path, ["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"]
+    )
+    if status.returncode:
+        raise RuntimeError(f"unable to inspect {label}")
+    for entry in status.stdout.split("\0"):
+        if not entry:
             continue
+        name = entry[3:]
+        # Oversized uploaded inputs are intentionally absent from Git. Only
+        # exempt exact immutable copies, never other untracked results.
+        if entry.startswith("?? inputs/") and name in refs:
+            item = path / name
+            if (
+                item.resolve() == item
+                and item.is_file()
+                and sha256_file(item) == refs[name]
+            ):
+                continue
+        raise RuntimeError(f"{label} has uncommitted changes")
 
 
 def _experiment_diff(workspace: Path, branch: str) -> dict[str, Any]:
@@ -368,6 +453,333 @@ def _ledger_root(root: Path, project_shared: str | Path | None) -> Path:
     return project / "shared"
 
 
+class GitExperimentWorkspace:
+    """Lifecycle for one task repository and its disposable experiment worktrees."""
+
+    def __init__(self, workspace: str | Path, project_shared: str | Path | None = None):
+        self.root = Path(workspace).expanduser().resolve()
+        self.shared = _ledger_root(self.root, project_shared)
+
+    def create(self) -> dict[str, Any]:
+        with _LOCK:
+            return _ensure_workspace_git_locked(self.root)
+
+    def _writer(self) -> FileLock:
+        # The HTTP server and MCP bridge can be separate processes.
+        if not (self.root / ".git").exists():
+            raise ValueError("missing task repository")
+        common = _experiment_git(self.root, ["rev-parse", "--git-common-dir"])
+        if common.returncode:
+            raise RuntimeError("unable to locate experiment repository")
+        metadata = (self.root / common.stdout.strip()).resolve()
+        lock = metadata / "jw-experiments.lock"
+        if lock.is_symlink():
+            raise ValueError("invalid experiment lock")
+        return FileLock(str(lock), timeout=60)
+
+    def snapshot(self, message: str = "", *, branch: str = "") -> dict[str, Any]:
+        """Checkpoint the task or a named experiment, preserving oversized files."""
+        with _LOCK:
+            ensured = self.create()
+            if not ensured.get("enabled") or ensured.get("status") == "error":
+                return ensured
+            try:
+                with self._writer():
+                    target = self.root
+                    if branch:
+                        records = _read_experiments(self.root)
+                        record = _active_experiment(records, branch)
+                        target = _experiment_path(self.root, record["branch"])
+                        self._verify_inputs(target, record)
+                        DataObjects(self.root).retain_from(target)
+                    result = _commit_staged_changes(
+                        target,
+                        message.strip() or "Checkpoint task workspace",
+                        exclude_inputs=bool(branch),
+                    )
+                    if result["status"] in {"committed", "no_changes"}:
+                        result["revision"] = _experiment_git(
+                            target, ["rev-parse", "HEAD"]
+                        ).stdout.strip()
+                        if branch:
+                            record["commit"] = result["revision"]
+                            _write_experiments(self.root, records)
+                    return result
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                return _result(True, "error", error=f"{type(exc).__name__}: {exc}")
+
+    def _verify_inputs(self, worktree: Path, record: dict[str, Any]) -> None:
+        if not worktree.is_dir() or not (worktree / ".git").is_file():
+            raise RuntimeError("experiment worktree is missing")
+        head = _experiment_git(worktree, ["symbolic-ref", "--short", "HEAD"])
+        if head.returncode or head.stdout.strip() != record["branch"]:
+            raise RuntimeError("experiment branch mismatch")
+        if "input_objects" not in record:
+            return  # Legacy experiments predate content-addressed snapshots.
+        files = _input_files(worktree)
+        refs = {p.relative_to(worktree).as_posix(): sha256_file(p) for p in files}
+        if refs != record["input_objects"] or any(
+            p.stat().st_mode & 0o222 for p in files
+        ):
+            raise RuntimeError("experiment inputs changed")
+        store = DataObjects(self.root)
+        for digest in set(refs.values()):
+            store.verify(digest)
+
+    def fork(
+        self,
+        name: str,
+        hypothesis: str = "",
+        metrics: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Lazily create an isolated project experiment worktree."""
+
+        root = self.root
+        ensured = self.create()
+        if not ensured.get("enabled") or ensured.get("status") == "error":
+            return {
+                "status": "error",
+                "error": ensured.get("reason", ensured.get("error", "git unavailable")),
+            }
+        with _LOCK, self._writer():
+            safe_name = _experiment_name(name)
+            branch = f"{_EXPERIMENT_PREFIX}{safe_name}"
+            records = _read_experiments(root)
+            existing = next(
+                (item for item in records if item.get("branch") == branch), None
+            )
+            if existing and existing.get("status") == "active":
+                worktree = _experiment_path(root, branch)
+                self._verify_inputs(worktree, existing)
+                return {**existing, "worktree": str(worktree)}
+            worktree = _experiment_path(root, branch)
+            if worktree.exists():
+                raise ValueError(f"experiment worktree already exists: {safe_name}")
+            base = _experiment_git(root, ["symbolic-ref", "--short", "HEAD"])
+            base_branch = base.stdout.strip() if base.returncode == 0 else "main"
+            result = _experiment_git(
+                root,
+                [
+                    "worktree",
+                    "add",
+                    "--no-checkout",
+                    "-b",
+                    branch,
+                    str(worktree),
+                    base_branch,
+                ],
+            )
+            if result.returncode != 0:
+                raise RuntimeError(result.stderr.strip() or "git worktree add failed")
+            try:
+                # Populate the index, then only check out non-input files. The
+                # input view comes directly from the pinned objects below.
+                for args in (
+                    ["reset", "--mixed", "-q", "--no-refresh", "HEAD"],
+                    ["restore", "--worktree", "--", ".", ":(exclude)inputs"],
+                ):
+                    restored = _experiment_git(worktree, args)
+                    if restored.returncode:
+                        raise RuntimeError(
+                            restored.stderr.strip() or "experiment checkout failed"
+                        )
+                refs = _prepare_inputs(root, worktree)
+            except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+                _remove_worktree(root, worktree)
+                _experiment_git(root, ["branch", "-D", branch])
+                raise
+            record = {
+                "name": safe_name,
+                "input_objects": refs,
+                "object_root": str(DataObjects(root).root),
+                "branch": branch,
+                "hypothesis": hypothesis.strip(),
+                "metrics": metrics or {},
+                "status": "active",
+                "diff": {"summary": "", "files": [], "files_changed": 0},
+                "created_at": _utc_now(),
+                "worktree": str(worktree),
+            }
+            fingerprint = _experiment_data_fingerprint(root)
+            if fingerprint:
+                record["data_fingerprint"] = fingerprint
+            head = _experiment_git(worktree, ["rev-parse", "HEAD"])
+            if head.returncode == 0:
+                record["base_commit"] = record["commit"] = head.stdout.strip()
+            records = [item for item in records if item.get("branch") != branch]
+            records.append(record)
+            try:
+                _write_experiments(root, records)
+            except (OSError, ValueError, TypeError, RuntimeError):
+                _remove_worktree(root, worktree)
+                _experiment_git(root, ["branch", "-D", branch])
+                raise
+            try:
+                from jw.experiment_ledger import append_entry
+
+                append_entry(self.shared, "experiment_started", **record)
+            except OSError:
+                pass
+            return record
+
+    def compare(self, branches: list[str] | None = None) -> dict[str, Any]:
+        """Return active and archived experiment metadata plus branch diffs."""
+
+        root = self.root
+        with _LOCK:
+            records = _read_experiments(root)
+            selected = set(branches or [])
+            result = []
+            for record in records:
+                branch = str(record.get("branch", ""))
+                if (
+                    selected
+                    and branch not in selected
+                    and record.get("name") not in selected
+                ):
+                    continue
+                item = dict(record)
+                if item.get("status") == "active":
+                    item["diff"] = _experiment_diff(root, branch)
+                result.append(item)
+            return {"status": "ok", "experiments": result}
+
+    def promote(self, branch: str) -> dict[str, Any]:
+        """Merge an active experiment into the project main branch."""
+
+        root = self.root
+        with _LOCK, self._writer():
+            records = _read_experiments(root)
+            record = _active_experiment(records, branch)
+            worktree = _experiment_path(root, record["branch"])
+            self._verify_inputs(worktree, record)
+            _require_clean(
+                worktree, "experiment worktree", record.get("input_objects", {})
+            )
+            DataObjects(root).retain_from(worktree)
+            branch_name = str(record["branch"])
+            diff = _experiment_diff(root, branch_name)
+            _require_clean(root, "project workspace", record.get("input_objects", {}))
+            merged = _experiment_git(
+                root,
+                [
+                    "-c",
+                    "user.name=Jinwu Workspace",
+                    "-c",
+                    "user.email=jinwu-workspace@localhost",
+                    "merge",
+                    "--no-gpg-sign",
+                    "--no-ff",
+                    branch_name,
+                    "-m",
+                    f"Promote {branch_name}",
+                ],
+            )
+            if merged.returncode != 0:
+                _experiment_git(root, ["merge", "--abort"])
+                raise RuntimeError(merged.stderr.strip() or "experiment merge failed")
+            _remove_worktree(root, worktree)
+            record.update(
+                {
+                    "status": "promoted",
+                    "promoted_at": _utc_now(),
+                    "diff": diff,
+                    "changed_variables": _experiment_changed_variables(diff),
+                }
+            )
+            head = _experiment_git(root, ["rev-parse", "HEAD"])
+            if head.returncode == 0:
+                record["commit"] = head.stdout.strip()
+            _write_experiments(root, records)
+            try:
+                from jw.experiment_ledger import append_entry
+
+                append_entry(
+                    self.shared,
+                    "experiment_promoted",
+                    **record,
+                )
+            except OSError:
+                pass
+            return record
+
+    def destroy(
+        self,
+        branch: str,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        """Tag and archive an experiment while removing its temporary worktree."""
+
+        root = self.root
+        with _LOCK, self._writer():
+            records = _read_experiments(root)
+            record = _active_experiment(records, branch)
+            worktree = _experiment_path(root, record["branch"])
+            self._verify_inputs(worktree, record)
+            _require_clean(
+                worktree, "experiment worktree", record.get("input_objects", {})
+            )
+            DataObjects(root).retain_from(worktree)
+            branch_name = str(record["branch"])
+            head = _experiment_git(root, ["rev-parse", branch_name])
+            if head.returncode == 0:
+                record["commit"] = head.stdout.strip()
+            tag = f"archive/{branch_name.replace('/', '-')}-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
+            tagged = _experiment_git(
+                root,
+                [
+                    "-c",
+                    "user.name=Jinwu Workspace",
+                    "-c",
+                    "user.email=jinwu-workspace@localhost",
+                    "tag",
+                    "--no-sign",
+                    "-a",
+                    tag,
+                    branch_name,
+                    "-m",
+                    reason or f"Archive {branch_name}",
+                ],
+            )
+            if tagged.returncode != 0:
+                raise RuntimeError(
+                    tagged.stderr.strip() or "experiment archive tag failed"
+                )
+            _remove_worktree(root, worktree)
+            diff = _experiment_diff(root, branch_name)
+            record.update(
+                {
+                    "status": "archived",
+                    "reason": reason.strip(),
+                    "tag": tag,
+                    "archived_at": _utc_now(),
+                    "diff": diff,
+                    "changed_variables": _experiment_changed_variables(diff),
+                }
+            )
+            _write_experiments(root, records)
+            try:
+                from jw.experiment_ledger import append_entry
+
+                append_entry(
+                    self.shared,
+                    "experiment_archived",
+                    **record,
+                )
+            except OSError:
+                pass
+            return record
+
+
+# Keep existing callers (Codex, MCP and HTTP) on the same lifecycle.
+def ensure_workspace_git(workspace: str | Path) -> dict[str, Any]:
+    return GitExperimentWorkspace(workspace).create()
+
+
+def checkpoint_workspace_git(workspace: str | Path, message: str) -> dict[str, Any]:
+    return GitExperimentWorkspace(workspace).snapshot(message)
+
+
 def exp_branch_start(
     workspace: str | Path,
     name: str,
@@ -375,180 +787,29 @@ def exp_branch_start(
     metrics: dict[str, Any] | None = None,
     project_shared: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Lazily create an isolated project experiment worktree."""
+    return GitExperimentWorkspace(workspace, project_shared).fork(
+        name, hypothesis, metrics
+    )
 
-    root = Path(workspace).expanduser().resolve()
-    with _LOCK:
-        ensured = _ensure_workspace_git_locked(root)
-        if not ensured.get("enabled"):
-            return {
-                "status": "error",
-                "error": ensured.get("reason", "git unavailable"),
-            }
-        safe_name = _experiment_name(name)
-        branch = f"{_EXPERIMENT_PREFIX}{safe_name}"
-        records = _read_experiments(root)
-        existing = next(
-            (item for item in records if item.get("branch") == branch), None
-        )
-        if existing and existing.get("status") == "active":
-            return {**existing, "worktree": str(_experiment_path(root, branch))}
-        worktree = _experiment_path(root, branch)
-        if worktree.exists():
-            raise ValueError(f"experiment worktree already exists: {safe_name}")
-        base = _experiment_git(root, ["symbolic-ref", "--short", "HEAD"])
-        base_branch = base.stdout.strip() if base.returncode == 0 else "main"
-        result = _experiment_git(
-            root, ["worktree", "add", "-b", branch, str(worktree), base_branch]
-        )
-        if result.returncode != 0:
-            raise RuntimeError(result.stderr.strip() or "git worktree add failed")
-        try:
-            if (root / "inputs").is_dir():
-                shutil.copytree(
-                    root / "inputs", worktree / "inputs", dirs_exist_ok=True
-                )
-            _protect_inputs(worktree)
-        except OSError:
-            _unprotect_inputs(worktree)
-            _experiment_git(root, ["worktree", "remove", "--force", str(worktree)])
-            _experiment_git(root, ["branch", "-D", branch])
-            raise
-        record = {
-            "name": safe_name,
-            "branch": branch,
-            "hypothesis": hypothesis.strip(),
-            "metrics": metrics or {},
-            "status": "active",
-            "diff": {"summary": "", "files": [], "files_changed": 0},
-            "created_at": _utc_now(),
-            "worktree": str(worktree),
-        }
-        fingerprint = _experiment_data_fingerprint(root)
-        if fingerprint:
-            record["data_fingerprint"] = fingerprint
-        head = _experiment_git(worktree, ["rev-parse", "HEAD"])
-        if head.returncode == 0:
-            record["commit"] = head.stdout.strip()
-        records = [item for item in records if item.get("branch") != branch]
-        records.append(record)
-        _write_experiments(root, records)
-        try:
-            from jw.experiment_ledger import append_entry
 
-            append_entry(
-                _ledger_root(root, project_shared), "experiment_started", **record
-            )
-        except OSError:
-            pass
-        return record
+def exp_branch_snapshot(
+    workspace: str | Path, branch: str, message: str = ""
+) -> dict[str, Any]:
+    if not branch.strip():
+        raise ValueError("experiment branch is required")
+    return GitExperimentWorkspace(workspace).snapshot(message, branch=branch)
 
 
 def exp_branch_compare(
     workspace: str | Path, branches: list[str] | None = None
 ) -> dict[str, Any]:
-    """Return active and archived experiment metadata plus branch diffs."""
-
-    root = Path(workspace).expanduser().resolve()
-    with _LOCK:
-        records = _read_experiments(root)
-        selected = set(branches or [])
-        result = []
-        for record in records:
-            branch = str(record.get("branch", ""))
-            if (
-                selected
-                and branch not in selected
-                and record.get("name") not in selected
-            ):
-                continue
-            item = dict(record)
-            if item.get("status") == "active":
-                item["diff"] = _experiment_diff(root, branch)
-            result.append(item)
-        return {"status": "ok", "experiments": result}
+    return GitExperimentWorkspace(workspace).compare(branches)
 
 
 def exp_branch_promote(
     workspace: str | Path, branch: str, project_shared: str | Path | None = None
 ) -> dict[str, Any]:
-    """Merge an active experiment into the project main branch."""
-
-    root = Path(workspace).expanduser().resolve()
-    with _LOCK:
-        records = _read_experiments(root)
-        record = next(
-            (
-                item
-                for item in records
-                if item.get("branch") in {branch, f"{_EXPERIMENT_PREFIX}{branch}"}
-            ),
-            None,
-        )
-        if record is None or record.get("status") != "active":
-            raise ValueError("active experiment branch not found")
-        branch_name = str(record["branch"])
-        worktree = _experiment_path(root, branch_name)
-        experiment_status = _experiment_git(
-            worktree, ["status", "--porcelain", "--untracked-files=all"]
-        )
-        if experiment_status.returncode != 0:
-            raise RuntimeError("unable to inspect experiment worktree")
-        if experiment_status.stdout.strip():
-            raise RuntimeError("experiment worktree has uncommitted changes")
-        diff = _experiment_diff(root, branch_name)
-        status = _experiment_git(root, ["status", "--porcelain"])
-        if status.stdout.strip():
-            raise RuntimeError("project workspace has uncommitted changes")
-        merged = _experiment_git(
-            root,
-            [
-                "-c",
-                "user.name=Jinwu Workspace",
-                "-c",
-                "user.email=jinwu-workspace@localhost",
-                "merge",
-                "--no-gpg-sign",
-                "--no-ff",
-                branch_name,
-                "-m",
-                f"Promote {branch_name}",
-            ],
-        )
-        if merged.returncode != 0:
-            _experiment_git(root, ["merge", "--abort"])
-            raise RuntimeError(merged.stderr.strip() or "experiment merge failed")
-        _unprotect_inputs(worktree)
-        removed = _experiment_git(
-            root, ["worktree", "remove", "--force", str(worktree)]
-        )
-        if removed.returncode != 0 and worktree.exists():
-            raise RuntimeError(
-                removed.stderr.strip() or "experiment worktree cleanup failed"
-            )
-        record.update(
-            {
-                "status": "promoted",
-                "promoted_at": _utc_now(),
-                "diff": diff,
-                "changed_variables": _experiment_changed_variables(diff),
-            }
-        )
-        head = _experiment_git(root, ["rev-parse", "HEAD"])
-        if head.returncode == 0:
-            record["commit"] = head.stdout.strip()
-        _write_experiments(root, records)
-        try:
-            from jw.experiment_ledger import append_entry
-
-            append_entry(
-                _ledger_root(root, project_shared),
-                "experiment_promoted",
-                **record,
-            )
-        except OSError:
-            pass
-        return record
+    return GitExperimentWorkspace(workspace, project_shared).promote(branch)
 
 
 def exp_branch_archive(
@@ -557,73 +818,4 @@ def exp_branch_archive(
     reason: str = "",
     project_shared: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Tag and archive an experiment while removing its temporary worktree."""
-
-    root = Path(workspace).expanduser().resolve()
-    with _LOCK:
-        records = _read_experiments(root)
-        record = next(
-            (
-                item
-                for item in records
-                if item.get("branch") in {branch, f"{_EXPERIMENT_PREFIX}{branch}"}
-            ),
-            None,
-        )
-        if record is None or record.get("status") != "active":
-            raise ValueError("active experiment branch not found")
-        branch_name = str(record["branch"])
-        head = _experiment_git(root, ["rev-parse", branch_name])
-        if head.returncode == 0:
-            record["commit"] = head.stdout.strip()
-        tag = f"archive/{branch_name.replace('/', '-')}-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
-        tagged = _experiment_git(
-            root,
-            [
-                "-c",
-                "user.name=Jinwu Workspace",
-                "-c",
-                "user.email=jinwu-workspace@localhost",
-                "tag",
-                "--no-sign",
-                "-a",
-                tag,
-                branch_name,
-                "-m",
-                reason or f"Archive {branch_name}",
-            ],
-        )
-        if tagged.returncode != 0:
-            raise RuntimeError(tagged.stderr.strip() or "experiment archive tag failed")
-        worktree = _experiment_path(root, branch_name)
-        _unprotect_inputs(worktree)
-        removed = _experiment_git(
-            root, ["worktree", "remove", "--force", str(worktree)]
-        )
-        if removed.returncode != 0 and worktree.exists():
-            raise RuntimeError(
-                removed.stderr.strip() or "experiment worktree cleanup failed"
-            )
-        diff = _experiment_diff(root, branch_name)
-        record.update(
-            {
-                "status": "archived",
-                "reason": reason.strip(),
-                "tag": tag,
-                "archived_at": _utc_now(),
-                "diff": diff,
-                "changed_variables": _experiment_changed_variables(diff),
-            }
-        )
-        _write_experiments(root, records)
-        try:
-            from jw.experiment_ledger import append_entry
-
-            append_entry(
-                _ledger_root(root, project_shared),
-                "experiment_archived",
-                **record,
-            )
-        except OSError:
-            pass
-        return record
+    return GitExperimentWorkspace(workspace, project_shared).destroy(branch, reason)
