@@ -81,7 +81,7 @@ import {
   type ModelOverride,
 } from "@/lib/modelCommand";
 import { useAvailableModels } from "@/app/hooks/useAvailableModels";
-import { CHATGPT } from "@/lib/chatgpt";
+import { isSubscription, SUBSCRIPTION_PROVIDERS } from "@/lib/chatgpt";
 import { CodingPlanUsageIndicator } from "@/app/components/CodingPlanUsageIndicator";
 import { ContextUsageIndicator } from "@/app/components/ContextUsageIndicator";
 import { computeContextUsage } from "@/lib/contextUsage";
@@ -693,13 +693,13 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     // Picker source: only the provider-native models exposed by model
     // management. There is deliberately no static registry or curated fallback.
     const selectedProvider = canonicalProvider(modelOverride?.model_provider ?? modelRegistry.defaultEntry?.provider ?? undefined);
-    const subscriptionThread = Boolean(threadId && selectedProvider === CHATGPT);
+    const subscriptionThread = Boolean(threadId && isSubscription(selectedProvider));
     const selectedAccount = modelRegistry.accounts?.find((account) => account.id === selectedProvider);
     const pickerModels = useMemo(() => {
       return modelRegistry.entries
         .filter((e) => {
           const provider = canonicalProvider(e.provider.toLowerCase());
-          if (provider === CHATGPT) return !emptyState && (!threadId || subscriptionThread);
+          if (isSubscription(provider)) return !emptyState && (!threadId || selectedProvider === provider);
           if (subscriptionThread) return false;
           if (provider === "openai") return true;
           if (e.accountName || provider === "custom-openai") {
@@ -712,7 +712,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
           model_provider: e.provider,
           accountName: e.accountName,
         }));
-    }, [modelRegistry.entries, threadId, subscriptionThread, emptyState]);
+    }, [modelRegistry.entries, threadId, subscriptionThread, selectedProvider, emptyState]);
     // What model will the next turn use? The pill is forward-looking — it
     // updates the moment the user changes (or clears) the override, instead
     // of lingering on what just ran. Priority:
@@ -1297,7 +1297,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
           sendError
         )
           return { accepted: false, reason: "blocked" } as const;
-        if (!threadId && !modelOverride && !modelRegistry.defaultEntry && pickerModels.some(m => m.model_provider === CHATGPT)) {
+        if (!threadId && !modelOverride && !modelRegistry.defaultEntry && pickerModels.some(m => isSubscription(m.model_provider))) {
           setModelPickerOpen(true);
           return { accepted: false, reason: "blocked" } as const;
         }
@@ -3138,7 +3138,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                       >
                         <ModelTriggerIcon model={currentModel} />
                         <span className="min-w-0 truncate font-medium text-foreground">
-                          {selectedProvider === CHATGPT ? "ChatGPT · " : selectedAccount ? `${selectedAccount.name} · ` : ""}{currentModel.name}
+                          {isSubscription(selectedProvider) ? `${SUBSCRIPTION_PROVIDERS[selectedProvider].name} · ` : selectedAccount ? `${selectedAccount.name} · ` : ""}{currentModel.name}
                         </span>
                         <ChevronDown className="size-3 shrink-0" aria-hidden="true" />
                       </button>
@@ -3179,7 +3179,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                       />
                     </div>
                   )}
-                  {selectedProvider !== CHATGPT && <CodingPlanUsageIndicator
+                  {!isSubscription(selectedProvider) && <CodingPlanUsageIndicator
                     activeProvider={
                       modelOverride?.model_provider ??
                       modelRegistry.defaultEntry?.provider ??

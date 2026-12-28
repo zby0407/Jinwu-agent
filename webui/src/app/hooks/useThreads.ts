@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import useSWRInfinite from "swr/infinite";
 import { getConfig } from "@/lib/config";
 import { useRuntimeStatus } from "@/providers/ClientProvider";
-import { CHATGPT, codexFetch } from "@/lib/chatgpt";
+import { isSubscription, codexFetch } from "@/lib/chatgpt";
 import {
   createThreadTitleManager,
   type ThreadTitlePatch,
@@ -190,7 +190,7 @@ async function patchCodexThread(id: string, patch: Record<string, unknown>): Pro
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(patch),
-  }, (patch.modelOverride as { model_provider?: string } | null)?.model_provider === CHATGPT);
+  }, isSubscription((patch.modelOverride as { model_provider?: string } | null)?.model_provider));
   if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || `HTTP ${response.status}`);
   return true;
 }
@@ -326,7 +326,7 @@ const threadTitleManager = createThreadTitleManager({
     throw new Error("仅支持更新 Codex 会话元数据。");
   },
   async generate(context, runtime, modelOverride) {
-    if (modelOverride?.model_provider === CHATGPT) return context.trim().slice(0, 32);
+    if (isSubscription(modelOverride?.model_provider)) return context.trim().slice(0, 32);
     const response = await fetch("/be/api/thread-titles/generate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

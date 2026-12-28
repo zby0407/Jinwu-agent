@@ -377,3 +377,99 @@ for (const apiKey of [false, true]) {
     await expect(page.getByRole("button", { name: /选择模型 gpt-test/ })).toHaveCount(1);
   });
 }
+
+const subscriptions = [
+  ["grok-sub", "Grok", "grok-4.6", "https://auth.x.ai/device"],
+  ["kimi-code-sub", "Kimi Code", "k3.1-pro", "https://www.kimi.com/code/authorize"],
+  ["opencode-go-sub", "OpenCode Go", "opencode-go/kimi-k3", "https://opencode.ai/console/device"],
+  ["copilot-sub", "GitHub Copilot", "gpt-test", "https://github.com/login/device"],
+];
+
+test("Kimi region switch supports keyboard and pointer and only applies on login", async ({ page }) => {
+  await setup(page);
+  const starts = [];
+  let state = "disconnected";
+  await page.route("**/be/api/codex/subscriptions/kimi-code-sub", (route) => {
+    const { action, region } = route.request().postDataJSON();
+    if (action === "start") {
+      starts.push(region);
+      state = "pending";
+    } else {
+      expect(region).toBeUndefined();
+      if (action === "cancel") state = "disconnected";
+    }
+    return route.fulfill({ json: { state } });
+  });
+  await page.goto("/?view=settings&assistantId=JW");
+  const section = page.getByRole("region", { name: "Kimi Code 账号" });
+  const picker = section.getByRole("radiogroup", { name: "Kimi 账号地区" });
+  const domestic = picker.getByRole("radio", { name: "国内站" });
+  const global = picker.getByRole("radio", { name: "国际站" });
+  const login = section.getByRole("button", { name: "使用 Kimi Code 登录" });
+  await expect(domestic).toBeChecked();
+  await domestic.press("ArrowRight");
+  await expect(global).toBeChecked();
+  await expect(global).toBeFocused();
+  expect(starts).toEqual([]);
+  await login.click();
+  await expect(picker).toBeHidden();
+  await section.getByRole("button", { name: "取消登录" }).click();
+  await expect(global).toBeChecked();
+  await picker.getByText("国内站").click();
+  await expect(domestic).toBeChecked();
+  await login.click();
+  await expect.poll(() => starts).toEqual(["global", "mainland-cn"]);
+});
+
+for (const [id, name, model, authUrl] of subscriptions) {
+  test(`subscription login, picker and local send without API keys: ${name}`, async ({ page }) => {
+    await setup(page);
+    let state = "disconnected";
+    await page.route("**/be/api/codex/subscriptions/*", (route) => {
+      const request = route.request();
+      expect(request.headers()["x-jw-local"]).toBe("1");
+      if (!request.url().endsWith("/" + id)) return route.fulfill({ json: { state: "disconnected" } });
+      const body = request.postDataJSON();
+      expect(body.apiKey).toBeUndefined();
+      if (body.action === "start") state = "pending";
+      if (["cancel", "logout"].includes(body.action)) state = "disconnected";
+      return route.fulfill({ json: state === "pending" && body.action === "status"
+        ? { state, userCode: "ABCD-1234", authUrl }
+        : { state, models: state === "connected" ? [model] : [] } });
+    });
+    const sent = [];
+    for (const operation of ["threads", "turns"]) {
+      await page.route(`**/be/api/codex/${operation}`, (route) => {
+        expect(route.request().headers()["x-jw-local"]).toBe("1");
+        sent.push(route.request().postDataJSON());
+        return route.fulfill({ json: { threadId: normalThreadId, turnId: "test" } });
+      });
+    }
+    await page.route("**/be/api/codex/threads/*/metadata", (route) =>
+      route.fulfill({ json: { modelOverride: { model, model_provider: id } } })
+    );
+    await page.goto("/?view=settings");
+    const section = page.getByRole("region", { name: name + " 账号", exact: true });
+    const login = section.getByRole("button", { name: "使用 " + name + " 登录" });
+    await login.click();
+    await section.getByRole("button", { name: "取消登录" }).click();
+    await login.click();
+    await expect(section.getByText("ABCD-1234")).toBeVisible();
+    await expect(section.getByRole("button", { name: "重新打开授权页" })).toBeVisible();
+    state = "connected";
+    await expect(section.getByText("已连接")).toBeVisible();
+    await expect(section.getByText("ABCD-1234")).toHaveCount(0);
+    await page.goto("/?assistantId=JW");
+    const trigger = page.getByRole("button", { name: "更改当前会话的模型" });
+    await trigger.click();
+    await page.getByRole("button", { name: `选择模型 ${model}，账号 ${name}` }).click();
+    await expect(trigger).toContainText(name);
+    await page.getByRole("textbox", { name: "消息", exact: true }).fill("仅回复 OK");
+    await page.getByRole("button", { name: "发送消息", exact: true }).click();
+    await expect.poll(() => sent.length).toBe(2);
+    for (const body of sent) expect(body).toMatchObject({ model, provider: id });
+    await page.goto("/?view=settings");
+    await section.getByRole("button", { name: "断开连接" }).click();
+    await expect(login).toBeVisible();
+  });
+}

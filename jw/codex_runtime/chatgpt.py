@@ -36,7 +36,7 @@ class SubscriptionError(RuntimeError):
 
 def require_local_chat() -> None:
     if LOCAL_CHAT.get() is None or LOCAL_CHAT.get() is not asyncio.current_task():
-        raise SubscriptionError("仅支持在本机金乌中使用 ChatGPT。")
+        raise SubscriptionError("仅支持在本机金乌中使用订阅账号。")
 
 
 def friendly_error(error: object) -> str:

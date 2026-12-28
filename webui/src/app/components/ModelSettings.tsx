@@ -19,7 +19,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { MODEL_MANAGEMENT_CHANGED_EVENT } from "@/app/hooks/useAvailableModels";
-import { ChatGPTAccount } from "./ChatGPTAccount";
+import { SubscriptionAccounts } from "./ChatGPTAccount";
 import { cn } from "@/lib/utils";
 import { BrandLogoSvg, PROVIDER_ICONS } from "@/lib/providerIcons";
 import { CUSTOM_OPENAI, customAccounts, isScopedModel, type ModelAccount } from "@/lib/modelAccounts";
@@ -464,7 +464,7 @@ export function ModelSettings() {
             </section>
           );
         })}
-        <ChatGPTAccount />
+        <SubscriptionAccounts />
         {status?.available && !rows.length && !!choices.length && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border py-5">
             <div className="flex items-start gap-3">

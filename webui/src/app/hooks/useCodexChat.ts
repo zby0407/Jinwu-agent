@@ -11,7 +11,7 @@ import { getActiveProjectId } from "@/lib/projectSelection";
 import { getResearchMode, setResearchMode } from "@/lib/researchMode";
 import { parseReasoningEffort, type ReasoningEffort } from "@/lib/reasoningEffort";
 import { getConfig } from "@/lib/config";
-import { CHATGPT, codexFetch } from "@/lib/chatgpt";
+import { isSubscription, codexFetch } from "@/lib/chatgpt";
 import { notifyThreadListUpdated } from "@/lib/threadListEvents";
 import type { ModelOverride } from "@/lib/modelCommand";
 import type { SubAgentStep } from "@/lib/subAgentActivity";
@@ -501,7 +501,7 @@ export function useCodexChat({
   }, [enabled, refreshSnapshot, threadId]);
 
   const mutate = useCallback((url: string, init: RequestInit) =>
-    codexFetch(url, init, modelOverride?.model_provider === CHATGPT), [modelOverride]);
+    codexFetch(url, init, isSubscription(modelOverride?.model_provider)), [modelOverride]);
 
   const startTurn = useCallback(async (attempt: OutgoingTurn) => {
     const originLoadSeq = threadLoadSeqRef.current;

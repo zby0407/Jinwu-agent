@@ -106,6 +106,8 @@ class RuntimeAdapter:
 
         bot_id = bot_thread_id(self.base)
         result = []
+        from jw.codex_runtime.subscriptions import SUBSCRIPTIONS
+
         for row in rows:
             thread_id = row.get("id") or row.get("thread_id")
             binding = read_binding(thread_id, self.base)
@@ -118,7 +120,8 @@ class RuntimeAdapter:
                     continue
             if (
                 (row.get("metadata") or {}).get("kind") == "cron"
-                or (row.get("modelOverride") or {}).get("model_provider") == "chatgpt"
+                or (row.get("modelOverride") or {}).get("model_provider")
+                in SUBSCRIPTIONS
                 or row.get("kind") in ("cron", BOT_KIND)
                 or thread_id == bot_id
             ):

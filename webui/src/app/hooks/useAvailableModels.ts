@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { CHATGPT, chatgptAccount } from "@/lib/chatgpt";
+import { CHATGPT, SUBSCRIPTION_PROVIDERS, subscriptionProviders, subscriptionAccount } from "@/lib/chatgpt";
 import { CUSTOM_OPENAI, customAccounts, type ModelAccount } from "@/lib/modelAccounts";
 import { parseReasoningEffort, type ReasoningEffort } from "@/lib/reasoningEffort";
 
@@ -65,7 +65,9 @@ function schemaDefaultModel(schema: unknown, provider: string): string {
 }
 
 async function fetchManagedRegistry(): Promise<ModelRegistry> {
-  const subscription = chatgptAccount("status").catch(() => null);
+  const subscriptions = Promise.all(subscriptionProviders.map(async (id) => ({
+    id, account: await subscriptionAccount(id, "status").catch(() => null),
+  })));
   const statusResponse = await fetch("/api/model-config", { cache: "no-store" });
   const status = (await statusResponse.json().catch(() => ({}))) as RegistryStatusResponse;
   if (!statusResponse.ok || status.ok === false || status.available === false) {
@@ -118,14 +120,16 @@ async function fetchManagedRegistry(): Promise<ModelRegistry> {
     };
   }));
 
-  const account = await subscription;
   const entries = results.flatMap((r) => r.entries);
-  if (account?.state === "connected" && Array.isArray(account.models)) {
-    for (const entry of entries) {
-      if (entry.provider === "openai") entry.accountName = "OpenAI API";
+  for (const { id, account } of await subscriptions) {
+    if (account?.state !== "connected" || !Array.isArray(account.models)) continue;
+    if (id === CHATGPT) {
+      for (const entry of entries) {
+        if (entry.provider === "openai") entry.accountName = "OpenAI API";
+      }
     }
     entries.push(...account.models.map((name) => ({
-      name, model_id: name, provider: CHATGPT, accountName: "ChatGPT",
+      name, model_id: name, provider: id, accountName: SUBSCRIPTION_PROVIDERS[id].name,
     })));
   }
   return {

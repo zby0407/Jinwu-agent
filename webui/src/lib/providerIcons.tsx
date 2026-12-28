@@ -1,6 +1,9 @@
 "use client";
 
 import {
+  siGithubcopilot,
+  siOpencode,
+  siX,
   siAnthropic,
   siDeepseek,
   siGooglegemini,
@@ -31,6 +34,11 @@ export const SILICONFLOW_ICON: BrandIcon = {
 };
 
 export const PROVIDER_ICONS: Record<string, BrandIcon> = {
+  "grok-sub": siX,
+  "opencode-go-sub": siOpencode,
+  "kimi-code-sub": siMoonshotai,
+  "copilot-sub": siGithubcopilot,
+  chatgpt: OPENAI_ICON,
   dashscope: siQwen,
   openai: OPENAI_ICON,
   anthropic: siAnthropic,

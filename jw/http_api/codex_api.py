@@ -14,12 +14,12 @@ from starlette.routing import Route
 
 from jw.config import get_effective_config
 from jw.codex_runtime.chatgpt import (
-    CHATGPT,
     LOCAL_CHAT,
     UNAVAILABLE,
     SubscriptionError,
     require_local_chat,
 )
+from jw.codex_runtime.subscriptions import SUBSCRIPTIONS, PROVIDERS
 from jw.codex_runtime.service import (
     CodexRuntimeError,
     UnsupportedCodexModelError,
@@ -62,6 +62,25 @@ async def post_chatgpt_account(request: Request) -> JSONResponse:
     if isinstance(body, JSONResponse):
         return body
     action = body.get("action")
+    provider = request.path_params.get("provider")
+    if provider is not None:
+        if provider not in PROVIDERS or action not in (
+            "status",
+            "start",
+            "cancel",
+            "logout",
+            "refresh",
+        ):
+            return _error(ValueError("未知的订阅操作。"))
+        try:
+            account = codex_runtime_service().subscriptions[provider]
+            return JSONResponse(
+                await account.manage(action, body.get("region")), headers=headers
+            )
+        except SubscriptionError as exc:
+            return _error(exc, 409)
+        except Exception:
+            return _error(SubscriptionError("订阅客户端不可用，请稍后重试。"), 503)
     if action not in ("status", "start", "cancel", "logout"):
         return _error(ValueError("未知的 ChatGPT 操作。"))
     try:
@@ -116,7 +135,7 @@ async def _model_defaults(body: dict[str, Any]) -> tuple[str | None, str | None]
     provider = _string(body, "provider", required=False)
     if body.get("provider") is not None and not provider:
         raise UnsupportedCodexModelError("模型账号标识无效。")
-    if provider == CHATGPT:
+    if provider in SUBSCRIPTIONS:
         require_local_chat()
     if model and provider:
         return model, provider
@@ -124,11 +143,13 @@ async def _model_defaults(body: dict[str, Any]) -> tuple[str | None, str | None]
     if thread_id:
         record = codex_runtime_service()._threads.get(thread_id) or {}
         override = record.get("modelOverride") or {}
-        if record.get("provider") == CHATGPT:
+        if record.get("provider") in SUBSCRIPTIONS:
             require_local_chat()
-            if provider and provider != CHATGPT:
+            if provider and provider != record["provider"]:
                 raise UnsupportedCodexModelError("请新建会话使用 API 账号。")
-            return model or override.get("model") or record.get("model"), CHATGPT
+            return model or override.get("model") or record.get("model"), record[
+                "provider"
+            ]
         if not provider or provider == override.get("model_provider"):
             model = model or override.get("model")
             provider = provider or override.get("model_provider")
@@ -511,6 +532,9 @@ async def post_codex_thread_delete(request: Request) -> JSONResponse:
 
 
 CODEX_ROUTES = [
+    LocalChatRoute(
+        "/api/codex/subscriptions/{provider}", post_chatgpt_account, methods=["POST"]
+    ),
     LocalChatRoute("/api/codex/chatgpt", post_chatgpt_account, methods=["POST"]),
     Route("/api/codex/status", get_codex_status, methods=["GET"]),
     Route("/api/codex/branches", get_codex_branches, methods=["GET"]),
