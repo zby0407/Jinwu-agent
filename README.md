@@ -139,6 +139,7 @@ docker compose run --rm jw
 
 ## Documentation and examples
 
+- [Local subscription sessions](docs/guides/local-subscriptions.md) · Kimi Code, GitHub Copilot, Claude Code, Qwen Code, Grok Build and OpenCode Go
 - **[Documentation hub](docs/README.md)**: examples, deployment options and usage guides
 - **[Full literature review example](docs/examples/survey-literature/README.md)**: a Chinese-English survey from a topic to 68 papers in 10 sections
 - **[Project layout and data locations](docs/PROJECT_LAYOUT.md)**: source code, workspace and runtime artifacts

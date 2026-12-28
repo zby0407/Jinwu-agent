@@ -510,7 +510,27 @@ async def post_codex_thread_delete(request: Request) -> JSONResponse:
         return _error(exc)
 
 
+async def post_local_agent(request: Request) -> JSONResponse:
+    from jw.codex_runtime.local_agents import AgentError, FAILED, local_action
+
+    body = await _json_body(request)
+    if isinstance(body, JSONResponse):
+        return body
+    try:
+        result = await local_action(body)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    except SubscriptionError:
+        return _error(ValueError("仅支持本机交互会话。"), 403)
+    except AgentError as exc:
+        return _error(exc, 409)
+    except TimeoutError:
+        return _error(ValueError("官方客户端响应超时，请重试。"), 504)
+    except Exception:
+        return _error(ValueError(FAILED), 503)
+
+
 CODEX_ROUTES = [
+    LocalChatRoute("/api/codex/local-agent", post_local_agent, methods=["POST"]),
     LocalChatRoute("/api/codex/chatgpt", post_chatgpt_account, methods=["POST"]),
     Route("/api/codex/status", get_codex_status, methods=["GET"]),
     Route("/api/codex/branches", get_codex_branches, methods=["GET"]),

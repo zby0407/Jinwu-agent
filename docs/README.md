@@ -14,6 +14,7 @@
 
 | Guide                                                      | Description                                                                     |
 |------------------------------------------------------------|---------------------------------------------------------------------------------|
+| [本机订阅会话](guides/local-subscriptions.md) | 本机连接六种官方客户端，核对订阅、工具授权和费用 |
 | [已登记太阳数据及许可证](../projects/default/shared/DATA_LICENSES.md) | 复现所用权威输入的固定快照、来源、许可证和 SHA-256 登记方式 |
 | [`stream-json` output protocol](https://github.com/zby0407/Jinwu-agent/blob/main/docs/guides/stream-json.md#stream-json-output-protocol)   | Line-delimited JSON event stream (`--output-format stream-json`) for driving JW headlessly from SDK / programmatic clients |
 

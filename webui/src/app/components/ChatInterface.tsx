@@ -3124,6 +3124,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                       )}
                     </div>
                   )}
+                  {!threadId && <a href="/subscriptions" target="_blank" rel="noopener noreferrer" className="chat-composer-control h-7 shrink-0 px-2 text-xs" title="在独立窗口使用本机官方客户端">本机订阅 ↗</a>}
                   {currentModel && (
                     <div className="[@container(min-width:48rem)]:relative">
                       <button

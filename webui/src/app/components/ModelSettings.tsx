@@ -465,6 +465,7 @@ export function ModelSettings() {
           );
         })}
         <ChatGPTAccount />
+        <a href="/subscriptions" target="_blank" rel="noopener noreferrer" className="block border-b border-border py-4 text-sm font-medium hover:underline">本机订阅会话 ↗<span className="mt-1 block text-xs font-normal text-muted-foreground">Kimi Code、Copilot、Claude Code、Qwen Code、Grok Build、OpenCode Go</span></a>
         {status?.available && !rows.length && !!choices.length && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border py-5">
             <div className="flex items-start gap-3">

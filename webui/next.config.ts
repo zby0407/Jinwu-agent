@@ -4,6 +4,9 @@ const nextConfig: NextConfig = {
   // Keep the Next.js dev badge clear of the chat composer controls.
   devIndicators: false,
   allowedDevOrigins: ["127.0.0.1"],
+  async headers() {
+    return [{ source: "/subscriptions", headers: [{ key: "X-Frame-Options", value: "DENY" }] }];
+  },
   async rewrites() {
     return {
       beforeFiles: [{

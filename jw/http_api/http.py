@@ -276,9 +276,11 @@ async def lifespan(_app):
         try:
             await asyncio.gather(*tasks, return_exceptions=True)
         finally:
+            from jw.codex_runtime.local_agents import close_sessions
             from jw.codex_runtime.service import close_chatgpt_session
 
             try:
+                await close_sessions()
                 await close_chatgpt_session()
             finally:
                 await stop_memory_maintenance()

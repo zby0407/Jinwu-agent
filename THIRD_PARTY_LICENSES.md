@@ -63,6 +63,8 @@ optional channel integrations are not required for the H1/H2 reproduction.
 | @radix-ui/react-slot | 1.2.4 | MIT |
 | @types/react-syntax-highlighter | 15.5.13 | MIT |
 | @types/uuid | 9.0.8 | MIT |
+| @xterm/addon-fit | 0.11.0 | MIT |
+| @xterm/xterm | 6.0.0 | MIT |
 | class-variance-authority | 0.7.1 | Apache-2.0 |
 | clsx | 1.2.1 | MIT |
 | katex | 0.16.47 | MIT |

@@ -139,6 +139,7 @@ docker compose run --rm jw
 
 ## 文档与示例
 
+- [本机订阅会话](docs/guides/local-subscriptions.md) · Kimi Code、GitHub Copilot、Claude Code、Qwen Code、Grok Build 和 OpenCode Go
 - **[文档中心](docs/README.md)**：示例、部署方案与使用指南
 - **[文献综述完整示例](docs/examples/survey-literature/README.md)**：从主题到 68 篇论文、10 个章节的中英文综述
 - **[项目目录与数据位置](docs/PROJECT_LAYOUT.md)**：源码、工作区与运行产物说明

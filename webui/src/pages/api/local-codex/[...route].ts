@@ -40,7 +40,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("Referrer-Policy", "no-referrer");
   if (!localBrowser(req)) {
-    return res.status(403).json({ error: "仅支持在本机金乌中使用 ChatGPT。" });
+    return res.status(403).json({ error: "仅支持在本机金乌中使用订阅会话。" });
   }
   const parts = req.query.route;
   if (
@@ -55,7 +55,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     !url ||
     (process.env.JW_BACKEND_URL && process.env.JW_BACKEND_URL.replace(/\/+$/, "") !== new URL(url).origin)
   ) {
-    return res.status(403).json({ error: "ChatGPT 需要连接本机金乌后端。" });
+    return res.status(403).json({ error: "订阅会话需要连接本机金乌后端。" });
   }
   try {
     const response = await fetch(url, {
