@@ -457,7 +457,14 @@ export function GitGraphPanel({
         setExperimentHypothesis("");
       }
       await loadGraph(true);
-      toast.success(action === "promote" ? "实验已合入项目工作区" : action === "archive" ? "实验已归档" : "实验分支已创建");
+      if (action === "snapshot") {
+        const skipped = body.oversized_skipped?.length ?? 0;
+        const status = body.status === "no_changes" ? "没有可提交的改动" : "已保存实验快照";
+        if (skipped) toast.warning(`${status}，跳过了 ${skipped} 个大文件`);
+        else toast.success(status);
+      } else {
+        toast.success(action === "promote" ? "实验已合入项目工作区" : action === "archive" ? "实验已归档" : "实验分支已创建");
+      }
     } catch (reason) {
       toast.error(reason instanceof Error ? reason.message : "实验操作失败。");
     } finally {
@@ -574,15 +581,16 @@ export function GitGraphPanel({
           </form>
           {(graph.experiments ?? []).map((experiment) => (
             <article key={experiment.branch} className="rounded border border-border/80 bg-background/70 px-2 py-1.5 text-[11px]">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <GitBranch className="size-3 shrink-0 text-[var(--brand)]" />
                 <span className="font-medium">{experiment.name}</span>
                 <span className="font-mono text-muted-foreground">{experiment.branch}</span>
                 <span className="ml-auto text-muted-foreground">{experiment.status}</span>
-                {experiment.status === "active" && <>
+                {experiment.status === "active" && <div className="ml-auto flex flex-wrap items-center gap-1">
+                  <button disabled={experimentBusy} onClick={() => void mutateExperiment("snapshot", { branch: experiment.branch })} className="rounded border border-border px-1.5 py-0.5 hover:bg-muted disabled:opacity-50">保存快照</button>
                   <button disabled={experimentBusy} onClick={() => void mutateExperiment("promote", { branch: experiment.branch })} className="rounded border border-border px-1.5 py-0.5 hover:bg-muted disabled:opacity-50">合入</button>
                   <button disabled={experimentBusy} onClick={() => void mutateExperiment("archive", { branch: experiment.branch })} className="rounded border border-border px-1.5 py-0.5 hover:bg-muted disabled:opacity-50">归档</button>
-                </>}
+                </div>}
               </div>
               {experiment.hypothesis && <p className="mt-1 text-muted-foreground">假设：{experiment.hypothesis}</p>}
               <div className="mt-1 flex flex-wrap gap-x-3 text-muted-foreground">

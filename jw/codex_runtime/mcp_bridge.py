@@ -324,6 +324,28 @@ async def exp_branch_start(
 
 
 @mcp.tool(
+    name="exp_branch_snapshot",
+    description="Checkpoint an active experiment before comparison, promotion or archival. Reports files skipped by the Git size limit.",
+)
+async def exp_branch_snapshot(
+    branch: str,
+    message: str = "",
+    workspace: str = "",
+    project: str = "",
+    thread: str = "",
+    context: dict[str, Any] | None = None,
+) -> str:
+    return await _run_experiment(
+        "exp_branch_snapshot",
+        workspace,
+        project,
+        thread or str((context or {}).get("thread", "")),
+        branch=branch,
+        message=message,
+    )
+
+
+@mcp.tool(
     name="exp_branch_compare",
     annotations=_READ_ONLY,
     description="Compare active and archived project experiment branches, hypotheses, metrics, and diffs.",

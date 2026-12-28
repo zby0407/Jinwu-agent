@@ -335,3 +335,36 @@ def test_git_graph_and_commit_catch_subsequent_git_timeouts(tmp_path, monkeypatc
 
     # Restore
     monkeypatch.setattr(workspace_git_api, "_run_git_capped", real_run_git_capped)
+
+
+def test_experiment_snapshot_is_scoped_to_an_active_branch(tmp_path, monkeypatch):
+    base = tmp_path / "api"
+    base.mkdir()
+    binding = ensure_thread_workspace("snapshot-api", base)
+    monkeypatch.setenv("JW_WORKSPACE_DIR", str(base))
+    root = Path(binding.workspace)
+
+    def post(action, **fields):
+        return client.post(
+            "/api/workspace/git/experiments",
+            params={"threadId": "snapshot-api"},
+            json={"action": action, **fields},
+        )
+
+    created = post("start", name="baseline")
+    assert created.status_code == 200, created.text
+    branch = created.json()["branch"]
+    trial = Path(created.json()["worktree"])
+    (trial / "report.md").write_text("branch")
+    (root / "separate.md").write_text("unsaved")
+    assert post("snapshot").status_code == 400
+    assert post("snapshot", branch="../bad").status_code == 400
+    assert post("archive", branch=branch).status_code == 400
+    response = post("snapshot", branch=branch, message="save report")
+    assert response.status_code == 200, response.text
+    revision = response.json()["revision"]
+    assert _git(trial, "show", "HEAD:report.md") == "branch"
+    assert post("compare").json()["experiments"][0]["commit"] == revision
+    assert "separate.md" not in _git(root, "ls-files")
+    assert post("archive", branch=branch).json()["status"] == "archived"
+    assert post("snapshot", branch=branch).status_code == 400

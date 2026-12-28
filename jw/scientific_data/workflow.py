@@ -597,6 +597,7 @@ def _stage_discover_and_acquire(
         catalog,
         policy=policy,
         workdir=directory / "sources",
+        workspace=ledger.workspace,
         fetcher=settings.fetcher,
         contract=contract,
     )
@@ -760,7 +761,9 @@ def _stage_extract(
         if suffix == ".zip":
             expansion = expand_zip(
                 source_path,
-                target_dir=source_path.parent / f"{source_path.stem}_unzipped",
+                target_dir=workspace_run_dir(ledger.workspace, ledger.run_id)
+                / "extracted"
+                / f"{source_path.stem}_unzipped",
             )
             if expansion.warnings:
                 _extract_issue(

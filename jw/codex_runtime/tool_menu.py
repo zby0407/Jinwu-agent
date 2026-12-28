@@ -138,6 +138,7 @@ RESEARCH_GROUPS = {
     "release": ("jw_research_release_prepare", "jw_research_release_get_accepted"),
     "branches": (
         "exp_branch_start",
+        "exp_branch_snapshot",
         "exp_branch_compare",
         "exp_branch_promote",
         "exp_branch_archive",

@@ -275,6 +275,60 @@ test("git is the direct view for new and legacy sidebar links without artifact f
   expect(artifactRequests).toEqual([]);
 });
 
+test("saving an active experiment refreshes the graph and reports skipped files", async ({
+  page,
+}) => {
+  const branch = "experiment/control";
+  let snapshot;
+  await page.route("**/be/api/workspace/git/graph*", (route) =>
+    route.fulfill({
+      json: {
+        ...GRAPH_ALL,
+        experiments: [
+          {
+            name: "control",
+            branch,
+            status: "active",
+            hypothesis: "固定输入，比较两种平滑方法的预测误差",
+            diff: { files: snapshot ? [{ status: "M", path: "work/fit.py" }] : [] },
+          },
+          { name: "baseline", branch: "experiment/baseline", status: "archived" },
+        ],
+      },
+    })
+  );
+  await page.route("**/be/api/workspace/git/experiments*", (route) => {
+    const request = route.request();
+    snapshot = {
+      method: request.method(),
+      thread: new URL(request.url()).searchParams.get("threadId"),
+      payload: request.postDataJSON(),
+    };
+    return route.fulfill({
+      json: { status: "committed", oversized_skipped: ["work/model.bin"] },
+    });
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/?threadId=${THREAD_ID}&inspector=1&inspectorTab=git`);
+  const panel = page.getByRole("region", { name: "项目实验" });
+  const save = panel.getByRole("button", { name: "保存快照" });
+  await expect(save).toHaveCount(1);
+  await save.click();
+  await expect(page.getByText("已保存实验快照，跳过了 1 个大文件")).toBeVisible();
+  expect(snapshot).toEqual({
+    method: "POST",
+    thread: THREAD_ID,
+    payload: { action: "snapshot", branch },
+  });
+  await expect(panel.getByText("M work/fit.py")).toBeVisible();
+  if (process.env.EXPERIMENT_SCREENSHOT) {
+    await panel.screenshot({
+      path: process.env.EXPERIMENT_SCREENSHOT,
+      animations: "disabled",
+    });
+  }
+});
+
 test("mobile git keeps commit navigation, status, and diff usable", async ({ page }) => {
   await page.clock.setFixedTime(new Date("2026-12-08T12:00:00+08:00"));
   await page.setViewportSize({ width: 390, height: 844 });

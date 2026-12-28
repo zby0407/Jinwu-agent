@@ -12,6 +12,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote_plus, unquote, urljoin, urlsplit
 from uuid import uuid4
 
+from jw.data_objects import DataObjects
+
 from .acquisition import HttpFetcher, acquire
 from .contracts import utc_now
 from .policy import AcquisitionPolicy
@@ -46,6 +48,7 @@ def web_candidates(
             max_bytes=2_000_000,
         ),
         workdir=directory,
+        workspace=workspace,
         fetcher=fetcher or HttpFetcher(),
     )
     payload = {
@@ -129,7 +132,10 @@ def inspect_original(
     )
     if result is None or result["status"] not in {"ok", "duplicate_content"}:
         raise ValueError("source is not an acquired original in this receipt")
-    path = Path(result["path"]).resolve()
+    if result.get("object_ref"):
+        path = DataObjects(root).resolve_ref(result["object_ref"], result["sha256"])
+    else:
+        path = Path(result["path"]).resolve()
     if not path.is_relative_to(root):
         raise ValueError("original escaped the task workspace")
     if path.stat().st_size > 50_000_000:

@@ -51,6 +51,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from jw.data_objects import clone_file
+
 SCHEMA_VERSION = 2
 BINDING_SCHEMA_VERSION = 4
 DERIVED_LINEAGE_SCHEMA_VERSION = "derived-lineage-v1"
@@ -889,6 +891,13 @@ def register_project_data_file(
 
         source_sha256 = _sha256_file(source)
         source_bytes = source.stat().st_size
+        catalog_path = shared / "project_data_catalog.json"
+        catalog = _project_data_catalog_by_path(shared)
+        existing = catalog.get(relative.as_posix())
+        if existing is not None and existing.get("sha256") != source_sha256:
+            raise FileExistsError(
+                "catalog path already points to different immutable bytes"
+            )
         if destination.exists():
             if (
                 not destination.is_file()
@@ -901,14 +910,27 @@ def register_project_data_file(
                 )
         else:
             destination.parent.mkdir(parents=True, exist_ok=True)
-            temporary = destination.with_name(f".{destination.name}.{os.getpid()}.tmp")
-            try:
-                shutil.copyfile(source, temporary)
+            # Keep published names and provenance distinct. A verified release
+            # in this project can provide the same blocks via a private clone.
+            origin = source
+            for name, item in catalog.items():
+                if item.get("sha256") != source_sha256:
+                    continue
+                candidate = data_root / name
+                if (
+                    candidate.is_relative_to(data_root)
+                    and candidate.resolve() == candidate
+                    and candidate.is_file()
+                    and _sha256_file(candidate) == source_sha256
+                ):
+                    origin = candidate
+                    break
+            with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
+                temporary = Path(directory) / "data"
+                clone_file(origin, temporary)
                 if _sha256_file(temporary) != source_sha256:
                     raise OSError("staged project data failed SHA-256 verification")
                 os.replace(temporary, destination)
-            finally:
-                temporary.unlink(missing_ok=True)
 
         registered_at = utc_now()
         provenance_relative = relative.with_name(f"{relative.name}.provenance.json")
@@ -923,13 +945,7 @@ def register_project_data_file(
         }
         _atomic_write_json(data_root / provenance_relative, provenance_payload)
 
-        catalog_path = shared / "project_data_catalog.json"
-        try:
-            catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
-        except (OSError, TypeError, ValueError, json.JSONDecodeError):
-            catalog = {}
-        raw_files = catalog.get("files", []) if isinstance(catalog, Mapping) else []
-        files = [dict(item) for item in raw_files if isinstance(item, Mapping)]
+        files = list(catalog.values())
         record = {
             "dataset_id": dataset_id.strip(),
             "path": relative.as_posix(),
@@ -940,15 +956,7 @@ def register_project_data_file(
             "provenance_ref": (f"/project/data/{provenance_relative.as_posix()}"),
             "registered_at": registered_at,
         }
-        existing = next(
-            (item for item in files if item.get("path") == relative.as_posix()),
-            None,
-        )
         if existing is not None:
-            if existing.get("sha256") != source_sha256:
-                raise FileExistsError(
-                    "catalog path already points to different immutable bytes"
-                )
             record = existing
         else:
             files.append(record)

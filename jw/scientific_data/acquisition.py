@@ -13,11 +13,13 @@ import json
 import re
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import unquote, urljoin, urlsplit
 from urllib.request import url2pathname
+
+from jw.data_objects import DataObjects
 
 from .contracts import (
     DataRequirementContract,
@@ -60,6 +62,7 @@ class FetchResult:
     from_cache: bool = False
     final_url: str = ""
     fetched_at: str = ""
+    object_ref: str = ""
 
     @property
     def ok(self) -> bool:
@@ -73,6 +76,7 @@ class FetchResult:
             "http_status": self.http_status,
             "content_type": self.content_type,
             "path": self.path,
+            **({"object_ref": self.object_ref} if self.object_ref else {}),
             "sha256": self.sha256,
             "size": self.size,
             "error": self.error,
@@ -189,11 +193,15 @@ def acquire(
     *,
     policy: AcquisitionPolicy,
     workdir: str | Path,
+    workspace: str | Path | None = None,
     fetcher: Fetcher | None = None,
     contract: DataRequirementContract | None = None,
 ) -> AcquisitionReport:
     """Fetch every pending source the policy allows, within budget."""
     directory = Path(workdir) / "sources"
+    objects = DataObjects(Path(workspace)) if workspace is not None else None
+    if objects and not directory.resolve().is_relative_to(objects.workspace):
+        raise ValueError("acquisition directory escaped the task workspace")
     directory.mkdir(parents=True, exist_ok=True)
     resolved_fetcher = fetcher or _default_fetcher(policy)
     budget = policy.max_fetches
@@ -206,7 +214,7 @@ def acquire(
     attempts = 0
 
     for record in catalog.pending():
-        cached = _cached_fetch(record, directory, policy)
+        cached = _cached_fetch(record, directory, policy, objects)
         if attempts >= budget and cached is None:
             results.append(
                 FetchResult(
@@ -247,7 +255,13 @@ def acquire(
             directory=directory,
             fetcher=resolved_fetcher,
             seen_digests=seen_digests,
+            objects=objects,
         )
+        if result.ok and objects and Path(result.path).is_relative_to(objects.root):
+            result = replace(
+                result,
+                object_ref=Path(result.path).relative_to(objects.workspace).as_posix(),
+            )
         results.append(result)
         if result.ok:
             seen_digests[result.sha256] = result.path
@@ -300,6 +314,7 @@ def _fetch_one(
     directory: Path,
     fetcher: Fetcher,
     seen_digests: dict[str, str],
+    objects: DataObjects | None,
 ) -> FetchResult:
     """Fetch one source and store it under a content-addressed name."""
     url = record.url or record.canonical_uri
@@ -376,7 +391,14 @@ def _fetch_one(
             path=str(target),
             error="stored original hash changed; use a new run_id to preserve the changed evidence",
         )
-    if not existed:
+    if objects is not None:
+        try:
+            target, existed = objects.put(body, digest[7:], target.suffix)
+        except (OSError, ValueError, TimeoutError) as exc:
+            return FetchResult(
+                source_id=record.source_id, url=url, status="failed", error=str(exc)
+            )
+    elif not existed:
         target.write_bytes(body)
     seen_digests[digest] = str(target)
     return FetchResult(
@@ -395,9 +417,12 @@ def _fetch_one(
 
 
 def _cached_fetch(
-    record: SourceRecord, directory: Path, policy: AcquisitionPolicy
+    record: SourceRecord,
+    directory: Path,
+    policy: AcquisitionPolicy,
+    objects: DataObjects | None,
 ) -> FetchResult | None:
-    """Reuse only a verified original within this acquisition directory."""
+    """Reuse only this run's verified cache entries, including legacy originals."""
     if urlsplit(record.url or record.canonical_uri).scheme not in {"http", "https"}:
         return None
     try:
@@ -409,14 +434,20 @@ def _cached_fetch(
         item = entries.get(record.url or record.canonical_uri)
         if not isinstance(item, dict):
             return None
-        path = Path(item["path"]).resolve()
-        if (
-            not path.is_relative_to(directory.resolve())
-            or path.stat().st_size > policy.max_bytes
-        ):
-            return None
-        if _digest(path.read_bytes()) != item["sha256"]:
-            return None
+        if objects and item.get("object_ref"):
+            path = objects.resolve_ref(item["object_ref"], item["sha256"])
+            if path.stat().st_size > policy.max_bytes:
+                return None
+            objects.verify(item["sha256"][7:], path.suffix)
+        else:
+            # Keep previously issued receipts and offline caches readable.
+            path = Path(item["path"]).resolve()
+            if (
+                not path.is_relative_to(directory.resolve())
+                or path.stat().st_size > policy.max_bytes
+                or _digest(path.read_bytes()) != item["sha256"]
+            ):
+                return None
         return FetchResult(
             source_id=record.source_id,
             url=record.url or record.canonical_uri,

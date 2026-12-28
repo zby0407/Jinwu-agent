@@ -14,6 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from jw.data_objects import OBJECTS
 from jw.file_mentions import resolve_file_mentions
 from jw.model_accounts import (
     CUSTOM,
@@ -128,7 +129,7 @@ def _workspace_permissions(cwd: str) -> dict[str, Any]:
         return {}
     filesystem: dict[str, Any] = {
         ":root": "read",
-        ":workspace_roots": {".": "write", "inputs": "read"},
+        ":workspace_roots": {".": "write", "inputs": "read", OBJECTS: "read"},
         ":tmpdir": "write",
         ":slash_tmp": "write",
     }
