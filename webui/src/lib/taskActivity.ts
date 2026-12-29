@@ -130,24 +130,6 @@ function taskCodeOrder(code: string | null): number {
   return match ? Number.parseInt(match[1], 10) : Number.MAX_SAFE_INTEGER;
 }
 
-export function swarmBranchTone(state: string): TaskActivityTone {
-  switch (state) {
-    case "done":
-    case "finished":
-      return "ok";
-    case "running":
-    case "starting":
-      return "running";
-    case "interrupted":
-    case "pending":
-      return "warn";
-    case "failed":
-      return "error";
-    default:
-      return "muted";
-  }
-}
-
 export function swarmHeadline(progress: SwarmActivityProgress): {
   label: string;
   tone: TaskActivityTone;
