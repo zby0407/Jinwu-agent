@@ -35,6 +35,7 @@ import {
   CircleStop as CircleStopRaw,
   CircleX as CircleXRaw,
   Clipboard as ClipboardRaw,
+  ClipboardCheck as ClipboardCheckRaw,
   ClipboardList as ClipboardListRaw,
   Clock as ClockRaw,
   Cloud as CloudRaw,
@@ -79,6 +80,7 @@ import {
   Languages as LanguagesRaw,
   Layers as LayersRaw,
   Library as LibraryRaw,
+  Lightbulb as LightbulbRaw,
   Link2 as Link2Raw,
   ListChecks as ListChecksRaw,
   ListTodo as ListTodoRaw,
@@ -105,6 +107,9 @@ import {
   Package as PackageRaw,
   PanelLeftClose as PanelLeftCloseRaw,
   PanelLeftOpen as PanelLeftOpenRaw,
+  PanelRight as PanelRightRaw,
+  PanelRightClose as PanelRightCloseRaw,
+  PanelRightOpen as PanelRightOpenRaw,
   Paperclip as PaperclipRaw,
   Pencil as PencilRaw,
   PencilLine as PencilLineRaw,
@@ -130,6 +135,7 @@ import {
   Sliders as SlidersRaw,
   Sparkles as SparklesRaw,
   Square as SquareRaw,
+  SquarePen as SquarePenRaw,
   SquareTerminal as SquareTerminalRaw,
   Star as StarRaw,
   StepBack as StepBackRaw,
@@ -210,6 +216,7 @@ export const CirclePlus = wrap(CirclePlusRaw, "CirclePlus");
 export const CircleStop = wrap(CircleStopRaw, "CircleStop");
 export const CircleX = wrap(CircleXRaw, "CircleX");
 export const Clipboard = wrap(ClipboardRaw, "Clipboard");
+export const ClipboardCheck = wrap(ClipboardCheckRaw, "ClipboardCheck");
 export const ClipboardList = wrap(ClipboardListRaw, "ClipboardList");
 export const Clock = wrap(ClockRaw, "Clock");
 export const Cloud = wrap(CloudRaw, "Cloud");
@@ -254,6 +261,7 @@ export const KeyRound = wrap(KeyRoundRaw, "KeyRound");
 export const Languages = wrap(LanguagesRaw, "Languages");
 export const Layers = wrap(LayersRaw, "Layers");
 export const Library = wrap(LibraryRaw, "Library");
+export const Lightbulb = wrap(LightbulbRaw, "Lightbulb");
 export const Link2 = wrap(Link2Raw, "Link2");
 export const ListChecks = wrap(ListChecksRaw, "ListChecks");
 export const ListTodo = wrap(ListTodoRaw, "ListTodo");
@@ -280,6 +288,9 @@ export const Orbit = wrap(OrbitRaw, "Orbit");
 export const Package = wrap(PackageRaw, "Package");
 export const PanelLeftClose = wrap(PanelLeftCloseRaw, "PanelLeftClose");
 export const PanelLeftOpen = wrap(PanelLeftOpenRaw, "PanelLeftOpen");
+export const PanelRight = wrap(PanelRightRaw, "PanelRight");
+export const PanelRightClose = wrap(PanelRightCloseRaw, "PanelRightClose");
+export const PanelRightOpen = wrap(PanelRightOpenRaw, "PanelRightOpen");
 export const Paperclip = wrap(PaperclipRaw, "Paperclip");
 export const Pencil = wrap(PencilRaw, "Pencil");
 export const PencilLine = wrap(PencilLineRaw, "PencilLine");
@@ -305,6 +316,7 @@ export const ShieldCheck = wrap(ShieldCheckRaw, "ShieldCheck");
 export const Sliders = wrap(SlidersRaw, "Sliders");
 export const Sparkles = wrap(SparklesRaw, "Sparkles");
 export const Square = wrap(SquareRaw, "Square");
+export const SquarePen = wrap(SquarePenRaw, "SquarePen");
 export const SquareTerminal = wrap(SquareTerminalRaw, "SquareTerminal");
 export const Star = wrap(StarRaw, "Star");
 export const StepBack = wrap(StepBackRaw, "StepBack");

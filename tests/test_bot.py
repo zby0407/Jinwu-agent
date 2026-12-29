@@ -827,6 +827,87 @@ def test_bot_overview_deliverables_only_with_results(client, service):
     assert deliverables == []
 
 
+def test_bot_conversation_history_new_activate_and_delete(client, service):
+    http, fake = client
+    bot_id = fake.bot_id
+
+    # Seed an active bot conversation with user + assistant messages
+    fake._threads[bot_id] = {
+        "threadId": bot_id,
+        "kind": "bot",
+        "title": "金乌 bot",
+        "createdAt": 100.0,
+        "updatedAt": 105.0,
+    }
+    fake._messages[bot_id] = [
+        {"type": "human", "content": "整理本周耀斑观测任务"},
+        {"type": "ai", "content": "好的，已经整理好 3 项任务。"},
+    ]
+    bot_service.write_bot_state(service, materialized=1, record_present=1, paused=0)
+
+    listed = http.get("/api/bot/conversations")
+    assert listed.status_code == 200
+    body = listed.json()
+    assert body["active_thread_id"] == bot_id
+    assert len(body["conversations"]) == 1
+    assert body["conversations"][0]["is_current"] is True
+    assert body["conversations"][0]["title"] == "整理本周耀斑观测任务"
+    assert body["conversations"][0]["message_count"] == 2
+
+    # Starting a new conversation archives the current one without pausing the bot
+    created = http.post("/api/bot/conversations/new")
+    assert created.status_code == 200
+    created_body = created.json()
+    assert created_body["bot"]["has_conversation"] is False
+    assert created_body["bot"]["paused"] is False
+    archived = created_body["archived"]
+    assert archived is not None
+    assert archived["thread_id"] != bot_id
+    assert archived["is_current"] is False
+    assert archived["title"] == "整理本周耀斑观测任务"
+    assert fake._messages[archived["thread_id"]][0]["content"] == "整理本周耀斑观测任务"
+    assert bot_id not in fake._threads
+    state = bot_service.read_bot_state(service)
+    assert state["paused"] == 0
+    assert state["materialized"] == 0
+    assert state["record_present"] == 0
+
+    # Follow-up pass must NOT interpret the reset as user deletion / pause
+    assert followup._plan_pass(service, fake, bot_id) is None
+    assert bot_service.read_bot_state(service)["paused"] == 0
+
+    # Seed a second conversation, then activate the first archived one
+    fake._threads[bot_id] = {
+        "threadId": bot_id,
+        "kind": "bot",
+        "title": "金乌 bot",
+        "createdAt": 200.0,
+        "updatedAt": 205.0,
+    }
+    fake._messages[bot_id] = [{"type": "human", "content": "第二轮讨论"}]
+    activated = http.post(f"/api/bot/conversations/{archived['thread_id']}/activate")
+    assert activated.status_code == 200
+    assert fake._messages[bot_id][0]["content"] == "整理本周耀斑观测任务"
+    convs = activated.json()["conversations"]
+    assert len(convs) == 2
+    assert convs[0]["is_current"] is True
+    assert convs[0]["title"] == "整理本周耀斑观测任务"
+    second_archived = convs[1]
+    assert second_archived["is_current"] is False
+    assert second_archived["title"] == "第二轮讨论"
+
+    # Cannot delete the active bot conversation via the history delete endpoint
+    bad_del = http.delete(f"/api/bot/conversations/{bot_id}")
+    assert bad_del.status_code == 400
+
+    # Deleting an archived bot conversation removes it cleanly without pausing
+    ok_del = http.delete(f"/api/bot/conversations/{second_archived['thread_id']}")
+    assert ok_del.status_code == 200
+    assert ok_del.json()["deleted"] is True
+    assert len(ok_del.json()["conversations"]) == 1
+    assert bot_service.read_bot_state(service)["paused"] == 0
+
+
 # ---------------------------------------------------------------------------
 # Runtime integration points
 # ---------------------------------------------------------------------------

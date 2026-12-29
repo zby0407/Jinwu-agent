@@ -10,7 +10,7 @@ import { useBotTaskDetail } from "@/app/hooks/useBotTaskDetail";
 import type { SidebarSize } from "@/app/components/SidebarResizeHandle";
 import { CreateTaskDialog, TaskActionDialog, type TaskAction } from "@/app/components/tasks/TaskDialogs";
 import "@/app/components/tasks/tasks.css";
-import { BotRail } from "./BotRail";
+import { BotRail, type BotRailTab } from "./BotRail";
 import "./bot.css";
 
 export const botRailSlotId = "bot-rail-slot";
@@ -26,7 +26,8 @@ export function BotWorkspace({ config, open, onClose, panelSize, onOpenThread }:
   const overview = useBotOverview(config);
   const [selectedId, setSelectedId] = useQueryState("taskId");
   const detail = useBotTaskDetail(taskClient, selectedId, overview.revision);
-  const [tab, setTab] = useState<"tasks" | "deliveries">("tasks");
+  const [tab, setTab] = useState<BotRailTab>("tasks");
+  const [worklogOpen, setWorklogOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [action, setAction] = useState<{ kind: TaskAction; task: WorkspaceTask } | null>(null);
   const [mutationError, setMutationError] = useState("");
@@ -90,7 +91,10 @@ export function BotWorkspace({ config, open, onClose, panelSize, onOpenThread }:
       open={open}
       size={panelSize}
       tab={tab}
-      onTab={setTab}
+      onTab={(nextTab) => { setWorklogOpen(false); setTab(nextTab); }}
+      worklogOpen={worklogOpen}
+      onOpenWorklog={() => setWorklogOpen(true)}
+      onCloseWorklog={() => setWorklogOpen(false)}
       tasks={tasks}
       deliveries={deliveries}
       swarms={swarms}

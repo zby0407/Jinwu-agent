@@ -9,13 +9,15 @@ async function screenshot(page, name) {
   await page.screenshot({ path: `${shots}/${name}.png`, animations: "disabled" });
 }
 const rail = page => page.getByRole("complementary", { name: "交付与任务" });
+const worklog = page => page.getByRole("complementary", { name: "工作记录" });
 const detail = page => page.getByRole("complementary", { name: "任务详情" });
 const botEntry = page => page.getByRole("button", { name: /金乌 bot/ }).first();
-const botMenu = page => page.getByRole("button", { name: "更多金乌 bot 操作" });
+const railToggle = page => page.locator(".bot-head-rail-toggle");
+const historyButton = page => page.getByRole("button", { name: "bot 历史对话记录" });
+const newChatButton = page => page.getByRole("button", { name: "新建对话" });
 
 async function openBotRail(page) {
-  await botMenu(page).click();
-  await page.getByRole("menuitem", { name: "交付与任务", exact: true }).click();
+  await railToggle(page).click();
 }
 
 test("bot chat Markdown opens the collapsed mobile rail in the bot thread", async ({ page }) => {
@@ -40,8 +42,8 @@ test("bot chat Markdown opens the collapsed mobile rail in the bot thread", asyn
 test("bot Markdown delivery reuses the task rail and preserves the comment draft", async ({ page }) => {
   await mockBotBackend(page);
   await page.goto("/?view=bot");
-  await rail(page).getByRole("tab", { name: /交付/ }).click();
-  await rail(page).getByTestId("bot-delivery-TASK-3").click();
+  await rail(page).getByTestId("bot-rail-worklog-btn").click();
+  await worklog(page).getByTestId("bot-delivery-TASK-3").click();
   const comment = detail(page).locator("textarea").first();
   await comment.fill("保留这条评论");
   await detail(page).getByRole("button", { name: "预览 复核报告" }).click();
@@ -57,11 +59,11 @@ test("bot Markdown delivery reuses the task rail and preserves the comment draft
   await page.keyboard.press("Escape");
   await expect(preview).toHaveCount(0);
   await expect(comment).toHaveValue("保留这条评论");
-  await detail(page).getByRole("button", { name: "← 交付与任务" }).click();
-  await expect(rail(page).getByTestId("bot-delivery-TASK-3")).toBeVisible();
+  await detail(page).getByRole("button", { name: "← 工作记录" }).click();
+  await expect(worklog(page).getByTestId("bot-delivery-TASK-3")).toBeVisible();
 });
 
-test("bot entry opens a simple conversation with tasks and deliveries", async ({ page }) => {
+test("bot entry opens a simple conversation with 3-tab right rail and worklog", async ({ page }) => {
   const backend = await mockBotBackend(page);
   await page.goto("/");
   await expect(botEntry(page)).toBeVisible();
@@ -73,13 +75,29 @@ test("bot entry opens a simple conversation with tasks and deliveries", async ({
   await expect(heading.getByRole("img")).toBeVisible();
   await expect(page.getByTestId("bot-intro")).toBeVisible();
   await expect(rail(page)).toBeVisible();
-  await expect(rail(page).getByRole("tab", { name: /任务/ })).toBeVisible();
+  await expect(rail(page).getByRole("tab", { name: "任务" })).toBeVisible();
+  await expect(rail(page).getByRole("tab", { name: "记忆" })).toBeVisible();
+  await expect(rail(page).getByRole("tab", { name: "文件" })).toBeVisible();
+  await expect(rail(page).getByRole("button", { name: "收起右侧栏" })).not.toBeVisible();
   await expect(rail(page).getByTestId("bot-task-TASK-1")).toBeVisible();
   await expect(rail(page).getByTestId("bot-task-TASK-2")).toBeVisible();
-  await botMenu(page).click();
-  await expect(page.getByRole("menuitem", { name: "收起交付与任务栏" })).toBeVisible();
-  await expect(page.getByRole("menuitem", { name: "删除 bot 会话" })).toHaveCount(0);
-  await page.keyboard.press("Escape");
+  await expect(rail(page).getByTestId("bot-rail-footer-summary")).toContainText("2 个进行中");
+
+  await expect(railToggle(page)).toHaveAttribute("aria-label", "收起右侧栏");
+  await railToggle(page).click();
+  await expect(rail(page)).not.toBeVisible();
+  await expect(railToggle(page)).toHaveAttribute("aria-label", "展开右侧栏");
+  await railToggle(page).click();
+  await expect(rail(page)).toBeVisible();
+
+  await rail(page).getByRole("tab", { name: "记忆" }).click();
+  await expect(rail(page).getByTestId("bot-memory-tab")).toBeVisible();
+  await expect(rail(page).getByText("用户档案")).toBeVisible();
+  await rail(page).getByRole("tab", { name: "文件" }).click();
+  await expect(rail(page).getByTestId("bot-files-tab")).toBeVisible();
+  await expect(rail(page).getByText("复核报告")).toBeVisible();
+  await rail(page).getByRole("tab", { name: "任务" }).click();
+
   const railBox = await rail(page).boundingBox();
   expect(railBox.width).toBeGreaterThan(280);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
@@ -93,18 +111,18 @@ test("bot entry opens a simple conversation with tasks and deliveries", async ({
   await complete.getByLabel("结论（必填）").fill("误差集中在低样本区，报告已交付。");
   await complete.getByRole("button", { name: "完成任务", exact: true }).click();
   await expect(detail(page).getByRole("region", { name: "任务结果" })).toContainText("误差集中在低样本区");
-  await detail(page).getByRole("button", { name: "← 交付与任务" }).click();
+  await detail(page).getByRole("button", { name: "← 任务" }).click();
 
-  await rail(page).getByRole("tab", { name: /交付/ }).click();
-  await expect(rail(page).getByTestId("bot-delivery-TASK-1")).toBeVisible();
-  await expect(rail(page).getByTestId("bot-delivery-TASK-3")).toBeVisible();
+  await rail(page).getByTestId("bot-rail-worklog-btn").click();
+  await expect(worklog(page).getByTestId("bot-delivery-TASK-1")).toBeVisible();
+  await expect(worklog(page).getByTestId("bot-delivery-TASK-3")).toBeVisible();
   await screenshot(page, "bot-deliveries-light");
 
   await page.evaluate(() => document.documentElement.classList.add("dark"));
   await screenshot(page, "bot-deliveries-dark");
   await page.evaluate(() => document.documentElement.classList.remove("dark"));
 
-  await rail(page).getByRole("tab", { name: /任务/ }).click();
+  await worklog(page).getByRole("button", { name: "← 返回" }).click();
   await rail(page).getByTestId("bot-task-TASK-2").click();
   await detail(page).getByRole("button", { name: "派发给会话" }).click();
   const dispatch = page.getByRole("dialog", { name: "派发任务", exact: true });
@@ -112,6 +130,20 @@ test("bot entry opens a simple conversation with tasks and deliveries", async ({
   await dispatch.getByRole("button", { name: "派发任务", exact: true }).click();
   await expect(detail(page).getByText("等待派发", { exact: true })).toBeVisible();
   expect(backend.requests.filter(request => request.path.endsWith("/dispatch")).at(-1)?.body.target).toEqual({ kind: "existing", thread_id: "c7e341bc-9172-4917-bf00-9569d4a88c46" });
+});
+
+test("bot right rail shows calm empty state when no active tasks exist", async ({ page }) => {
+  const backend = await mockBotBackend(page);
+  for (const task of backend.tasks) {
+    if (task.status === "in_progress" || task.status === "todo") {
+      task.status = "canceled";
+    }
+  }
+  await page.goto("/?view=bot");
+  await expect(rail(page).getByTestId("bot-tasks-empty")).toBeVisible();
+  await expect(rail(page).getByText("没有等你的事，也没有在做的活")).toBeVisible();
+  await expect(rail(page).getByTestId("bot-rail-footer-summary")).toContainText("没有在做的");
+  await screenshot(page, "bot-rail-calm-empty");
 });
 
 for (const narrow of [false, true]) {
@@ -301,22 +333,30 @@ test("Bot only exposes actions for the hovered message and keeps them reachable"
   await expect(regenerate).toHaveCSS("pointer-events", "none");
 });
 
-test("deleting the bot conversation pauses follow-up and can be resumed", async ({ page }) => {
-  const backend = await mockBotBackend(page, {
-    messages: [{ role: "assistant", content: "早上好，我会继续跟进任务。" }],
+test("starting a new bot conversation archives history and lets the user view or resume it", async ({ page }) => {
+  await mockBotBackend(page, {
+    messages: [
+      { role: "user", content: "整理本周耀斑观测任务" },
+      { role: "assistant", content: "早上好，我会继续跟进任务。" },
+    ],
   });
   await page.goto("/?view=bot");
   await expect(page.getByRole("heading", { name: "金乌 bot", exact: true })).toBeVisible();
-  await botMenu(page).click();
-  await page.getByRole("menuitem", { name: "删除 bot 会话" }).click();
-  const dialog = page.getByRole("dialog", { name: "删除金乌 bot 会话" });
-  await expect(dialog).toBeVisible();
-  await dialog.getByRole("button", { name: "删除", exact: true }).click();
-  await expect(page.getByText("你删除了 bot 会话，后台跟进已暂停。", { exact: false })).toBeVisible();
-  await screenshot(page, "bot-paused-light");
-  await page.getByRole("button", { name: "恢复", exact: true }).click();
-  await expect.poll(() => backend.enableCalls).toBe(1);
-  await expect(page.getByText("你删除了 bot 会话，后台跟进已暂停。", { exact: false })).toHaveCount(0);
+  await expect(page.getByText("早上好，我会继续跟进任务。")).toBeVisible();
+
+  await newChatButton(page).click();
+  await expect(page.getByTestId("bot-intro")).toBeVisible();
+  await expect(page.getByText("早上好，我会继续跟进任务。")).toHaveCount(0);
+
+  await historyButton(page).click();
+  await expect(page.getByRole("menuitem", { name: /整理本周耀斑观测任务/ })).toBeVisible();
+  await page.getByRole("menuitem", { name: /整理本周耀斑观测任务/ }).click();
+  await expect(page.getByText("正在查看历史对话")).toBeVisible();
+  await expect(page.getByText("早上好，我会继续跟进任务。")).toBeVisible();
+
+  await page.getByRole("button", { name: "继续此对话" }).click();
+  await expect(page.getByText("正在查看历史对话")).toHaveCount(0);
+  await expect(page.getByText("早上好，我会继续跟进任务。")).toBeVisible();
 });
 
 test("narrow screens keep the bot rail reachable and the session list usable", async ({ page }) => {
@@ -334,7 +374,7 @@ test("narrow screens keep the bot rail reachable and the session list usable", a
   await expect(rail(page)).toHaveCSS("width", "390px");
   await screenshot(page, "bot-mobile-rail");
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
-  await rail(page).getByRole("button", { name: "收起交付与任务栏" }).click();
+  await rail(page).getByRole("button", { name: "收起右侧栏" }).click();
   await expect(rail(page)).not.toBeVisible();
 });
 
@@ -397,8 +437,7 @@ test("keyboard opens the bot conversation and closes the rail", async ({ page })
   await expect(detail(page).getByRole("heading", { level: 2 })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(detail(page)).toBeHidden();
-  await botMenu(page).press("Enter");
-  await page.getByRole("menuitem", { name: "交付与任务", exact: true }).press("Enter");
+  await railToggle(page).press("Enter");
   await expect(detail(page)).toBeVisible();
 });
 
