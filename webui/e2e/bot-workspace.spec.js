@@ -489,6 +489,10 @@ test("Bot messages scroll behind both frosted edges without blurring the control
   const bottom = await composer.boundingBox();
   expect(viewport.y).toBeCloseTo(top.y, 0);
   expect(viewport.y + viewport.height).toBeGreaterThanOrEqual(bottom.y + bottom.height);
+  expect(await chat.evaluate(node => {
+    const { right, bottom } = node.getBoundingClientRect();
+    return node.contains(document.elementFromPoint(right - 3, bottom - 32));
+  })).toBe(true);
   await chat.evaluate(node => { node.scrollTop = node.scrollHeight / 2; });
   const dock = page.locator(".bot-composer-dock");
   const blurStarts = await dock.evaluate(node => ["::before", "::after"].map(pseudo => getComputedStyle(node, pseudo).top));

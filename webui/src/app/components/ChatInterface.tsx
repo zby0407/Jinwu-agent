@@ -435,7 +435,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         setPaper(undefined);
       }
     }, [setComposerText, threadId]);
-    const [composerHeight, setComposerHeight] = useState(44);
+    const [composerHeight, setComposerHeight] = useState<number>();
     const [composerCaret, setComposerCaret] = useState(0);
     const [commandMenuIndex, setCommandMenuIndex] = useState(0);
     const [commandMenuClosedToken, setCommandMenuClosedToken] = useState<string | null>(null);
@@ -674,11 +674,16 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     useEffect(() => {
       const viewport = scrollRef.current;
       const dock = composerDockRef.current;
-      if (!botView || !viewport || !dock) return;
-      // Include queued messages and attachments, not just the textarea, in the
-      // space the last reply needs to clear the floating composer.
+      if (!viewport || !dock) return;
+      // Growing drafts resize the regular viewport, not its observed content.
+      // The floating Bot dock instead needs a spacer for the entire stack.
       const observer = new ResizeObserver(() => {
-        viewport.style.setProperty("--bot-dock-height", `${dock.offsetHeight}px`);
+        const anchor = modelTriggerRef.current?.offsetParent ?? dock;
+        const room = anchor.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+        if (botView) {
+          viewport.style.setProperty("--bot-dock-height", `${dock.offsetHeight}px`);
+        }
+        dock.style.setProperty("--model-picker-room", `${room}px`);
         void scrollToBottom({ animation: "instant", preserveScrollPosition: true });
       });
       observer.observe(dock);
@@ -686,6 +691,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       return () => {
         observer.disconnect();
         viewport.style.removeProperty("--bot-dock-height");
+        dock.style.removeProperty("--model-picker-room");
       };
     }, [botView, scrollRef, scrollToBottom]);
     const getRegenerationBlockReason = useCallback(
@@ -1389,7 +1395,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         const draft = textareaRef.current?.value ?? input;
         const prompt = buildFileFeedbackPrompt(detail);
         setComposerText(draft ? `${draft}\n\n${prompt}` : prompt);
-        setComposerHeight(height => Math.max(height, Math.min(260, window.innerHeight * 0.35)));
+        setComposerHeight(height => Math.max(height ?? 44, Math.min(260, window.innerHeight * 0.35)));
         if (workspaceOpen && window.matchMedia("(max-width: 767px)").matches) {
           onToggleWorkspace?.();
         }
@@ -1824,7 +1830,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       (event: React.PointerEvent<HTMLDivElement>) => {
         if (event.button !== 0) return;
         const startHeight =
-          textareaRef.current?.getBoundingClientRect().height ?? composerHeight;
+          textareaRef.current?.getBoundingClientRect().height ?? composerHeight ?? 44;
         composerResizeRef.current = {
           pointerId: event.pointerId,
           startY: event.clientY,
@@ -2180,7 +2186,9 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         render={
           <ComposerTextarea
             commandItems={commandItems}
-            style={{ fieldSizing: "content", minHeight: composerHeight }}
+            style={composerHeight !== undefined && !botView && !solar
+              ? { height: composerHeight }
+              : { fieldSizing: "content", minHeight: composerHeight ?? 44 }}
           />
         }
         ref={textareaRef}
@@ -2385,7 +2393,10 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
           </div>
         </div>
 
-        <div ref={composerDockRef} className={botView ? "bot-composer-dock" : "relative flex-shrink-0 bg-transparent"}>
+        <div
+          ref={composerDockRef}
+          className={botView ? "bot-composer-dock" : "relative flex-shrink-0 bg-transparent"}
+        >
           {threadId && visible !== false && !isThreadLoading && (
             <BackgroundCommandFloat
               key={threadId}
@@ -2396,7 +2407,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
             />
           )}
           {questionCardQuestions && (
-            <div className="relative z-20 mx-auto mb-2 w-[calc(100%-16px)] max-w-[960px] px-2 sm:w-[calc(100%-24px)]">
+            <div className="chat-composer-panel relative z-20 mx-auto mb-2 w-[calc(100%-16px)] max-w-[960px] px-2 sm:w-[calc(100%-24px)]">
               <QuestionCard
                 questions={questionCardQuestions}
                 onSubmit={handleAskUserSubmit}
@@ -2425,7 +2436,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                   : { opacity: 0, y: 8, scale: 0.98, transition: { duration: 0.18, ease: "easeOut" } }
               }
               transition={{ type: "spring", stiffness: 520, damping: 38 }}
-              className="relative mx-auto -mb-4 w-[calc(100%-16px)] max-w-[960px] px-2 sm:w-[calc(100%-24px)]"
+              className="chat-composer-panel relative mx-auto -mb-4 w-[calc(100%-16px)] max-w-[960px] px-2 sm:w-[calc(100%-24px)]"
             >
               <div className="rounded-b-lg rounded-t-2xl border border-border bg-background pb-5 pt-1 shadow-sm">
                 <button
@@ -2557,6 +2568,11 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                         </button>
                         <details
                           className="group/menu relative"
+                          onToggle={(event) => {
+                            if (botView && event.currentTarget.open) {
+                              event.currentTarget.querySelector("div")?.scrollIntoView({ block: "nearest" });
+                            }
+                          }}
                           onBlur={(event) => {
                             if (
                               !event.currentTarget.contains(event.relatedTarget)

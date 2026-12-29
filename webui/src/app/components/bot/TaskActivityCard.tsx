@@ -80,7 +80,10 @@ function SwarmActivity({ swarm }: { swarm: SwarmSettledActivity }) {
         ? <details><summary>研究目标</summary>{goal}</details>
         : goal)}
       {swarm.branches.length > 0 && (
-        <div role="list" aria-label="集群分支状态">
+        <div
+          role="list"
+          aria-label="集群分支状态"
+        >
           {swarm.branches.map((branch, index) => {
             const line = [
               branch.taskCode,
@@ -92,7 +95,11 @@ function SwarmActivity({ swarm }: { swarm: SwarmSettledActivity }) {
               branch.conclusion,
             ].filter(Boolean).join(" · ");
             return (
-              <p key={branch.taskId ?? index} role="listitem" title={branch.literatureRefs.join(", ")}>
+              <p
+                key={branch.taskId ?? index}
+                role="listitem"
+                title={branch.literatureRefs.join(", ")}
+              >
                 <ActivityText task={{ code: branch.taskCode, taskId: branch.taskId }}>{line}</ActivityText>
               </p>
             );
@@ -106,7 +113,12 @@ function SwarmActivity({ swarm }: { swarm: SwarmSettledActivity }) {
 export function TaskActivityCard({ text }: { text: string }) {
   const parsed = parseTaskActivity(text);
   return (
-    <div className="bot-task-activity" role="note" data-testid="bot-task-activity" data-kind={parsed.kind}>
+    <div
+      className="bot-task-activity"
+      role="note"
+      data-testid="bot-task-activity"
+      data-kind={parsed.kind}
+    >
       {parsed.kind === "task_events" && parsed.events.map((event, index) => (
         <p key={event.seq ?? index}>
           <ActivityText task={parsed}>{eventText(event, parsed.code, index === 0 ? parsed.title : "")}</ActivityText>

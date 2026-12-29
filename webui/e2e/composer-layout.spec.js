@@ -1,5 +1,9 @@
 import { test, expect } from "@playwright/test";
-import { mockBotBackend, normalThreadId } from "./helpers/bot-backend.js";
+import {
+  botThreadId,
+  mockBotBackend,
+  normalThreadId,
+} from "./helpers/bot-backend.js";
 
 for (const [name, width, url] of [
   ["new chat", 1440, "/"],
@@ -54,3 +58,121 @@ for (const [name, width, url] of [
     await expect(send).toBeDisabled();
   });
 }
+
+const draft = (lines) =>
+  Array.from({ length: lines }, (_, i) => `记录 ${i + 1}`).join("\n");
+
+test("resizing a draft follows the latest reply but not a reader who scrolled up", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockBotBackend(page);
+  const items = Array.from({ length: 26 }, (_, i) => ({
+    id: `reply-${i}`,
+    type: "agentMessage",
+    phase: "final",
+    turnId: `turn-${i}`,
+    text: `第 ${i + 1} 批已核对。`,
+  }));
+  await page.route(`**/be/api/codex/threads/${normalThreadId}`, (route) =>
+    route.fulfill({ json: { items, events: [] } })
+  );
+  await page.goto(`/?threadId=${normalThreadId}`);
+  const root = page.locator("[data-jw-chat-scroll-root]");
+  const latest = root.getByText(items.at(-1).text, { exact: true });
+  const input = page.getByRole("textbox", { name: "消息", exact: true });
+  await expect(latest).toBeInViewport({ ratio: 1 });
+  await input.fill(draft(6));
+  expect((await input.boundingBox()).height).toBeGreaterThan(44);
+  await expect(latest).toBeInViewport({ ratio: 1 });
+  await root.hover();
+  await page.mouse.wheel(0, -5000);
+  const first = root.getByText(items[0].text, { exact: true });
+  await expect(first).toBeInViewport({ ratio: 1 });
+  await input.fill(draft(24));
+  const tall = await input.boundingBox();
+  const handle = await page
+    .getByRole("separator", { name: "调整输入框高度" })
+    .boundingBox();
+  const x = handle.x + handle.width / 2;
+  const y = handle.y + handle.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y + 140, { steps: 5 });
+  await page.mouse.up();
+  expect((await input.boundingBox()).height).toBeCloseTo(tall.height - 140, 0);
+  expect(
+    await input.evaluate((node) => node.scrollHeight > node.clientHeight)
+  ).toBe(true);
+  await expect(first).toBeInViewport({ ratio: 1 });
+  await expect(latest).not.toBeInViewport();
+});
+
+test("Bot keeps a long queue and questions reachable above a tall draft", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockBotBackend(page);
+  await page.addInitScript(() => {
+    window.EventSource = class {
+      constructor() {
+        window.events = this;
+        queueMicrotask(() => this.onopen?.());
+      }
+      close() {}
+    };
+  });
+  await page.route(`**/be/api/codex/threads/${botThreadId}`, (route) =>
+    route.fulfill({
+      json: {
+        thread: { threadId: botThreadId, kind: "bot" },
+        items: [],
+        events: [],
+        activeTurnId: "live",
+      },
+    })
+  );
+  await page.goto("/?view=bot");
+  const input = page.getByRole("textbox", { name: "消息", exact: true });
+  for (let i = 0; i < 12; i++) {
+    await input.fill(`待办 ${i + 1}`);
+    await input.press("Enter");
+  }
+  await input.fill(draft(24));
+  const toggle = page.getByRole("button", { name: "折叠排队消息" });
+  await expect(toggle).toBeInViewport({ ratio: 1 });
+  await toggle.click();
+  await page.getByRole("button", { name: "展开排队消息" }).click();
+  await page.getByLabel("更多排队消息操作").last().click();
+  const clear = page.getByRole("button", { name: "清空队列" });
+  await expect(clear).toBeInViewport({ ratio: 1 });
+  await clear.click();
+  await expect(toggle).toHaveCount(0);
+  await page.evaluate(() =>
+    window.events.onmessage({
+      data: JSON.stringify({
+        seq: 1,
+        type: "approval.requested",
+        approval: {
+          approvalId: "test",
+          method: "item/tool/requestUserInput",
+          params: {
+            questions: [
+              {
+                id: "set",
+                header: "资料",
+                question: "选哪组数据？",
+                options: Array.from({ length: 9 }, (_, i) => ({
+                  label: `观测组 ${i + 1}`,
+                })),
+              },
+            ],
+          },
+        },
+      }),
+    })
+  );
+  await expect(page.getByText("选哪组数据？")).toBeInViewport({ ratio: 1 });
+  await page.getByText("观测组 9").click({ trial: true });
+  await expect(input).toHaveValue(draft(24));
+});

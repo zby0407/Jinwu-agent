@@ -17,7 +17,22 @@
     position: absolute;
     inset: auto 0 0;
     z-index: 10;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    /* Reserve room for the latest reply even when the queue is long. */
+    max-height: calc(100% - var(--bot-head-space) - min(6rem, 12vh));
+    /* Let the scrollbar receive pointer input in the dock's outer gutters. */
+    pointer-events: none;
     --bot-fade-direction: to top;
+
+    > :is(.chat-composer-surface, .chat-composer-panel) { pointer-events: auto; }
+    > .chat-composer-panel {
+      min-height: 0;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      &:has(details[open]) { z-index: 20; }
+    }
   }
   :is(.bot-head, .bot-composer-dock) {
     &::before, &::after {
