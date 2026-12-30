@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import useSWR from "swr";
-import { BookMarked, BookOpen, Bot, Calendar, Check, ChevronDown, ChevronRight, CircleCheck as CheckCircle2, ExternalLink, FileText, Languages, Library, LoaderCircle as Loader2, Newspaper, Plus, RotateCw as RefreshCw, Search, Sliders as SlidersHorizontal, Sparkles, Star, X } from "@/components/kubai-icons";
+import { BookMarked, BookOpen, Bot, Calendar, Check, ChevronDown, ChevronRight, CircleCheck as CheckCircle2, ExternalLink, FileText, Languages, Library, LoaderCircle as Loader2, Newspaper, Plus, RotateCw as RefreshCw, Search, Sparkles, Star } from "@/components/kubai-icons";
 import {
   fetchDailyPapers,
   refreshDailyPapers,
@@ -104,7 +104,6 @@ export function DailyPapersView({
   });
 
   const issues = state?.issues ?? [];
-  const preferences = state?.preferences;
 
   const [selectedIssueId, setSelectedIssueId] = useState<string | null>(null);
   const activeIssue = useMemo(() => {
@@ -174,10 +173,6 @@ export function DailyPapersView({
     loadStarredPaperMap(),
   );
   const [refreshing, setRefreshing] = useState(false);
-  const [showPrefs, setShowPrefs] = useState(false);
-  const [topicInput, setTopicInput] = useState("");
-  const [draftTopics, setDraftTopics] = useState<string[]>([]);
-  const [draftLimit, setDraftLimit] = useState(10);
 
   // Action state
   const [savingSourceId, setSavingSourceId] = useState<string | null>(null);
@@ -199,13 +194,6 @@ export function DailyPapersView({
   const [wikiConfidence, setWikiConfidence] = useState<"high" | "medium" | "low">("medium");
   const [alsoAddSource, setAlsoAddSource] = useState(true);
   const [submittingWiki, setSubmittingWiki] = useState(false);
-
-  useEffect(() => {
-    if (preferences) {
-      setDraftTopics(preferences.topics);
-      setDraftLimit(preferences.limit);
-    }
-  }, [preferences]);
 
   const starredPapers = useMemo(() => {
     const byId = new Map<string, DailyPaper>();
@@ -291,16 +279,12 @@ export function DailyPapersView({
     });
   };
 
-  const handleRefresh = async (overrideTopics?: string[], overrideLimit?: number) => {
+  const handleRefresh = async () => {
     setRefreshing(true);
     try {
-      const res = await refreshDailyPapers({
-        topics: overrideTopics ?? (draftTopics.length > 0 ? draftTopics : undefined),
-        limit: overrideLimit ?? draftLimit,
-      });
+      const res = await refreshDailyPapers();
       await mutateDaily(res, false);
       if (res.issue) setSelectedIssueId(res.issue.id);
-      setShowPrefs(false);
       const count = res.record?.count ?? res.issue?.papers.length ?? 0;
       const error = res.record?.errors[0];
       setToast({
@@ -315,13 +299,6 @@ export function DailyPapersView({
     } finally {
       setRefreshing(false);
     }
-  };
-
-  const handleAddTopic = () => {
-    const val = topicInput.trim();
-    if (!val || draftTopics.includes(val)) return;
-    setDraftTopics(prev => [...prev, val]);
-    setTopicInput("");
   };
 
   const handleAddToLibrary = async (paper: DailyPaper) => {
@@ -567,18 +544,14 @@ export function DailyPapersView({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => setShowPrefs(v => !v)}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-              showPrefs
-                ? "border-[var(--papers-accent,#1d4ed8)] bg-[var(--papers-accent-solid,#1d4ed8)]/10 text-[var(--papers-accent,#1d4ed8)]"
-                : "border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] text-[var(--color-text-secondary,#475569)] hover:bg-[var(--papers-muted,#f1f5f9)]"
-            }`}
-          >
-            <SlidersHorizontal className="size-3.5" aria-hidden="true" />
-            研究主题
-          </button>
+          <DailyPaperPushSettings
+            disabled={!connected || refreshing}
+            onIssue={id => {
+              setSelectedIssueId(id);
+              setViewMode("issue");
+              setSearchQuery("");
+            }}
+          />
 
           <button
             type="button"
@@ -600,94 +573,6 @@ export function DailyPapersView({
           </button>
         </div>
       </header>
-
-      {/* Topic Preferences Drawer */}
-      {showPrefs && (
-        <div className="border-b border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] px-5 py-3.5">
-          <div className="mx-auto flex max-w-[1100px] flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="mr-1 text-xs font-medium text-[var(--color-text-secondary,#64748b)]">
-                关注关键词：
-              </span>
-              {draftTopics.map(topic => (
-                <span
-                  key={topic}
-                  className="inline-flex items-center gap-1 rounded-full bg-[var(--papers-accent-solid,#1d4ed8)]/10 px-2.5 py-0.5 text-xs font-medium text-[var(--papers-accent,#1d4ed8)]"
-                >
-                  {topic}
-                  <button
-                    type="button"
-                    onClick={() => setDraftTopics(prev => prev.filter(t => t !== topic))}
-                    aria-label={`移除 ${topic}`}
-                    className="hover:opacity-70"
-                  >
-                    <X className="size-3" />
-                  </button>
-                </span>
-              ))}
-              <div className="inline-flex items-center gap-1">
-                <input
-                  type="text"
-                  value={topicInput}
-                  onChange={e => setTopicInput(e.target.value)}
-                  onKeyDown={e => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      handleAddTopic();
-                    }
-                  }}
-                  placeholder="添加关键词后回车…"
-                  className="w-36 rounded-lg border border-[var(--color-border,#e2e8f0)] bg-[var(--color-background,#f8fafc)] px-2.5 py-1 text-xs outline-none placeholder:text-muted-foreground focus:border-[var(--papers-accent,#1d4ed8)]"
-                />
-                <button
-                  type="button"
-                  onClick={handleAddTopic}
-                  className="rounded-lg border border-[var(--color-border,#e2e8f0)] px-2 py-1 text-xs hover:bg-[var(--papers-muted,#f1f5f9)]"
-                >
-                  添加
-                </button>
-              </div>
-              {state?.records && (
-                <DailyPaperPushSettings
-                  topics={draftTopics}
-                  limit={draftLimit}
-                  disabled={refreshing}
-                  onIssue={id => {
-                    setSelectedIssueId(id);
-                    setViewMode("issue");
-                    setSearchQuery("");
-                    setShowPrefs(false);
-                  }}
-                />
-              )}
-            </div>
-
-            <div className="flex items-center gap-2">
-              <label className="flex items-center gap-1.5 text-xs text-[var(--color-text-secondary,#64748b)]">
-                每次拉取
-                <select
-                  value={draftLimit}
-                  onChange={e => setDraftLimit(Number(e.target.value))}
-                  className="rounded-md border border-[var(--color-border,#e2e8f0)] bg-[var(--color-background,#f8fafc)] px-2 py-1 text-xs text-[var(--color-text-primary,#0f172a)]"
-                >
-                  <option value={6}>6 篇</option>
-                  <option value={10}>10 篇</option>
-                  <option value={15}>15 篇</option>
-                  <option value={20}>20 篇</option>
-                </select>
-              </label>
-              <button
-                type="button"
-                disabled={refreshing}
-                onClick={() => handleRefresh(draftTopics, draftLimit)}
-                className="rounded-lg bg-[var(--papers-accent-solid,#1d4ed8)] px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
-              >
-                保存并立即拉取
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Toast */}
       {toast && (
