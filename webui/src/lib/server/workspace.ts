@@ -256,6 +256,9 @@ export async function ensureThreadWorkspace(
       schema_version: 2,
       project_id,
       created_at,
+      instructions: "",
+      pinned_ground_truth: [],
+      context_budget_tokens: 8000,
       continuity_policy: {
         shared_root: "shared",
         // Project workspaces are shared by every conversation of the project;

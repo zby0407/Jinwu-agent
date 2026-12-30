@@ -6,6 +6,7 @@ export interface ObsNode {
   summary: string;
   memory_type: string;
   scope: string;
+  project_id?: string;
   created_at: string;
   degree: number;
 }

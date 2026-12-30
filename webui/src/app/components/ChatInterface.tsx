@@ -64,6 +64,7 @@ import {
 } from "@/lib/autoApprove";
 import {
   DEFAULT_PROJECT_ID,
+  getActiveProjectId,
   projectIdFromWorkspacePath,
 } from "@/lib/projectSelection";
 import { useActiveProjectId, useProjects } from "@/app/hooks/useProjects";
@@ -145,8 +146,15 @@ type DashboardNavTarget =
   | { view: "workspace" }
   | { view: "projects" };
 
+export interface ProjectPrompt {
+  projectId: string;
+  text: string;
+  files?: File[];
+  onConsumed: () => void;
+}
+
 interface ChatInterfaceProps {
-  initialDraft?: ChatDraft;
+  initialDraft?: ChatDraft | ProjectPrompt;
   // Open the Agents board from the composer's running indicator.
   onShowAgents?: () => void;
   // Navigate to a memory tab / the schedule view from the empty-state dashboard.
@@ -1869,8 +1877,55 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       handleSuggestedPrompt(custom ? `${custom}\n${question}` : question);
     }, [handleSuggestedPrompt]);
 
+    // Show the submitted text immediately, including while models are loading.
+    const pendingProjectSend = useRef<(ProjectPrompt & { uploadStarted?: boolean }) | null>(null);
+    const projectPrompt =
+      typeof initialDraft === "object" && "projectId" in initialDraft
+        ? initialDraft
+        : null;
     useEffect(() => {
-      if (!initialDraft) return;
+      if (!projectPrompt) return;
+      if (!threadId && visible && !botView && !input) {
+        pendingProjectSend.current = { ...projectPrompt };
+        handleSuggestedPrompt(projectPrompt.text);
+      }
+      projectPrompt.onConsumed();
+    }, [projectPrompt, threadId, visible, botView, input, handleSuggestedPrompt]);
+
+    // Only send an unchanged draft in the original, still-empty chat. Disarm
+    // before dispatch so a re-render cannot submit the same message twice.
+    useEffect(() => {
+      const pending = pendingProjectSend.current;
+      if (projectPrompt || !pending) return;
+      if (
+        threadId || !visible || botView || input !== pending.text ||
+        getActiveProjectId() !== pending.projectId
+      ) {
+        pendingProjectSend.current = null;
+        return;
+      }
+      // Reserve the workspace only after the new chat has mounted and
+      // restored the selected project, so uploads and the turn use one ID.
+      if (displayedProjectId !== pending.projectId || isUploadingFiles) return;
+      if (pending.files?.length && !pending.uploadStarted) {
+        pending.uploadStarted = true;
+        void uploadWorkspaceFiles(pending.files, { silent: true });
+        return;
+      }
+      if (modelRegistryLoading) return;
+      pendingProjectSend.current = null;
+      // A failed upload must never silently turn into a context-free request.
+      if ((pending.files?.length ?? 0) !== pendingFiles.length) return;
+      if (modelRegistry.defaultEntry) submitMessageText(pending.text);
+      else setModelPickerOpen(true);
+    }, [
+      projectPrompt, threadId, visible, botView, input, modelRegistryLoading,
+      modelRegistry.defaultEntry, submitMessageText, isUploadingFiles, pendingFiles.length,
+      displayedProjectId, uploadWorkspaceFiles,
+    ]);
+
+    useEffect(() => {
+      if (!initialDraft || (typeof initialDraft === "object" && "projectId" in initialDraft)) return;
       if (typeof initialDraft !== "string" && "paper" in initialDraft) {
         setPaper(initialDraft.paper);
         focusComposerTextarea();

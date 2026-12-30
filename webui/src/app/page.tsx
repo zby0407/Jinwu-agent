@@ -16,7 +16,7 @@ import {
 } from "@/components/ui/resizable";
 import { ThreadList } from "@/app/components/ThreadList";
 import { ChatProvider } from "@/providers/ChatProvider";
-import { CodexChatInterface } from "@/app/components/ChatInterface";
+import { CodexChatInterface, type ProjectPrompt } from "@/app/components/ChatInterface";
 import { ChatSurface } from "@/app/components/ChatDotBackground";
 import { SkillsMarketplace } from "@/app/components/SkillsMarketplace";
 import { MemoryPanel } from "@/app/components/MemoryPanel";
@@ -37,6 +37,7 @@ import { SidebarResizeHandle } from "@/app/components/SidebarResizeHandle";
 import { PlatformNavigation, ResearchWorkbench, PlatformPlaceholder } from "@/app/components/ResearchPlatform";
 import { PlatformSettings, resolveSettingsSection } from "@/app/components/PlatformSettings";
 import { ProjectsSettings } from "@/app/components/ProjectsSettings";
+import { ProjectHome } from "@/app/components/ProjectHome";
 import { Connections } from "@/app/components/Connections";
 import { ModelManagement } from "@/app/components/ModelManagement";
 import { DataCenter } from "@/app/components/DataCenter";
@@ -49,7 +50,7 @@ import { BotWorkspace, botRailSlotId } from "@/app/components/bot/BotWorkspace";
 import { BotHeader } from "@/app/components/bot/BotHeader";
 import { BotEmptyState } from "@/app/components/bot/BotEmptyState";
 import { useBotInfo } from "@/app/hooks/useBotInfo";
-import { PROJECT_DELETED_EVENT, setActiveProjectId } from "@/lib/projectSelection";
+import { DEFAULT_PROJECT_ID, getActiveProjectId, PROJECT_DELETED_EVENT, setActiveProjectId } from "@/lib/projectSelection";
 import { TASK_LINK_EVENT, type TaskLinkDetail } from "@/lib/taskLink";
 import { createTaskClient } from "@/lib/tasks";
 
@@ -74,7 +75,8 @@ function HomePageInner({
   const [threadId, setThreadId] = useQueryState("threadId");
   const [view, setView] = useQueryState("view");
   const [taskId, setTaskId] = useQueryState("taskId");
-  const markdown = useMarkdownSidebar(JSON.stringify([view, threadId, taskId]));
+  const [projectId, setProjectId] = useQueryState("projectId");
+  const markdown = useMarkdownSidebar(JSON.stringify([view, threadId, taskId, projectId]));
   const [solarTab, setSolarTab] = useQueryState("solarTab", parseAsStringLiteral<SolarTab>(["live", "cycle"]).withDefault("live"));
   const [solarTarget, setSolarTarget] = useQueryStates({
     solarSection: parseAsStringLiteral(liveSolarSections),
@@ -95,8 +97,8 @@ function HomePageInner({
   const showChat = view === null || legacyInspectorTab !== null || botView;
   const settingsSection = resolveSettingsSection(view);
   const navigationView = showChat && !botView ? null : view;
-  const compactNavigation = showChat || Boolean(settingsSection) || navigationView === "tasks" || navigationView === "bot" || navigationView === "solar" || navigationView === "wiki" || navigationView === "papers";
-  const sessionsSidebarVisible = showChat || view === "tasks";
+  const compactNavigation = showChat || Boolean(settingsSection) || navigationView === "tasks" || navigationView === "project" || navigationView === "bot" || navigationView === "solar" || navigationView === "wiki" || navigationView === "papers";
+  const sessionsSidebarVisible = showChat || view === "tasks" || view === "project";
   const inspectorOpen = showChat && !botView && (inspector === "1" || legacyInspectorTab !== null);
   const bot = useBotInfo(config);
   const botThreadId = bot.info?.thread_id ?? null;
@@ -159,7 +161,7 @@ function HomePageInner({
     : 352;
   const workspaceWidth = fitWidth(preferredWorkspaceWidth ?? workspaceDefault, workspaceMin, workspaceMaxWidth);
   const [chatSessionRevision, setChatSessionRevision] = useState(0);
-  const [chatDraft, setChatDraft] = useState<ChatDraft>("");
+  const [chatDraft, setChatDraft] = useState<ChatDraft | ProjectPrompt>("");
   useEffect(() => {
     const updateLayout = () => {
       const width = window.innerWidth;
@@ -223,10 +225,17 @@ function HomePageInner({
     setChatDraft("");
     setChatSessionRevision((revision) => revision + 1);
   }, [setThreadId, setView]);
-  const startNewChatInProject = useCallback((projectId: string) => {
-    setActiveProjectId(projectId);
+  const startNewChatInProject = useCallback((pid: string) => {
+    setActiveProjectId(pid);
     startNewChat();
   }, [startNewChat]);
+  const openProjectHome = useCallback((pid: string) => {
+    const targetId = pid?.trim() || DEFAULT_PROJECT_ID;
+    setActiveProjectId(targetId);
+    void setProjectId(targetId);
+    void setView("project");
+    closeMobileSidebar();
+  }, [closeMobileSidebar, setProjectId, setView]);
   useEffect(() => {
     const onProjectDeleted = (event: Event) => {
       const detail = (
@@ -239,10 +248,13 @@ function HomePageInner({
         setChatDraft("");
         setChatSessionRevision((revision) => revision + 1);
       }
+      if (detail?.projectId && detail.projectId === projectId) {
+        void setProjectId(DEFAULT_PROJECT_ID);
+      }
     };
     window.addEventListener(PROJECT_DELETED_EVENT, onProjectDeleted);
     return () => window.removeEventListener(PROJECT_DELETED_EVENT, onProjectDeleted);
-  }, [setThreadId, threadId]);
+  }, [projectId, setProjectId, setThreadId, threadId]);
   useEffect(() => {
     const client = createTaskClient(config);
     let cancelled = false;
@@ -406,7 +418,7 @@ function HomePageInner({
             <h1 className="truncate text-sm font-semibold tracking-wide text-foreground sm:text-base">怀柔基地 · 金乌智能科研平台</h1>
           </div>
           <div className="flex shrink-0 items-center gap-1 sm:gap-2">
-            {(showChat || view === "tasks" || view === "bot") && (
+            {(showChat || view === "tasks" || view === "project" || view === "bot") && (
               <Dialog open={isDesktopLayout === false && mobileSidebar === "history"} onOpenChange={open => setMobileSidebar(open ? "history" : null)}>
                 <DialogTrigger asChild>
                   <Button variant="ghost" size="icon" className="md:hidden" aria-label="打开研究会话"><MessagesSquare className="size-5" /></Button>
@@ -414,7 +426,7 @@ function HomePageInner({
                 <DialogContent className="platform-mobile-drawer" aria-describedby={undefined}>
                   <DialogTitle className="shrink-0 px-4 pb-2 pt-5">研究会话</DialogTitle>
                   <div className="min-h-0 flex-1">
-                    <ThreadList onNewChat={startNewChat} onNewChatInProject={startNewChatInProject} onManageProjects={() => navigate("projects")} onThreadSelect={async id => { await selectThread(id); closeMobileSidebar(); }} onOpenBot={() => { openBotConversation(); closeMobileSidebar(); }} botInfo={bot.info} onClose={closeMobileSidebar} onMutateReady={registerHistoryRefresh} />
+                    <ThreadList onNewChat={startNewChat} onNewChatInProject={startNewChatInProject} onOpenProjectHome={openProjectHome} onManageProjects={() => navigate("projects")} onThreadSelect={async id => { await selectThread(id); closeMobileSidebar(); }} onOpenBot={() => { openBotConversation(); closeMobileSidebar(); }} botInfo={bot.info} onClose={closeMobileSidebar} onMutateReady={registerHistoryRefresh} />
                   </div>
                 </DialogContent>
               </Dialog>
@@ -461,7 +473,7 @@ function HomePageInner({
                     className="platform-history-sidebar relative h-full min-h-0 shrink-0 border-l border-black/[0.04] bg-transparent dark:border-white/[0.05]"
                     style={{ width: historyCollapsed ? 0 : historyWidth }}
                   >
-                    <ThreadList onNewChat={startNewChat} onNewChatInProject={startNewChatInProject} onManageProjects={() => navigate("projects")} onThreadSelect={selectThread} onOpenBot={openBotConversation} botInfo={bot.info} onMutateReady={registerHistoryRefresh} />
+                    <ThreadList onNewChat={startNewChat} onNewChatInProject={startNewChatInProject} onOpenProjectHome={openProjectHome} onManageProjects={() => navigate("projects")} onThreadSelect={selectThread} onOpenBot={openBotConversation} botInfo={bot.info} onMutateReady={registerHistoryRefresh} />
                     {sessionsSidebarVisible && !historyCollapsed && (
                       <SidebarResizeHandle
                         side="left"
@@ -519,6 +531,24 @@ function HomePageInner({
                     </div>}
                 </ChatSurface>
                 {view === "tasks" && <TaskWorkspace config={config} panelSize={isDesktopLayout ? { width: workspaceWidth, minWidth: workspaceMin, maxWidth: workspaceMaxWidth, onResize: setPreferredWorkspaceWidth } : undefined} onOpenThread={selectThread} onBack={showResearch} />}
+                {view === "project" && (
+                  <ProjectHome
+                    key={projectId || getActiveProjectId()}
+                    projectId={projectId || getActiveProjectId()}
+                    onSelectProject={openProjectHome}
+                    onStartChatInProject={(pid, text, files) => {
+                      startNewChatInProject(pid);
+                      if (text) setChatDraft({ projectId: pid, text, files, onConsumed: () => setChatDraft("") });
+                    }}
+                    onOpenThread={selectThread}
+                    onOpenTask={(id) => {
+                      void setTaskId(id);
+                      void setView("tasks");
+                    }}
+                    onOpenTasksBoard={() => navigate("tasks")}
+                    onManageProjects={() => navigate("projects")}
+                  />
+                )}
                 {view === "bot" && <BotWorkspace config={config} open={botRailOpen || !!markdown.preview} onClose={() => setBotRailOpen(false)} panelSize={isDesktopLayout ? { width: workspaceWidth, minWidth: workspaceMin, maxWidth: workspaceMaxWidth, onResize: setPreferredWorkspaceWidth } : undefined} onOpenThread={selectThread} />}
                 {view === "home" && <ResearchWorkbench onView={navigate} onNewResearch={startNewChat} onOpenThread={selectThread}
                   onOpenSolar={openSolarTarget} onOpenDraft={openResearchDraft} />}
@@ -532,7 +562,7 @@ function HomePageInner({
                 {settingsSection && (
                   <PlatformSettings active={settingsSection} onSelect={navigate}>
                     {settingsSection === "models" && <main className="h-full overflow-y-auto" aria-label="模型管理"><ModelManagement /></main>}
-                    {settingsSection === "projects" && <ProjectsSettings onStartChatInProject={startNewChatInProject} />}
+                    {settingsSection === "projects" && <ProjectsSettings onStartChatInProject={startNewChatInProject} onOpenProjectHome={openProjectHome} />}
                     {settingsSection === "tools" && <Connections />}
                     {settingsSection === "skills" && <SkillsMarketplace />}
                     {settingsSection === "memory" && (

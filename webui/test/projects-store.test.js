@@ -230,3 +230,95 @@ test("deleteProject protects default, rejects symlinks, and cleans project bindi
   const remainingBindings = await fs.readdir(bindingsDir);
   assert.deepEqual(remainingBindings, ["b3.json"]);
 });
+
+test("project cognitive workbench fields persist cleanly and degrade smoothly on legacy projects", async (t) => {
+  const base = await fs.realpath(await fs.mkdtemp(join(tmpdir(), "jw-proj-cog-")));
+  t.after(() => fs.rm(base, { recursive: true, force: true }));
+
+  // Legacy project.json without new fields degrades smoothly
+  const legacyDir = join(base, "projects", "legacy-solar");
+  await fs.mkdir(legacyDir, { recursive: true });
+  await fs.writeFile(
+    join(legacyDir, "project.json"),
+    JSON.stringify({
+      schema_version: 2,
+      project_id: "legacy-solar",
+      display_name: "历史耀斑课题",
+      description: "旧版本结构",
+      created_at: "2025-12-01T00:00:00Z",
+    })
+  );
+
+  const initialRows = await listProjects(base);
+  assert.equal(initialRows.length, 1);
+  assert.equal(initialRows[0].hasInstructions, false);
+  assert.equal(initialRows[0].pinnedCount, 0);
+  assert.equal(initialRows[0].contextBudgetTokens, 8000);
+
+  // Update instructions, pinned_ground_truth, and context_budget_tokens
+  const updated = await updateProject(base, "legacy-solar", {
+    instructions: "## pinned\n严格按活动区切分。",
+    context_budget_tokens: 12000,
+    pinned_ground_truth: [
+      {
+        id: "r1",
+        kind: "anchor_paper",
+        mode: "pinned",
+        ref_code: "R1",
+        title: "Bobra & Couvidat (2015)",
+        summary: "SHARP baseline",
+      },
+      {
+        id: "r2",
+        kind: "note",
+        mode: "on_demand",
+        title: "On-demand appendix",
+      },
+    ],
+  });
+  assert.equal(updated.hasInstructions, true);
+  assert.equal(updated.pinnedCount, 1);
+  assert.equal(updated.contextBudgetTokens, 12000);
+
+  // Renaming later must preserve instructions & pinned_ground_truth
+  const renamed = await updateProject(base, "legacy-solar", {
+    name: "耀斑预报工作台",
+  });
+  assert.equal(renamed.name, "耀斑预报工作台");
+  assert.equal(renamed.hasInstructions, true);
+  assert.equal(renamed.pinnedCount, 1);
+  assert.equal(renamed.contextBudgetTokens, 12000);
+
+  const raw = JSON.parse(await fs.readFile(join(legacyDir, "project.json"), "utf8"));
+  assert.equal(raw.instructions, "## pinned\n严格按活动区切分。");
+  assert.equal(raw.pinned_ground_truth.length, 2);
+  assert.equal(raw.context_budget_tokens, 12000);
+});
+
+test("concurrent updateProject calls serialize via project.json.lock without losing fields", async (t) => {
+  const base = await fs.mkdtemp(join(tmpdir(), "jw-projects-lock-"));
+  t.after(() => fs.rm(base, { recursive: true, force: true }));
+
+  await createProject(base, { name: "并发锁测试课题" });
+  const projects = await listProjects(base);
+  const projectId = projects[0].id;
+
+  await Promise.all([
+    updateProject(base, projectId, { instructions: "## pinned\n第一条约束" }),
+    updateProject(base, projectId, { description: "高并发元数据更新验证" }),
+    updateProject(base, projectId, { context_budget_tokens: 16000 }),
+  ]);
+
+  const raw = JSON.parse(
+    await fs.readFile(join(base, "projects", projectId, "project.json"), "utf8")
+  );
+  assert.equal(raw.instructions, "## pinned\n第一条约束");
+  assert.equal(raw.description, "高并发元数据更新验证");
+  assert.equal(raw.context_budget_tokens, 16000);
+
+  // Lock file must be released after completion.
+  await assert.rejects(
+    () => fs.stat(join(base, "projects", projectId, "project.json.lock")),
+    { code: "ENOENT" }
+  );
+});

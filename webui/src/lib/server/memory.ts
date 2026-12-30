@@ -385,7 +385,7 @@ function fmNestedScalar(yaml: string, key: string): string {
     .replace(/^"(.*)"$/, "$1");
 }
 
-export async function listObservations(): Promise<ObsGraphData> {
+export async function listObservations(projectId?: string): Promise<ObsGraphData> {
   const maybeRoot = await canonicalDirIfExists();
   if (!maybeRoot) return { nodes: [], edges: [] };
   const root = maybeRoot;
@@ -420,6 +420,8 @@ export async function listObservations(): Promise<ObsGraphData> {
         const summary = fmScalar(yaml, "summary") || id;
         const memory_type = fmScalar(yaml, "memory_type") || "semantic";
         const scope = fmScalar(yaml, "scope") || "global";
+        const project_id = fmScalar(yaml, "project_id");
+        if (projectId !== undefined && (scope !== "project" || !projectId || project_id !== projectId)) continue;
         const created_at = fmScalar(yaml, "created_at") || "";
         const related = fmRelated(yaml);
         const path = relative(root, abs).split(sep).join("/");
@@ -429,6 +431,7 @@ export async function listObservations(): Promise<ObsGraphData> {
           summary,
           memory_type,
           scope,
+          ...(project_id && { project_id }),
           created_at,
           degree: 0,
         });
