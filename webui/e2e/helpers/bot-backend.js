@@ -35,7 +35,7 @@ function makeResult(task, conclusion, artifacts = []) {
   };
 }
 
-export async function mockBotBackend(page, { messages = [], infoDelayMs = 0 } = {}) {
+export async function mockBotBackend(page, { messages = [], infoDelayMs = 0, swarms = [] } = {}) {
   const deliverableTask = fixtureTask({ code: "TASK-3", title: "复核太阳风数据处理结果", status: "done" });
   deliverableTask.result = makeResult(deliverableTask, "复核完成：数据版本一致，报告已交付。", [{ thread_id: botSessionThreadId, path: "deliverables/review.md", label: "复核报告" }]);
   deliverableTask.completed_at = now;
@@ -98,7 +98,7 @@ export async function mockBotBackend(page, { messages = [], infoDelayMs = 0 } = 
         paused = false;
         return json({ bot: botInfo() });
       }
-      if (path === "/api/bot/overview") return json({ bot: botInfo(), workspace_revision: revision, tasks, deliverables: deliverables() });
+      if (path === "/api/bot/overview") return json({ bot: botInfo(), workspace_revision: revision, tasks, swarms, deliverables: deliverables() });
       if (path === "/api/tasks/changes") return json({ revision, changed: Number(url.searchParams.get("since")) !== revision });
       if (path === "/api/tasks/conversations") return json(pageOf(conversations));
       if (path === "/api/tasks/dispatch-models") return json({
