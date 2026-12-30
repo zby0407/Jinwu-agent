@@ -48,14 +48,29 @@ class DataObjects:
         self.workspace = workspace.resolve()
         self.root = self.workspace / OBJECTS / "sha256"
 
+    @staticmethod
+    def _check_object_path(path: Path) -> None:
+        # On Windows a non-strict resolve() can change spelling while a peer
+        # creates the missing shard. Inspect each existing component in place,
+        # including ancestors of a new workspace and dangling leaf links.
+        for current in (*reversed(path.parents), path):
+            try:
+                info = current.lstat()
+            except FileNotFoundError:
+                return
+            if stat.S_ISLNK(info.st_mode) or (
+                os.name == "nt"
+                and info.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+            ):
+                raise ValueError("scientific object path cannot follow a symlink")
+
     def _path(self, digest: str, suffix: str) -> Path:
         if not re.fullmatch("[0-9a-f]{64}", digest) or not re.fullmatch(
             r"(?:\.[a-z0-9]{1,16})?", suffix
         ):
             raise ValueError("invalid scientific object key")
         path = self.root / digest[:2] / (digest + suffix)
-        if path.resolve() != path:
-            raise ValueError("scientific object path cannot follow a symlink")
+        self._check_object_path(path)
         return path
 
     def resolve_ref(self, reference: str, sha256: str) -> Path:
@@ -75,12 +90,12 @@ class DataObjects:
     def retain_from(self, worktree: Path) -> None:
         """Keep originals acquired on a disposable branch, even when archived."""
         other = DataObjects(worktree)
-        if other.root.resolve() != other.root:
-            raise ValueError("experiment object store cannot follow symlinks")
+        other._check_object_path(other.root)
         if not other.root.exists():
             return
         for shard in other.root.iterdir():
-            if shard.is_symlink() or not re.fullmatch("[0-9a-f]{2}", shard.name):
+            other._check_object_path(shard)
+            if not re.fullmatch("[0-9a-f]{2}", shard.name):
                 raise ValueError("invalid experiment object directory")
             for path in shard.iterdir():
                 if path.name == ".publish.lock":
@@ -105,8 +120,7 @@ class DataObjects:
         path = self._path(digest, suffix)
         path.parent.mkdir(parents=True, exist_ok=True)
         lock = path.parent / ".publish.lock"
-        if lock.is_symlink():
-            raise ValueError("scientific object lock cannot follow a symlink")
+        self._check_object_path(lock)
         with FileLock(str(lock), timeout=30):
             if path.exists():
                 return self.verify(digest, suffix), True
