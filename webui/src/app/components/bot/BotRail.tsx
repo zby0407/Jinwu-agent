@@ -6,13 +6,19 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  ClipboardList,
+  CircleCheck,
+  ClipboardCheck,
   FileText,
   Layers,
+  Folder,
+  Lightbulb,
   Loader2,
   MessageSquare,
   Plus,
+  X,
 } from "@/components/kubai-icons";
+import { BotMemoryTab } from "./BotMemoryTab";
+import { BotFilesTab } from "./BotFilesTab";
 import { SidebarResizeHandle, type SidebarSize } from "@/app/components/SidebarResizeHandle";
 import {
   isTaskClosed,
@@ -406,11 +412,54 @@ function RailSwarmRow({
   );
 }
 
-export function BotRail({ open, size, tab, onTab, tasks, deliveries, swarms = [], conversations, selectedId, detail, loading, error, client, claimFocus, onClose, onSelectTask, onBack, onCreateTask, onAction, onStatus, onSaved, onRefresh, onOpenThread }: {
+export type BotRailTab = "tasks" | "memory" | "files";
+
+function isSameLocalDay(iso: string | null | undefined, refDate: Date): boolean {
+  if (!iso) return false;
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return false;
+  return (
+    parsed.getFullYear() === refDate.getFullYear() &&
+    parsed.getMonth() === refDate.getMonth() &&
+    parsed.getDate() === refDate.getDate()
+  );
+}
+
+export function BotRail({
+  open,
+  size,
+  tab,
+  onTab,
+  worklogOpen,
+  onOpenWorklog,
+  onCloseWorklog,
+  tasks,
+  deliveries,
+  swarms = [],
+  conversations,
+  selectedId,
+  detail,
+  loading,
+  error,
+  client,
+  claimFocus,
+  onClose,
+  onSelectTask,
+  onBack,
+  onCreateTask,
+  onAction,
+  onStatus,
+  onSaved,
+  onRefresh,
+  onOpenThread,
+}: {
   open: boolean;
   size?: SidebarSize;
-  tab: "tasks" | "deliveries";
-  onTab: (tab: "tasks" | "deliveries") => void;
+  tab: BotRailTab;
+  onTab: (tab: BotRailTab) => void;
+  worklogOpen: boolean;
+  onOpenWorklog: () => void;
+  onCloseWorklog: () => void;
   tasks: WorkspaceTask[];
   deliveries: BotDeliverable[];
   swarms?: BotSwarmSummary[];
@@ -434,6 +483,7 @@ export function BotRail({ open, size, tab, onTab, tasks, deliveries, swarms = []
   const [shown, setShown] = useState(open);
   const [keepContent, setKeepContent] = useState(open);
   const [dragging, setDragging] = useState(false);
+  const [worklogFilter, setWorklogFilter] = useState<"all" | "deliveries" | "closed">("all");
   const [toggled, setToggled] = useState<Set<string>>(() => new Set());
 
   function toggleGroup(id: string) {
@@ -464,12 +514,27 @@ export function BotRail({ open, size, tab, onTab, tasks, deliveries, swarms = []
   const { openTasks, closedTasks } = useMemo(() => groupRailTasks(tasks, swarms), [tasks, swarms]);
   const selected = selectedId ? tasks.find(task => task.id === selectedId) : null;
 
+  const todayCount = useMemo(() => {
+    const today = new Date();
+    return tasks.filter(
+      task =>
+        isSameLocalDay(task.completed_at, today) ||
+        isSameLocalDay(task.updated_at, today) ||
+        isSameLocalDay(task.created_at, today)
+    ).length;
+  }, [tasks]);
+
+  const backLabel = worklogOpen ? "← 工作记录" : "← 任务";
+  const footerSummary = openTasks.length === 0
+    ? `今天 ${todayCount} · 没有在做的`
+    : `今天 ${todayCount} · ${openTasks.length} 个进行中`;
+
   return (
     <aside
       className="chat-workspace-dock task-detail-dock bot-rail-dock"
       data-open={shown}
       style={style}
-      aria-label={selectedId ? "任务详情" : "交付与任务"}
+      aria-label={selectedId ? "任务详情" : worklogOpen ? "工作记录" : "交付与任务"}
       hidden={!keepContent}
       onKeyDown={event => {
         if (event.key !== "Escape" || event.defaultPrevented || !open || !event.currentTarget.contains(event.target as Node)) return;
@@ -480,7 +545,7 @@ export function BotRail({ open, size, tab, onTab, tasks, deliveries, swarms = []
       {shown && size && (
         <SidebarResizeHandle
           side="right"
-          label="调整交付与任务栏宽度"
+          label="调整右侧栏宽度"
           controls={railId}
           size={size}
           onDraggingChange={setDragging}
@@ -490,15 +555,21 @@ export function BotRail({ open, size, tab, onTab, tasks, deliveries, swarms = []
         <SidebarBody>
         {selectedId ? (
           <>
-            <div className="task-panel-bar bot-rail-bar">
+            <div className="task-panel-bar bot-rail-bar bot-rail-subbar">
               <button type="button" className="bot-text-button bot-rail-back" onClick={onBack}>
-                ← 交付与任务
+                {backLabel}
               </button>
               <div className="bot-rail-bar-title">
                 <span>{selected?.code ?? detail?.task.code ?? "任务"}</span>
               </div>
-              <button type="button" onClick={onClose} aria-label="收起交付与任务栏" title="收起" className="task-icon-button">
-                <ChevronRight size={16} />
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="收起右侧栏"
+                title="收起"
+                className="task-icon-button bot-rail-mobile-close"
+              >
+                <X size={16} />
               </button>
             </div>
             {keepContent && (
@@ -519,96 +590,210 @@ export function BotRail({ open, size, tab, onTab, tasks, deliveries, swarms = []
               />
             )}
           </>
+        ) : worklogOpen ? (
+          <>
+            <div className="task-panel-bar bot-rail-bar bot-rail-subbar">
+              <button type="button" className="bot-text-button bot-rail-back" onClick={onCloseWorklog}>
+                ← 返回
+              </button>
+              <div className="bot-rail-bar-title">
+                <span>工作记录</span>
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="收起右侧栏"
+                title="收起"
+                className="task-icon-button bot-rail-mobile-close"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="bot-rail-body" data-testid="bot-worklog-view">
+              <div className="bot-worklog-filters" role="tablist" aria-label="工作记录筛选">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={worklogFilter === "all"}
+                  onClick={() => setWorklogFilter("all")}
+                >
+                  全部
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={worklogFilter === "deliveries"}
+                  onClick={() => setWorklogFilter("deliveries")}
+                >
+                  交付
+                  <span className="bot-rail-tab-count">{deliveries.length}</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={worklogFilter === "closed"}
+                  onClick={() => setWorklogFilter("closed")}
+                >
+                  已结束
+                  <span className="bot-rail-tab-count">{closedTasks.length}</span>
+                </button>
+              </div>
+
+              {deliveries.length === 0 && closedTasks.length === 0 ? (
+                <div className="bot-rail-calm-empty" data-testid="bot-worklog-empty">
+                  <span className="bot-rail-calm-icon" data-tone="muted">
+                    <FileText size={20} aria-hidden="true" />
+                  </span>
+                  <h3>还没有工作记录</h3>
+                  <p>任务完成后，交付结论和已结束的记录会归档在这里。</p>
+                </div>
+              ) : (
+                <>
+                  {(worklogFilter === "all" || worklogFilter === "deliveries") && (
+                    <section className="bot-rail-section" aria-label="交付记录">
+                      <div className="bot-rail-section-head">
+                        <h2>交付</h2>
+                        <span className="bot-rail-section-count">{deliveries.length}</span>
+                      </div>
+                      {deliveries.length === 0 ? (
+                        <div className="bot-rail-empty-card" data-testid="bot-deliveries-empty">
+                          <FileText size={18} aria-hidden="true" />
+                          <p>任务完成后，结论和文件交付会出现在这里。</p>
+                        </div>
+                      ) : (
+                        <div className="bot-rail-list bot-delivery-list">
+                          {deliveries.map(deliverable => (
+                            <RailDelivery
+                              key={deliverable.task_id}
+                              deliverable={deliverable}
+                              onSelect={() => onSelectTask(deliverable.task_id)}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </section>
+                  )}
+
+                  {(worklogFilter === "all" || worklogFilter === "closed") && (
+                    <section className="bot-rail-section" aria-label="已结束的任务">
+                      <div className="bot-rail-section-head">
+                        <h2>已结束</h2>
+                        <span className="bot-rail-section-count">{closedTasks.length}</span>
+                      </div>
+                      {closedTasks.length === 0 ? (
+                        <div className="bot-rail-empty-card">
+                          <p>还没有已结束的任务。</p>
+                        </div>
+                      ) : (
+                        <RailTaskList
+                          tasks={closedTasks}
+                          toggled={toggled}
+                          onToggle={toggleGroup}
+                          conversations={conversations}
+                          onSelectTask={onSelectTask}
+                        />
+                      )}
+                    </section>
+                  )}
+                </>
+              )}
+            </div>
+          </>
         ) : (
           <>
-            <div className="bot-rail-bar">
-              <div className="bot-rail-segmented" role="tablist" aria-label="交付与任务">
+            <div className="bot-rail-bar bot-rail-bar-tabs">
+              <div className="bot-rail-segmented bot-rail-segmented-full" role="tablist" aria-label="金乌右侧栏">
                 <button
                   type="button"
                   role="tab"
                   aria-selected={tab === "tasks"}
                   onClick={() => onTab("tasks")}
                 >
-                  任务
+                  <ClipboardCheck size={15} aria-hidden="true" />
+                  <span>任务</span>
                   <span className="bot-rail-tab-count" title="进行中的任务，每组实验计一次">{openTasks.length}</span>
                 </button>
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={tab === "deliveries"}
-                  onClick={() => onTab("deliveries")}
+                  aria-selected={tab === "memory"}
+                  onClick={() => onTab("memory")}
                 >
-                  交付
-                  <span className="bot-rail-tab-count">{deliveries.length}</span>
+                  <Lightbulb size={15} aria-hidden="true" />
+                  <span>记忆</span>
                 </button>
-              </div>
-              <div className="bot-rail-bar-actions">
-                {tab === "tasks" && (
-                  <button
-                    type="button"
-                    className="bot-rail-create"
-                    data-bot-create-task
-                    onClick={onCreateTask}
-                    title="新建任务"
-                  >
-                    <Plus size={13} aria-hidden="true" />
-                    <span>新建</span>
-                  </button>
-                )}
                 <button
                   type="button"
-                  onClick={onClose}
-                  aria-label="收起交付与任务栏"
-                  title="收起"
-                  className="task-icon-button"
+                  role="tab"
+                  aria-selected={tab === "files"}
+                  onClick={() => onTab("files")}
                 >
-                  <ChevronRight size={16} />
+                  <Folder size={15} aria-hidden="true" />
+                  <span>文件</span>
                 </button>
               </div>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="收起右侧栏"
+                title="收起"
+                className="task-icon-button bot-rail-mobile-close"
+              >
+                <X size={16} />
+              </button>
             </div>
-            <div className="bot-rail-body" role="tabpanel">
-              {loading && !tasks.length && (
-                <p className="bot-rail-loading" role="status">
-                  <Loader2 size={14} className="bot-spin" />
-                  正在读取任务…
-                </p>
-              )}
-              {error && (
-                <div className="bot-error bot-rail-error" role="alert">
-                  {error}
-                  <button type="button" onClick={onRefresh}>重新加载</button>
-                </div>
-              )}
-              {tab === "tasks" ? (
+            <div className={`bot-rail-body${tab === "files" ? " bot-rail-body-files" : ""}`} role="tabpanel">
+              {tab === "tasks" && (
                 <>
-                  <section className="bot-rail-section" aria-label="进行中的任务">
-                    <div className="bot-rail-section-head">
-                      <h2>进行中</h2>
-                      <span className="bot-rail-section-count">{openTasks.length}</span>
+                  {loading && !tasks.length && (
+                    <p className="bot-rail-loading" role="status">
+                      <Loader2 size={14} className="bot-spin" />
+                      正在读取任务…
+                    </p>
+                  )}
+                  {error && (
+                    <div className="bot-error bot-rail-error" role="alert">
+                      {error}
+                      <button type="button" onClick={onRefresh}>重新加载</button>
                     </div>
-                    {openTasks.length === 0 ? (
-                      <div className="bot-rail-empty-card">
-                        <ClipboardList size={18} aria-hidden="true" />
-                        <p>还没有进行中的任务。在对话里告诉 bot 要做什么，它会建好并派给会话。</p>
+                  )}
+                  {openTasks.length === 0 ? (
+                    <div className="bot-rail-empty-wrap">
+                      <div className="bot-rail-calm-empty" data-testid="bot-tasks-empty">
+                        <span className="bot-rail-calm-icon" data-tone="ok">
+                          <CircleCheck size={22} aria-hidden="true" />
+                        </span>
+                        <h3>没有等你的事，也没有在做的活</h3>
+                        <p>在对话里给 金乌 派活，或由定时任务自动触发。</p>
                       </div>
-                    ) : (
+                      <button
+                        type="button"
+                        className="bot-rail-empty-create"
+                        data-bot-create-task
+                        onClick={onCreateTask}
+                      >
+                        <Plus size={13} aria-hidden="true" />
+                        <span>新建任务</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <section className="bot-rail-section" aria-label="进行中的任务">
+                      <div className="bot-rail-section-head">
+                        <h2>进行中</h2>
+                        <span className="bot-rail-section-count">{openTasks.length}</span>
+                        <button
+                          type="button"
+                          className="bot-rail-inline-create"
+                          data-bot-create-task
+                          onClick={onCreateTask}
+                          title="新建任务"
+                        >
+                          <Plus size={12} aria-hidden="true" />
+                          <span>新建</span>
+                        </button>
+                      </div>
                       <RailTaskList
                         tasks={openTasks}
-                        conversations={conversations}
-                        onSelectTask={onSelectTask}
-                        toggled={toggled}
-                        onToggle={toggleGroup}
-                      />
-                    )}
-                  </section>
-                  {closedTasks.length > 0 && (
-                    <section className="bot-rail-section" aria-label="已结束的任务">
-                      <div className="bot-rail-section-head">
-                        <h2>已结束</h2>
-                        <span className="bot-rail-section-count">{closedTasks.length}</span>
-                      </div>
-                      <RailTaskList
-                        tasks={closedTasks}
                         conversations={conversations}
                         onSelectTask={onSelectTask}
                         toggled={toggled}
@@ -617,23 +802,26 @@ export function BotRail({ open, size, tab, onTab, tasks, deliveries, swarms = []
                     </section>
                   )}
                 </>
-              ) : deliveries.length === 0 ? (
-                <div className="bot-rail-empty-card" data-testid="bot-deliveries-empty">
-                  <FileText size={18} aria-hidden="true" />
-                  <p>任务完成后，结论和文件交付会出现在这里。你也可以在对话里让 bot 整理已有交付。</p>
-                </div>
-              ) : (
-                <div className="bot-rail-list bot-delivery-list">
-                  {deliveries.map(deliverable => (
-                    <RailDelivery
-                      key={deliverable.task_id}
-                      deliverable={deliverable}
-                      onSelect={() => onSelectTask(deliverable.task_id)}
-                    />
-                  ))}
-                </div>
+              )}
+              {tab === "memory" && <BotMemoryTab />}
+              {tab === "files" && (
+                <BotFilesTab deliveries={deliveries} onSelectTask={onSelectTask} />
               )}
             </div>
+            <footer className="bot-rail-footer">
+              <span className="bot-rail-footer-summary" data-testid="bot-rail-footer-summary">
+                {footerSummary}
+              </span>
+              <button
+                type="button"
+                className="bot-rail-worklog-btn"
+                data-testid="bot-rail-worklog-btn"
+                onClick={onOpenWorklog}
+              >
+                <span>工作记录</span>
+                <ChevronRight size={14} aria-hidden="true" />
+              </button>
+            </footer>
           </>
         )}
         </SidebarBody>

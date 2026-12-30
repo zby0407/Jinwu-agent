@@ -59,6 +59,33 @@ export async function mockBotBackend(page, { messages = [], infoDelayMs = 0, swa
   let snapshotItems = messages.map((message, index) => message.role === "user"
     ? { id: `item-${index + 1}`, type: "userMessage", turnId: `turn-${index + 1}`, content: [{ type: "text", text: message.content }] }
     : { id: `item-${index + 1}`, type: "agentMessage", turnId: `turn-${index + 1}`, phase: "final", text: message.content });
+  const archivedThreads = new Map();
+  let archiveSeq = 0;
+  const summarizeItems = (id, items, isCurrent, titleOverride) => {
+    const firstUser = items.find(item => item.type === "userMessage")?.content?.[0]?.text ?? "";
+    const lastText = [...items].reverse().map(item => item.type === "agentMessage" ? item.text : item.content?.[0]?.text ?? "").find(Boolean) ?? "";
+    return {
+      thread_id: id,
+      title: titleOverride || (firstUser ? firstUser.slice(0, 40) : "金乌 bot"),
+      preview: lastText.slice(0, 80),
+      message_count: items.length,
+      created_at: 1765430400,
+      updated_at: 1765430400,
+      archived_at: isCurrent ? null : 1765430450,
+      is_current: isCurrent,
+      status: "idle",
+    };
+  };
+  const botConversationsList = () => {
+    const list = [];
+    if (snapshotItems.length > 0) {
+      list.push(summarizeItems(botThreadId, snapshotItems, true));
+    }
+    for (const [id, entry] of archivedThreads.entries()) {
+      list.push(summarizeItems(id, entry.items, false, entry.title));
+    }
+    return list;
+  };
   const deliverables = () => tasks.filter(task => task.result).map(task => ({
     task_id: task.id, code: task.code, title: task.title, status: task.status, result: task.result, completed_at: task.completed_at ?? now,
   }));
@@ -97,6 +124,43 @@ export async function mockBotBackend(page, { messages = [], infoDelayMs = 0, swa
         enableCalls += 1;
         paused = false;
         return json({ bot: botInfo() });
+      }
+      if (path === "/api/bot/conversations" && method === "GET") {
+        return json({ active_thread_id: botThreadId, conversations: botConversationsList() });
+      }
+      if (path === "/api/bot/conversations/new" && method === "POST") {
+        let archived = null;
+        if (snapshotItems.length > 0) {
+          archiveSeq += 1;
+          const id = `b07b0d0e-0000-4000-8000-${String(archiveSeq + 10).padStart(12, "0")}`;
+          const summary = summarizeItems(id, snapshotItems, false);
+          archivedThreads.set(id, { items: [...snapshotItems], title: summary.title });
+          archived = summary;
+          snapshotItems = [];
+        }
+        paused = false;
+        return json({ bot: botInfo(), archived, conversations: botConversationsList() });
+      }
+      if (path.startsWith("/api/bot/conversations/") && path.endsWith("/activate") && method === "POST") {
+        const targetId = path.slice("/api/bot/conversations/".length, -"/activate".length);
+        const entry = archivedThreads.get(targetId);
+        if (!entry) return error("conversation_not_found", "未找到该金乌 bot 历史对话", 404);
+        if (snapshotItems.length > 0) {
+          archiveSeq += 1;
+          const id = `b07b0d0e-0000-4000-8000-${String(archiveSeq + 10).padStart(12, "0")}`;
+          const summary = summarizeItems(id, snapshotItems, false);
+          archivedThreads.set(id, { items: [...snapshotItems], title: summary.title });
+        }
+        snapshotItems = [...entry.items];
+        archivedThreads.delete(targetId);
+        paused = false;
+        return json({ bot: botInfo(), conversations: botConversationsList() });
+      }
+      if (path.startsWith("/api/bot/conversations/") && method === "DELETE") {
+        const targetId = path.slice("/api/bot/conversations/".length);
+        if (!archivedThreads.has(targetId)) return error("conversation_not_found", "未找到该金乌 bot 历史对话", 404);
+        archivedThreads.delete(targetId);
+        return json({ deleted: true, thread_id: targetId, conversations: botConversationsList() });
       }
       if (path === "/api/bot/overview") return json({ bot: botInfo(), workspace_revision: revision, tasks, swarms, deliverables: deliverables() });
       if (path === "/api/tasks/changes") return json({ revision, changed: Number(url.searchParams.get("since")) !== revision });
@@ -201,6 +265,16 @@ export async function mockBotBackend(page, { messages = [], infoDelayMs = 0, swa
         thread: snapshotItems.length ? { threadId: botThreadId, title: "金乌 bot", kind: "bot" } : null,
         messages: [], items: snapshotItems, activeTurnId: null, turnStatuses: {}, pendingApprovals: [], events: [],
       });
+      if (path.startsWith("/api/codex/threads/")) {
+        const tid = path.slice("/api/codex/threads/".length);
+        if (archivedThreads.has(tid)) {
+          const entry = archivedThreads.get(tid);
+          return json({
+            thread: { threadId: tid, title: entry.title, kind: "bot", botArchived: true },
+            messages: [], items: entry.items, activeTurnId: null, turnStatuses: {}, pendingApprovals: [], events: [],
+          });
+        }
+      }
       if (path === `/api/codex/threads/${normalThreadId}`) return json({ thread: { threadId: normalThreadId, title: "太阳风数据整理" }, messages: [], items: [], activeTurnId: null, turnStatuses: {}, pendingApprovals: [], events: [] });
       if (path.endsWith("/events")) return route.fulfill({ status: 200, headers: { "Content-Type": "text/event-stream" }, body: "" });
       if (path.endsWith("/metadata")) return json({ thread: null, modelOverride: null });
@@ -218,6 +292,24 @@ export async function mockBotBackend(page, { messages = [], infoDelayMs = 0, swa
       if (url.pathname === "/api/model-config") return json({ ok: true, available: true, configured: false, schema: [] });
       if (url.pathname === "/api/workspace") return json({ entries: [], truncated: false });
       if (url.pathname === "/api/workspace/bind") return json({ binding: { workspace: "/workspace/runs/research" } });
+      if (url.pathname === "/api/memory") {
+        const rel = url.searchParams.get("path");
+        if (rel) return json({ path: rel, content: "# 用户档案\n\n专注太阳物理与耀斑预报研究。" });
+        return json({
+          entries: [
+            { path: "profile/USER_PROFILE.md", size: 64, mtime: 1765430400, editable: true },
+            { path: "profile/RESEARCH_TASTE.md", size: 48, mtime: 1765430400, editable: true },
+          ],
+        });
+      }
+      if (url.pathname === "/api/memory/observations") {
+        return json({
+          nodes: [
+            { id: "obs-1", path: "observations/obs-1.md", summary: "优先使用 24 小时前向窗口校验耀斑预报。", memory_type: "preference", scope: "default", created_at: now, degree: 1 },
+          ],
+          edges: [],
+        });
+      }
       return json({});
     }
     return route.continue();

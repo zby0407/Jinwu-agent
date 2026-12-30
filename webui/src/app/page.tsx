@@ -4,7 +4,6 @@ import React, { useState, useEffect, useCallback, useRef, Suspense } from "react
 import Image from "next/image";
 import { parseAsInteger, parseAsStringLiteral, useQueryState, useQueryStates } from "nuqs";
 import { getConfig, saveConfig, DeploymentConfig, DEFAULT_ASSISTANT_ID } from "@/lib/config";
-import { deleteThread } from "@/app/hooks/useThreads";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -102,9 +101,10 @@ function HomePageInner({
   const inspectorOpen = showChat && !botView && (inspector === "1" || legacyInspectorTab !== null);
   const bot = useBotInfo(config);
   const botThreadId = bot.info?.thread_id ?? null;
-  const botThreadReady = !botView || (Boolean(botThreadId) && threadId === botThreadId);
+  const [viewedBotThreadId, setViewedBotThreadId] = useState<string | null>(null);
+  const activeBotThreadId = viewedBotThreadId ?? botThreadId;
+  const botThreadReady = !botView || (Boolean(activeBotThreadId) && threadId === activeBotThreadId);
   const [botRailOpen, setBotRailOpen] = useState(false);
-  const [deletingBot, setDeletingBot] = useState(false);
   const botComposer = useRef<{ setText: (text: string) => void; focus: () => void } | null>(null);
   const registerBotComposer = useCallback((api: { setText: (text: string) => void; focus: () => void } | null) => {
     botComposer.current = api;
@@ -119,7 +119,11 @@ function HomePageInner({
   const { markSeen: markMemorySeen } = useMemoryActivity();
   const [mobileSidebar, setMobileSidebar] = useState<"navigation" | "history" | null>(null);
   const closeMobileSidebar = useCallback(() => setMobileSidebar(null), []);
-  const returningChatView = useCallback(() => (threadId && threadId === bot.info?.thread_id ? "bot" : null), [bot.info?.thread_id, threadId]);
+  const returningChatView = useCallback(() => (
+    threadId && (threadId === bot.info?.thread_id || (viewedBotThreadId !== null && threadId === viewedBotThreadId))
+      ? "bot"
+      : null
+  ), [bot.info?.thread_id, threadId, viewedBotThreadId]);
   const navigate = useCallback((target: string) => {
     setView(target === "chat" ? returningChatView() : target);
     if (target === "solar") {
@@ -194,12 +198,11 @@ function HomePageInner({
 
   useEffect(() => {
     if (!botView) return;
-    const botThreadId = bot.info?.thread_id;
-    if (!botThreadId || botThreadId === threadId) return;
+    if (!activeBotThreadId || activeBotThreadId === threadId) return;
     setThreadAutoApprove(null, false);
-    void setThreadId(botThreadId);
+    void setThreadId(activeBotThreadId);
     setChatSessionRevision((revision) => revision + 1);
-  }, [bot.info?.thread_id, botView, setThreadId, threadId]);
+  }, [activeBotThreadId, botView, setThreadId, threadId]);
 
   const openWorkspace = useCallback(() => {
     void setInspectorTab("workspace");
@@ -220,6 +223,7 @@ function HomePageInner({
   const showResearch = useCallback(() => navigate("chat"), [navigate]);
   const startNewChat = useCallback(() => {
     setThreadAutoApprove(null, false);
+    setViewedBotThreadId(null);
     setThreadId(null);
     setView(null);
     setChatDraft("");
@@ -340,6 +344,7 @@ function HomePageInner({
   const selectThread = useCallback(
     async (id: string) => {
       setThreadAutoApprove(null, false);
+      setViewedBotThreadId(null);
       setChatDraft("");
       setView(null);
       const sameThread = threadId === id;
@@ -359,6 +364,7 @@ function HomePageInner({
   const openBotConversation = useCallback(() => {
     setThreadAutoApprove(null, false);
     setChatDraft("");
+    setViewedBotThreadId(null);
     void setView("bot");
     const botThreadId = bot.info?.thread_id;
     if (botThreadId && botThreadId !== threadId) {
@@ -368,21 +374,64 @@ function HomePageInner({
     if (typeof window !== "undefined" && window.matchMedia("(min-width: 768px)").matches) setBotRailOpen(true);
   }, [bot.info?.thread_id, setThreadId, setView, threadId]);
 
-  const deleteBotConversation = useCallback(async () => {
-    const botThreadId = bot.info?.thread_id;
-    if (!botThreadId || deletingBot) return;
-    setDeletingBot(true);
+  const selectBotConversation = useCallback((targetThreadId: string) => {
+    const activeId = bot.info?.thread_id ?? null;
+    setThreadAutoApprove(null, false);
+    setChatDraft("");
+    setViewedBotThreadId(targetThreadId === activeId ? null : targetThreadId);
+    if (targetThreadId !== threadId) {
+      void setThreadId(targetThreadId);
+      setChatSessionRevision((revision) => revision + 1);
+    }
+  }, [bot.info?.thread_id, setThreadId, threadId]);
+
+  const startNewBotConversation = useCallback(async () => {
+    const activeId = bot.info?.thread_id ?? null;
+    if (!activeId) return;
     try {
-      await deleteThread(botThreadId);
-      setChatSessionRevision(revision => revision + 1);
+      await bot.newConversation();
+      setViewedBotThreadId(null);
+      setChatDraft("");
+      void setThreadId(activeId);
+      setChatSessionRevision((revision) => revision + 1);
       window.dispatchEvent(new Event("jw-thread-list-refresh"));
       await bot.refresh();
-    } catch {
-      toast.error("删除 bot 会话失败，请重试。");
-    } finally {
-      setDeletingBot(false);
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : "新建 bot 对话失败，请重试。");
     }
-  }, [bot, deletingBot]);
+  }, [bot, setThreadId]);
+
+  const activateBotConversation = useCallback(async (targetThreadId: string) => {
+    const activeId = bot.info?.thread_id ?? null;
+    if (!activeId) return;
+    try {
+      await bot.activateConversation(targetThreadId);
+      setViewedBotThreadId(null);
+      void setThreadId(activeId);
+      setChatSessionRevision((revision) => revision + 1);
+      window.dispatchEvent(new Event("jw-thread-list-refresh"));
+      await bot.refresh();
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : "切换 bot 对话失败，请重试。");
+    }
+  }, [bot, setThreadId]);
+
+  const deleteBotHistoryConversation = useCallback(async (targetThreadId: string) => {
+    try {
+      await bot.deleteConversation(targetThreadId);
+      if (viewedBotThreadId === targetThreadId) {
+        setViewedBotThreadId(null);
+        const activeId = bot.info?.thread_id ?? null;
+        if (activeId) {
+          void setThreadId(activeId);
+          setChatSessionRevision((revision) => revision + 1);
+        }
+      }
+      window.dispatchEvent(new Event("jw-thread-list-refresh"));
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : "删除历史对话失败，请重试。");
+    }
+  }, [bot, setThreadId, viewedBotThreadId]);
 
   const sidebarFooter = (
     <div className="platform-sidebar-footer">
@@ -501,12 +550,27 @@ function HomePageInner({
                 <ChatSurface visible={showChat}>
                     {botView && <BotHeader
                       info={bot.info}
-                      railLabel={markdown.preview ? "关闭预览" : botRailOpen ? "收起交付与任务栏" : "交付与任务"}
+                      activeThreadId={activeBotThreadId}
+                      conversations={bot.conversations}
+                      conversationsLoading={bot.conversationsLoading}
+                      railOpen={botRailOpen || !!markdown.preview}
+                      railLabel={markdown.preview ? "关闭预览" : botRailOpen ? "收起右侧栏" : "展开右侧栏"}
                       onToggleRail={markdown.preview ? markdown.requestClose : () => setBotRailOpen(open => !open)}
                       resuming={bot.resuming}
-                      deleting={deletingBot}
+                      mutatingConversation={bot.mutatingConversation}
                       onResume={() => { void bot.resume(); }}
-                      onDelete={deleteBotConversation}
+                      onOpenHistory={() => { void bot.refreshConversations(); }}
+                      onSelectConversation={selectBotConversation}
+                      onNewConversation={startNewBotConversation}
+                      onActivateConversation={activateBotConversation}
+                      onBackToCurrent={() => {
+                        setViewedBotThreadId(null);
+                        if (botThreadId && botThreadId !== threadId) {
+                          void setThreadId(botThreadId);
+                          setChatSessionRevision((revision) => revision + 1);
+                        }
+                      }}
+                      onDeleteConversation={deleteBotHistoryConversation}
                     />}
                     <ConversationTaskChip config={config} threadId={threadId} visible={showChat && !botView} onOpenTask={id => { void setTaskId(id); void setView("tasks"); }} />
                     {botThreadReady ? <ChatProvider
