@@ -58,11 +58,16 @@ def test_profile_memory_bootstraps_profiles_without_observation_project_dirs(
     monkeypatch.setattr(paths, "WORKSPACE_ROOT", workspace)
 
     middleware = memory_module.create_memory_middleware(str(memories))
-    middleware.modify_request(_request())
+    modified = middleware.modify_request(_request())
 
-    assert (
+    # Global profiles bootstrap cleanly; PROJECT_PROFILE.md is lazy-created on write only.
+    assert (memories / "profile" / "USER_PROFILE.md").exists()
+    assert not (
         memories / "profile" / "projects" / middleware.project_id / "PROJECT_PROFILE.md"
     ).exists()
+    assert f"/memories/profile/projects/{middleware.project_id}/PROJECT_PROFILE.md" in str(
+        modified.system_message.content
+    )
     assert (memories / "observations" / "global").is_dir()
     assert not (memories / "observations" / "projects").exists()
 
@@ -515,12 +520,20 @@ def test_profile_memory_uses_explicit_workspace_for_project_profile(
     middleware = memory_module.create_memory_middleware(
         str(memories), workspace_dir=str(active_workspace)
     )
-    middleware.modify_request(_request())
+    modified = middleware.modify_request(_request())
 
     expected_project_id = _path_project_id(active_workspace)
     wrong_project_id = _path_project_id(global_workspace)
 
-    assert (
+    assert middleware.project_id == expected_project_id
+    assert f"/memories/profile/projects/{expected_project_id}/PROJECT_PROFILE.md" in str(
+        modified.system_message.content
+    )
+    assert f"/memories/profile/projects/{wrong_project_id}/PROJECT_PROFILE.md" not in str(
+        modified.system_message.content
+    )
+    # Neither project profile file should be eagerly created on read.
+    assert not (
         memories / "profile" / "projects" / expected_project_id / "PROJECT_PROFILE.md"
     ).exists()
     assert not (

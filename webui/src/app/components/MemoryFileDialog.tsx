@@ -20,25 +20,55 @@ interface MemoryFile {
   mtime?: number;
 }
 
+function stripFrontMatter(content: string): string {
+  return content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "").trim();
+}
+
 async function readMemoryFile(path: string) {
-  const res = await fetch(`/api/memory?path=${encodeURIComponent(path)}`);
+  const res = await fetch(`/api/memory?path=${encodeURIComponent(path)}`, {
+    cache: "no-store",
+  });
   if (!res.ok) {
-    const body = await res.json().catch(() => null);
+    const body = (await res.json().catch(() => null)) as {
+      error?: string;
+    } | null;
     throw new Error(body?.error || `HTTP ${res.status}`);
   }
   const data = (await res.json()) as MemoryFile;
   return typeof data.content === "string" ? data.content : "";
 }
 
-export function MemoryMarkdownPreview({ path, onClose }: { path: string; onClose: () => void }) {
+export function MemoryMarkdownPreview({
+  path,
+  onClose,
+}: {
+  path: string;
+  onClose: () => void;
+}) {
   const load = React.useCallback(() => readMemoryFile(path), [path]);
   const documentPath = `/memories/${path}`;
-  return <ReadOnlyMarkdown path={documentPath} load={load} onClose={onClose}
-    render={content => <MarkdownContent content={content} workspaceDocumentPath={documentPath} />} />;
+  return (
+    <ReadOnlyMarkdown
+      path={documentPath}
+      load={load}
+      onClose={onClose}
+      render={(content) => (
+        <MarkdownContent
+          content={stripFrontMatter(content) || content}
+          workspaceDocumentPath={documentPath}
+        />
+      )}
+    />
+  );
 }
 
+/**
+ * Read-only modal for a single memory file, used by the chat's click-to-open
+ * file-link flow. Mirrors the over-chat behaviour of `WorkspaceFileDialog`
+ * so workspace and memory paths feel uniform to the user.
+ */
 export const MemoryFileDialog = React.memo<{
-  /** Path under the memory root (e.g. `/memories/foo/bar.md`), or null to
+  /** Path under the memory root (e.g. `profile/bots/jinwu/BOT_MEMORY.md`), or null to
    *  close the dialog. */
   path: string | null;
   onClose: () => void;
@@ -66,7 +96,7 @@ export const MemoryFileDialog = React.memo<{
         setContent(text);
       } catch (e) {
         if (reqRef.current !== reqId) return;
-        setError(e instanceof Error ? e.message : "读取文件失败。" );
+        setError(e instanceof Error ? e.message : "读取文件失败。");
       } finally {
         if (reqRef.current === reqId) setLoading(false);
       }
@@ -75,6 +105,9 @@ export const MemoryFileDialog = React.memo<{
 
   const open = path !== null;
   const filename = path ? path.split("/").filter(Boolean).pop() || path : "";
+  const isMarkdown = filename.toLowerCase().endsWith(".md");
+  const renderedMarkdown =
+    isMarkdown && content !== null ? stripFrontMatter(content) || content : "";
 
   return (
     <Dialog
@@ -112,11 +145,13 @@ export const MemoryFileDialog = React.memo<{
           {!loading &&
             !error &&
             content !== null &&
-            (
+            (isMarkdown ? (
+              <MarkdownContent content={renderedMarkdown} />
+            ) : (
               <pre className="m-0 whitespace-pre-wrap break-words font-mono text-xs leading-6">
                 {content}
               </pre>
-            )}
+            ))}
         </ScrollArea>
       </DialogContent>
     </Dialog>

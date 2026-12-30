@@ -302,3 +302,168 @@ def max_activity_rowid(service) -> int:
             "SELECT COALESCE(MAX(rowid), 0) FROM records WHERE kind='activity'"
         ).fetchone()
         return row[0]
+
+
+def resolve_task_project_workspace(
+    service, task_doc: dict[str, Any] | None
+) -> Path | None:
+    """Resolve the absolute run/project workspace for a dispatched task."""
+    if not isinstance(task_doc, dict):
+        return None
+    latest = task_doc.get("latest_dispatch") or {}
+    if isinstance(latest, dict):
+        raw_ws = str(latest.get("workspace") or "").strip()
+        if raw_ws:
+            return Path(raw_ws).expanduser().resolve()
+        ws_rel = str(latest.get("workspace_path") or "").strip()
+        if ws_rel:
+            candidate = Path(ws_rel)
+            if not candidate.is_absolute():
+                candidate = Path(service.base) / ws_rel
+            return candidate.resolve()
+        tid = str(latest.get("thread_id") or "").strip()
+    else:
+        tid = ""
+    if not tid:
+        tid = str(task_doc.get("assigned_thread_id") or "").strip()
+    if tid:
+        try:
+            from jw.workspaces import read_binding
+
+            binding = read_binding(tid, service.base)
+            if binding and binding.workspace:
+                return Path(binding.workspace).expanduser().resolve()
+        except Exception:
+            pass
+    return None
+
+
+def _resolve_bot_memories_dir() -> Path:
+    import os
+
+    env_dir = (
+        os.environ.get("JW_MEMORIES_DIR", "").strip()
+        or os.environ.get("JW_MEMORY_DIR", "").strip()
+    )
+    if env_dir:
+        return Path(env_dir).expanduser()
+    from jw.paths import MEMORIES_DIR
+
+    return Path(MEMORIES_DIR).expanduser()
+
+
+def record_delegation_memory(
+    base: str | Path,
+    *,
+    summary: str,
+    observation: str,
+    why_it_matters: str,
+    evidence: str = "",
+    project_workspace: str | Path | None = None,
+    bot_id: str = "jinwu",
+    memory_type: str = "episodic",
+    memory_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Record a concise delegation/swarm outcome into Bot memory and Project memory.
+
+    Best-effort: never raises on memory store issues so task/swarm operations
+    remain rock-solid.
+    """
+    import logging
+
+    logger = logging.getLogger(__name__)
+    clean_summary = " ".join((summary or "").split())[:220]
+    clean_obs = (observation or "").strip()[:3000]
+    clean_why = (why_it_matters or "").strip()[:1000]
+    if not clean_summary or not clean_obs or not clean_why:
+        return {}
+    try:
+        from jw.config import MemoryControls, get_effective_config
+
+        controls = MemoryControls.from_config(get_effective_config())
+        if not controls.observations_enabled:
+            return {}
+    except Exception:
+        pass
+
+    try:
+        from jw.memory import (
+            MemoryScope,
+            MemorySourceType,
+            MemoryType,
+            record_observation_file,
+        )
+        from jw.memory.project import resolve_project_id
+    except Exception:
+        return {}
+
+    target_dir = (
+        Path(memory_dir).expanduser()
+        if memory_dir is not None
+        else _resolve_bot_memories_dir()
+    )
+    session_id = bot_thread_id(base)
+    mem_type = MemoryType(memory_type)
+    results: dict[str, Any] = {}
+
+    def _call_record(**kwargs: Any) -> dict[str, Any]:
+        try:
+            return record_observation_file(**kwargs)
+        except TypeError:
+            # Backward-compatible fallback if optional kwargs are not yet present.
+            fallback = {
+                k: v
+                for k, v in kwargs.items()
+                if k not in {"bot_id", "source_bot_id", "kind"}
+            }
+            return record_observation_file(**fallback)
+
+    # 1. Layer 1 — Bot memory (金乌 bot's own orchestration/delegation history)
+    source_type_delegation = getattr(
+        MemorySourceType, "DELEGATION", MemorySourceType.TURN
+    )
+    bot_scope = getattr(MemoryScope, "BOT", None)
+    if bot_scope is not None:
+        try:
+            results["bot"] = _call_record(
+                memory_dir=target_dir,
+                project_id=resolve_project_id(project_workspace or base),
+                bot_id=bot_id,
+                source_bot_id=bot_id,
+                memory_type=mem_type,
+                summary=clean_summary,
+                observation=clean_obs,
+                why_it_matters=clean_why,
+                scope=bot_scope,
+                source_type=source_type_delegation,
+                source_session_id=session_id,
+                source_agent="jinwu-bot",
+                evidence=evidence or None,
+            )
+        except Exception:
+            logger.debug("Delegation bot memory harvest failed", exc_info=True)
+
+    # 2. Layer 2 — Project memory (shared across all tasks/threads in the project)
+    if project_workspace is not None:
+        try:
+            proj_path = Path(project_workspace).expanduser()
+            proj_id = resolve_project_id(proj_path)
+            results["project"] = _call_record(
+                memory_dir=target_dir,
+                project_id=proj_id,
+                source_bot_id=bot_id,
+                memory_type=mem_type,
+                summary=clean_summary,
+                observation=clean_obs,
+                why_it_matters=clean_why,
+                scope=MemoryScope.PROJECT,
+                source_type=source_type_delegation,
+                source_session_id=session_id,
+                source_agent="jinwu-bot",
+                evidence=evidence or None,
+                workspace_dir=proj_path,
+            )
+        except Exception:
+            logger.debug("Delegation project memory harvest failed", exc_info=True)
+
+    return results

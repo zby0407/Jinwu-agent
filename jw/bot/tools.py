@@ -266,7 +266,7 @@ def run_bot_tool(
             body["artifacts"] = arguments["artifacts"]
         if operation == "close":
             fields(body, ("expected_revision", "conclusion", "artifacts"))
-            return service.mutate(
+            closed = service.mutate(
                 task_id,
                 "complete",
                 body,
@@ -274,6 +274,54 @@ def run_bot_tool(
                 actor=actor,
                 wake=wake,
             )
+            try:
+                from jw.bot.service import (
+                    record_delegation_memory,
+                    resolve_task_project_workspace,
+                )
+
+                task_doc = closed.get("task") if isinstance(closed, dict) else None
+                if isinstance(task_doc, dict) and task_doc.get("status") == "done":
+                    project_ws = resolve_task_project_workspace(service, task_doc)
+                    conclusion_text = str(
+                        (task_doc.get("result") or {}).get("conclusion")
+                        or body.get("conclusion")
+                        or ""
+                    ).strip()
+                    artifacts = (task_doc.get("result") or {}).get("artifacts") or []
+                    if project_ws is None:
+                        for art in artifacts:
+                            if isinstance(art, dict) and art.get("thread_id"):
+                                from jw.workspaces import read_binding
+
+                                binding = read_binding(str(art["thread_id"]), service.base)
+                                if binding and binding.workspace:
+                                    project_ws = Path(binding.workspace).resolve()
+                                    break
+                    art_paths = ", ".join(
+                        str(a.get("path") or a.get("filename") or "")
+                        for a in artifacts[:5]
+                        if isinstance(a, dict)
+                    )
+                    if conclusion_text or art_paths:
+                        record_delegation_memory(
+                            root,
+                            summary=f"委托任务 {task_doc.get('code') or task_id[:8]} 完成：{task_doc.get('title', '')}"[
+                                :200
+                            ],
+                            observation=(
+                                f"任务 {task_doc.get('code') or task_id}（{task_doc.get('title', '')}）已验收关闭。"
+                                + (f"\n结论：{conclusion_text}" if conclusion_text else "")
+                                + (f"\n产物：{art_paths}" if art_paths else "")
+                            ),
+                            why_it_matters="记录委托任务交付结果与关键产物，供金乌 bot 后续派发和项目内其他会话复用。",
+                            evidence=f"task:{task_doc.get('code') or task_id}"
+                            + (f" artifacts:[{art_paths}]" if art_paths else ""),
+                            project_workspace=project_ws,
+                        )
+            except Exception:
+                logger.debug("Delegation close memory harvest skipped", exc_info=True)
+            return closed
         body = {
             "expected_revision": arguments.get("expected_revision"),
             "reason": arguments.get("reason") or "",

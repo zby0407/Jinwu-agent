@@ -1,8 +1,56 @@
 """Shared fixtures for JW tests."""
 
 import os
+import sys
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def _isolate_memory_storage(tmp_path):
+    """Isolate default memory directory and maintenance queue away from live ~/.jw.
+
+    Prevents any test that calls memory tools or MCP bridge defaults from
+    polluting the developer's real ``~/.jw/memories`` or
+    ``~/.config/jw/memory-maintenance.sqlite3`` while still allowing individual
+    tests to monkeypatch ``jw.paths.MEMORIES_DIR`` or ``JW_MEMORIES_DIR``.
+    """
+    from jw import paths as jw_paths
+
+    isolated_memories = tmp_path / "_isolated_jw_memories"
+    isolated_queue = tmp_path / "_isolated_jw_memory_queue.sqlite3"
+    orig_memories = jw_paths.MEMORIES_DIR
+    orig_memory_alias = jw_paths.MEMORY_DIR
+    orig_env_mem = os.environ.get("JW_MEMORIES_DIR")
+    orig_env_queue = os.environ.get("JW_MEMORY_QUEUE")
+
+    os.environ["JW_MEMORIES_DIR"] = str(isolated_memories)
+    os.environ["JW_MEMORY_QUEUE"] = str(isolated_queue)
+    jw_paths.MEMORIES_DIR = isolated_memories
+    jw_paths.MEMORY_DIR = isolated_memories
+
+    patched_modules: list[tuple[object, object]] = []
+    for mod_name in ("jw.codex_runtime.mcp_bridge", "jw.codex_runtime.hook"):
+        mod = sys.modules.get(mod_name)
+        if mod is not None and hasattr(mod, "MEMORIES_DIR"):
+            patched_modules.append((mod, getattr(mod, "MEMORIES_DIR")))
+            setattr(mod, "MEMORIES_DIR", isolated_memories)
+
+    try:
+        yield
+    finally:
+        jw_paths.MEMORIES_DIR = orig_memories
+        jw_paths.MEMORY_DIR = orig_memory_alias
+        for mod, orig_val in patched_modules:
+            setattr(mod, "MEMORIES_DIR", orig_val)
+        if orig_env_mem is None:
+            os.environ.pop("JW_MEMORIES_DIR", None)
+        else:
+            os.environ["JW_MEMORIES_DIR"] = orig_env_mem
+        if orig_env_queue is None:
+            os.environ.pop("JW_MEMORY_QUEUE", None)
+        else:
+            os.environ["JW_MEMORY_QUEUE"] = orig_env_queue
 
 
 @pytest.fixture(autouse=True)

@@ -8,13 +8,14 @@ import stat
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import wcmatch.glob as wcglob
 
 from .. import paths
 from .autoskills.proposals import autoskill_proposals_dir
-from .shell import _builtin_skill_roots, prepare_sandbox_command, validate_command
+from .shell import _builtin_skill_roots
 
 
 class MemoryBackend:
@@ -204,10 +205,18 @@ class MemoryBackend:
                 raise ValueError("The original text must occur in the file.")
             if count > 1 and not replace_all:
                 raise ValueError("The original text occurs more than once.")
-            path.write_text(
-                content.replace(old_string, new_string, -1 if replace_all else 1),
-                encoding="utf-8",
+            updated = content.replace(old_string, new_string, -1 if replace_all else 1)
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
             )
+            tmp_path = Path(tmp_name)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(updated)
+                os.replace(tmp_path, path)
+            except OSError:
+                tmp_path.unlink(missing_ok=True)
+                raise
             return f"Updated {file_path}"
         except (OSError, ValueError) as exc:
             return f"Error: {exc}"
@@ -215,6 +224,8 @@ class MemoryBackend:
     def execute(self, command: str) -> str:
         if not self.proposals:
             return "Error: shell execution is limited to AutoSkills proposals."
+        from .shell import prepare_sandbox_command, validate_command
+
         command = re.sub(
             r"(^|[\s'\"(=<>])/autoskill-proposals(?=/|$|[\s'\";|&)])",
             r"\1.",

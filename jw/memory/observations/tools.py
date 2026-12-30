@@ -1,4 +1,4 @@
-"""LangChain tool wrappers for observation memory."""
+"""LangChain tool wrappers for 3-layer observation and profile memory."""
 
 from __future__ import annotations
 
@@ -7,12 +7,13 @@ import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any, Protocol
+from typing import Annotated, Any, Literal, Protocol
 
 from langchain_core.tools import BaseTool, InjectedToolArg, StructuredTool
 from pydantic import BaseModel, Field
 
 from ..types import (
+    MemoryKind,
     MemoryScope,
     MemorySourceType,
     MemoryType,
@@ -22,9 +23,14 @@ from ..types import (
 )
 from .relations import link_observation_files
 from .store import (
+    get_memory_history,
+    invalidate_observation_file,
     read_observation_file,
+    read_profile_file,
     record_observation_file,
     search_observation_files,
+    update_observation_file,
+    update_profile_file,
 )
 
 logger = logging.getLogger(__name__)
@@ -32,12 +38,7 @@ ObservationRecordedHook = Callable[[ObservationRecordResult], None]
 
 
 class _ToolRuntime(Protocol):
-    """Runtime fields used by observation tools.
-
-    The tool functions accept the runtime object injected by LangGraph and
-    also accept the lightweight runtime supplied by the Codex and PI bridges.
-    Keeping this protocol local avoids importing LangGraph's ``ToolRuntime``.
-    """
+    """Runtime fields used by observation tools."""
 
     config: Any
     execution_info: Any
@@ -87,10 +88,40 @@ class RecordObservationArgs(BaseModel):
     )
     scope: MemoryScope = Field(
         description=(
-            "global for cross-project findings and general tool/platform "
-            "behavior; project only for workspace-specific facts, commands, "
-            "or conventions."
+            "bot for bot-private persona/delegation lessons; project for "
+            "workspace/project-shared conventions and findings; global for "
+            "cross-project user preferences and general tool/platform behavior."
         ),
+    )
+    bot_id: str | None = Field(
+        default=None,
+        description="Optional bot namespace id when scope is `bot` (defaults to active bot).",
+    )
+    kind: MemoryKind = Field(
+        default=MemoryKind.OBSERVATION,
+        description="Optional memory kind: observation, hindsight_rule, deduction, or induction.",
+    )
+    confidence: float = Field(
+        default=0.7,
+        ge=0.0,
+        le=1.0,
+        description="Optional reliability confidence in [0.0, 1.0].",
+    )
+    pinned: bool = Field(
+        default=False,
+        description="When true, pin this observation so it bypasses decay and pruning.",
+    )
+    supersedes_id: str | None = Field(
+        default=None,
+        description="Optional existing observation ID that this new observation supersedes.",
+    )
+    reinforce_id: str | None = Field(
+        default=None,
+        description="Optional existing observation ID to reinforce instead of creating a new entry.",
+    )
+    source_bot_id: str | None = Field(
+        default=None,
+        description="Optional originating bot ID for provenance tracking.",
     )
     runtime: Annotated[object | None, InjectedToolArg] = None
 
@@ -102,9 +133,8 @@ class SearchObservationsArgs(BaseModel):
         min_length=1,
         description=(
             "Search text. In ranked mode, provide compact natural-language "
-            "keywords or short phrases that describe the issue, constraint, "
-            "procedure, or prior result to find. In regex mode, provide a "
-            "case-insensitive grep-like pattern."
+            "keywords or short phrases (Chinese, English, or mixed). In regex "
+            "mode, provide a case-insensitive grep-like pattern."
         ),
     )
     mode: ObservationSearchMode = Field(
@@ -119,8 +149,8 @@ class SearchObservationsArgs(BaseModel):
     scope: MemoryScope | None = Field(
         default=None,
         description=(
-            "Optional scope filter. Use project for workspace-local notes, "
-            "global for cross-project notes, or omit to search both."
+            "Optional scope filter: bot, project, global, or omit to search "
+            "all permitted layers."
         ),
     )
     memory_type: MemoryType | None = Field(
@@ -129,6 +159,10 @@ class SearchObservationsArgs(BaseModel):
             "Optional type filter: procedural for commands/workarounds, "
             "semantic for reusable facts/findings, episodic for notable events."
         ),
+    )
+    kind: MemoryKind | None = Field(
+        default=None,
+        description="Optional kind filter: observation, hindsight_rule, deduction, induction.",
     )
     limit: int = Field(
         default=8,
@@ -168,7 +202,8 @@ class LinkObservationsArgs(BaseModel):
         description=(
             "Relationship label. Use `complements` when observations should "
             "be considered together, `contradicts` for incompatible claims, "
-            "and `supersedes` when the source should replace the target."
+            "and `supersedes` when the source should replace and soft-invalidate "
+            "the target."
         ),
     )
     reason: str = Field(
@@ -176,19 +211,82 @@ class LinkObservationsArgs(BaseModel):
         max_length=500,
         description=(
             "One concise sentence explaining why future agents should consider "
-            "these observations together. For bidirectional links, write a "
-            "relationship-level reason that remains true from either "
-            "observation's perspective."
+            "these observations together."
         ),
     )
     bidirectional: bool = Field(
         default=True,
         description=(
-            "When true, write symmetric relationships to both observations. Use "
-            "false when the reason is directional. `supersedes` is directional "
-            "and remains source-to-target only."
+            "When true, write symmetric relationships to both observations. "
+            "`supersedes` is directional and soft-invalidates the target."
         ),
     )
+    runtime: Annotated[object | None, InjectedToolArg] = None
+
+
+class UpdateObservationArgs(BaseModel):
+    """Model-facing arguments for the `update_observation` tool."""
+
+    observation_id: str = Field(min_length=1, description="Exact observation ID to update.")
+    summary: str | None = Field(default=None, description="Updated one-line summary.")
+    observation: str | None = Field(default=None, description="Updated observation text.")
+    why_it_matters: str | None = Field(default=None, description="Updated rationale.")
+    evidence: str | None = Field(default=None, description="Updated evidence text.")
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    pinned: bool | None = Field(default=None, description="Pin or unpin the observation.")
+    reason: str = Field(default="", description="Reason for this update.")
+    runtime: Annotated[object | None, InjectedToolArg] = None
+
+
+class InvalidateObservationArgs(BaseModel):
+    """Model-facing arguments for the `invalidate_observation` tool."""
+
+    observation_id: str = Field(min_length=1, description="Exact observation ID to invalidate.")
+    reason: str = Field(min_length=1, description="Why this observation is no longer valid.")
+    superseded_by: str | None = Field(
+        default=None,
+        description="Optional replacement observation ID.",
+    )
+    runtime: Annotated[object | None, InjectedToolArg] = None
+
+
+class MemoryHistoryArgs(BaseModel):
+    """Model-facing arguments for the `memory_history` tool."""
+
+    memory_id: str | None = Field(
+        default=None,
+        description="Optional observation ID or profile path to inspect history for.",
+    )
+    scope: MemoryScope | None = Field(default=None, description="Optional scope filter.")
+    limit: int = Field(default=20, ge=1, le=100)
+    runtime: Annotated[object | None, InjectedToolArg] = None
+
+
+class ReadProfileArgs(BaseModel):
+    """Model-facing arguments for the `read_profile` tool."""
+
+    scope: MemoryScope = Field(description="Profile layer: bot, project, or global.")
+    filename: str | None = Field(
+        default=None,
+        description="For global scope: USER_PROFILE.md, RESEARCH_TASTE.md, or SOUL.md.",
+    )
+    runtime: Annotated[object | None, InjectedToolArg] = None
+
+
+class UpdateProfileArgs(BaseModel):
+    """Model-facing arguments for the `update_profile` tool."""
+
+    scope: MemoryScope = Field(description="Profile layer: bot, project, or global.")
+    content: str = Field(min_length=1, description="Markdown content to write or append.")
+    filename: str | None = Field(
+        default=None,
+        description="For global scope: USER_PROFILE.md, RESEARCH_TASTE.md, or SOUL.md.",
+    )
+    mode: Literal["replace", "append"] = Field(
+        default="append",
+        description="Whether to append deduplicated bullets or replace the whole profile.",
+    )
+    reason: str = Field(default="", description="Reason for this profile update.")
     runtime: Annotated[object | None, InjectedToolArg] = None
 
 
@@ -197,6 +295,7 @@ class _ObservationContext:
     """Concrete source metadata attached to an observation file."""
 
     project_id: str
+    bot_id: str | None
     source_session_id: str
     source_agent: str
 
@@ -219,6 +318,12 @@ def _runtime_project_id(runtime: _ToolRuntime | None, default_project_id: str) -
     return _runtime_config_value(runtime, "jwmemory_project_id") or default_project_id
 
 
+def _runtime_bot_id(
+    runtime: _ToolRuntime | None, default_bot_id: str | None = None
+) -> str | None:
+    return _runtime_config_value(runtime, "jwmemory_bot_id") or default_bot_id
+
+
 def _runtime_session_id(runtime: _ToolRuntime | None) -> str | None:
     """Extract the source thread id from tool runtime metadata when present."""
     source_session_id = _runtime_config_value(runtime, "jwmemory_source_session_id")
@@ -239,6 +344,7 @@ def _resolve_observation_context(
     *,
     project_id: str,
     source_agent: str,
+    bot_id: str | None = None,
 ) -> _ObservationContext | None:
     """Resolve required observation metadata from fixed values and runtime."""
     source_session_id = _runtime_session_id(runtime)
@@ -246,6 +352,7 @@ def _resolve_observation_context(
         return None
     return _ObservationContext(
         project_id=_runtime_project_id(runtime, project_id),
+        bot_id=_runtime_bot_id(runtime, bot_id),
         source_session_id=source_session_id,
         source_agent=_runtime_config_value(runtime, "jwmemory_source_agent")
         or source_agent,
@@ -256,14 +363,16 @@ def create_search_observations_tool(
     *,
     memory_dir: str | Path,
     project_id: str,
+    bot_id: str | None = None,
 ) -> BaseTool:
-    """Build the read-only `search_observations` tool for one project context."""
+    """Build the read-only `search_observations` tool for one project/bot context."""
 
     def _search_observations(
         query: str,
         mode: ObservationSearchMode = ObservationSearchMode.RANKED,
         scope: MemoryScope | None = None,
         memory_type: MemoryType | None = None,
+        kind: MemoryKind | None = None,
         limit: int = 8,
         runtime: Annotated[_ToolRuntime | None, InjectedToolArg] = None,
     ) -> str:
@@ -271,9 +380,11 @@ def create_search_observations_tool(
         results = search_observation_files(
             memory_dir=memory_dir,
             project_id=_runtime_project_id(runtime, project_id),
+            bot_id=_runtime_bot_id(runtime, bot_id),
             query=query,
             scope=scope,
             memory_type=memory_type,
+            kind=kind,
             limit=limit,
             mode=search_mode,
         )
@@ -287,14 +398,11 @@ def create_search_observations_tool(
         func=_search_observations,
         name="search_observations",
         description=(
-            "Search JWMemory observation summaries and bodies with ranked "
-            "free-text retrieval. Use a few distinctive words or short phrases "
-            "that describe the issue, constraint, procedure, or prior result "
-            "to find. For exact grep-like matching, pass `mode=regex`. For "
-            "substantial coding, debugging, research, planning, or evaluation "
-            "work, use this as the memory preflight before inspecting workspace "
-            "files unless the inlined observation index already gives an exact "
-            "observation ID to read. Read promising hits with `read_memory`."
+            "Search JWMemory observation summaries and bodies with CJK-safe "
+            "ranked retrieval across permitted layers. Use a few distinctive "
+            "words or short phrases that describe the issue, constraint, "
+            "procedure, or prior result to find. For exact grep-like matching, "
+            "pass `mode=regex`. Read promising hits with `read_memory`."
         ),
         args_schema=SearchObservationsArgs,
         infer_schema=False,
@@ -305,8 +413,9 @@ def create_read_memory_tool(
     *,
     memory_dir: str | Path,
     project_id: str,
+    bot_id: str | None = None,
 ) -> BaseTool:
-    """Build the read-only `read_memory` tool for one project context."""
+    """Build the read-only `read_memory` tool for one project/bot context."""
 
     def _read_memory(
         observation_id: str,
@@ -316,6 +425,7 @@ def create_read_memory_tool(
         result = read_observation_file(
             memory_dir=memory_dir,
             project_id=_runtime_project_id(runtime, project_id),
+            bot_id=_runtime_bot_id(runtime, bot_id),
             observation_id=requested_id,
         )
         if result is None:
@@ -350,6 +460,7 @@ def create_record_observation_tool(
     project_id: str,
     source_type: MemorySourceType,
     source_agent: str,
+    bot_id: str | None = None,
     on_observation_recorded: ObservationRecordedHook | None = None,
 ) -> BaseTool:
     """Build the `record_observation` tool for one agent context."""
@@ -361,12 +472,21 @@ def create_record_observation_tool(
         why_it_matters: str,
         scope: MemoryScope,
         evidence: str | None = None,
+        bot_id_arg: str | None = None,
+        kind: MemoryKind = MemoryKind.OBSERVATION,
+        confidence: float = 0.7,
+        pinned: bool = False,
+        supersedes_id: str | None = None,
+        reinforce_id: str | None = None,
+        source_bot_id: str | None = None,
         runtime: Annotated[_ToolRuntime | None, InjectedToolArg] = None,
+        **extra: Any,
     ) -> str:
         context = _resolve_observation_context(
             runtime,
             project_id=project_id,
             source_agent=source_agent,
+            bot_id=bot_id,
         )
         if context is None:
             return json.dumps(
@@ -376,9 +496,11 @@ def create_record_observation_tool(
                 ensure_ascii=False,
                 sort_keys=True,
             )
+        effective_bot_id = extra.get("bot_id") or bot_id_arg or context.bot_id
         result = record_observation_file(
             memory_dir=memory_dir,
             project_id=context.project_id,
+            bot_id=effective_bot_id,
             memory_type=memory_type,
             summary=summary,
             observation=observation,
@@ -388,6 +510,12 @@ def create_record_observation_tool(
             source_type=source_type,
             source_session_id=context.source_session_id,
             source_agent=context.source_agent,
+            kind=kind,
+            confidence=confidence,
+            pinned=pinned,
+            supersedes_id=supersedes_id,
+            reinforce_id=reinforce_id,
+            source_bot_id=source_bot_id,
         )
         if result["created"] and on_observation_recorded is not None:
             try:
@@ -396,13 +524,47 @@ def create_record_observation_tool(
                 logger.warning("Failed to schedule observation linking", exc_info=True)
         return json.dumps(result, ensure_ascii=False, sort_keys=True)
 
+    # Note: match RecordObservationArgs field name `bot_id` directly.
+    def _record_observation_entry(
+        memory_type: MemoryType,
+        summary: str,
+        observation: str,
+        why_it_matters: str,
+        scope: MemoryScope,
+        evidence: str | None = None,
+        bot_id: str | None = None,
+        kind: MemoryKind = MemoryKind.OBSERVATION,
+        confidence: float = 0.7,
+        pinned: bool = False,
+        supersedes_id: str | None = None,
+        reinforce_id: str | None = None,
+        source_bot_id: str | None = None,
+        runtime: Annotated[_ToolRuntime | None, InjectedToolArg] = None,
+    ) -> str:
+        return _record_observation(
+            memory_type=memory_type,
+            summary=summary,
+            observation=observation,
+            why_it_matters=why_it_matters,
+            scope=scope,
+            evidence=evidence,
+            bot_id_arg=bot_id,
+            kind=kind,
+            confidence=confidence,
+            pinned=pinned,
+            supersedes_id=supersedes_id,
+            reinforce_id=reinforce_id,
+            source_bot_id=source_bot_id,
+            runtime=runtime,
+        )
+
     return StructuredTool.from_function(
-        func=_record_observation,
+        func=_record_observation_entry,
         name="record_observation",
         description=(
             "Record compact reusable memory as a structured JWMemory "
-            "observation markdown file. Use procedural/global for reusable "
-            "tool or platform behavior unless it is project-specific."
+            "observation markdown file. Supports bot, project, and global "
+            "scopes, pinning, superseding, and deduplicated reinforcement."
         ),
         args_schema=RecordObservationArgs,
         infer_schema=False,
@@ -413,6 +575,7 @@ def create_link_observations_tool(
     *,
     memory_dir: str | Path,
     project_id: str,
+    bot_id: str | None = None,
 ) -> BaseTool:
     """Build the `link_observations` tool for frontmatter-native links."""
 
@@ -427,11 +590,13 @@ def create_link_observations_tool(
         result = link_observation_files(
             memory_dir=memory_dir,
             project_id=_runtime_project_id(runtime, project_id),
+            bot_id=_runtime_bot_id(runtime, bot_id),
             source_observation_id=source_observation_id,
             target_observation_id=target_observation_id,
             reason=reason,
             relation=relation,
             bidirectional=bidirectional,
+            actor=_runtime_config_value(runtime, "jwmemory_source_agent") or "linker",
         )
         return json.dumps(result, ensure_ascii=False, sort_keys=True)
 
@@ -440,10 +605,198 @@ def create_link_observations_tool(
         name="link_observations",
         description=(
             "Add or update a frontmatter `related_observations` link between "
-            "two existing JWMemory observations. Use this only after reading "
-            "or searching enough memory to establish a strong durable "
-            "relationship; do not use it to create new observations."
+            "two existing JWMemory observations. Using `relation=supersedes` "
+            "soft-invalidates the superseded target and logs a SUPERSEDE event."
         ),
         args_schema=LinkObservationsArgs,
+        infer_schema=False,
+    )
+
+
+def create_update_observation_tool(
+    *,
+    memory_dir: str | Path,
+    project_id: str,
+    bot_id: str | None = None,
+    source_agent: str = "JW",
+) -> BaseTool:
+    """Build the `update_observation` lifecycle tool."""
+
+    def _update_observation(
+        observation_id: str,
+        summary: str | None = None,
+        observation: str | None = None,
+        why_it_matters: str | None = None,
+        evidence: str | None = None,
+        confidence: float | None = None,
+        pinned: bool | None = None,
+        reason: str = "",
+        runtime: Annotated[_ToolRuntime | None, InjectedToolArg] = None,
+    ) -> str:
+        result = update_observation_file(
+            memory_dir=memory_dir,
+            project_id=_runtime_project_id(runtime, project_id),
+            bot_id=_runtime_bot_id(runtime, bot_id),
+            observation_id=observation_id,
+            summary=summary,
+            observation=observation,
+            why_it_matters=why_it_matters,
+            evidence=evidence,
+            confidence=confidence,
+            pinned=pinned,
+            reason=reason,
+            actor=_runtime_config_value(runtime, "jwmemory_source_agent") or source_agent,
+        )
+        return json.dumps(result, ensure_ascii=False, sort_keys=True)
+
+    return StructuredTool.from_function(
+        func=_update_observation,
+        name="update_observation",
+        description="Update an existing observation's summary, body, confidence, or pinned flag.",
+        args_schema=UpdateObservationArgs,
+        infer_schema=False,
+    )
+
+
+def create_invalidate_observation_tool(
+    *,
+    memory_dir: str | Path,
+    project_id: str,
+    bot_id: str | None = None,
+    source_agent: str = "JW",
+) -> BaseTool:
+    """Build the `invalidate_observation` soft-delete lifecycle tool."""
+
+    def _invalidate_observation(
+        observation_id: str,
+        reason: str,
+        superseded_by: str | None = None,
+        runtime: Annotated[_ToolRuntime | None, InjectedToolArg] = None,
+    ) -> str:
+        result = invalidate_observation_file(
+            memory_dir=memory_dir,
+            project_id=_runtime_project_id(runtime, project_id),
+            bot_id=_runtime_bot_id(runtime, bot_id),
+            observation_id=observation_id,
+            reason=reason,
+            superseded_by=superseded_by,
+            actor=_runtime_config_value(runtime, "jwmemory_source_agent") or source_agent,
+        )
+        return json.dumps(result, ensure_ascii=False, sort_keys=True)
+
+    return StructuredTool.from_function(
+        func=_invalidate_observation,
+        name="invalidate_observation",
+        description="Soft-invalidate an outdated or incorrect observation with audit history.",
+        args_schema=InvalidateObservationArgs,
+        infer_schema=False,
+    )
+
+
+def create_memory_history_tool(
+    *,
+    memory_dir: str | Path,
+    project_id: str,
+    bot_id: str | None = None,
+) -> BaseTool:
+    """Build the read-only `memory_history` audit inspection tool."""
+
+    def _memory_history(
+        memory_id: str | None = None,
+        scope: MemoryScope | None = None,
+        limit: int = 20,
+        runtime: Annotated[_ToolRuntime | None, InjectedToolArg] = None,
+    ) -> str:
+        scope_id: str | None = None
+        if scope == MemoryScope.PROJECT:
+            scope_id = _runtime_project_id(runtime, project_id)
+        elif scope == MemoryScope.BOT:
+            scope_id = _runtime_bot_id(runtime, bot_id)
+        entries = get_memory_history(
+            memory_dir=memory_dir,
+            memory_id=memory_id,
+            scope=scope,
+            scope_id=scope_id,
+            limit=limit,
+        )
+        return json.dumps({"history": entries}, ensure_ascii=False, sort_keys=True)
+
+    return StructuredTool.from_function(
+        func=_memory_history,
+        name="memory_history",
+        description="Inspect chronological audit history events for a memory ID or scope.",
+        args_schema=MemoryHistoryArgs,
+        infer_schema=False,
+    )
+
+
+def create_read_profile_tool(
+    *,
+    memory_dir: str | Path,
+    project_id: str,
+    bot_id: str | None = None,
+) -> BaseTool:
+    """Build the read-only `read_profile` tool."""
+
+    def _read_profile(
+        scope: MemoryScope,
+        filename: str | None = None,
+        runtime: Annotated[_ToolRuntime | None, InjectedToolArg] = None,
+    ) -> str:
+        result = read_profile_file(
+            memory_dir=memory_dir,
+            scope=scope,
+            project_id=_runtime_project_id(runtime, project_id),
+            bot_id=_runtime_bot_id(runtime, bot_id),
+            filename=filename,
+        )
+        return json.dumps(result, ensure_ascii=False, sort_keys=True)
+
+    return StructuredTool.from_function(
+        func=_read_profile,
+        name="read_profile",
+        description="Read a Bot, Project, or Global profile markdown file without creating empty files.",
+        args_schema=ReadProfileArgs,
+        infer_schema=False,
+    )
+
+
+def create_update_profile_tool(
+    *,
+    memory_dir: str | Path,
+    project_id: str,
+    bot_id: str | None = None,
+    source_agent: str = "JW",
+    workspace_dir: str | Path | None = None,
+) -> BaseTool:
+    """Build the `update_profile` tool with lazy creation and audit history."""
+
+    def _update_profile(
+        scope: MemoryScope,
+        content: str,
+        filename: str | None = None,
+        mode: Literal["replace", "append"] = "append",
+        reason: str = "",
+        runtime: Annotated[_ToolRuntime | None, InjectedToolArg] = None,
+    ) -> str:
+        result = update_profile_file(
+            memory_dir=memory_dir,
+            scope=scope,
+            content=content,
+            project_id=_runtime_project_id(runtime, project_id),
+            bot_id=_runtime_bot_id(runtime, bot_id),
+            filename=filename,
+            mode=mode,
+            reason=reason,
+            actor=_runtime_config_value(runtime, "jwmemory_source_agent") or source_agent,
+            workspace_dir=workspace_dir,
+        )
+        return json.dumps(result, ensure_ascii=False, sort_keys=True)
+
+    return StructuredTool.from_function(
+        func=_update_profile,
+        name="update_profile",
+        description="Create or update a Bot, Project, or Global profile markdown file atomically.",
+        args_schema=UpdateProfileArgs,
         infer_schema=False,
     )

@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from jw import paths as jw_paths
 from jw.memory import (
+    MemoryKind,
     MemoryScope,
     MemorySourceType,
     MemoryType,
@@ -214,9 +215,24 @@ def _dump_compact_json(payload: Any) -> str:
     return json.dumps(payload, ensure_ascii=False, default=str, separators=(",", ":"))
 
 
+_INITIAL_MEMORIES_DIR = MEMORIES_DIR
+
+
+def _resolve_memories_dir() -> Path:
+    if MEMORIES_DIR != _INITIAL_MEMORIES_DIR:
+        return Path(MEMORIES_DIR).expanduser()
+    env_dir = (
+        os.environ.get("JW_MEMORIES_DIR", "").strip()
+        or os.environ.get("JW_MEMORY_DIR", "").strip()
+    )
+    if env_dir:
+        return Path(env_dir).expanduser()
+    return Path(MEMORIES_DIR).expanduser()
+
+
 def _memory_context(workspace: str = "") -> tuple[Path, str]:
     root = Path(workspace).expanduser() if workspace else WORKSPACE_ROOT
-    return MEMORIES_DIR, resolve_project_id(root)
+    return _resolve_memories_dir(), resolve_project_id(root)
 
 
 def _enum_or_none(enum_type: type[Any], value: str) -> Any | None:
@@ -408,28 +424,96 @@ async def exp_branch_archive(
     )
 
 
+def _parse_memory_scope(scope: str) -> MemoryScope | None:
+    cleaned = (scope or "").strip().lower()
+    if not cleaned or cleaned == "all":
+        return None
+    return MemoryScope(cleaned)
+
+
+def _enqueue_post_record_maintenance(
+    *,
+    memory_dir: Path,
+    workspace: str,
+    project_id: str,
+    observation_id: str,
+    bot_id: str | None = None,
+    scope: str | None = None,
+) -> None:
+    """Best-effort non-blocking linker + consolidation trigger after MCP record."""
+    try:
+        from jw.memory.runtime import _maybe_trigger_consolidation, enqueue_linker
+        from jw.memory.scheduler import ObservationLinkerContext
+
+        ws_path = Path(workspace).expanduser().resolve() if workspace else Path(WORKSPACE_ROOT).expanduser().resolve()
+        enqueue_linker(
+            ObservationLinkerContext(
+                memory_dir=memory_dir,
+                workspace_dir=ws_path,
+                project_id=project_id,
+                observation_ids=(observation_id,),
+                bot_id=bot_id,
+                scope=scope,
+            )
+        )
+        _maybe_trigger_consolidation(
+            {
+                "kind": "worker",
+                "memory_dir": str(memory_dir),
+                "workspace_dir": str(ws_path),
+                "project_id": project_id,
+                "bot_id": bot_id,
+                "scope": scope,
+            }
+        )
+    except Exception:
+        pass
+
+
 @mcp.tool(
     annotations=_READ_ONLY,
-    description="Search Jinwu observation memory for reusable project/global facts, procedures, and prior lessons.",
+    description=(
+        "Search Jinwu 3-layer observation memory (bot, project, global, or all) "
+        "for reusable facts, procedures, hindsight rules, and prior lessons."
+    ),
 )
 def jw_memory_search(
     query: str,
     workspace: str = "",
     scope: str = "",
     memory_type: str = "",
+    kind: str = "",
+    bot_id: str = "",
     mode: str = "ranked",
     limit: int = 8,
+    include_invalidated: bool = False,
 ) -> str:
     memory_dir, project_id = _memory_context(workspace)
-    hits = search_observation_files(
-        memory_dir=memory_dir,
-        project_id=project_id,
-        query=query,
-        scope=_enum_or_none(MemoryScope, scope),
-        memory_type=_enum_or_none(MemoryType, memory_type),
-        mode=ObservationSearchMode(mode),
-        limit=max(1, min(limit, 20)),
-    )
+    try:
+        parsed_scope = _parse_memory_scope(scope)
+        effective_bot_id = bot_id.strip() or ("jinwu" if scope.strip().lower() == "bot" else "")
+        kwargs: dict[str, Any] = {
+            "memory_dir": memory_dir,
+            "project_id": project_id,
+            "query": query,
+            "scope": parsed_scope,
+            "memory_type": _enum_or_none(MemoryType, memory_type),
+            "mode": ObservationSearchMode(mode),
+            "limit": max(1, min(limit, 20)),
+        }
+        optional: dict[str, Any] = {}
+        if effective_bot_id:
+            optional["bot_id"] = effective_bot_id
+        if kind.strip():
+            optional["kind"] = _enum_or_none(MemoryKind, kind.strip())
+        if include_invalidated:
+            optional["include_invalidated"] = True
+        try:
+            hits = search_observation_files(**kwargs, **optional)
+        except TypeError:
+            hits = search_observation_files(**kwargs)
+    except Exception as exc:
+        return _dump({"status": "error", "error": str(exc)})
     return _dump({"status": "ok", "count": len(hits), "hits": hits})
 
 
@@ -437,13 +521,27 @@ def jw_memory_search(
     annotations=_READ_ONLY,
     description="Read one Jinwu observation memory in full by exact observation id.",
 )
-def jw_memory_read(observation_id: str, workspace: str = "") -> str:
+def jw_memory_read(
+    observation_id: str,
+    workspace: str = "",
+    bot_id: str = "",
+    include_invalidated: bool = False,
+) -> str:
     memory_dir, project_id = _memory_context(workspace)
-    result = read_observation_file(
-        memory_dir=memory_dir,
-        project_id=project_id,
-        observation_id=observation_id,
-    )
+    kwargs: dict[str, Any] = {
+        "memory_dir": memory_dir,
+        "project_id": project_id,
+        "observation_id": observation_id,
+    }
+    optional: dict[str, Any] = {}
+    if bot_id.strip():
+        optional["bot_id"] = bot_id.strip()
+    if include_invalidated:
+        optional["include_invalidated"] = True
+    try:
+        result = read_observation_file(**kwargs, **optional)
+    except TypeError:
+        result = read_observation_file(**kwargs)
     if result is None:
         return _dump(
             {"status": "error", "error": f"observation not found: {observation_id}"}
@@ -452,7 +550,11 @@ def jw_memory_read(observation_id: str, workspace: str = "") -> str:
 
 
 @mcp.tool(
-    description="Record a durable Jinwu observation memory when a fact or procedure will matter in future work."
+    description=(
+        "Record a durable Jinwu observation memory across bot, project, or global "
+        "layers. Supports pinning, confidence, kind, superseding an older observation, "
+        "or reinforcing an existing observation."
+    )
 )
 def jw_memory_record(
     memory_type: str,
@@ -464,8 +566,57 @@ def jw_memory_record(
     workspace: str = "",
     agent: str = "codex",
     source_type: str = "",
+    bot_id: str = "",
+    kind: str = "observation",
+    pinned: bool = False,
+    confidence: float | None = None,
+    supersedes_id: str = "",
+    reinforce_id: str = "",
+    agent_context: str = "",
 ) -> str:
+    from jw.config import (
+        MemoryControls,
+        MemoryObservationTarget,
+        get_effective_config,
+    )
+
+    controls = MemoryControls.from_config(get_effective_config())
+    if not controls.observations_enabled or not controls.observation_tool_enabled(
+        MemoryObservationTarget.AGENT
+    ):
+        return _dump(
+            {
+                "status": "error",
+                "error": "observation memory recording is disabled by MemoryControls",
+            }
+        )
+
+    normalized_scope = (scope or "project").strip().lower()
+    normalized_ctx = (agent_context or "").strip().lower()
+    if normalized_ctx in {"subagent", "cron"} and normalized_scope != "project":
+        return _dump(
+            {
+                "status": "error",
+                "error": (
+                    f"{normalized_ctx} actors may only write to project memory "
+                    f"(blocked scope={normalized_scope!r})"
+                ),
+            }
+        )
+
     memory_dir, project_id = _memory_context(workspace)
+    effective_bot_id = (
+        ""
+        if normalized_ctx in {"subagent", "cron"}
+        else (
+            bot_id.strip()
+            or (
+                "jinwu"
+                if normalized_scope == "bot" or normalized_ctx == "bot"
+                else ""
+            )
+        )
+    )
     try:
         _, _, config = _task_execution_context(agent, workspace or str(WORKSPACE_ROOT))
         configurable = (
@@ -481,25 +632,405 @@ def jw_memory_record(
         else:
             memory_source_type = (
                 MemorySourceType.TURN
-                if agent in {"codex", "JW"}
+                if agent in {"codex", "JW", "jinwu-bot"}
                 else MemorySourceType.SUBAGENT
             )
-        result = record_observation_file(
-            memory_dir=memory_dir,
-            project_id=project_id,
-            memory_type=MemoryType(memory_type),
-            summary=summary,
-            observation=observation,
-            why_it_matters=why_it_matters,
-            scope=MemoryScope(scope),
-            source_type=memory_source_type,
-            source_session_id=session_id,
-            source_agent=agent,
-            evidence=evidence or None,
-        )
+        base_kwargs: dict[str, Any] = {
+            "memory_dir": memory_dir,
+            "project_id": project_id,
+            "memory_type": MemoryType(memory_type),
+            "summary": summary,
+            "observation": observation,
+            "why_it_matters": why_it_matters,
+            "scope": MemoryScope(normalized_scope),
+            "source_type": memory_source_type,
+            "source_session_id": session_id,
+            "source_agent": agent,
+            "evidence": evidence or None,
+            "workspace_dir": (
+                Path(workspace).expanduser().resolve() if workspace else None
+            ),
+        }
+        extended_kwargs: dict[str, Any] = {}
+        if effective_bot_id:
+            extended_kwargs["bot_id"] = effective_bot_id
+            if normalized_ctx == "bot" or agent == "jinwu-bot":
+                extended_kwargs["source_bot_id"] = effective_bot_id
+        if kind and kind != "observation":
+            extended_kwargs["kind"] = kind
+        if pinned:
+            extended_kwargs["pinned"] = True
+        if confidence is not None:
+            extended_kwargs["confidence"] = float(confidence)
+        if supersedes_id.strip():
+            extended_kwargs["supersedes_id"] = supersedes_id.strip()
+        if reinforce_id.strip():
+            extended_kwargs["reinforce_id"] = reinforce_id.strip()
+        try:
+            result = record_observation_file(**base_kwargs, **extended_kwargs)
+        except TypeError:
+            result = record_observation_file(**base_kwargs)
     except Exception as exc:
         return _dump({"status": "error", "error": str(exc)})
+
+    if isinstance(result, dict) and result.get("created") and result.get("observation_id"):
+        _enqueue_post_record_maintenance(
+            memory_dir=memory_dir,
+            workspace=workspace,
+            project_id=project_id,
+            observation_id=str(result["observation_id"]),
+            bot_id=effective_bot_id or None,
+            scope=normalized_scope,
+        )
     return _dump({"status": "ok", "result": result})
+
+
+@mcp.tool(
+    description=(
+        "Update fields (summary, observation, why_it_matters, evidence, pinned, confidence) "
+        "on an existing Jinwu observation memory and record an UPDATE audit entry."
+    )
+)
+def jw_memory_update(
+    observation_id: str,
+    workspace: str = "",
+    summary: str = "",
+    observation: str = "",
+    why_it_matters: str = "",
+    evidence: str = "",
+    pinned: bool | None = None,
+    confidence: float | None = None,
+    bot_id: str = "",
+    agent: str = "codex",
+    agent_context: str = "",
+    reason: str = "",
+) -> str:
+    from jw.config import (
+        MemoryControls,
+        MemoryObservationTarget,
+        get_effective_config,
+    )
+
+    controls = MemoryControls.from_config(get_effective_config())
+    if not controls.observations_enabled or not controls.observation_tool_enabled(
+        MemoryObservationTarget.AGENT
+    ):
+        return _dump(
+            {
+                "status": "error",
+                "error": "observation memory updates are disabled by MemoryControls",
+            }
+        )
+    memory_dir, project_id = _memory_context(workspace)
+    normalized_ctx = (agent_context or "").strip().lower()
+    try:
+        from jw.memory.observations import store as obs_store
+
+        if normalized_ctx in {"subagent", "cron"}:
+            found = obs_store.observation_document_by_id(
+                memory_dir=memory_dir,
+                project_id=project_id,
+                bot_id=bot_id.strip() or "jinwu",
+                observation_id=observation_id,
+                include_invalidated=True,
+            )
+            if found is not None and found[1].scope != MemoryScope.PROJECT:
+                return _dump(
+                    {
+                        "status": "error",
+                        "error": (
+                            f"{normalized_ctx} actors cannot update "
+                            f"{found[1].scope.value} memory"
+                        ),
+                    }
+                )
+        updater = getattr(obs_store, "update_observation_file", None)
+        if updater is None:
+            return _dump(
+                {"status": "error", "error": "update_observation_file not available"}
+            )
+        kwargs: dict[str, Any] = {
+            "memory_dir": memory_dir,
+            "project_id": project_id,
+            "observation_id": observation_id,
+        }
+        if bot_id.strip() and normalized_ctx not in {"subagent", "cron"}:
+            kwargs["bot_id"] = bot_id.strip()
+        if summary:
+            kwargs["summary"] = summary
+        if observation:
+            kwargs["observation"] = observation
+        if why_it_matters:
+            kwargs["why_it_matters"] = why_it_matters
+        if evidence:
+            kwargs["evidence"] = evidence
+        if pinned is not None:
+            kwargs["pinned"] = pinned
+        if confidence is not None:
+            kwargs["confidence"] = float(confidence)
+        if agent:
+            kwargs["actor"] = agent
+        if reason:
+            kwargs["reason"] = reason
+        result = updater(**kwargs)
+        if not result or result.get("error") or not result.get("updated"):
+            return _dump(
+                {
+                    "status": "error",
+                    "error": (result or {}).get("error")
+                    or f"observation not found: {observation_id}",
+                }
+            )
+        return _dump({"status": "ok", "result": result})
+    except Exception as exc:
+        return _dump({"status": "error", "error": str(exc)})
+
+
+@mcp.tool(
+    description=(
+        "Soft-invalidate an outdated or contradicted Jinwu observation memory "
+        "(preserves bi-temporal audit history instead of hard deleting)."
+    )
+)
+def jw_memory_invalidate(
+    observation_id: str,
+    reason: str = "",
+    superseded_by: str = "",
+    workspace: str = "",
+    bot_id: str = "",
+    agent: str = "codex",
+    agent_context: str = "",
+) -> str:
+    from jw.config import (
+        MemoryControls,
+        MemoryObservationTarget,
+        get_effective_config,
+    )
+
+    controls = MemoryControls.from_config(get_effective_config())
+    if not controls.observations_enabled or not controls.observation_tool_enabled(
+        MemoryObservationTarget.AGENT
+    ):
+        return _dump(
+            {
+                "status": "error",
+                "error": "observation memory invalidation is disabled by MemoryControls",
+            }
+        )
+    memory_dir, project_id = _memory_context(workspace)
+    normalized_ctx = (agent_context or "").strip().lower()
+    try:
+        from jw.memory.observations import store as obs_store
+
+        if normalized_ctx in {"subagent", "cron"}:
+            found = obs_store.observation_document_by_id(
+                memory_dir=memory_dir,
+                project_id=project_id,
+                bot_id=bot_id.strip() or "jinwu",
+                observation_id=observation_id,
+                include_invalidated=True,
+            )
+            if found is not None and found[1].scope != MemoryScope.PROJECT:
+                return _dump(
+                    {
+                        "status": "error",
+                        "error": (
+                            f"{normalized_ctx} actors cannot invalidate "
+                            f"{found[1].scope.value} memory"
+                        ),
+                    }
+                )
+        invalidator = getattr(obs_store, "invalidate_observation_file", None)
+        if invalidator is None:
+            return _dump(
+                {
+                    "status": "error",
+                    "error": "invalidate_observation_file not available",
+                }
+            )
+        kwargs: dict[str, Any] = {
+            "memory_dir": memory_dir,
+            "project_id": project_id,
+            "observation_id": observation_id,
+            "reason": reason,
+        }
+        if superseded_by.strip():
+            kwargs["superseded_by"] = superseded_by.strip()
+        if bot_id.strip() and normalized_ctx not in {"subagent", "cron"}:
+            kwargs["bot_id"] = bot_id.strip()
+        if agent:
+            kwargs["actor"] = agent
+        result = invalidator(**kwargs)
+        if not result or result.get("error"):
+            return _dump(
+                {
+                    "status": "error",
+                    "error": (result or {}).get("error")
+                    or f"observation not found: {observation_id}",
+                }
+            )
+        return _dump({"status": "ok", "result": result})
+    except Exception as exc:
+        return _dump({"status": "error", "error": str(exc)})
+
+
+@mcp.tool(
+    annotations=_READ_ONLY,
+    description=(
+        "Read the append-only audit history of Jinwu memory mutations (ADD, UPDATE, "
+        "REINFORCE, SUPERSEDE, INVALIDATE, HINDSIGHT_PRUNE, PROMOTE, PROFILE_UPDATE)."
+    ),
+)
+def jw_memory_history(
+    observation_id: str = "",
+    scope: str = "",
+    workspace: str = "",
+    bot_id: str = "",
+    limit: int = 30,
+) -> str:
+    memory_dir, project_id = _memory_context(workspace)
+    try:
+        from jw.memory.observations import store as obs_store
+
+        reader = getattr(obs_store, "get_memory_history", None)
+        if reader is None:
+            return _dump({"status": "ok", "count": 0, "events": []})
+        kwargs: dict[str, Any] = {
+            "memory_dir": memory_dir,
+            "limit": max(1, min(int(limit), 200)),
+        }
+        if observation_id.strip():
+            kwargs["memory_id"] = observation_id.strip()
+        if scope.strip() and scope.strip().lower() != "all":
+            kwargs["scope"] = scope.strip().lower()
+        if kwargs.get("scope") == "project":
+            kwargs["scope_id"] = project_id
+        elif kwargs.get("scope") == "bot":
+            kwargs["scope_id"] = bot_id.strip() or "jinwu"
+        events = reader(**kwargs)
+        return _dump({"status": "ok", "count": len(events), "events": events})
+    except Exception as exc:
+        return _dump({"status": "error", "error": str(exc)})
+
+
+_PROFILE_TARGET_MAP: dict[str, tuple[str, str | None]] = {
+    "bot": ("bot", None),
+    "project": ("project", None),
+    "user": ("global", "USER_PROFILE.md"),
+    "research_taste": ("global", "RESEARCH_TASTE.md"),
+    "soul": ("global", "SOUL.md"),
+}
+
+
+@mcp.tool(
+    annotations=_READ_ONLY,
+    description=(
+        "Read a Jinwu profile memory document: target is one of 'bot', 'project', "
+        "'user', 'research_taste', 'soul', or 'all'."
+    ),
+)
+def jw_memory_profile_read(
+    target: str = "project",
+    workspace: str = "",
+    bot_id: str = "",
+) -> str:
+    memory_dir, project_id = _memory_context(workspace)
+    normalized = (target or "project").strip().lower()
+    effective_bot = bot_id.strip() or "jinwu"
+    try:
+        from jw.memory.observations.store import read_profile_file
+
+        if normalized == "all":
+            profiles: dict[str, Any] = {}
+            for name, (scope_val, filename) in _PROFILE_TARGET_MAP.items():
+                profiles[name] = read_profile_file(
+                    memory_dir=memory_dir,
+                    scope=MemoryScope(scope_val),
+                    project_id=project_id,
+                    bot_id=effective_bot,
+                    filename=filename,
+                )
+            return _dump({"status": "ok", "profiles": profiles})
+        if normalized not in _PROFILE_TARGET_MAP:
+            return _dump(
+                {"status": "error", "error": f"unknown profile target: {target}"}
+            )
+        scope_val, filename = _PROFILE_TARGET_MAP[normalized]
+        result = read_profile_file(
+            memory_dir=memory_dir,
+            scope=MemoryScope(scope_val),
+            project_id=project_id,
+            bot_id=effective_bot,
+            filename=filename,
+        )
+        return _dump({"status": "ok", "profile": result})
+    except Exception as exc:
+        return _dump({"status": "error", "error": str(exc)})
+
+
+@mcp.tool(
+    description=(
+        "Update a Jinwu profile memory document ('bot', 'project', 'user', "
+        "'research_taste', or 'soul') with mode='append' or 'replace' and audit history."
+    )
+)
+def jw_memory_profile_update(
+    target: str,
+    content: str,
+    mode: str = "append",
+    workspace: str = "",
+    bot_id: str = "",
+    agent: str = "codex",
+    agent_context: str = "",
+    reason: str = "",
+) -> str:
+    from jw.config import MemoryControls, get_effective_config
+
+    controls = MemoryControls.from_config(get_effective_config())
+    if not controls.profile_enabled:
+        return _dump(
+            {
+                "status": "error",
+                "error": "profile memory updates are disabled by MemoryControls",
+            }
+        )
+    normalized = (target or "").strip().lower()
+    if normalized not in _PROFILE_TARGET_MAP:
+        return _dump({"status": "error", "error": f"unknown profile target: {target}"})
+    normalized_ctx = (agent_context or "").strip().lower()
+    if normalized_ctx in {"subagent", "cron"} and normalized != "project":
+        return _dump(
+            {
+                "status": "error",
+                "error": (
+                    f"{normalized_ctx} actors can only update project profile memory "
+                    f"(blocked target={normalized!r})"
+                ),
+            }
+        )
+    memory_dir, project_id = _memory_context(workspace)
+    effective_bot = bot_id.strip() or "jinwu"
+    scope_val, filename = _PROFILE_TARGET_MAP[normalized]
+    try:
+        from jw.memory.observations.store import update_profile_file
+
+        result = update_profile_file(
+            memory_dir=memory_dir,
+            scope=MemoryScope(scope_val),
+            content=content,
+            project_id=project_id,
+            bot_id=effective_bot,
+            filename=filename,
+            mode="replace" if mode == "replace" else "append",
+            reason=reason,
+            actor=agent,
+            workspace_dir=(
+                Path(workspace).expanduser().resolve() if workspace else None
+            ),
+        )
+        return _dump({"status": "ok", "result": result})
+    except Exception as exc:
+        return _dump({"status": "error", "error": str(exc)})
 
 
 def _direct_tool(

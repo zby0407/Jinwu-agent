@@ -7,7 +7,10 @@ import {
   ChevronRight,
   ClipboardList,
   FileText,
+  Fingerprint,
   FlaskConical,
+  Inbox,
+  ListTodo,
   Loader2,
   MessageSquare,
   Plus,
@@ -22,13 +25,21 @@ import {
   type TaskStatus,
   type WorkspaceTask,
 } from "@/lib/tasks";
-import { botOpenStatuses, type BotDeliverable, type BotSwarmSummary } from "@/lib/bot";
+import {
+  botOpenStatuses,
+  type BotDeliverable,
+  type BotInfo,
+  type BotSwarmSummary,
+} from "@/lib/bot";
 import { TaskDetail } from "@/app/components/tasks/TaskDetail";
 import type { TaskDetailData } from "@/app/hooks/useWorkspaceTasks";
 import type { TaskAction } from "@/app/components/tasks/TaskDialogs";
 import { relativeTime, StatusMark } from "@/app/components/tasks/TaskElements";
+import { BotMemorySidebar } from "./BotMemorySidebar";
 
 const railId = "bot-rail-drawer";
+
+export type BotRailTab = "tasks" | "deliveries" | "memory";
 
 const railStatusLabels: Record<TaskStatus, string> = {
   backlog: "待规划",
@@ -439,11 +450,14 @@ function RailSwarmCard({
   );
 }
 
-export function BotRail({ open, size, tab, onTab, tasks, deliveries, swarms = [], conversations, selectedId, detail, loading, error, client, claimFocus, onClose, onSelectTask, onBack, onCreateTask, onAction, onStatus, onSaved, onRefresh, onOpenThread }: {
+const RAIL_TAB_ORDER: BotRailTab[] = ["tasks", "deliveries", "memory"];
+
+export function BotRail({ open, size, tab, onTab, botInfo, tasks, deliveries, swarms = [], conversations, selectedId, detail, loading, error, client, claimFocus, onClose, onSelectTask, onBack, onCreateTask, onAction, onStatus, onSaved, onRefresh, onOpenThread, onOpenFullMemory }: {
   open: boolean;
   size?: SidebarSize;
-  tab: "tasks" | "deliveries";
-  onTab: (tab: "tasks" | "deliveries") => void;
+  tab: BotRailTab;
+  onTab: (tab: BotRailTab) => void;
+  botInfo?: BotInfo | null;
   tasks: WorkspaceTask[];
   deliveries: BotDeliverable[];
   swarms?: BotSwarmSummary[];
@@ -463,6 +477,7 @@ export function BotRail({ open, size, tab, onTab, tasks, deliveries, swarms = []
   onSaved: (response: TaskResponse) => void;
   onRefresh: () => void;
   onOpenThread: (id: string) => void;
+  onOpenFullMemory?: () => void;
 }) {
   const [shown, setShown] = useState(open);
   const [keepContent, setKeepContent] = useState(open);
@@ -487,6 +502,17 @@ export function BotRail({ open, size, tab, onTab, tasks, deliveries, swarms = []
   const openTasks = tasks.filter(task => (botOpenStatuses as string[]).includes(task.status));
   const closedTasks = tasks.filter(task => !(botOpenStatuses as string[]).includes(task.status) && isTaskClosed(task.status));
   const selected = selectedId ? tasks.find(task => task.id === selectedId) : null;
+
+  const handleTabKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const curIdx = RAIL_TAB_ORDER.indexOf(tab);
+    const nextIdx =
+      event.key === "ArrowRight"
+        ? (curIdx + 1) % RAIL_TAB_ORDER.length
+        : (curIdx - 1 + RAIL_TAB_ORDER.length) % RAIL_TAB_ORDER.length;
+    onTab(RAIL_TAB_ORDER[nextIdx]);
+  };
 
   return (
     <aside
@@ -545,25 +571,61 @@ export function BotRail({ open, size, tab, onTab, tasks, deliveries, swarms = []
           </>
         ) : (
           <>
-            <div className="bot-rail-bar">
-              <div className="bot-rail-segmented" role="tablist" aria-label="交付与任务">
+            <div className="bot-rail-bar bot-rail-bar-muse">
+              <div
+                className="bot-rail-pill-tabs"
+                role="tablist"
+                aria-label="交付与任务"
+                onKeyDown={handleTabKeyDown}
+              >
                 <button
                   type="button"
                   role="tab"
                   aria-selected={tab === "tasks"}
+                  aria-label={`任务 ${openTasks.length}`}
+                  title={`任务 (${openTasks.length})`}
+                  data-testid="bot-rail-tab-tasks"
                   onClick={() => onTab("tasks")}
                 >
-                  任务
-                  <span className="bot-rail-tab-count">{openTasks.length}</span>
+                  <ListTodo size={16} aria-hidden="true" />
+                  {openTasks.length > 0 && (
+                    <span className="bot-rail-pill-count">{openTasks.length}</span>
+                  )}
                 </button>
+                <span
+                  className="bot-rail-pill-sep"
+                  data-hidden={tab === "tasks" || tab === "deliveries" ? "true" : undefined}
+                  aria-hidden="true"
+                />
                 <button
                   type="button"
                   role="tab"
                   aria-selected={tab === "deliveries"}
+                  aria-label={`交付 ${deliveries.length}`}
+                  title={`交付 (${deliveries.length})`}
+                  data-testid="bot-rail-tab-deliveries"
                   onClick={() => onTab("deliveries")}
                 >
-                  交付
-                  <span className="bot-rail-tab-count">{deliveries.length}</span>
+                  <Inbox size={16} aria-hidden="true" />
+                  {deliveries.length > 0 && (
+                    <span className="bot-rail-pill-count">{deliveries.length}</span>
+                  )}
+                </button>
+                <span
+                  className="bot-rail-pill-sep"
+                  data-hidden={tab === "deliveries" || tab === "memory" ? "true" : undefined}
+                  aria-hidden="true"
+                />
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === "memory"}
+                  aria-label="身份与记忆"
+                  title="身份与记忆"
+                  data-testid="bot-rail-tab-memory"
+                  onClick={() => onTab("memory")}
+                >
+                  <Fingerprint size={17} aria-hidden="true" />
                 </button>
               </div>
               <div className="bot-rail-bar-actions">
@@ -591,80 +653,89 @@ export function BotRail({ open, size, tab, onTab, tasks, deliveries, swarms = []
               </div>
             </div>
             <div className="bot-rail-body" role="tabpanel">
-              {loading && !tasks.length && (
-                <p className="bot-rail-loading" role="status">
-                  <Loader2 size={14} className="bot-spin" />
-                  正在读取任务…
-                </p>
-              )}
-              {error && (
-                <div className="bot-error bot-rail-error" role="alert">
-                  {error}
-                  <button type="button" onClick={onRefresh}>重新加载</button>
-                </div>
-              )}
-              {tab === "tasks" ? (
+              {tab === "memory" ? (
+                <BotMemorySidebar
+                  botInfo={botInfo}
+                  onOpenFullMemory={onOpenFullMemory}
+                />
+              ) : (
                 <>
-                  {swarms.length > 0 && (
-                    <section className="bot-rail-section" aria-label="并行实验集群">
-                      <div className="bot-rail-section-head">
-                        <h2>并行实验集群</h2>
-                        <span className="bot-rail-section-count">{swarms.length}</span>
-                      </div>
-                      <div className="bot-rail-swarm-list">
-                        {swarms.map(swarm => (
-                          <RailSwarmCard key={swarm.id} swarm={swarm} onSelectTask={onSelectTask} />
-                        ))}
-                      </div>
-                    </section>
+                  {loading && !tasks.length && (
+                    <p className="bot-rail-loading" role="status">
+                      <Loader2 size={14} className="bot-spin" />
+                      正在读取任务…
+                    </p>
                   )}
-                  <section className="bot-rail-section" aria-label="进行中的任务">
-                    <div className="bot-rail-section-head">
-                      <h2>进行中</h2>
-                      <span className="bot-rail-section-count">{openTasks.length}</span>
+                  {error && (
+                    <div className="bot-error bot-rail-error" role="alert">
+                      {error}
+                      <button type="button" onClick={onRefresh}>重新加载</button>
                     </div>
-                    {openTasks.length === 0 ? (
-                      <div className="bot-rail-empty-card">
-                        <ClipboardList size={18} aria-hidden="true" />
-                        <p>还没有进行中的任务。在对话里告诉 bot 要做什么，它会建好并派给会话。</p>
-                      </div>
-                    ) : (
-                      <RailTaskList
-                        tasks={openTasks}
-                        conversations={conversations}
-                        onSelectTask={onSelectTask}
-                      />
-                    )}
-                  </section>
-                  {closedTasks.length > 0 && (
-                    <section className="bot-rail-section" aria-label="已结束的任务">
-                      <div className="bot-rail-section-head">
-                        <h2>已结束</h2>
-                        <span className="bot-rail-section-count">{closedTasks.length}</span>
-                      </div>
-                      <RailTaskList
-                        tasks={closedTasks}
-                        conversations={conversations}
-                        onSelectTask={onSelectTask}
-                      />
-                    </section>
+                  )}
+                  {tab === "tasks" ? (
+                    <>
+                      {swarms.length > 0 && (
+                        <section className="bot-rail-section" aria-label="并行实验集群">
+                          <div className="bot-rail-section-head">
+                            <h2>并行实验集群</h2>
+                            <span className="bot-rail-section-count">{swarms.length}</span>
+                          </div>
+                          <div className="bot-rail-swarm-list">
+                            {swarms.map(swarm => (
+                              <RailSwarmCard key={swarm.id} swarm={swarm} onSelectTask={onSelectTask} />
+                            ))}
+                          </div>
+                        </section>
+                      )}
+                      <section className="bot-rail-section" aria-label="进行中的任务">
+                        <div className="bot-rail-section-head">
+                          <h2>进行中</h2>
+                          <span className="bot-rail-section-count">{openTasks.length}</span>
+                        </div>
+                        {openTasks.length === 0 ? (
+                          <div className="bot-rail-empty-card">
+                            <ClipboardList size={18} aria-hidden="true" />
+                            <p>还没有进行中的任务。在对话里告诉 bot 要做什么，它会建好并派给会话。</p>
+                          </div>
+                        ) : (
+                          <RailTaskList
+                            tasks={openTasks}
+                            conversations={conversations}
+                            onSelectTask={onSelectTask}
+                          />
+                        )}
+                      </section>
+                      {closedTasks.length > 0 && (
+                        <section className="bot-rail-section" aria-label="已结束的任务">
+                          <div className="bot-rail-section-head">
+                            <h2>已结束</h2>
+                            <span className="bot-rail-section-count">{closedTasks.length}</span>
+                          </div>
+                          <RailTaskList
+                            tasks={closedTasks}
+                            conversations={conversations}
+                            onSelectTask={onSelectTask}
+                          />
+                        </section>
+                      )}
+                    </>
+                  ) : deliveries.length === 0 ? (
+                    <div className="bot-rail-empty-card" data-testid="bot-deliveries-empty">
+                      <FileText size={18} aria-hidden="true" />
+                      <p>任务完成后，结论和文件交付会出现在这里。你也可以在对话里让 bot 整理已有交付。</p>
+                    </div>
+                  ) : (
+                    <div className="bot-rail-list bot-delivery-list">
+                      {deliveries.map(deliverable => (
+                        <RailDelivery
+                          key={deliverable.task_id}
+                          deliverable={deliverable}
+                          onSelect={() => onSelectTask(deliverable.task_id)}
+                        />
+                      ))}
+                    </div>
                   )}
                 </>
-              ) : deliveries.length === 0 ? (
-                <div className="bot-rail-empty-card" data-testid="bot-deliveries-empty">
-                  <FileText size={18} aria-hidden="true" />
-                  <p>任务完成后，结论和文件交付会出现在这里。你也可以在对话里让 bot 整理已有交付。</p>
-                </div>
-              ) : (
-                <div className="bot-rail-list bot-delivery-list">
-                  {deliveries.map(deliverable => (
-                    <RailDelivery
-                      key={deliverable.task_id}
-                      deliverable={deliverable}
-                      onSelect={() => onSelectTask(deliverable.task_id)}
-                    />
-                  ))}
-                </div>
               )}
             </div>
           </>

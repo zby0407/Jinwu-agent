@@ -29,6 +29,8 @@ class ObservationLinkerContext:
     workspace_dir: Path
     project_id: str
     observation_ids: tuple[str, ...]
+    bot_id: str | None = None
+    scope: str | None = None
 
 
 ObservationLinkerLauncher = Callable[[ObservationLinkerContext], BackgroundRun | None]
@@ -39,6 +41,8 @@ class _BatchKey(NamedTuple):
     memory_dir: str
     workspace_dir: str
     project_id: str
+    bot_id: str = ""
+    scope: str = ""
 
 
 def _root_key(path: str | Path) -> str:
@@ -62,6 +66,8 @@ def _batch_key_from_worker_run(
         memory_dir=_root_key(delta.memory_dir),
         workspace_dir=_root_key(workspace_dir),
         project_id=project_id,
+        bot_id=str(metadata.get("bot_id") or ""),
+        scope=str(metadata.get("scope") or ""),
     )
 
 
@@ -118,6 +124,8 @@ class MemoryScheduler:
             memory_dir=_root_key(context.memory_dir),
             workspace_dir=_root_key(context.workspace_dir),
             project_id=context.project_id,
+            bot_id=str(context.bot_id or ""),
+            scope=str(context.scope or ""),
         )
         with self._lock:
             self._pending.setdefault(key, set()).update(context.observation_ids)
@@ -165,6 +173,8 @@ class MemoryScheduler:
                     workspace_dir=Path(key.workspace_dir),
                     project_id=key.project_id,
                     observation_ids=tuple(sorted(observation_ids)),
+                    bot_id=key.bot_id or None,
+                    scope=key.scope or None,
                 )
             )
 

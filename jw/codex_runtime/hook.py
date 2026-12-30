@@ -84,8 +84,9 @@ def _bot_role_context() -> str:
     return (
         "<jinwu_bot_role>\n"
         "你是「金乌 bot」，本部署的自主科研任务管家，这个会话是你和用户的沟通频道。\n"
-        "本会话负责主动文献调研、方案构思与交叉评议、建卡、并行派发、收敛跟进与统一报告。具体训练和代码执行都交给执行会话。只调用 jw_bot_* 工具，缺少工具时可用 jw_load_tools 按名称加载，"
+        "本会话负责主动文献调研、方案构思与交叉评议、建卡、并行派发、收敛跟进与统一报告。具体训练和代码执行都交给执行会话。只调用 jw_bot_* 和 jw_memory_* 工具，缺少工具时可用 jw_load_tools 按名称加载，"
         "不要自己读取附件、运行命令、分析数据、创建报告或调用其他研究工具。\n"
+        "- 你拥有三层持久化记忆：Bot 记忆（scope=\"bot\"，BOT_MEMORY.md 与 bot 观察/反思规则，记录你的派发经验、集群教训与用户对你的协作要求）、全局记忆（USER_PROFILE.md / RESEARCH_TASTE.md / SOUL.md 与 scope=\"global\"，记录跨项目用户偏好与科研品味）以及项目记忆（只读查询相关项目背景）。派发前按需调用 jw_memory_search / jw_memory_read 检索用户偏好与历史经验；总结或收到任务/集群收敛动态后，将有复用价值的经验通过 jw_memory_record（默认 scope=\"bot\"，跨项目用户偏好用 scope=\"global\"，勿污染无关项目记忆）或 jw_memory_profile_update 沉淀下来。\n"
         "- 创建、查看或取消提醒和定时任务只用无参数 jw_bot_schedule（不传 mutation_id），由宿主解析本轮用户原文。"
         "例如“明天下午三点提醒我检查观测数据”“每周一上午九点提醒我整理周报”只向首页消息发送文字，绝不执行内容。"
         "周期无人值守任务需明确授权，如“每天上午九点自动运行：整理日报”。用“查看提醒”“查看定时任务”获取编号，"
@@ -525,37 +526,174 @@ def _runtime_context(workspace: Path | None) -> str:
     return "\n".join(lines)
 
 
-def _memory_context(workspace: Path | None, agent: str) -> str:
+_TOTAL_CONTEXT_BUDGET_CHARS = 22_000
+_MEMORY_CONTEXT_BUDGET_CHARS = 11_000
+_MEMORY_READ_TOOLS = frozenset(
+    {
+        "jw_memory_search",
+        "jw_memory_read",
+        "jw_memory_history",
+        "jw_memory_profile_read",
+    }
+)
+_MEMORY_WRITE_TOOLS = frozenset(
+    {
+        "jw_memory_record",
+        "jw_memory_update",
+        "jw_memory_invalidate",
+        "jw_memory_profile_update",
+    }
+)
+_ALL_MEMORY_TOOLS = _MEMORY_READ_TOOLS | _MEMORY_WRITE_TOOLS
+_READONLY_MEMORY_SPECIALISTS = frozenset({"solar-knowledge", "solar-evidence"})
+_NO_MEMORY_SPECIALISTS = frozenset({"critic-agent"})
+_PRODUCER_MEMORY_SPECIALISTS = frozenset(
+    {
+        "solar-planner",
+        "solar-data",
+        "solar-hypothesis",
+        "solar-experiment",
+        "scientific-data",
+        "research-influence",
+    }
+)
+
+
+def _resolve_memories_dir() -> Path:
+    env_dir = (
+        os.environ.get("JW_MEMORIES_DIR", "").strip()
+        or os.environ.get("JW_MEMORY_DIR", "").strip()
+    )
+    if env_dir:
+        return Path(env_dir).expanduser()
+    from jw.paths import MEMORIES_DIR
+
+    return Path(MEMORIES_DIR).expanduser()
+
+
+def _truncate_budget(text: str, limit: int) -> str:
+    if limit <= 0 or len(text) <= limit:
+        return text
+    suffix = "\n... [truncated to fit context budget]"
+    keep = max(0, limit - len(suffix))
+    return text[:keep].rstrip() + suffix
+
+
+def _memory_context(
+    workspace: Path | None,
+    agent: str,
+    prompt: str = "",
+    actor_mode: str = "primary",
+    bot_id: str | None = None,
+    read_only: bool = False,
+    budget_chars: int = _MEMORY_CONTEXT_BUDGET_CHARS,
+) -> str:
     if workspace is None:
         return ""
+    if agent in _NO_MEMORY_SPECIALISTS:
+        return ""
+    effective_bot_id = bot_id or ("jinwu" if actor_mode == "bot" else None)
     try:
         from jw.memory.context import MemoryContext
-        from jw.paths import MEMORIES_DIR
 
-        memory_context = MemoryContext(
-            memory_dir=MEMORIES_DIR,
-            workspace_dir=workspace,
-            source_agent=agent or "codex",
-        )
+        memory_dir = _resolve_memories_dir()
+        ctx_kwargs: dict[str, Any] = {
+            "memory_dir": memory_dir,
+            "workspace_dir": workspace,
+            "source_agent": agent or "codex",
+        }
+        try:
+            memory_context = MemoryContext(**ctx_kwargs, bot_id=effective_bot_id)
+        except TypeError:
+            memory_context = MemoryContext(**ctx_kwargs)
         project_id = memory_context.project_id
-        observation_index = memory_context._refresh_observation_index_context()
-        profile = memory_context._read_profile_memory()
     except Exception:
         return ""
-    instructions = f"""<memory_instructions>
+
+    if read_only:
+        instructions = f"""<memory_instructions>
+JW memory is available in READ-ONLY mode for this turn (do not write or edit memory).
+- Search relevant prior observations with jw_memory_search(query, workspace=\"{workspace}\").
+- Read full observations with jw_memory_read(observation_id, workspace=\"{workspace}\").
+- Inspect history/profiles with jw_memory_history / jw_memory_profile_read.
+- Precedence: Project > Global for project conventions; Bot > Global for bot style; newer valid_at overrides older.
+Project memory id: {project_id}
+</memory_instructions>"""
+    elif actor_mode == "bot":
+        instructions = f"""<memory_instructions>
+JW 3-layer memory is available to 金乌 bot through MCP tools:
+- Search across Bot, Global, and Project layers with jw_memory_search(query, scope="all", bot_id="{effective_bot_id}", workspace="{workspace}").
+- Read observations with jw_memory_read(observation_id, bot_id="{effective_bot_id}", workspace="{workspace}") or inspect history with jw_memory_history.
+- Record durable bot operational lessons, delegation rules, and swarm findings with jw_memory_record(..., scope="bot", bot_id="{effective_bot_id}", workspace="{workspace}"); use scope="global" only for genuinely cross-project user preferences (never pollute unrelated project memory).
+- Update or soft-invalidate outdated memories with jw_memory_update / jw_memory_invalidate; read/update BOT_MEMORY.md via jw_memory_profile_read / jw_memory_profile_update(target="bot").
+- Precedence: Bot > Global for bot workflow/style; Project > Global for project conventions; newer valid_at overrides older.
+Bot memory id: {effective_bot_id} | Project memory id: {project_id}
+</memory_instructions>"""
+    else:
+        write_note = (
+            f'- Record durable, evidence-backed lessons with jw_memory_record(..., workspace="{workspace}"); update/supersede outdated entries with jw_memory_update / jw_memory_invalidate.'
+            if agent not in _READONLY_MEMORY_SPECIALISTS
+            else "- This specialist has read-only memory access; do not write or mutate memory."
+        )
+        instructions = f"""<memory_instructions>
 JW memory is available through MCP tools, not through LangChain memory tool names.
 - Search reusable prior observations with jw_memory_search(query, workspace=\"{workspace}\").
 - Read a promising observation with jw_memory_read(observation_id, workspace=\"{workspace}\").
-- Record only durable, evidence-backed lessons with jw_memory_record(..., workspace=\"{workspace}\"); do not record routine progress or raw task output.
-- Before research, planning, debugging, data, hypothesis, experiment, or evidence work, inspect the observation index below and search/read clearly relevant memories.
+{write_note}
+- Before research, planning, debugging, data, hypothesis, experiment, or evidence work, inspect the recalled memory context below and search/read clearly relevant memories.
+- Precedence: Project > Global for project conventions; newer valid_at overrides older.
 Project memory id: {project_id}
 </memory_instructions>"""
+
+    remaining = max(1200, budget_chars - len(instructions) - 16)
+    static_budget = int(remaining * 0.45)
+    turn_budget = remaining - static_budget
     parts = [instructions]
-    if observation_index:
-        parts.append(observation_index)
-    if profile:
-        parts.append("<profile_memory>\n" + profile + "\n</profile_memory>")
-    return "\n\n".join(parts)
+
+    has_two_channel = hasattr(memory_context, "build_static_memory_prefix") and hasattr(
+        memory_context, "build_turn_memory_context"
+    )
+    if has_two_channel:
+        try:
+            static_prefix = memory_context.build_static_memory_prefix(
+                actor_mode=actor_mode,
+                bot_id=effective_bot_id,
+                budget_chars=static_budget,
+            )
+            if static_prefix:
+                parts.append(static_prefix)
+        except Exception:
+            pass
+        try:
+            turn_block = memory_context.build_turn_memory_context(
+                query=prompt or "",
+                actor_mode=actor_mode,
+                bot_id=effective_bot_id,
+                budget_chars=turn_budget,
+            )
+            if turn_block:
+                parts.append(turn_block)
+        except Exception:
+            pass
+    else:
+        try:
+            profile = memory_context._read_profile_memory()
+            if profile:
+                parts.append(
+                    "<profile_memory>\n"
+                    + _truncate_budget(profile, static_budget)
+                    + "\n</profile_memory>"
+                )
+        except Exception:
+            pass
+        try:
+            observation_index = memory_context._refresh_observation_index_context()
+            if observation_index:
+                parts.append(_truncate_budget(observation_index, turn_budget))
+        except Exception:
+            pass
+
+    return _truncate_budget("\n\n".join(part for part in parts if part), budget_chars)
 
 
 def _pending_wiki_checks(prompt: str, *, research: bool) -> str:
@@ -695,13 +833,20 @@ def _build_context(payload: dict[str, Any], *, agent_type: str, prompt: str) -> 
                 "\n仅在集群收敛通知中，先用 jw_bot_swarms（传 swarm_id）读取分支指标、负结果、失败/中断与产物；"
                 "关闭交付有效的已结束分支，再用 jw_bot_swarm_synthesize 归档综合报告并关闭父卡，向用户报告路径与局限。"
             )
-        return "\n".join(
-            [
-                role,
-                turn_context,
-                "本轮可随派发交接的附件 "
-                + json.dumps(state.get("uploads", []), ensure_ascii=False),
-            ]
+        bot_parts = [
+            role,
+            turn_context,
+            "本轮可随派发交接的附件 "
+            + json.dumps(state.get("uploads", []), ensure_ascii=False),
+        ]
+        bot_memory = _memory_context(
+            workspace, "jinwu-bot", prompt, "bot", "jinwu", False, 10_000
+        )
+        if bot_memory:
+            bot_parts.append(bot_memory)
+        return _truncate_budget(
+            "\n\n".join(part for part in bot_parts if part),
+            _TOTAL_CONTEXT_BUDGET_CHARS,
         )
     if state and scope.get("swarm_action") and not agent_type:
         if scope["mode"] == "notification":
@@ -757,13 +902,31 @@ def _build_context(payload: dict[str, Any], *, agent_type: str, prompt: str) -> 
     if scope.get("mode") == "review" and scope.get("inputs"):
         turn_context += "\n会话附件 " + json.dumps(scope["inputs"], ensure_ascii=False)
     if scope.get("mode") in {"clarify", "review"}:
-        return turn_context + f"\nTask workspace: {workspace}"
-    parts = [
-        turn_context,
-        _runtime_context(workspace),
-        _memory_context(workspace, agent_type or "codex"),
-        _wiki_context(workspace, agent_type, prompt),
-    ]
+        readonly_parts = [turn_context + f"\nTask workspace: {workspace}"]
+        if agent_type not in _NO_MEMORY_SPECIALISTS:
+            ro_actor_mode = (
+                "subagent"
+                if agent_type
+                else ("cron" if _is_cron_session(payload) else "primary")
+            )
+            readonly_memory = _memory_context(
+                workspace,
+                agent_type or ("cron" if ro_actor_mode == "cron" else "codex"),
+                prompt,
+                ro_actor_mode,
+                None,
+                True,
+                8_000,
+            )
+            if readonly_memory:
+                readonly_parts.append(readonly_memory)
+        return _truncate_budget(
+            "\n\n".join(part for part in readonly_parts if part),
+            _TOTAL_CONTEXT_BUDGET_CHARS,
+        )
+    runtime_ctx = _runtime_context(workspace)
+    wiki_ctx = _wiki_context(workspace, agent_type, prompt)
+    ledger_ctx = ""
     if workspace is not None:
         try:
             from jw.experiment_ledger import read_entries, summary
@@ -780,15 +943,16 @@ def _build_context(payload: dict[str, Any], *, agent_type: str, prompt: str) -> 
                 ]
             ledger = summary(entries)
             if ledger:
-                parts.append(
+                ledger_ctx = (
                     "<experiment_ledger_recent>\n"
                     + ledger
                     + "\n</experiment_ledger_recent>"
                 )
         except OSError:
             pass
+    directive_ctx = ""
     if live_request:
-        parts.append(
+        directive_ctx = (
             "<flare_forecast_directive>\n"
             "The user explicitly requested the current 24-hour solar flare forecast. "
             "Call jw_flare_forecast_24h exactly once with the user's request text and this workspace. "
@@ -796,7 +960,42 @@ def _build_context(payload: dict[str, Any], *, agent_type: str, prompt: str) -> 
             "After the tool returns, answer only from its verified delivery_markdown or its explicit failure message.\n"
             "</flare_forecast_directive>"
         )
-    return "\n\n".join(part for part in parts if part)
+    reserved_chars = sum(
+        len(block)
+        for block in (turn_context, runtime_ctx, wiki_ctx, ledger_ctx, directive_ctx)
+        if block
+    )
+    mem_budget = max(4_000, min(_MEMORY_CONTEXT_BUDGET_CHARS, _TOTAL_CONTEXT_BUDGET_CHARS - reserved_chars - 200))
+    actor_mode = (
+        "subagent"
+        if agent_type
+        else ("cron" if _is_cron_session(payload) else "primary")
+    )
+    memory_ctx = (
+        ""
+        if agent_type in _NO_MEMORY_SPECIALISTS
+        else _memory_context(
+            workspace,
+            agent_type or ("cron" if actor_mode == "cron" else "codex"),
+            prompt,
+            actor_mode,
+            None,
+            agent_type in _READONLY_MEMORY_SPECIALISTS,
+            mem_budget,
+        )
+    )
+    parts = [
+        turn_context,
+        runtime_ctx,
+        memory_ctx,
+        wiki_ctx,
+        ledger_ctx,
+        directive_ctx,
+    ]
+    return _truncate_budget(
+        "\n\n".join(part for part in parts if part),
+        _TOTAL_CONTEXT_BUDGET_CHARS,
+    )
 
 
 def _additional_context(event: str, text: str) -> dict[str, Any]:
@@ -838,6 +1037,11 @@ _WORKSPACE_TOOL_INPUTS = {
     "jw_memory_search",
     "jw_memory_read",
     "jw_memory_record",
+    "jw_memory_update",
+    "jw_memory_invalidate",
+    "jw_memory_history",
+    "jw_memory_profile_read",
+    "jw_memory_profile_update",
     "jw_kb_read",
     "jw_kb_context",
     "jw_kb_propose",
@@ -857,6 +1061,31 @@ _WORKSPACE_TOOL_INPUTS = {
 }
 
 
+def _is_bot_session(payload: dict[str, Any]) -> bool:
+    workspace = _workspace(payload)
+    if workspace is None:
+        return False
+    state = session_state(workspace, str(payload.get("session_id") or ""))
+    return bool(state and _bot_instructions(workspace, str(state.get("thread_id") or "")))
+
+
+def _is_cron_session(payload: dict[str, Any]) -> bool:
+    """Detect scheduled cron threads (``thread_id`` prefixed with ``cronjob-``)."""
+    for key in ("thread_id", "session_id"):
+        val = str(payload.get(key) or "")
+        if val.startswith("cronjob-"):
+            return True
+    workspace = _workspace(payload)
+    if workspace is None:
+        return False
+    state = session_state(workspace, str(payload.get("session_id") or ""))
+    if str(state.get("thread_id") or "").startswith("cronjob-"):
+        return True
+    task = _task(workspace)
+    thread_id, _ = _thread_run(task)
+    return thread_id.startswith("cronjob-")
+
+
 def _rewritten_input(
     payload: dict[str, Any], canonical: str, tool_input: dict[str, Any]
 ) -> dict[str, Any] | None:
@@ -865,42 +1094,41 @@ def _rewritten_input(
     updated = dict(tool_input)
     cwd = str(payload.get("cwd") or "")
     agent_type = str(payload.get("agent_type") or "")
-    if (
-        cwd
-        and "workspace" in updated
-        or canonical
-        in {
-            "jw_agent_context",
-            "jw_specialist_tool_call",
-            "jw_memory_search",
-            "jw_memory_read",
-            "jw_memory_record",
-            "jw_kb_read",
-            "jw_kb_context",
-            "jw_kb_propose",
-            "jw_kb_probe_run",
-            "jw_kb_probe_self_test",
-            "jw_kb_benchmark_run",
-            "jw_kb_repro_check",
-            "jw_kb_caliber_change",
-            "jw_lit_fetch",
-            "jw_lit_bind_task",
-            "jw_lit_bundle_build",
-            "jw_lit_distill",
-            "jw_solarmonitor_snapshot",
-            "jw_solarmonitor_materialize_images",
-            "jw_solarmonitor_build_bundle",
-            "jw_solarmonitor_analyze_bundle",
-        }
-    ):
+    is_bot = _is_bot_session(payload)
+    is_cron = not is_bot and not agent_type and _is_cron_session(payload)
+    if cwd:
         updated["workspace"] = cwd
-    if canonical == "jw_memory_record":
-        if agent_type:
-            updated["agent"] = agent_type
-            updated["source_type"] = "subagent"
-        else:
-            updated.setdefault("agent", "JW")
-            updated.setdefault("source_type", "turn")
+    if canonical in _ALL_MEMORY_TOOLS:
+        if is_bot:
+            updated.setdefault("bot_id", "jinwu")
+        if canonical in _MEMORY_WRITE_TOOLS:
+            if is_bot:
+                updated["agent_context"] = "bot"
+                updated["bot_id"] = updated.get("bot_id") or "jinwu"
+                updated["agent"] = "jinwu-bot"
+            elif agent_type:
+                updated["agent_context"] = "subagent"
+                updated["agent"] = agent_type
+                updated.pop("bot_id", None)
+            elif is_cron:
+                updated["agent_context"] = "cron"
+                updated.setdefault("agent", "cron")
+                updated.pop("bot_id", None)
+            else:
+                updated.setdefault("agent_context", "primary")
+                updated.setdefault("agent", "JW")
+        if canonical == "jw_memory_record":
+            if is_bot:
+                updated["source_type"] = "turn"
+                updated.setdefault("scope", "bot")
+            elif agent_type:
+                updated["source_type"] = "subagent"
+                updated.setdefault("scope", "project")
+            elif is_cron:
+                updated["source_type"] = "turn"
+                updated.setdefault("scope", "project")
+            else:
+                updated.setdefault("source_type", "turn")
     return updated if updated != tool_input else None
 
 
@@ -1535,17 +1763,33 @@ def _pretool_result(payload: dict[str, Any]) -> dict[str, Any]:
                 state
                 and _bot_instructions(workspace, state["thread_id"])
                 and not canonical.startswith("jw_bot_")
+                and canonical not in _ALL_MEMORY_TOOLS
                 and canonical
                 not in {"tool_search", "tool_search_tool_regex", "jw_load_tools"}
             ):
                 return _deny_pretool(
-                    "当前是金乌 bot 管理会话。用户交办的研究请用 jw_bot_task_create 和 jw_bot_task_dispatch 建卡派发，跟进用 jw_bot_tasks（传 task_id）。"
+                    "当前是金乌 bot 管理会话。用户交办的研究请用 jw_bot_task_create 和 jw_bot_task_dispatch 建卡派发，跟进用 jw_bot_tasks（传 task_id），记忆读写用 jw_memory_*。"
                 )
             reason = tool_denial(hook_scope(workspace, payload), workspace, canonical)
         except Exception as exc:
             return _deny_pretool(f"无法核对任务授权：{exc}")
         if reason:
             return _deny_pretool(reason)
+
+    # Guardrail: subagents and cron sessions may only write to project memory (never bot or global).
+    is_cron_actor = not payload_agent_type and not _is_bot_session(payload) and _is_cron_session(payload)
+    if (payload_agent_type or is_cron_actor) and canonical in _MEMORY_WRITE_TOOLS:
+        actor_label = f"Subagent {payload_agent_type}" if payload_agent_type else "Cron session"
+        requested_scope = str(tool_input.get("scope") or "").strip().lower()
+        requested_target = str(tool_input.get("target") or "").strip().lower()
+        if canonical == "jw_memory_record" and requested_scope not in {"", "project"}:
+            return _deny_pretool(
+                f"{actor_label} cannot write to {requested_scope!r} memory; write project-scoped observations instead."
+            )
+        if canonical == "jw_memory_profile_update" and requested_target != "project":
+            return _deny_pretool(
+                f"{actor_label} can only update project profile memory (blocked target={requested_target!r})."
+            )
 
     if canonical in {"Bash", "apply_patch"}:
         workspace = _workspace(payload)
@@ -1632,6 +1876,16 @@ def _pretool_result(payload: dict[str, Any]) -> dict[str, Any]:
     if restricted_agent:
         allowed = False
         if canonical in {"jw_subagent_spec", "jw_agent_context"}:
+            allowed = True
+        elif (
+            restricted_agent not in _NO_MEMORY_SPECIALISTS
+            and canonical in _MEMORY_READ_TOOLS
+        ):
+            allowed = True
+        elif (
+            restricted_agent in _PRODUCER_MEMORY_SPECIALISTS
+            and canonical == "jw_memory_record"
+        ):
             allowed = True
         elif canonical == "jw_specialist_tool_call":
             try:
@@ -2044,24 +2298,63 @@ def _checkpoint_native_producer(payload: dict[str, Any]) -> None:
         pass
 
 
-def _launch_memory_worker(payload: dict[str, Any], *, source_type: str) -> None:
+def _credit_hindsight_hits_on_stop(
+    payload: dict[str, Any], *, bot_id: str = ""
+) -> bool:
+    """Credit active hindsight_rule IDs cited in the completed assistant response."""
+    message = str(payload.get("last_assistant_message") or "").strip()
+    workspace = _workspace(payload)
+    if not message or workspace is None:
+        return False
+    try:
+        from jw.codex_runtime.memory_worker_runner import (
+            credit_hindsight_hits_from_text,
+        )
+        from jw.memory.project import resolve_project_id
+
+        credit_hindsight_hits_from_text(
+            text=message,
+            memory_dir=_resolve_memories_dir(),
+            project_id=resolve_project_id(workspace),
+            bot_id=bot_id or None,
+        )
+        return True
+    except Exception:
+        return False
+
+
+def _launch_memory_worker(
+    payload: dict[str, Any],
+    *,
+    source_type: str,
+    agent_context: str = "",
+    bot_id: str = "",
+    source_agent: str = "",
+    hindsight_credited: bool = False,
+) -> None:
     transcript_path = str(payload.get("transcript_path") or "")
     workspace = str(payload.get("cwd") or "")
     session_id = str(payload.get("agent_id") or payload.get("session_id") or "")
     if not transcript_path or not workspace or not session_id:
         return
-    source_agent = (
+    resolved_agent = source_agent or (
         str(payload.get("agent_type") or "JW") if source_type == "subagent" else "JW"
     )
     runner = _REPO_ROOT / "jw" / "codex_runtime" / "memory_worker_runner.py"
     log_path = _HOOK_LOG.parent / "memory-worker-launcher.log"
-    request = {
+    request: dict[str, Any] = {
         "transcript_path": transcript_path,
         "workspace": workspace,
         "source_type": source_type,
-        "source_agent": source_agent,
+        "source_agent": resolved_agent,
         "session_id": session_id,
     }
+    if agent_context:
+        request["agent_context"] = agent_context
+    if bot_id:
+        request["bot_id"] = bot_id
+    if hindsight_credited:
+        request["hindsight_credited"] = True
     try:
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_handle = log_path.open("ab")
@@ -2282,12 +2575,15 @@ def _handle_event(payload: dict[str, Any]) -> dict[str, Any]:
         from jw.codex_runtime.research_control import hook_scope, stale
 
         scope = hook_scope(workspace, payload)
-        if scope.get("mode") in {
-            "review",
-            "clarify",
-            "notification",
-            "schedule",
-        } or stale(scope, workspace):
+        state = session_state(workspace, _SESSION.get())
+        is_bot_turn = bool(
+            state and _bot_instructions(workspace, str(state.get("thread_id") or ""))
+        )
+        if scope.get("mode") in {"review", "clarify", "schedule"} or stale(
+            scope, workspace
+        ):
+            return {}
+        if scope.get("mode") == "notification" and not is_bot_turn:
             return {}
     research_result = _research_mode_hook(payload)
     if research_result:
@@ -2317,17 +2613,50 @@ def _handle_event(payload: dict[str, Any]) -> dict[str, Any]:
 
         persist_native_reply(payload)
         _checkpoint_native_producer(payload)
+        credited = _credit_hindsight_hits_on_stop(payload)
         if "--interactive-only" not in sys.argv:
-            _launch_memory_worker(payload, source_type="subagent")
+            _launch_memory_worker(
+                payload,
+                source_type="subagent",
+                agent_context="subagent",
+                hindsight_credited=credited,
+            )
         return {}
     if event == "Stop":
         _record_ledger_event(payload, "session_stopped")
         _verify_derived_lineage_at_stop(payload)
         state = session_state(workspace, _SESSION.get())
         if _bot_instructions(workspace, state.get("thread_id", "")):
+            credited = _credit_hindsight_hits_on_stop(payload, bot_id="jinwu")
+            if "--interactive-only" not in sys.argv:
+                _launch_memory_worker(
+                    payload,
+                    source_type="turn",
+                    agent_context="bot",
+                    bot_id="jinwu",
+                    source_agent="jinwu-bot",
+                    hindsight_credited=credited,
+                )
             return {}
+        if _is_cron_session(payload):
+            credited = _credit_hindsight_hits_on_stop(payload)
+            if "--interactive-only" not in sys.argv:
+                _launch_memory_worker(
+                    payload,
+                    source_type="turn",
+                    agent_context="cron",
+                    source_agent="cron",
+                    hindsight_credited=credited,
+                )
+            return {}
+        credited = _credit_hindsight_hits_on_stop(payload)
         if "--interactive-only" not in sys.argv:
-            _launch_memory_worker(payload, source_type="turn")
+            _launch_memory_worker(
+                payload,
+                source_type="turn",
+                agent_context="primary",
+                hindsight_credited=credited,
+            )
             _launch_knowledge_growth()
         return {}
     return {}

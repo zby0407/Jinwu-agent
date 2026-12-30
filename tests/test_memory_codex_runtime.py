@@ -53,7 +53,22 @@ class _Client:
     async def request(self, method, params):
         self.requests.append((method, params))
         if method == "config/read":
-            return {"config": {"mcp_servers": {"jw": {}, "user-tools": {}}}}
+            return {
+                "config": {
+                    "mcp_servers": {
+                        "jw": {
+                            "command": "/usr/bin/python3",
+                            "args": ["-m", "jw.codex_runtime.mcp_bridge"],
+                            "url": None,
+                        },
+                        "user-tools": {
+                            "url": "https://example.test/mcp",
+                            "command": None,
+                        },
+                        "transportless": {},
+                    }
+                }
+            }
         if method == "thread/start":
             return {"thread": {"id": "thread-test"}}
         if method == "turn/start":
@@ -127,9 +142,19 @@ async def test_execute_agent_isolates_thread_and_dispatches_only_scoped_tools(
     assert params["config"]["features"]["hooks"] is False
     assert params["config"]["features"]["multi_agent_v2"] is False
     assert params["config"]["mcp_servers"] == {
-        "jw": {"enabled": False},
-        "user-tools": {"enabled": False},
+        "jw": {
+            "command": "/usr/bin/python3",
+            "args": ["-m", "jw.codex_runtime.mcp_bridge"],
+            "enabled": False,
+        },
+        "user-tools": {
+            "url": "https://example.test/mcp",
+            "enabled": False,
+        },
     }
+    for server_cfg in params["config"]["mcp_servers"].values():
+        assert server_cfg["enabled"] is False
+        assert server_cfg.get("command") or server_cfg.get("url")
     assert params["dynamicTools"][0]["name"] == "read_memory"
 
 

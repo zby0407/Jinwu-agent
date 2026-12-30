@@ -47,7 +47,7 @@ def _observation_linking_enabled() -> bool:
 
 def _memory_worker_graph_id(source_type: MemorySourceType) -> str:
     match source_type:
-        case MemorySourceType.TURN:
+        case MemorySourceType.TURN | MemorySourceType.PRE_COMPRESS | MemorySourceType.DELEGATION:
             return TURN_MEMORY_WORKER_GRAPH_ID
         case MemorySourceType.SUBAGENT:
             return SUBAGENT_MEMORY_WORKER_GRAPH_ID
@@ -55,7 +55,30 @@ def _memory_worker_graph_id(source_type: MemorySourceType) -> str:
             raise ValueError(f"Unsupported memory source type: {source_type!r}")
 
 
-def _memory_worker_user_prompt(context: MemorySourceContext) -> str:
+def _memory_worker_user_prompt(
+    context: MemorySourceContext,
+    *,
+    agent_context: str = "",
+    bot_id: str | None = None,
+    raw_source_type: str = "",
+) -> str:
+    if raw_source_type == "pre_compress" or agent_context == "pre_compress":
+        scope_line = f"Bot id: {bot_id}\n" if bot_id else ""
+        return (
+            "Flush high-value unsaved memory before context compaction.\n\n"
+            f"Source agent: {context.source_agent}\n"
+            f"Source session: {context.session_id}\n"
+            f"{scope_line}\n"
+            f"Recent trajectory:\n{_trajectory_for_prompt(context.trajectory)}"
+        )
+    if agent_context == "bot" or bot_id:
+        return (
+            "Review this completed 金乌 bot turn.\n\n"
+            f"Bot id: {bot_id or 'jinwu'}\n"
+            f"Source agent: {context.source_agent}\n"
+            f"Source session: {context.session_id}\n\n"
+            f"Turn trajectory:\n{_trajectory_for_prompt(context.trajectory)}"
+        )
     match context.source_type:
         case MemorySourceType.TURN:
             return (
@@ -87,8 +110,13 @@ def _worker_workspace_dir(workspace_dir: str | Path) -> str:
     return str(Path(workspace_dir).expanduser().resolve())
 
 
-def _memory_worker_metadata(context: MemorySourceContext) -> dict[str, str]:
-    return {
+def _memory_worker_metadata(
+    context: MemorySourceContext,
+    *,
+    agent_context: str = "",
+    bot_id: str | None = None,
+) -> dict[str, str]:
+    meta = {
         "run_kind": f"jwmemory_{context.source_type.value}_worker",
         "source_session_id": context.session_id,
         "source_agent": context.source_agent,
@@ -96,6 +124,11 @@ def _memory_worker_metadata(context: MemorySourceContext) -> dict[str, str]:
         "trajectory_digest": context.trajectory_digest,
         "workspace_dir": _worker_workspace_dir(context.workspace_dir),
     }
+    if agent_context:
+        meta["agent_context"] = agent_context
+    if bot_id:
+        meta["bot_id"] = bot_id
+    return meta
 
 
 def _memory_worker_run_payload(
@@ -140,20 +173,32 @@ def memory_worker_launch_request(
 
 
 def _observation_linker_user_prompt(context: ObservationLinkerContext) -> str:
-    payload = {
+    payload: dict[str, object] = {
         "project_id": context.project_id,
         "new_observation_ids": sorted(context.observation_ids),
     }
+    if context.bot_id:
+        payload["bot_id"] = context.bot_id
+    if context.scope:
+        payload["scope"] = context.scope
     prompt = (
         "Link newly recorded observations when there is a strong reusable "
         "relationship.\n\n"
         f"{json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True)}"
     )
-    observation_index = build_observation_linker_index_context(
-        memory_dir=context.memory_dir,
-        project_id=context.project_id,
-        exclude_ids=context.observation_ids,
-    )
+    try:
+        observation_index = build_observation_linker_index_context(
+            memory_dir=context.memory_dir,
+            project_id=context.project_id,
+            exclude_ids=context.observation_ids,
+            bot_id=context.bot_id,
+        )
+    except TypeError:
+        observation_index = build_observation_linker_index_context(
+            memory_dir=context.memory_dir,
+            project_id=context.project_id,
+            exclude_ids=context.observation_ids,
+        )
     if observation_index:
         prompt += f"\n\n{observation_index}"
     return prompt
@@ -162,12 +207,17 @@ def _observation_linker_user_prompt(context: ObservationLinkerContext) -> str:
 def _observation_linker_metadata(
     context: ObservationLinkerContext,
 ) -> dict[str, str]:
-    return {
+    meta = {
         "run_kind": "jwmemory_observation_linker",
         "project_id": context.project_id,
         "observation_count": str(len(context.observation_ids)),
         "workspace_dir": str(context.workspace_dir.expanduser().resolve()),
     }
+    if context.bot_id:
+        meta["bot_id"] = context.bot_id
+    if context.scope:
+        meta["scope"] = context.scope
+    return meta
 
 
 def _observation_linker_run_payload(
@@ -247,13 +297,20 @@ def _observation_linker_launch_hooks(memory_dir: str | Path) -> BackgroundRunHoo
 def _memory_worker_launch_hooks(
     memory_dir: str | Path,
     *,
+    project_id: str | None = None,
+    bot_id: str | None = None,
     on_worker_finished: MemoryWorkerFinishedHook | None = None,
     on_worker_aborted: MemoryWorkerAbortedHook | None = None,
 ) -> BackgroundRunHooks:
     before_outputs: dict[str, MemoryOutputSnapshot] = {}
 
     def on_before_run(_thread_id: str) -> None:
-        before_outputs["value"] = snapshot_memory_outputs(memory_dir)
+        try:
+            before_outputs["value"] = snapshot_memory_outputs(
+                memory_dir, project_id=project_id, bot_id=bot_id
+            )
+        except TypeError:
+            before_outputs["value"] = snapshot_memory_outputs(memory_dir)
 
     def on_started(run: BackgroundRun) -> None:
         mark_memory_worker_started(
@@ -297,8 +354,10 @@ def launch_memory_worker(
 
     return enqueue_worker(
         context,
+        external_linker_scheduler=on_worker_finished is not None,
         hooks=_memory_worker_launch_hooks(
             context.memory_dir,
+            project_id=context.project_id,
             on_worker_finished=on_worker_finished,
             on_worker_aborted=on_worker_aborted,
         ),

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Literal
 
 from .observations.store import read_observation_document, related_observation_entries
-from .types import ObservationRelation
+from .types import MemoryScope, ObservationRelation, sanitize_bot_id
 
 MemoryActivityPhase = Literal["worker", "linker"]
 ObservationRelationKey = tuple[str, str, ObservationRelation]
@@ -109,18 +109,75 @@ def _observation_relation_key(
     return (source_id, target_id, relation)
 
 
+def _iter_scoped_markdown_files(
+    root: Path,
+    *,
+    subdir: Literal["profile", "observations"],
+    scope: MemoryScope | str | None = None,
+    project_id: str | None = None,
+    bot_id: str | None = None,
+) -> list[Path]:
+    """Return markdown files under ``subdir`` restricted to the requested scope(s)."""
+    base = root / subdir
+    if not base.exists():
+        return []
+    if scope is None and project_id is None and bot_id is None:
+        return [p for p in base.rglob("*.md") if p.is_file()]
+
+    scope_enum = MemoryScope(scope) if scope is not None else None
+    files: list[Path] = []
+
+    def _add_glob(directory: Path, pattern: str = "*.md") -> None:
+        if directory.is_dir():
+            files.extend(p for p in directory.glob(pattern) if p.is_file())
+
+    if scope_enum == MemoryScope.GLOBAL:
+        if subdir == "profile":
+            _add_glob(base, "*.md")
+        else:
+            _add_glob(base / "global", "*.md")
+        return files
+
+    if scope_enum == MemoryScope.PROJECT:
+        if project_id:
+            _add_glob(base / "projects" / project_id, "*.md")
+        return files
+
+    if scope_enum == MemoryScope.BOT:
+        safe_bot = sanitize_bot_id(bot_id)
+        _add_glob(base / "bots" / safe_bot, "*.md")
+        return files
+
+    # scope is None, but project_id and/or bot_id was passed:
+    # Include global + ONLY the specified project_id / bot_id (never other projects/bots!).
+    if subdir == "profile":
+        _add_glob(base, "*.md")
+    else:
+        _add_glob(base / "global", "*.md")
+    if project_id:
+        _add_glob(base / "projects" / project_id, "*.md")
+    if bot_id:
+        _add_glob(base / "bots" / sanitize_bot_id(bot_id), "*.md")
+    return files
+
+
 def snapshot_observation_relations(
     memory_dir: str | Path,
+    *,
+    scope: MemoryScope | str | None = None,
+    project_id: str | None = None,
+    bot_id: str | None = None,
 ) -> ObservationRelationSnapshot:
     root = Path(memory_dir).expanduser()
-    observation_root = root / "observations"
     relation_keys: set[ObservationRelationKey] = set()
-    if not observation_root.exists():
-        return frozenset()
 
-    for path in observation_root.rglob("*.md"):
-        if not path.is_file():
-            continue
+    for path in _iter_scoped_markdown_files(
+        root,
+        subdir="observations",
+        scope=scope,
+        project_id=project_id,
+        bot_id=bot_id,
+    ):
         document = read_observation_document(path)
         if document is None:
             continue
@@ -142,25 +199,36 @@ def snapshot_observation_relations(
     return frozenset(relation_keys)
 
 
-def snapshot_memory_outputs(memory_dir: str | Path) -> MemoryOutputSnapshot:
+def snapshot_memory_outputs(
+    memory_dir: str | Path,
+    *,
+    scope: MemoryScope | str | None = None,
+    project_id: str | None = None,
+    bot_id: str | None = None,
+) -> MemoryOutputSnapshot:
     root = Path(memory_dir).expanduser()
-    profile_root = root / "profile"
-    observation_root = root / "observations"
 
     profile_files: dict[str, str] = {}
-    if profile_root.exists():
-        for path in profile_root.rglob("*.md"):
-            if not path.is_file():
-                continue
-            digest = _file_digest(path)
-            if digest is not None:
-                profile_files[_relative_memory_path(path, root)] = digest
+    for path in _iter_scoped_markdown_files(
+        root,
+        subdir="profile",
+        scope=scope,
+        project_id=project_id,
+        bot_id=bot_id,
+    ):
+        digest = _file_digest(path)
+        if digest is not None:
+            profile_files[_relative_memory_path(path, root)] = digest
 
     observation_files: set[str] = set()
-    if observation_root.exists():
-        for path in observation_root.rglob("*.md"):
-            if path.is_file():
-                observation_files.add(_relative_memory_path(path, root))
+    for path in _iter_scoped_markdown_files(
+        root,
+        subdir="observations",
+        scope=scope,
+        project_id=project_id,
+        bot_id=bot_id,
+    ):
+        observation_files.add(_relative_memory_path(path, root))
 
     return MemoryOutputSnapshot(
         profile_files=profile_files,

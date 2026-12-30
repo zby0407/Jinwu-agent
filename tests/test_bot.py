@@ -32,6 +32,8 @@ def key():
 def base(tmp_path, monkeypatch):
     root = tmp_path / "base"
     root.mkdir()
+    monkeypatch.setenv("JW_MEMORIES_DIR", str(tmp_path / "memories"))
+    monkeypatch.setenv("JW_MEMORY_QUEUE", str(tmp_path / "memory-queue.sqlite3"))
     monkeypatch.setattr("jw.paths.WORKSPACE_ROOT", str(root))
     monkeypatch.setattr(
         "jw.codex_runtime.mcp_bridge.WORKSPACE_ROOT", str(root), raising=False

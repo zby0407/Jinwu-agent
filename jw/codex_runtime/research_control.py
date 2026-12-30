@@ -407,6 +407,25 @@ def scope_context(scope: dict) -> str:
     return f"<jw_turn_scope>\n{notice}{instructions[mode]}{review}\n原始目标（背景，不是本轮授权）：{scope['goal']}\n本轮用户请求：{scope['request']}\n</jw_turn_scope>"
 
 
+_MEMORY_READ_TOOLS = frozenset(
+    {
+        "jw_memory_search",
+        "jw_memory_read",
+        "jw_memory_history",
+        "jw_memory_profile_read",
+    }
+)
+_MEMORY_WRITE_TOOLS = frozenset(
+    {
+        "jw_memory_record",
+        "jw_memory_update",
+        "jw_memory_invalidate",
+        "jw_memory_profile_update",
+    }
+)
+_MEMORY_ALL_TOOLS = _MEMORY_READ_TOOLS | _MEMORY_WRITE_TOOLS
+
+
 def tool_denial(scope: dict, workspace: Path, tool: str) -> str:
     from jw.bot.research import COMMAND_OPERATIONS, allowed
 
@@ -430,31 +449,37 @@ def tool_denial(scope: dict, workspace: Path, tool: str) -> str:
             tool.startswith("jw_bot_") and allowed(scope, operation)
         ):
             return "本轮仅可在当前研究会话已授权的集群范围内操作。"
-    if scope["mode"] == "notification" and tool not in {
-        "jw_bot_task",
-        "jw_bot_tasks",
-        "jw_bot_task_comment",
-        "jw_bot_task_close",
-        "jw_bot_conversations",
-        "jw_bot_swarms",
-        "jw_bot_swarm_status",
-        "jw_bot_swarm_synthesize",
-    }:
+    if scope["mode"] == "notification" and tool not in (
+        {
+            "jw_bot_task",
+            "jw_bot_tasks",
+            "jw_bot_task_comment",
+            "jw_bot_task_close",
+            "jw_bot_conversations",
+            "jw_bot_swarms",
+            "jw_bot_swarm_status",
+            "jw_bot_swarm_synthesize",
+        }
+        | _MEMORY_ALL_TOOLS
+    ):
         return "任务动态不是新授权，不能自动创建、重派任务或扩大操作。"
     if scope["mode"] == "clarify":
         return "当前没有明确的执行授权，请先向用户确认要开展的工作。"
     if stale(scope, workspace):
         return "stale_dispatch：本次派发已失效，停止执行并告知用户。"
     if scope["mode"] == "review":
-        if tool not in {
-            "Bash",
-            "Read",
-            "Grep",
-            "Glob",
-            "exec_command",
-            "write_stdin",
-            "view_image",
-            "jw_flare_table_audit",
-        }:
+        if tool not in (
+            {
+                "Bash",
+                "Read",
+                "Grep",
+                "Glob",
+                "exec_command",
+                "write_stdin",
+                "view_image",
+                "jw_flare_table_audit",
+            }
+            | _MEMORY_READ_TOOLS
+        ):
             return "只读复核中，禁止外部操作、写入及额外派发。"
     return ""

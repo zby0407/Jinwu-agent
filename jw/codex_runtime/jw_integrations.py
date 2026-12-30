@@ -181,7 +181,15 @@ def sync_jw_agents(
             "- First call `jw_subagent_spec` for this exact agent name to inspect the starting schemas and load the specialist caller. Request another stage or exact tool with group; group=all includes the complete role and schemas.",
             "- Invoke the specialist capabilities listed below through `jw_specialist_tool_call` with this exact agent name. The JW MCP bridge enforces this whitelist server-side.",
             "- Use native Codex workspace/file tools only for ordinary workspace operations that are not specialist capabilities.",
-            "- Use JW memory and LLM-Wiki MCP tools for shared memory/knowledge: search relevant context before substantive work, and record durable reusable findings with the appropriate write/propose tool.",
+            *(
+                []
+                if name == "critic-agent"
+                else [
+                    "- Use read-only JW memory and LLM-Wiki MCP tools (`jw_memory_search`, `jw_memory_read`, `jw_memory_history`) to inspect relevant context before substantive work; do not write memory."
+                    if name in {"solar-knowledge", "solar-evidence"}
+                    else "- Use JW memory and LLM-Wiki MCP tools for shared memory/knowledge: search relevant context before substantive work, and record durable reusable findings with the appropriate write/propose tool."
+                ]
+            ),
             "- Workspace contract: inputs/ is source material, work/ is active scratch and code, and deliverables/ is only for files intentionally delivered to the user. Do not create extra top-level archive/backup/version folders; use the task's native git history and never run destructive git operations.",
             "- Preserve provenance, distinguish canonical knowledge from single-source literature and inference, and keep generated artifacts inside the assigned workspace unless explicitly instructed otherwise.",
         ]
@@ -408,7 +416,7 @@ def sync_jw_hooks(
                         {
                             "type": "command",
                             "command": command,
-                            "additionalContextLimit": 9000,
+                            "additionalContextLimit": 24000,
                             "timeout": 10,
                         }
                     ],
@@ -420,7 +428,7 @@ def sync_jw_hooks(
                         {
                             "type": "command",
                             "command": command,
-                            "additionalContextLimit": 9000,
+                            "additionalContextLimit": 24000,
                             "timeout": 10,
                         }
                     ]
@@ -432,7 +440,7 @@ def sync_jw_hooks(
                         {
                             "type": "command",
                             "command": command,
-                            "additionalContextLimit": 9000,
+                            "additionalContextLimit": 24000,
                             "timeout": 10,
                         }
                     ]

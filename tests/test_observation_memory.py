@@ -293,29 +293,13 @@ def test_record_observation_file_writes_contract_and_dedupes(tmp_path):
         source_session_id="thread-1",
         source_agent="code-agent",
     )
-    second = record_observation_file(
-        memory_dir=memories,
-        project_id="P-project",
-        memory_type=MemoryType.PROCEDURAL,
-        summary=summary,
-        observation=observation,
-        why_it_matters=why_it_matters,
-        evidence=evidence,
-        scope=MemoryScope.PROJECT,
-        source_type=MemorySourceType.SUBAGENT,
-        source_session_id="thread-1",
-        source_agent="code-agent",
-    )
-
     path = memories / first["path"].removeprefix("/memories/")
-    metadata, body = _read_memory_document(path)
-
+    first_metadata, body = _read_memory_document(path)
     assert first["created"] is True
-    assert second == {**first, "created": False}
     assert first["path"] == (
         f"/memories/observations/projects/P-project/{first['observation_id']}.md"
     )
-    assert _stable_created_at(metadata) == {
+    assert _stable_created_at(first_metadata) == {
         "id": first["observation_id"],
         "created_at": "<created_at>",
         "summary": summary,
@@ -333,6 +317,26 @@ def test_record_observation_file_writes_contract_and_dedupes(tmp_path):
         "Why It Matters": why_it_matters,
         "Evidence": evidence,
     }
+
+    second = record_observation_file(
+        memory_dir=memories,
+        project_id="P-project",
+        memory_type=MemoryType.PROCEDURAL,
+        summary=summary,
+        observation=observation,
+        why_it_matters=why_it_matters,
+        evidence=evidence,
+        scope=MemoryScope.PROJECT,
+        source_type=MemorySourceType.SUBAGENT,
+        source_session_id="thread-1",
+        source_agent="code-agent",
+    )
+    second_metadata, _body_after = _read_memory_document(path)
+    assert second["created"] is False
+    assert second["observation_id"] == first["observation_id"]
+    assert second["reinforced"] is True
+    assert second["confirmation_count"] == 1
+    assert second_metadata["confirmation_count"] == 1
 
 
 def test_link_observation_files_writes_frontmatter_and_dedupes(tmp_path):
@@ -561,7 +565,7 @@ def test_read_and_search_surface_related_observations(tmp_path):
     )
 
 
-def test_read_and_search_resolve_related_observations_from_other_projects(tmp_path):
+def test_read_and_search_do_not_leak_related_observations_from_other_projects(tmp_path):
     memories = tmp_path / "memories"
     source = record_observation_file(
         memory_dir=memories,
@@ -569,7 +573,7 @@ def test_read_and_search_resolve_related_observations_from_other_projects(tmp_pa
         memory_type=MemoryType.PROCEDURAL,
         summary="Global linker practice applies across projects.",
         observation="Global observations may link to project-specific follow-ups.",
-        why_it_matters="Related observations should remain visible from other projects.",
+        why_it_matters="Related observations must stay isolated to the active project.",
         scope=MemoryScope.GLOBAL,
         source_type=MemorySourceType.TURN,
         source_session_id="thread-1",
@@ -580,8 +584,8 @@ def test_read_and_search_resolve_related_observations_from_other_projects(tmp_pa
         project_id="P-other",
         memory_type=MemoryType.SEMANTIC,
         summary="Other project follow-up explains the linker practice.",
-        observation="A separate project can hold the concrete follow-up observation.",
-        why_it_matters="Global observations should surface explicitly linked project memories.",
+        observation="A separate project holds a private follow-up observation.",
+        why_it_matters="Other project observations must not leak into P-current.",
         scope=MemoryScope.PROJECT,
         source_type=MemorySourceType.TURN,
         source_session_id="thread-2",
@@ -597,21 +601,30 @@ def test_read_and_search_resolve_related_observations_from_other_projects(tmp_pa
         bidirectional=False,
     )
 
-    read = read_observation_file(
+    read_current = read_observation_file(
         memory_dir=memories,
         project_id="P-current",
         observation_id=source["observation_id"],
     )
-    hits = search_observation_files(
+    hits_current = search_observation_files(
         memory_dir=memories,
         project_id="P-current",
         query="global linker practice",
     )
+    read_other = read_observation_file(
+        memory_dir=memories,
+        project_id="P-other",
+        observation_id=source["observation_id"],
+    )
 
-    assert read is not None
-    assert read["related_observations"][0]["observation_id"] == target["observation_id"]
+    assert read_current is not None
+    assert "related_observations" not in read_current
+    assert hits_current
+    assert "related_observations" not in hits_current[0]
+    assert read_other is not None
     assert (
-        hits[0]["related_observations"][0]["observation_id"] == target["observation_id"]
+        read_other["related_observations"][0]["observation_id"]
+        == target["observation_id"]
     )
 
 
@@ -878,7 +891,11 @@ def test_link_observation_files_keeps_supersedes_directional(tmp_path):
     target_metadata, _target_body = _read_memory_document(
         memories / target["path"].removeprefix("/memories/")
     )
-    assert result["updated_observation_ids"] == [source["observation_id"]]
+    assert result["updated_observation_ids"] == [
+        source["observation_id"],
+        target["observation_id"],
+    ]
+    assert result["invalidated_observation_ids"] == [target["observation_id"]]
     assert source_metadata["related_observations"] == [
         {
             "id": target["observation_id"],
@@ -888,6 +905,10 @@ def test_link_observation_files_keeps_supersedes_directional(tmp_path):
         }
     ]
     assert "related_observations" not in target_metadata
+    assert target_metadata["status"] == "invalidated"
+    assert target_metadata["superseded_by"] == source["observation_id"]
+    assert target_metadata["invalid_at"]
+    assert target_metadata["expired_at"]
 
 
 def test_link_observation_files_rejects_unknown_relation(tmp_path):
@@ -1466,14 +1487,23 @@ def test_record_observation_tool_schema_hides_runtime(tmp_path):
     schema = tool.tool_call_schema
     assert isinstance(schema, type)
     assert issubclass(schema, BaseModel)
-    assert sorted(schema.model_json_schema()["properties"]) == [
+    props = sorted(schema.model_json_schema()["properties"])
+    assert "runtime" not in props
+    assert {
         "evidence",
         "memory_type",
         "observation",
         "scope",
         "summary",
         "why_it_matters",
-    ]
+        "bot_id",
+        "kind",
+        "confidence",
+        "pinned",
+        "supersedes_id",
+        "reinforce_id",
+        "source_bot_id",
+    }.issubset(set(props))
 
 
 def test_record_observation_tool_keeps_injected_runtime_through_validation(tmp_path):

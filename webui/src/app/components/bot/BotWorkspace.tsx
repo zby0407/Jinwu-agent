@@ -10,23 +10,24 @@ import { useBotTaskDetail } from "@/app/hooks/useBotTaskDetail";
 import type { SidebarSize } from "@/app/components/SidebarResizeHandle";
 import { CreateTaskDialog, TaskActionDialog, type TaskAction } from "@/app/components/tasks/TaskDialogs";
 import "@/app/components/tasks/tasks.css";
-import { BotRail } from "./BotRail";
+import { BotRail, type BotRailTab } from "./BotRail";
 import "./bot.css";
 
 export const botRailSlotId = "bot-rail-slot";
 
-export function BotWorkspace({ config, open, onClose, panelSize, onOpenThread }: {
+export function BotWorkspace({ config, open, onClose, panelSize, onOpenThread, onOpenFullMemory }: {
   config: DeploymentConfig;
   open: boolean;
   onClose: () => void;
   panelSize?: SidebarSize;
   onOpenThread: (id: string) => void;
+  onOpenFullMemory?: () => void;
 }) {
   const taskClient = useMemo(() => createTaskClient(config), [config]);
   const overview = useBotOverview(config);
   const [selectedId, setSelectedId] = useQueryState("taskId");
   const detail = useBotTaskDetail(taskClient, selectedId, overview.revision);
-  const [tab, setTab] = useState<"tasks" | "deliveries">("tasks");
+  const [tab, setTab] = useState<BotRailTab>("tasks");
   const [creating, setCreating] = useState(false);
   const [action, setAction] = useState<{ kind: TaskAction; task: WorkspaceTask } | null>(null);
   const [mutationError, setMutationError] = useState("");
@@ -83,6 +84,7 @@ export function BotWorkspace({ config, open, onClose, panelSize, onOpenThread }:
   const tasks = overview.overview?.tasks ?? [];
   const deliveries = overview.overview?.deliverables ?? [];
   const swarms = overview.overview?.swarms ?? [];
+  const botInfo = overview.overview?.bot ?? null;
   const error = mutationError || overview.error;
 
   return <>
@@ -91,6 +93,7 @@ export function BotWorkspace({ config, open, onClose, panelSize, onOpenThread }:
       size={panelSize}
       tab={tab}
       onTab={setTab}
+      botInfo={botInfo}
       tasks={tasks}
       deliveries={deliveries}
       swarms={swarms}
@@ -110,6 +113,7 @@ export function BotWorkspace({ config, open, onClose, panelSize, onOpenThread }:
       onSaved={accept}
       onRefresh={() => { overview.refresh(); setMutationError(""); }}
       onOpenThread={onOpenThread}
+      onOpenFullMemory={onOpenFullMemory}
     />, panelSlot)}
     {creating && <CreateTaskDialog client={taskClient} onClose={() => setCreating(false)} onSaved={response => { accept(response); setCreating(false); openTask(response.task.id); }} />}
     {action && <TaskActionDialog key={`${action.kind}-${action.task.id}`} action={action.kind} task={action.task} client={taskClient} conversations={overview.conversations} onSaved={accept} onRefresh={overview.refresh} onClose={() => setAction(null)} />}
