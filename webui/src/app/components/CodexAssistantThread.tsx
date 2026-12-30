@@ -1067,7 +1067,7 @@ function MessageBranchSwitcher({ messageId, kind }: { messageId: string; kind: "
 
 function TaskActivityMessage({ text }: { text: string }) {
   return (
-    <MessagePrimitive.Root className="group mb-5 flex justify-start">
+    <MessagePrimitive.Root className="mb-2 min-w-0">
       <TaskActivityCard text={text} />
     </MessagePrimitive.Root>
   );

@@ -64,6 +64,20 @@ export function dispatchTaskLink(code: string): void {
   );
 }
 
+export function splitTaskLinks(value: string): Array<{ text: string; code?: string }> {
+  const parts: Array<{ text: string; code?: string }> = [];
+  let cursor = 0;
+  for (const match of value.matchAll(INLINE_TASK_CODE_RE)) {
+    const num = validTaskNumber(match[1]);
+    if (num === null) continue;
+    if (match.index > cursor) parts.push({ text: value.slice(cursor, match.index) });
+    parts.push({ text: match[0], code: `TASK-${num}` });
+    cursor = match.index + match[0].length;
+  }
+  if (cursor < value.length) parts.push({ text: value.slice(cursor) });
+  return parts;
+}
+
 interface HastNode {
   type: string;
   tagName?: string;
@@ -97,34 +111,24 @@ export function rehypeTaskLinks() {
         out.push(child);
         continue;
       }
-      const value = child.value;
-      INLINE_TASK_CODE_RE.lastIndex = 0;
-      let match: RegExpExecArray | null;
-      let cursor = 0;
-      let replaced = false;
-      while ((match = INLINE_TASK_CODE_RE.exec(value)) !== null) {
-        const num = validTaskNumber(match[1]);
-        if (num === null) continue;
-        replaced = true;
-        if (match.index > cursor) {
-          out.push({ type: "text", value: value.slice(cursor, match.index) });
+      const parts = splitTaskLinks(child.value);
+      if (!parts.some(part => part.code)) {
+        out.push(child);
+        continue;
+      }
+      for (const { text, code } of parts) {
+        if (!code) {
+          out.push({ type: "text", value: text });
+          continue;
         }
         out.push({
           type: "element",
           tagName: "a",
           properties: {
-            href: `${TASK_LINK_HREF_PREFIX}${encodeURIComponent(`TASK-${num}`)}`,
+            href: `${TASK_LINK_HREF_PREFIX}${encodeURIComponent(code)}`,
           },
-          children: [{ type: "text", value: match[0] }],
+          children: [{ type: "text", value: text }],
         });
-        cursor = match.index + match[0].length;
-      }
-      if (!replaced) {
-        out.push(child);
-        continue;
-      }
-      if (cursor < value.length) {
-        out.push({ type: "text", value: value.slice(cursor) });
       }
     }
     node.children = out;

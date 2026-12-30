@@ -169,6 +169,7 @@ export async function mockBotBackend(page, { messages = [], infoDelayMs = 0, swa
         model_provider: "custom-openai",
         models: ["atlas/research-pro", "atlas/research-flash", "orion/research-pro"],
       });
+      if (path === "/api/tasks" && method === "GET") return json(pageOf(tasks));
       if (path === "/api/tasks" && method === "POST") {
         requests.push({ method, path, body, key: request.headers()["idempotency-key"] });
         const task = fixtureTask({ code: `TASK-${tasks.length + 1}`, title: body.title, status: body.status ?? "todo", priority: body.priority ?? "normal" });
