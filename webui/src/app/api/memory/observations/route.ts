@@ -17,7 +17,9 @@ export async function GET(request: NextRequest) {
         { status: 403, headers: NO_STORE_HEADERS }
       );
     }
-    return NextResponse.json(await listObservations(), {
+    const params = request.nextUrl.searchParams;
+    const projectId = params.get("scope") === "project" ? params.get("project_id") ?? "" : undefined;
+    return NextResponse.json(await listObservations(projectId), {
       headers: NO_STORE_HEADERS,
     });
   } catch (error) {

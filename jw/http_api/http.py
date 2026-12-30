@@ -30,6 +30,7 @@ from jw.http_api.maintenance import (
     desktop_maintenance,
 )
 from jw.http_api.mcp_connections_api import MCP_CONNECTION_ROUTES
+from jw.http_api.projects_api import PROJECT_ROUTES
 from jw.http_api.resource_monitor import (
     RESOURCE_MONITOR_PATH,
     get_resource_monitor,
@@ -507,6 +508,7 @@ app = Starlette(
             methods=["POST"],
         ),
         *CODEX_ROUTES,
+        *PROJECT_ROUTES,
         *TASK_ROUTES,
         *BOT_ROUTES,
         # Read-only knowledge-base surface (see knowledge_api.py).

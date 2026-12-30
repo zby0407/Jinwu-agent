@@ -3,18 +3,18 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { SidebarBody } from "../MarkdownSidebar";
 import {
+  Check,
   ChevronDown,
   ChevronRight,
   CircleCheck,
   ClipboardCheck,
   FileText,
-  FlaskConical,
+  Layers,
   Folder,
   Lightbulb,
   Loader2,
   MessageSquare,
   Plus,
-  Sparkles,
   X,
 } from "@/components/kubai-icons";
 import { BotMemoryTab } from "./BotMemoryTab";
@@ -26,9 +26,11 @@ import {
   type TaskConversation,
   type TaskResponse,
   type TaskStatus,
+  type TaskSwarmInfo,
   type WorkspaceTask,
 } from "@/lib/tasks";
-import { botOpenStatuses, type BotDeliverable, type BotSwarmSummary } from "@/lib/bot";
+import type { BotDeliverable, BotSwarmSummary } from "@/lib/bot";
+import { DISPATCH_STATE_LABELS, swarmBranchTone } from "@/lib/taskActivity";
 import { TaskDetail } from "@/app/components/tasks/TaskDetail";
 import type { TaskDetailData } from "@/app/hooks/useWorkspaceTasks";
 import type { TaskAction } from "@/app/components/tasks/TaskDialogs";
@@ -48,56 +50,36 @@ const railStatusLabels: Record<TaskStatus, string> = {
 const swarmStatusLabels: Record<BotSwarmSummary["status"], string> = {
   surveyed: "已调研",
   proposed: "待启动",
-  running: "并行中",
+  running: "运行中",
   awaiting_synthesis: "待汇总",
   completed: "已汇总",
   canceled: "已取消",
 };
 
-const branchStateLabels: Record<string, string> = {
-  pending: "等待中",
-  starting: "启动中",
-  running: "运行中",
-  finished: "待汇总",
-  done: "已完成",
-  interrupted: "已中断",
-  failed: "失败",
-  canceled: "已取消",
-  superseded: "已替代",
-  unknown: "未知",
-};
-
-type BranchTone = "ok" | "running" | "warn" | "error" | "muted";
-
-function branchStateTone(state: string): BranchTone {
-  switch (state) {
-    case "done":
-    case "finished":
-      return "ok";
-    case "running":
-    case "starting":
-      return "running";
-    case "interrupted":
-    case "pending":
-      return "warn";
-    case "failed":
-      return "error";
-    default:
-      return "muted";
-  }
-}
+const branchStateLabels: Record<string, string> = { ...railStatusLabels, ...DISPATCH_STATE_LABELS, finished_open: "待交付" };
 
 function stripSwarmPrefix(title: string): string {
   const cleaned = title.replace(/^\[SWARM-\d+(?:[·•.\s][^\]\s]+)?\]\s*/i, "").trim();
   return cleaned || title;
 }
 
-function displayTaskTitle(task: WorkspaceTask): string {
-  return task.swarm ? stripSwarmPrefix(task.title) : task.title;
+function ResearchTitle({ title }: { title: string }) {
+  const split = title.indexOf("：") + 1;
+  if (!split) return title;
+  return <>{title.slice(0, split)}<span className="bot-swarm-subtitle">{title.slice(split)}</span></>;
+}
+
+function CommentCount({ task }: { task?: WorkspaceTask }) {
+  if (!task?.comment_count) return null;
+  return (
+    <span className="bot-rail-task-comments" title={`${task.comment_count} 条评论`}>
+      <MessageSquare size={10} aria-hidden="true" />{task.comment_count}
+    </span>
+  );
 }
 
 function displaySessionLabel(conversations: TaskConversation[], task: WorkspaceTask): string {
-  if (!task.assigned_thread_id) return "未指派";
+  if (!task.assigned_thread_id) return isTaskClosed(task.status) ? "" : "未指派";
   const found = conversations.find(thread => thread.thread_id === task.assigned_thread_id)?.title?.trim();
   if (!found) return "独立会话";
   if (found.toUpperCase().startsWith(task.code.toUpperCase())) return "独立会话";
@@ -109,17 +91,85 @@ function taskCodeOrder(code: string): number {
   return match ? Number.parseInt(match[1], 10) : Number.MAX_SAFE_INTEGER;
 }
 
-function sortByCode(list: WorkspaceTask[]): WorkspaceTask[] {
-  return [...list].sort((a, b) => {
-    const diff = taskCodeOrder(a.code) - taskCodeOrder(b.code);
-    return diff !== 0 ? diff : a.code.localeCompare(b.code);
-  });
+type RailBranch = {
+  key: string;
+  title: string;
+  id?: string | null;
+  code?: string | null;
+  state: string;
+  task?: WorkspaceTask;
+};
+
+type RailExperiment = {
+  swarm: BotSwarmSummary | TaskSwarmInfo;
+  parent?: WorkspaceTask;
+  branches: RailBranch[];
+  updatedAt: string;
+};
+
+type RailEntry = (RailExperiment | { task: WorkspaceTask; children: WorkspaceTask[]; updatedAt: string }) & { closed: boolean };
+
+function groupRailTasks(tasks: WorkspaceTask[], swarms: BotSwarmSummary[]) {
+  // The overview caps tasks and swarms separately. Either side can be missing.
+  const bySwarm = new Map<string, BotSwarmSummary | TaskSwarmInfo>(swarms.map(s => [s.id, s]));
+  for (const task of tasks) {
+    if (task.swarm && !bySwarm.has(task.swarm.id)) bySwarm.set(task.swarm.id, task.swarm);
+  }
+  const remaining = new Map(tasks.map(task => [task.id, task]));
+  const entries: RailEntry[] = [];
+  for (const swarm of bySwarm.values()) {
+    const members = tasks.filter(task => (task.swarm_id ?? task.swarm?.id) === swarm.id);
+    const parent = swarm.parent_task_id ? remaining.get(swarm.parent_task_id)
+      : members.find(task => (task.swarm_role ?? task.swarm?.role) === "parent");
+    if (parent) remaining.delete(parent.id);
+    const branches: RailBranch[] = (swarm.branches ?? []).map(branch => {
+      const task = branch.task_id ? remaining.get(branch.task_id)
+        : members.find(t => (t.branch_key ?? t.swarm?.branch_key) === branch.branch_key);
+      if (task) remaining.delete(task.id);
+      return {
+        key: branch.branch_key, title: branch.title || task?.title || branch.branch_key,
+        id: branch.task_id ?? task?.id, code: branch.task_code ?? task?.code, state: branch.branch_state, task,
+      };
+    });
+    // A branch task can arrive before its entry in the swarm summary.
+    for (const task of members) {
+      if (!remaining.delete(task.id)) continue;
+      branches.push({
+        key: task.branch_key ?? task.swarm?.branch_key ?? task.id, title: task.title, id: task.id, code: task.code, task,
+        state: isTaskClosed(task.status) ? task.status : task.latest_dispatch?.state ?? task.status,
+      });
+    }
+    branches.sort((a, b) => taskCodeOrder(a.code ?? "") - taskCodeOrder(b.code ?? ""));
+    const linked = [parent, ...branches.map(branch => branch.task)];
+    const updatedAt = linked.reduce((latest, task) => task && task.updated_at > latest ? task.updated_at : latest,
+      "updated_at" in swarm ? swarm.updated_at : "");
+    const closed = (swarm.status === "completed" || swarm.status === "canceled") &&
+      linked.every(task => !task || isTaskClosed(task.status)) &&
+      !branches.some(branch => branch.state === "running" || branch.state === "starting");
+    entries.push({ swarm, parent, branches, closed, updatedAt });
+  }
+
+  const children = new Map<string, WorkspaceTask[]>();
+  for (const task of remaining.values()) {
+    const parent = task.parent_task_id && remaining.get(task.parent_task_id);
+    if (!parent || isTaskClosed(parent.status) !== isTaskClosed(task.status)) continue;
+    const list = children.get(parent.id) ?? [];
+    list.push(task);
+    children.set(parent.id, list);
+  }
+  for (const task of remaining.values()) {
+    if (task.parent_task_id && children.get(task.parent_task_id)?.includes(task)) continue;
+    const list = children.get(task.id) ?? [];
+    list.sort((a, b) => taskCodeOrder(a.code) - taskCodeOrder(b.code));
+    entries.push({ task, children: list, closed: isTaskClosed(task.status), updatedAt: task.updated_at });
+  }
+  entries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return { openTasks: entries.filter(entry => !entry.closed), closedTasks: entries.filter(entry => entry.closed) };
 }
 
 function RailTaskCard({
   task,
   conversations,
-  nested = false,
   childCount = 0,
   childrenExpanded = false,
   onToggleChildren,
@@ -127,21 +177,15 @@ function RailTaskCard({
 }: {
   task: WorkspaceTask;
   conversations: TaskConversation[];
-  nested?: boolean;
   childCount?: number;
   childrenExpanded?: boolean;
   onToggleChildren?: () => void;
   onSelect: () => void;
 }) {
-  const cleanTitle = displayTaskTitle(task);
   const session = displaySessionLabel(conversations, task);
-  const hasBranch = task.swarm?.role === "branch" && Boolean(task.swarm.branch_key);
 
   return (
-    <div
-      className="bot-rail-task-wrap"
-      data-nested={nested ? "true" : undefined}
-    >
+    <div className="bot-rail-task-wrap">
       <button
         type="button"
         className="bot-rail-task"
@@ -149,42 +193,23 @@ function RailTaskCard({
         data-testid={`bot-task-${task.code}`}
         onClick={onSelect}
         aria-label={`${task.code} ${task.title}`}
-        title={task.title}
+        title={`${task.code} · ${task.title}`}
       >
         <span className="bot-rail-task-status">
           <StatusMark status={task.status} />
         </span>
         <span className="bot-rail-task-main">
-          <span className="bot-rail-task-line">
-            <span className="bot-rail-task-code">{task.code}</span>
-            <span className="bot-rail-task-title">{cleanTitle}</span>
-          </span>
+          <span className="bot-rail-task-title">{task.swarm_id ? stripSwarmPrefix(task.title) : task.title}</span>
           <span className="bot-rail-task-meta">
-            <span className="bot-rail-status-pill" data-status={task.status}>
-              {railStatusLabels[task.status]}
-            </span>
-            {hasBranch ? (
-              <span className="bot-rail-meta-chip" title={task.swarm!.branch_key!}>
-                {task.swarm!.branch_key}
-              </span>
-            ) : (
-              <span className="bot-rail-meta-session" data-unassigned={!task.assigned_thread_id ? "true" : undefined}>
-                {session}
-              </span>
-            )}
+            <span>{railStatusLabels[task.status]}</span>
+            {session && <span className="bot-rail-meta-session" title={session}>· {session}</span>}
             <span className="bot-rail-meta-spacer" aria-hidden="true" />
-            {task.comment_count > 0 && (
-              <span className="bot-rail-task-comments" title={`${task.comment_count} 条评论`}>
-                <MessageSquare size={10} aria-hidden="true" />
-                {task.comment_count}
-              </span>
-            )}
+            <CommentCount task={task} />
             <time dateTime={task.updated_at} title={new Date(task.updated_at).toLocaleString("zh-CN")}>
               {relativeTime(task.updated_at)}
             </time>
           </span>
         </span>
-        <ChevronRight size={14} className="bot-rail-chevron" aria-hidden="true" />
       </button>
       {childCount > 0 && onToggleChildren && (
         <button
@@ -209,47 +234,24 @@ function RailTaskList({
   tasks,
   conversations,
   onSelectTask,
+  toggled,
+  onToggle,
 }: {
-  tasks: WorkspaceTask[];
+  tasks: RailEntry[];
   conversations: TaskConversation[];
   onSelectTask: (id: string) => void;
+  toggled: Set<string>;
+  onToggle: (id: string) => void;
 }) {
-  const [collapsedParents, setCollapsedParents] = useState<Set<string>>(() => new Set());
-  const byId = useMemo(() => new Map(tasks.map(task => [task.id, task])), [tasks]);
-  const childrenByParent = useMemo(() => {
-    const map = new Map<string, WorkspaceTask[]>();
-    for (const task of tasks) {
-      if (task.parent_task_id && byId.has(task.parent_task_id)) {
-        const list = map.get(task.parent_task_id) ?? [];
-        list.push(task);
-        map.set(task.parent_task_id, list);
-      }
-    }
-    for (const [key, list] of map.entries()) {
-      map.set(key, sortByCode(list));
-    }
-    return map;
-  }, [tasks, byId]);
-
-  const roots = useMemo(
-    () => tasks.filter(task => !(task.parent_task_id && byId.has(task.parent_task_id))),
-    [tasks, byId]
-  );
-
-  function toggleParent(id: string) {
-    setCollapsedParents(prev => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }
-
   return (
     <div className="bot-rail-list">
-      {roots.map(task => {
-        const children = childrenByParent.get(task.id) ?? [];
-        const expanded = !collapsedParents.has(task.id);
+      {tasks.map(entry => {
+        if ("swarm" in entry) {
+          return <RailSwarmRow key={entry.swarm.id} entry={entry} expanded={toggled.has(entry.swarm.id)}
+            onToggle={() => onToggle(entry.swarm.id)} onSelectTask={onSelectTask} />;
+        }
+        const { task, children } = entry;
+        const expanded = !toggled.has(task.id);
         return (
           <div key={task.id} className="bot-rail-task-group" data-has-children={children.length > 0 ? "true" : undefined}>
             <RailTaskCard
@@ -257,7 +259,7 @@ function RailTaskList({
               conversations={conversations}
               childCount={children.length}
               childrenExpanded={expanded}
-              onToggleChildren={children.length > 0 ? () => toggleParent(task.id) : undefined}
+              onToggleChildren={children.length > 0 ? () => onToggle(task.id) : undefined}
               onSelect={() => onSelectTask(task.id)}
             />
             {children.length > 0 && expanded && (
@@ -267,7 +269,6 @@ function RailTaskList({
                     key={child.id}
                     task={child}
                     conversations={conversations}
-                    nested
                     onSelect={() => onSelectTask(child.id)}
                   />
                 ))}
@@ -282,13 +283,14 @@ function RailTaskList({
 
 function RailDelivery({ deliverable, onSelect }: { deliverable: BotDeliverable; onSelect: () => void }) {
   const artifacts = deliverable.result.artifacts;
+  const title = stripSwarmPrefix(deliverable.title);
   return (
     <button
       type="button"
       className="bot-delivery"
       data-testid={`bot-delivery-${deliverable.code}`}
       onClick={onSelect}
-      aria-label={`${deliverable.code} ${deliverable.title} 的交付`}
+      aria-label={`${deliverable.code} ${title} 的交付`}
     >
       <span className="bot-delivery-head">
         <StatusMark status={deliverable.status} />
@@ -297,7 +299,7 @@ function RailDelivery({ deliverable, onSelect }: { deliverable: BotDeliverable; 
           {relativeTime(deliverable.completed_at)}
         </time>
       </span>
-      <span className="bot-delivery-title">{deliverable.title}</span>
+      <span className="bot-delivery-title" title={deliverable.title}><ResearchTitle title={title} /></span>
       {deliverable.result.conclusion && (
         <span className="bot-delivery-conclusion">{deliverable.result.conclusion}</span>
       )}
@@ -316,128 +318,93 @@ function RailDelivery({ deliverable, onSelect }: { deliverable: BotDeliverable; 
   );
 }
 
-function RailSwarmCard({
-  swarm,
+function RailSwarmRow({
+  entry,
+  expanded,
+  onToggle,
   onSelectTask,
 }: {
-  swarm: BotSwarmSummary;
+  entry: RailExperiment;
+  expanded: boolean;
+  onToggle: () => void;
   onSelectTask: (id: string) => void;
 }) {
-  const [branchesOpen, setBranchesOpen] = useState(true);
-  const total = swarm.progress.total;
-  const settled = swarm.progress.settled;
-  const percent = total > 0 ? Math.min(100, Math.round((settled / total) * 100)) : 0;
-  const hasInterrupted = swarm.progress.interrupted > 0 || swarm.progress.failed > 0;
-  const progressTone =
-    swarm.status === "completed"
-      ? "ok"
-      : hasInterrupted
-        ? "warn"
-        : swarm.status === "canceled"
-          ? "muted"
-          : "running";
-  const cleanTitle = stripSwarmPrefix(swarm.title);
-
-  const headerInner = (
-    <>
-      <span className="bot-swarm-meta-row">
-        <span className="bot-swarm-code">
-          <FlaskConical size={11} aria-hidden="true" />
-          {swarm.code}
-        </span>
-        <span className="bot-swarm-badge" data-status={swarm.status}>
-          {swarmStatusLabels[swarm.status]}
-        </span>
-        <span className="bot-swarm-papers">文献 {swarm.paper_count}</span>
-      </span>
-      <span className="bot-swarm-title" title={swarm.title}>
-        {cleanTitle}
-      </span>
-      {total > 0 && (
-        <span className="bot-swarm-progress">
-          <span className="bot-swarm-progress-track" aria-hidden="true">
-            <span
-              className="bot-swarm-progress-fill"
-              data-tone={progressTone}
-              style={{ width: `${percent}%` }}
-            />
-          </span>
-          <span className="bot-swarm-progress-text">
-            {settled}/{total} 收敛
-            {swarm.progress.interrupted > 0 ? ` · ${swarm.progress.interrupted} 中断` : ""}
-          </span>
-        </span>
-      )}
-      {swarm.recommended_branch && swarm.recommended_branch !== "none" && (
-        <span className="bot-swarm-rec">
-          <Sparkles size={11} aria-hidden="true" />
-          <span>推荐分支：{swarm.recommended_branch}</span>
-        </span>
-      )}
-    </>
-  );
+  const { swarm, parent, branches, updatedAt } = entry;
+  const title = stripSwarmPrefix(swarm.title || parent?.title || swarm.code);
+  const parentId = swarm.parent_task_id ?? parent?.id;
+  const parentCode = swarm.parent_task_code ?? parent?.code;
+  const summary = parent?.swarm?.synthesis?.summary || parent?.result?.conclusion.replace(/^SWARM-\d+ 综合结论（推荐：.*?）：\s*/, "");
+  const goal = !branches.length && "goal" in swarm && swarm.goal;
+  const recommended = swarm.recommended_branch;
+  const { progress } = swarm;
+  // Settled includes failed, canceled and interrupted dispatches, too.
+  const total = Math.max(progress.total, branches.length);
+  const done = progress.done || branches.filter(branch => branch.state === "done").length;
+  const progressText = [
+    total ? `分支完成 ${done}/${total}` : swarm.proposal_count ? `${swarm.proposal_count} 个方案` : "",
+    swarmStatusLabels[swarm.status],
+    progress.interrupted > 0 && `${progress.interrupted} 个中断`,
+    progress.failed > 0 && `${progress.failed} 个失败`,
+  ].filter(Boolean).join(" · ");
 
   return (
-    <article className="bot-swarm-card" data-testid={`bot-swarm-${swarm.code}`}>
-      {swarm.parent_task_id ? (
-        <button
-          type="button"
-          className="bot-swarm-head"
-          onClick={() => onSelectTask(swarm.parent_task_id!)}
-          title={`打开父任务：${swarm.title}`}
-        >
-          {headerInner}
-        </button>
-      ) : (
-        <div className="bot-swarm-head">{headerInner}</div>
-      )}
-      {swarm.branches.length > 0 && (
-        <div className="bot-swarm-branches">
-          <button
-            type="button"
-            className="bot-swarm-branches-toggle"
-            aria-expanded={branchesOpen}
-            onClick={() => setBranchesOpen(value => !value)}
-          >
-            <span>分支实验 · {swarm.branches.length}</span>
-            {branchesOpen ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
-          </button>
-          {branchesOpen && (
-            <div className="bot-swarm-branch-list">
-              {swarm.branches.map(branch => {
-                const tone = branchStateTone(branch.branch_state);
-                const stateLabel = branchStateLabels[branch.branch_state] ?? branch.branch_state;
-                const branchLabel = branch.title ? stripSwarmPrefix(branch.title) : branch.branch_key;
-                const showKeySub = Boolean(branch.title) && branchLabel !== branch.branch_key;
-                return (
-                  <button
-                    key={branch.branch_key}
-                    type="button"
-                    className="bot-swarm-branch-row"
-                    disabled={!branch.task_id}
-                    onClick={() => branch.task_id && onSelectTask(branch.task_id)}
-                    title={branch.title || branch.branch_key}
-                  >
-                    <span className="bot-branch-dot" data-tone={tone} aria-hidden="true" />
-                    <span className="bot-swarm-branch-text">
-                      <span className="bot-swarm-branch-top">
-                        {branch.task_code && (
-                          <span className="bot-rail-task-code">{branch.task_code}</span>
-                        )}
-                        <span className="bot-swarm-branch-title">{branchLabel}</span>
-                      </span>
-                      {showKeySub && (
-                        <span className="bot-swarm-branch-key">{branch.branch_key}</span>
-                      )}
-                    </span>
-                    <span className="bot-branch-state" data-tone={tone}>
-                      {stateLabel}
-                    </span>
-                    <ChevronRight size={12} className="bot-swarm-branch-chevron" aria-hidden="true" />
-                  </button>
-                );
-              })}
-            </div>
+    <article data-testid={`bot-swarm-${swarm.code}`}>
+      <button type="button" className="bot-rail-task bot-swarm-head" data-bot-task-open
+        aria-expanded={expanded} onClick={onToggle} title={`${swarm.code} · ${title}`}>
+        <Layers className="bot-swarm-icon" size={19} aria-hidden="true" />
+        <span className="bot-rail-task-main">
+          <span className="bot-rail-task-title"><ResearchTitle title={title} /></span>
+          <span className="bot-rail-task-meta">
+            <span className="bot-swarm-progress">{progressText}</span>
+            {updatedAt && <time dateTime={updatedAt}>{relativeTime(updatedAt)}</time>}
+          </span>
+        </span>
+        {expanded ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+      </button>
+      {expanded && (
+        <div className="bot-swarm-details" role="group" aria-label={`${title} 的实验详情`}>
+          {parentId && (
+            <button type="button" className="bot-swarm-summary" onClick={() => onSelectTask(parentId)}
+              data-testid={parentCode && `bot-task-${parentCode}`} title={parentCode ?? undefined}>
+              <span className="bot-swarm-summary-link">
+                <FileText size={15} aria-hidden="true" />
+                {swarm.status === "completed" ? "研究汇总" : "主任务详情"}
+                <span className="bot-rail-meta-spacer" aria-hidden="true" />
+                <CommentCount task={parent} />
+                <ChevronRight size={14} aria-hidden="true" />
+              </span>
+              {summary && <span className="bot-swarm-excerpt">{summary}</span>}
+            </button>
+          )}
+          {goal && <><h3>研究目标</h3><p className="bot-swarm-note">{goal}</p></>}
+          {swarm.paper_count > 0 && <p className="bot-swarm-note">参考文献 {swarm.paper_count} 篇</p>}
+          {branches.length > 0 ? (
+            <>
+              <h3 id={`bot-branches-${swarm.id}`}>实验分支</h3>
+              <ol aria-labelledby={`bot-branches-${swarm.id}`}>
+                {branches.map(({ key, title, id, code, state, task }, index) => {
+                  const status = branchStateLabels[state] ?? "未知";
+                  return (
+                    <li key={key}>
+                      <button type="button" className="bot-swarm-branch" disabled={!id}
+                        data-testid={code && `bot-task-${code}`} onClick={() => id && onSelectTask(id)}
+                        title={[code, key, status].filter(Boolean).join(" · ")}>
+                        <span className="bot-swarm-index" aria-hidden="true">{index + 1}</span>
+                        <span className="bot-swarm-name"><ResearchTitle title={stripSwarmPrefix(title)} /></span>
+                        {key === recommended && <span className="bot-swarm-recommended">推荐</span>}
+                        <CommentCount task={task} />
+                        <span className="bot-branch-state" data-tone={swarmBranchTone(state)}>
+                          {state === "done" ? <><Check size={14} aria-hidden="true" /><span className="sr-only">{status}</span></> : status}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ol>
+            </>
+          ) : !goal && <p className="bot-swarm-note">暂无分支</p>}
+          {recommended && recommended !== "none" && !branches.some(branch => branch.key === recommended) && (
+            <p className="bot-swarm-note">推荐分支：{recommended}</p>
           )}
         </div>
       )}
@@ -517,6 +484,16 @@ export function BotRail({
   const [keepContent, setKeepContent] = useState(open);
   const [dragging, setDragging] = useState(false);
   const [worklogFilter, setWorklogFilter] = useState<"all" | "deliveries" | "closed">("all");
+  const [toggled, setToggled] = useState<Set<string>>(() => new Set());
+
+  function toggleGroup(id: string) {
+    setToggled(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
 
   useEffect(() => {
     if (open) {
@@ -534,10 +511,7 @@ export function BotRail({
     transitionDuration: dragging ? "0ms" : "240ms",
   } as CSSProperties;
 
-  const openTasks = tasks.filter(task => (botOpenStatuses as string[]).includes(task.status));
-  const closedTasks = tasks.filter(task => !(botOpenStatuses as string[]).includes(task.status) && isTaskClosed(task.status));
-  const activeSwarms = swarms.filter(swarm => swarm.status !== "completed" && swarm.status !== "canceled");
-  const closedSwarms = swarms.filter(swarm => swarm.status === "completed" || swarm.status === "canceled");
+  const { openTasks, closedTasks } = useMemo(() => groupRailTasks(tasks, swarms), [tasks, swarms]);
   const selected = selectedId ? tasks.find(task => task.id === selectedId) : null;
 
   const todayCount = useMemo(() => {
@@ -665,7 +639,7 @@ export function BotRail({
                 </button>
               </div>
 
-              {deliveries.length === 0 && closedTasks.length === 0 && closedSwarms.length === 0 ? (
+              {deliveries.length === 0 && closedTasks.length === 0 ? (
                 <div className="bot-rail-calm-empty" data-testid="bot-worklog-empty">
                   <span className="bot-rail-calm-icon" data-tone="muted">
                     <FileText size={20} aria-hidden="true" />
@@ -700,20 +674,6 @@ export function BotRail({
                     </section>
                   )}
 
-                  {(worklogFilter === "all" || worklogFilter === "closed") && closedSwarms.length > 0 && (
-                    <section className="bot-rail-section" aria-label="已结束的并行实验集群">
-                      <div className="bot-rail-section-head">
-                        <h2>并行实验集群</h2>
-                        <span className="bot-rail-section-count">{closedSwarms.length}</span>
-                      </div>
-                      <div className="bot-rail-swarm-list">
-                        {closedSwarms.map(swarm => (
-                          <RailSwarmCard key={swarm.id} swarm={swarm} onSelectTask={onSelectTask} />
-                        ))}
-                      </div>
-                    </section>
-                  )}
-
                   {(worklogFilter === "all" || worklogFilter === "closed") && (
                     <section className="bot-rail-section" aria-label="已结束的任务">
                       <div className="bot-rail-section-head">
@@ -727,6 +687,8 @@ export function BotRail({
                       ) : (
                         <RailTaskList
                           tasks={closedTasks}
+                          toggled={toggled}
+                          onToggle={toggleGroup}
                           conversations={conversations}
                           onSelectTask={onSelectTask}
                         />
@@ -749,6 +711,7 @@ export function BotRail({
                 >
                   <ClipboardCheck size={15} aria-hidden="true" />
                   <span>任务</span>
+                  <span className="bot-rail-tab-count" title="进行中的任务，每组实验计一次">{openTasks.length}</span>
                 </button>
                 <button
                   type="button"
@@ -794,20 +757,7 @@ export function BotRail({
                       <button type="button" onClick={onRefresh}>重新加载</button>
                     </div>
                   )}
-                  {activeSwarms.length > 0 && (
-                    <section className="bot-rail-section" aria-label="并行实验集群">
-                      <div className="bot-rail-section-head">
-                        <h2>并行实验集群</h2>
-                        <span className="bot-rail-section-count">{activeSwarms.length}</span>
-                      </div>
-                      <div className="bot-rail-swarm-list">
-                        {activeSwarms.map(swarm => (
-                          <RailSwarmCard key={swarm.id} swarm={swarm} onSelectTask={onSelectTask} />
-                        ))}
-                      </div>
-                    </section>
-                  )}
-                  {openTasks.length === 0 && activeSwarms.length === 0 ? (
+                  {openTasks.length === 0 ? (
                     <div className="bot-rail-empty-wrap">
                       <div className="bot-rail-calm-empty" data-testid="bot-tasks-empty">
                         <span className="bot-rail-calm-icon" data-tone="ok">
@@ -842,21 +792,13 @@ export function BotRail({
                           <span>新建</span>
                         </button>
                       </div>
-                      {openTasks.length === 0 ? (
-                        <div className="bot-rail-calm-empty" data-testid="bot-tasks-empty">
-                          <span className="bot-rail-calm-icon" data-tone="ok">
-                            <CircleCheck size={20} aria-hidden="true" />
-                          </span>
-                          <h3>没有等你的事，也没有在做的活</h3>
-                          <p>在对话里给 金乌 派活，或由定时任务自动触发。</p>
-                        </div>
-                      ) : (
-                        <RailTaskList
-                          tasks={openTasks}
-                          conversations={conversations}
-                          onSelectTask={onSelectTask}
-                        />
-                      )}
+                      <RailTaskList
+                        tasks={openTasks}
+                        conversations={conversations}
+                        onSelectTask={onSelectTask}
+                        toggled={toggled}
+                        onToggle={toggleGroup}
+                      />
                     </section>
                   )}
                 </>

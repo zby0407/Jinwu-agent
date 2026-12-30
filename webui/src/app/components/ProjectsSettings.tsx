@@ -45,8 +45,10 @@ function formatCreatedAt(iso: string): string | null {
 
 export function ProjectsSettings({
   onStartChatInProject,
+  onOpenProjectHome,
 }: {
   onStartChatInProject?: (projectId: string) => void;
+  onOpenProjectHome?: (projectId: string) => void;
 }) {
   const { backendReady, agentRuntime } = useRuntimeStatus();
   const { projects, isLoading, isValidating, error, mutate } = useProjects(true);
@@ -272,12 +274,31 @@ export function ProjectsSettings({
                           </span>
                         )}
                         <span>{project.runs} 个运行目录</span>
+                        {project.hasInstructions && (
+                          <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[11px] text-emerald-700 dark:text-emerald-300">
+                            已配章程
+                          </span>
+                        )}
+                        {(project.pinnedCount ?? 0) > 0 && (
+                          <span>{project.pinnedCount} 项置顶资料</span>
+                        )}
                         {createdLabel && <span>创建于 {createdLabel}</span>}
                       </div>
                     </div>
                   </div>
 
                   <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    {onOpenProjectHome && (
+                      <Button
+                        type="button"
+                        variant="default"
+                        size="sm"
+                        onClick={() => onOpenProjectHome(project.id)}
+                      >
+                        <FolderOpen className="size-3.5" aria-hidden="true" />
+                        课题主页
+                      </Button>
+                    )}
                     <Button
                       type="button"
                       variant={isActive ? "secondary" : "outline"}

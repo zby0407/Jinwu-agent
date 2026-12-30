@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { mkdir } from "node:fs/promises";
 import { botThreadId, mockBotBackend, normalThreadId } from "./helpers/bot-backend.js";
+import { taskFixture } from "./helpers/task-backend.js";
 
 const shots = process.env.BOT_SCREENSHOT_DIR;
 async function screenshot(page, name) {
@@ -19,6 +20,86 @@ const newChatButton = page => page.getByRole("button", { name: "新建对话" })
 async function openBotRail(page) {
   await railToggle(page).click();
 }
+
+test("a single experiment row opens each branch and the summary without merging deliveries", async ({ page }) => {
+  const swarms = [];
+  const { tasks } = await mockBotBackend(page, { swarms });
+  const title = "SC早期18个月信号改善峰值预测：三分支并行验证";
+  const { result } = tasks.find(task => task.result);
+  const parent = { ...taskFixture(4, "done"), title: `[SWARM-1] ${title}`, result: { ...result, conclusion: "三组回测已完成" } };
+  const names = ["轨迹表征与轻量骨干对比", "前周物理特征增量回测", "稳健损失与保形区间校准：同特征下的误差尾部改善验证"];
+  const children = names.map((name, i) => ({
+    ...taskFixture(5 + i, "done"), parent_task_id: parent.id, title: `[SWARM-1·model_${i}] ${name}`, result,
+  }));
+  const branches = children.map((task, i) => ({
+    branch_key: `model_${i}`, title: names[i], task_id: task.id, task_code: task.code, branch_state: "done",
+  }));
+  tasks.push(...children, parent);
+  swarms.push({ id: "s1", code: "SWARM-1", title, parent_task_id: parent.id, parent_task_code: parent.code,
+    status: "completed", branches, progress: { total: 3, done: 3, settled: 3 }, recommended_branch: "model_1" });
+  await page.goto("/?view=bot");
+  await rail(page).getByTestId("bot-rail-worklog-btn").click();
+  const panel = worklog(page);
+  await panel.getByRole("tab", { name: /已结束.*3/ }).click();
+  const closed = panel.getByRole("region", { name: "已结束的任务" });
+  const toggle = closed.getByRole("button", { name: /SC早期/ });
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(toggle).toContainText("3/3");
+  await expect(closed).toContainText("已结束3");
+  await expect(panel.getByText(/SC早期/)).toHaveCount(1);
+  await expect(panel.getByTestId("bot-task-TASK-6")).toHaveCount(0);
+  await toggle.press("Enter");
+  const list = closed.getByRole("list", { name: "实验分支" });
+  await expect(list.getByRole("listitem")).toHaveCount(3);
+  await expect(list.getByTestId("bot-task-TASK-7")).toContainText("推荐");
+  await expect(list.getByTestId("bot-task-TASK-5")).toHaveCount(0);
+  await expect(closed.getByRole("button", { name: /研究汇总/ })).toContainText("三组回测已完成");
+  await expect(panel).not.toContainText("model_");
+  await page.setViewportSize({ width: 360, height: 800 });
+  await expect(panel).toHaveCSS("width", "360px");
+  expect(await panel.getByTestId("bot-worklog-view").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  for (const task of [...children, parent]) {
+    await closed.getByTestId(`bot-task-${task.code}`).click();
+    await expect(detail(page).getByRole("heading", { name: task.title })).toBeVisible();
+    await detail(page).getByRole("button", { name: "← 工作记录" }).click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  }
+  await toggle.click();
+  await expect(closed.getByText("三组回测已完成")).toHaveCount(0);
+  await panel.getByRole("tab", { name: /交付.*5/ }).click();
+  await panel.getByTestId("bot-delivery-TASK-6").click();
+  await expect(detail(page).getByRole("heading", { name: children[0].title })).toBeVisible();
+});
+
+test("mixed branch states and unlinked experiments stay reachable in the active rail", async ({ page }) => {
+  const draft = { id: "s2", code: "SWARM-2", title: "太阳风跨周期复核", status: "proposed", paper_count: 8, goal: "验证跨周期稳定性" };
+  const swarms = [draft];
+  const { tasks } = await mockBotBackend(page, { swarms });
+  const [parent, running, done] = tasks;
+  const swarm = { id: "s1", code: "SWARM-1", title: parent.title, parent_task_id: parent.id, status: "running",
+    progress: { total: 3, settled: 2, done: 1, interrupted: 1 }, branches: [
+      { branch_key: "a", title: done.title, task_id: done.id, branch_state: "done" },
+      { branch_key: "b", title: running.title, task_id: running.id, branch_state: "running" },
+      { branch_key: "c", title: "对照组", task_id: null, branch_state: "interrupted" },
+    ] };
+  swarms.push(swarm);
+  await page.goto("/?view=bot");
+  const active = rail(page).getByRole("region", { name: "进行中的任务" });
+  await expect(rail(page).getByRole("tab", { name: /任务.*2/ })).toBeVisible();
+  await rail(page).getByTestId("bot-rail-worklog-btn").click();
+  await worklog(page).getByRole("tab", { name: /已结束.*1/ }).click();
+  await expect(worklog(page).getByTestId("bot-task-TASK-4")).toBeVisible();
+  await expect(worklog(page)).not.toContainText(done.title);
+  await worklog(page).getByRole("button", { name: "← 返回" }).click();
+  await active.getByRole("button", { name: /分支完成 1\/3/ }).click();
+  await expect(active.getByRole("button", { name: /对照组.*已中断/ })).toBeDisabled();
+  await expect(active.getByTestId(`bot-task-${done.code}`)).toBeEnabled();
+  await active.getByRole("button", { name: /太阳风跨周期复核/ }).click();
+  await expect(active.getByRole("heading", { name: "研究目标" })).toBeVisible();
+  await expect(active.getByRole("list", { name: "实验分支" })).toHaveCount(1);
+  await expect(active).toContainText(draft.goal);
+  await expect(active).toContainText("参考文献 8 篇");
+});
 
 test("bot chat Markdown opens the collapsed mobile rail in the bot thread", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });

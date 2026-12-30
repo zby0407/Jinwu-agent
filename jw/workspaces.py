@@ -838,6 +838,9 @@ def _ensure_project_layout(
             "schema_version": SCHEMA_VERSION,
             "project_id": project_id,
             "created_at": utc_now(),
+            "instructions": "",
+            "pinned_ground_truth": [],
+            "context_budget_tokens": 8000,
             "continuity_policy": {
                 "shared_root": "shared",
                 # Project-shared runs host every session of the project;
@@ -1817,4 +1820,57 @@ def ensure_workspace_for_config(
         base_workspace,
         project_id=project_id_from_config(config),
         first_request=first_human_request(state),
+    )
+
+
+def read_project_metadata(
+    base_workspace: str | Path,
+    project_id: str,
+    *,
+    must_exist: bool = True,
+) -> dict[str, Any]:
+    """Read normalized ``project.json`` metadata (delegates to ``jw.project_workspace``)."""
+    from jw.project_workspace import read_project_metadata as _read
+
+    return _read(base_workspace, project_id, must_exist=must_exist)
+
+
+def write_project_metadata(
+    base_workspace: str | Path,
+    project_id: str,
+    patch: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Atomically update ``project.json`` metadata (delegates to ``jw.project_workspace``)."""
+    from jw.project_workspace import write_project_metadata as _write
+
+    return _write(base_workspace, project_id, patch)
+
+
+def build_project_system_prefix(
+    base_workspace: str | Path,
+    project_id: str,
+    *,
+    metadata: Mapping[str, Any] | None = None,
+):
+    """Build deterministic project system prefix (delegates to ``jw.project_workspace``)."""
+    from jw.project_workspace import build_project_system_prefix as _build
+
+    return _build(base_workspace, project_id, metadata=metadata)
+
+
+def compute_project_context_budget(
+    base_workspace: str | Path,
+    project_id: str,
+    *,
+    metadata: Mapping[str, Any] | None = None,
+    include_on_demand_pool: bool = True,
+) -> dict[str, Any]:
+    """Compute project permanent vs on-demand context budget."""
+    from jw.project_workspace import compute_project_context_budget as _compute
+
+    return _compute(
+        base_workspace,
+        project_id,
+        metadata=metadata,
+        include_on_demand_pool=include_on_demand_pool,
     )

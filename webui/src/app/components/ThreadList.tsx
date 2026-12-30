@@ -453,9 +453,11 @@ function ProjectFolderRow({
   project,
   threadCount,
   isActive,
+  isViewingHome,
   collapsed,
   menuContainer,
   onToggleCollapse,
+  onOpenProjectHome,
   onNewChatInProject,
   onSetDefaultProject,
   onManageProjects,
@@ -465,9 +467,11 @@ function ProjectFolderRow({
   project: ProjectItem;
   threadCount: number;
   isActive: boolean;
+  isViewingHome?: boolean;
   collapsed: boolean;
   menuContainer: HTMLDivElement | null;
   onToggleCollapse: () => void;
+  onOpenProjectHome?: () => void;
   onNewChatInProject: () => void;
   onSetDefaultProject: () => void;
   onManageProjects?: () => void;
@@ -479,32 +483,52 @@ function ProjectFolderRow({
 
   return (
     <div className="mb-1.5">
-      <div className="thread-list-row group relative min-w-0">
+      <div
+        className={cn(
+          "thread-list-row group relative flex min-w-0 items-center rounded-lg transition-colors duration-150",
+          isViewingHome
+            ? "bg-[var(--surface-active)]"
+            : "hover:bg-[var(--surface-hover)]"
+        )}
+      >
         <button
           type="button"
           aria-expanded={!collapsed}
+          aria-label={`${collapsed ? "展开" : "折叠"}项目“${project.name}”会话列表`}
+          title={collapsed ? "展开会话列表" : "折叠会话列表"}
           onClick={onToggleCollapse}
-          title={project.description || project.name}
-          className={cn(
-            "thread-list-open flex h-8 w-full min-w-0 items-center gap-1.5 rounded-lg pl-2 text-left text-[12px] font-medium transition-colors duration-150",
-            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-            isActive
-              ? "text-foreground group-hover:bg-[var(--surface-hover)]"
-              : "text-muted-foreground group-hover:bg-[var(--surface-hover)] group-hover:text-foreground"
-          )}
+          className="ml-1 grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground/75 transition-colors hover:bg-black/[0.05] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring dark:hover:bg-white/[0.06]"
         >
           <ChevronRight
             className={cn(
-              "size-3.5 shrink-0 text-muted-foreground/70 transition-transform duration-150",
+              "size-3.5 transition-transform duration-150",
               !collapsed && "rotate-90"
             )}
             aria-hidden="true"
           />
+        </button>
+        <button
+          type="button"
+          aria-current={isViewingHome ? "page" : undefined}
+          onClick={onOpenProjectHome ?? onToggleCollapse}
+          title={
+            onOpenProjectHome
+              ? `打开课题主页：${project.name}${project.description ? ` · ${project.description}` : ""}`
+              : project.description || project.name
+          }
+          className={cn(
+            "thread-list-open flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-lg pl-1 text-left text-[12px] font-medium transition-colors duration-150",
+            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+            isViewingHome || isActive
+              ? "text-foreground"
+              : "text-muted-foreground group-hover:text-foreground"
+          )}
+        >
           {collapsed ? (
             <Folder
               className={cn(
                 "size-3.5 shrink-0",
-                isActive ? "text-[var(--brand)]" : "text-muted-foreground"
+                isActive || isViewingHome ? "text-[var(--brand)]" : "text-muted-foreground"
               )}
               aria-hidden="true"
             />
@@ -512,7 +536,7 @@ function ProjectFolderRow({
             <FolderOpen
               className={cn(
                 "size-3.5 shrink-0",
-                isActive ? "text-[var(--brand)]" : "text-muted-foreground"
+                isActive || isViewingHome ? "text-[var(--brand)]" : "text-muted-foreground"
               )}
               aria-hidden="true"
             />
@@ -569,6 +593,15 @@ function ProjectFolderRow({
                 }}
                 className="z-[60] min-w-36 rounded-xl border border-[var(--canvas-border)] bg-[var(--canvas-bg)] p-1 text-[13px] text-foreground shadow-lg"
               >
+                {onOpenProjectHome && (
+                  <DropdownMenu.Item
+                    className={menuItemClass}
+                    onSelect={onOpenProjectHome}
+                  >
+                    <FolderOpen className="size-3.5" aria-hidden="true" />
+                    打开课题主页
+                  </DropdownMenu.Item>
+                )}
                 <DropdownMenu.Item
                   className={menuItemClass}
                   onSelect={onNewChatInProject}
@@ -626,6 +659,7 @@ interface ThreadListProps {
   onClose?: () => void;
   onNewChat?: () => void;
   onNewChatInProject?: (projectId: string) => void;
+  onOpenProjectHome?: (projectId: string) => void;
   onManageProjects?: () => void;
   onMutateReady?: (mutate: (() => void) | null) => void;
   onInterruptCountChange?: (count: number) => void;
@@ -638,6 +672,7 @@ export function ThreadList({
   onClose,
   onNewChat,
   onNewChatInProject,
+  onOpenProjectHome,
   onManageProjects,
   onMutateReady,
   onInterruptCountChange,
@@ -646,6 +681,7 @@ export function ThreadList({
 }: ThreadListProps) {
   const [currentThreadId, setThreadId] = useQueryState("threadId");
   const [view, setView] = useQueryState("view");
+  const [currentProjectId] = useQueryState("projectId");
   const { backendReady, elapsedMs, agentRuntime } = useRuntimeStatus();
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [sortOrder, setSortOrder] = useState<SortOrder>("workspace");
@@ -1399,15 +1435,27 @@ export function ThreadList({
                   }
 
                   const project = group.project;
+                  const isViewingHome =
+                    view === "project" &&
+                    (currentProjectId || activeProjectId) === project.id;
                   return (
                     <ProjectFolderRow
                       key={group.key}
                       project={project}
                       threadCount={group.threads.length}
                       isActive={activeProjectId === project.id}
+                      isViewingHome={isViewingHome}
                       collapsed={collapsed}
                       menuContainer={menuContainer}
                       onToggleCollapse={() => toggleProjectCollapsed(group.key)}
+                      onOpenProjectHome={
+                        onOpenProjectHome
+                          ? () => {
+                              onOpenProjectHome(project.id);
+                              onClose?.();
+                            }
+                          : undefined
+                      }
                       onNewChatInProject={() => startChatInProject(project.id)}
                       onSetDefaultProject={() => {
                         setActiveProjectId(project.id);

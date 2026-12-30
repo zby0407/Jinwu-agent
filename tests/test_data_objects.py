@@ -100,6 +100,53 @@ def test_parallel_publication_is_scoped_and_does_not_follow_links(tmp_path):
             DataObjects(broken).put(payload, digest, ".bin")
 
 
+def test_publication_does_not_resolve_an_unpublished_object(tmp_path, monkeypatch):
+    store = DataObjects(tmp_path / "workspace")
+    payload = b"original"
+    digest = hashlib.sha256(payload).hexdigest()
+    target = store.root / digest[:2] / digest
+    resolve = Path.resolve
+
+    def resolve_while_creating(path, *args, **kwargs):
+        # Model a non-strict Windows lookup racing creation of the shard.
+        if path == target and not path.exists() and not kwargs.get("strict"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            return path.parent / path.parent.name / path.name
+        return resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve_while_creating)
+    assert store.put(payload, digest) == (target, False)
+    assert store.verify(digest) == target
+
+
+@pytest.mark.parametrize("link_at", ["ancestor", "shard", "object", "lock"])
+def test_publication_rejects_links_in_object_path(tmp_path, link_at):
+    store = DataObjects(tmp_path / "parent" / "workspace")
+    payload = b"original"
+    digest = hashlib.sha256(payload).hexdigest()
+    target = store.root / digest[:2] / digest
+    link = {
+        "ancestor": store.workspace.parent,
+        "lock": target.parent / ".publish.lock",
+        "shard": target.parent,
+        "object": target,
+    }[link_at]
+    link.parent.mkdir(parents=True, exist_ok=True)
+    outside = tmp_path / "outside"
+    directory = link_at in {"ancestor", "shard"}
+    if directory:
+        outside.mkdir()
+    link.symlink_to(outside, target_is_directory=directory)
+    with pytest.raises(ValueError, match="symlink"):
+        store.put(payload, digest)
+    if link_at != "lock":
+        with pytest.raises(ValueError, match="symlink"):
+            store.resolve_ref(
+                target.relative_to(store.workspace).as_posix(), f"sha256:{digest}"
+            )
+    assert not outside.exists() or not list(outside.iterdir())
+
+
 def test_changed_input_is_not_published(tmp_path):
     store = DataObjects(tmp_path)
     source = tmp_path / "input"

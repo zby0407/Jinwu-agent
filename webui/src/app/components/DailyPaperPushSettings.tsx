@@ -1,8 +1,8 @@
 import { useRef, useState } from "react";
 import useSWR from "swr";
-import { X } from "@/components/kubai-icons";
+import { ChevronLeft, History, Sliders, X } from "@/components/kubai-icons";
 import {
-  fetchDailyPapers, paperTime, recordStatus, refreshDailyPapers,
+  fetchDailyPapers, refreshDailyPapers,
   updateDailyPaperPreferences, type DailyPaperPreferences,
 } from "@/lib/dailyPapers";
 import { DailyPaperSettings } from "./DailyPaperSettings";
@@ -10,10 +10,8 @@ import { DailyPaperRecords } from "./DailyPaperRecords";
 import "./DailyPaperPushSettings.css";
 
 export function DailyPaperPushSettings({
-  topics, limit, disabled, onIssue,
+  disabled, onIssue,
 }: {
-  topics: string[];
-  limit: number;
   disabled: boolean;
   onIssue: (id: string) => void;
 }) {
@@ -26,10 +24,10 @@ export function DailyPaperPushSettings({
   const { data, error, mutate } = useSWR("/api/daily-papers", fetchDailyPapers, {
     revalidateOnMount: false,
     revalidateOnFocus: open,
+    revalidateOnReconnect: open,
     refreshInterval: open ? state => state?.running ? 3000 : 60000 : 0,
     shouldRetryOnError: false,
   });
-  const last = data?.records?.[0];
   const pending = busy || !!data?.running;
 
   async function submit(value?: DailyPaperPreferences, refresh = true, retryId?: string) {
@@ -39,12 +37,14 @@ export function DailyPaperPushSettings({
     try {
       if (value && !refresh) {
         await mutate(await updateDailyPaperPreferences(value), false);
-        setNotice("已保存推送设置");
       } else {
         const result = await refreshDailyPapers(retryId ? { retry_id: retryId } : value);
         await mutate(result, false);
-        setSelected(result.record.id);
-        setHistory(true);
+        if (dialog.current?.open) {
+          if (result.issue && !retryId) onIssue(result.issue.id);
+          setSelected(result.record.id);
+          setHistory(true);
+        }
       }
       return true;
     } catch (err) {
@@ -61,45 +61,46 @@ export function DailyPaperPushSettings({
       <button
         type="button"
         aria-haspopup="dialog"
-        disabled={disabled}
+        disabled={disabled || busy}
         onClick={() => {
           setOpen(true);
+          setNotice("");
           void mutate();
           dialog.current?.showModal();
         }}
-        className="rounded-lg border border-[var(--color-border,#e2e8f0)] px-2 py-1 text-xs hover:bg-[var(--papers-muted,#f1f5f9)]"
+        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border,#e2e8f0)] bg-[var(--color-surface,#ffffff)] px-2.5 py-1.5 text-xs font-medium text-[var(--color-text-secondary,#475569)] transition-colors hover:bg-[var(--papers-muted,#f1f5f9)] disabled:opacity-50"
       >
-        推送设置
+        <Sliders className="size-3.5" aria-hidden="true" />
+        研究主题
       </button>
       <dialog
         ref={dialog}
         className="daily-paper-push"
-        aria-label="推送设置"
+        aria-labelledby="dp-title"
         onClose={() => {
           setOpen(false);
           setHistory(false);
           setSelected(null);
-          setNotice("");
         }}
       >
-        <header className="dp-line">
-          <h2>{history ? "推送记录" : "推送设置"}</h2>
-          <button type="button" className="dp-end dp-link" onClick={() => { setHistory(!history); setNotice(""); }}>
-            {history ? "返回设置" : "推送记录"}
+        <div className="dp-line dp-header">
+          <h2 id="dp-title" className="dp-line">
+            {history ? <History /> : <Sliders />}
+            {history ? "推送记录" : "研究主题"}
+          </h2>
+          <button type="button" className="dp-end" onClick={() => { setHistory(!history); setNotice(""); }}>
+            {history ? <><ChevronLeft />返回设置</> : <><History />推送记录</>}
           </button>
-          <button type="button" aria-label="关闭推送设置" onClick={() => dialog.current?.close()}><X /></button>
-        </header>
+          <button type="button" aria-label="关闭研究主题" onClick={() => dialog.current?.close()}><X /></button>
+        </div>
         {error && <p role="alert">读取失败。<button type="button" onClick={() => mutate()}>重试</button></p>}
-        {notice && <p role="status">{notice}</p>}
+        {open && !data && !error && <p role="status">正在加载研究主题…</p>}
+        {notice && <p role="alert" data-result="failed">{notice}</p>}
         {open && data && (
           <>
             <div hidden={history} className="dp-content">
-              <div className="dp-summary">
-                <span>{data.next_run ? `下次 ${paperTime(data.next_run)}（北京时间）` : data.preferences.enabled ? "服务端未启用定时" : "已暂停自动推送"}</span>
-                <span>{last ? `上次 ${paperTime(last.started_at)} · ${recordStatus[last.status]} · ${last.count} 篇` : "暂无推送记录"}</span>
-              </div>
               <DailyPaperSettings
-                preferences={{ ...data.preferences, topics, limit }}
+                state={data}
                 disabled={pending}
                 onSave={submit}
               />
