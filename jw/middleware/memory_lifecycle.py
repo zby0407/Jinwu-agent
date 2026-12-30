@@ -18,7 +18,7 @@ from ..memory.launch import (
 )
 from ..memory.scheduler import MemoryScheduler
 from ..memory.source_context import build_memory_source_context
-from ..memory.types import MemorySourceType
+from ..memory.types import AgentMemoryContext, MemorySourceType
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +42,8 @@ class JWMemoryLifecycleMiddleware(AgentMiddleware):
         source_type: MemorySourceType,
         source_agent: str,
         memory_scheduler: MemoryScheduler | None = None,
+        bot_id: str | None = None,
+        agent_context: AgentMemoryContext = AgentMemoryContext.PRIMARY,
     ) -> None:
         self._memory_dir = Path(memory_dir).expanduser()
         self._workspace_dir = Path(
@@ -50,6 +52,8 @@ class JWMemoryLifecycleMiddleware(AgentMiddleware):
         self._project_id = project_id
         self._source_type = source_type
         self._source_agent = source_agent
+        self._bot_id = bot_id
+        self._agent_context = agent_context
         self._memory_scheduler = (
             memory_scheduler
             if memory_scheduler is not None
@@ -69,6 +73,8 @@ class JWMemoryLifecycleMiddleware(AgentMiddleware):
             project_id=self._project_id,
             source_type=self._source_type,
             source_agent=self._source_agent,
+            bot_id=self._bot_id,
+            agent_context=self._agent_context,
         )
         if context is not None:
             try:
@@ -99,6 +105,8 @@ class JWMemoryLifecycleMiddleware(AgentMiddleware):
             project_id=self._project_id,
             source_type=self._source_type,
             source_agent=self._source_agent,
+            bot_id=self._bot_id,
+            agent_context=self._agent_context,
         )
         if context is not None:
             try:
@@ -125,6 +133,8 @@ def create_memory_lifecycle_middleware(
     source_type: MemorySourceType,
     source_agent: str,
     memory_scheduler: MemoryScheduler | None = None,
+    bot_id: str | None = None,
+    agent_context: AgentMemoryContext = AgentMemoryContext.PRIMARY,
 ) -> JWMemoryLifecycleMiddleware:
     """Build the post-run JWMemory lifecycle middleware."""
 
@@ -137,4 +147,6 @@ def create_memory_lifecycle_middleware(
         source_type=source_type,
         source_agent=source_agent,
         memory_scheduler=memory_scheduler,
+        bot_id=bot_id,
+        agent_context=agent_context,
     )

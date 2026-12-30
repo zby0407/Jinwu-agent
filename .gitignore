@@ -53,6 +53,8 @@ jw/subagents/*/skills/**/__pycache__/
 jw/subagents/*/skills/**/*.py[cod]
 memory/
 !jw/memory/
+!webui/src/app/api/memory/
+!webui/src/app/api/memory/**
 media/
 conversation_history/
 .deno_cache/

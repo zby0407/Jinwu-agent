@@ -36,6 +36,8 @@ def upload(workspace, files):
 def runtime(tmp_path, monkeypatch):
     root = tmp_path / "runtime"
     monkeypatch.setenv("JW_CODEX_RUNTIME_STATE_DIR", str(root))
+    monkeypatch.setenv("JW_MEMORIES_DIR", str(tmp_path / "memories"))
+    monkeypatch.setenv("JW_MEMORY_QUEUE", str(tmp_path / "memory-queue.sqlite3"))
     return root
 
 

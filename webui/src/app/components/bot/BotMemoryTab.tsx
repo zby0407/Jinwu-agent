@@ -77,7 +77,7 @@ export function BotMemoryTab() {
     try {
       const [listRes, obsRes] = await Promise.all([
         fetch("/api/memory", { cache: "no-store" }),
-        fetch("/api/memory/observations", { cache: "no-store" }).catch(() => null),
+        fetch("/api/memory/observations?scope=global", { cache: "no-store" }).catch(() => null),
       ]);
       if (listRes.ok) {
         const data = (await listRes.json().catch(() => null)) as { entries?: MemoryEntry[] } | null;
@@ -321,7 +321,7 @@ export function BotMemoryTab() {
           <div className="bot-rail-list">
             {observations.slice(0, 15).map((node) => (
               <button
-                key={node.id}
+                key={node.key || node.id}
                 type="button"
                 className="bot-memory-obs"
                 disabled={!node.path}

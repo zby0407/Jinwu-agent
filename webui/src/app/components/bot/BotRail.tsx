@@ -17,7 +17,7 @@ import {
   Plus,
   X,
 } from "@/components/kubai-icons";
-import { BotMemoryTab } from "./BotMemoryTab";
+import { BotMemorySidebar } from "./BotMemorySidebar";
 import { BotFilesTab } from "./BotFilesTab";
 import { SidebarResizeHandle, type SidebarSize } from "@/app/components/SidebarResizeHandle";
 import {
@@ -29,7 +29,7 @@ import {
   type TaskSwarmInfo,
   type WorkspaceTask,
 } from "@/lib/tasks";
-import type { BotDeliverable, BotSwarmSummary } from "@/lib/bot";
+import type { BotDeliverable, BotInfo, BotSwarmSummary } from "@/lib/bot";
 import { DISPATCH_STATE_LABELS, swarmBranchTone } from "@/lib/taskActivity";
 import { TaskDetail } from "@/app/components/tasks/TaskDetail";
 import type { TaskDetailData } from "@/app/hooks/useWorkspaceTasks";
@@ -412,7 +412,8 @@ function RailSwarmRow({
   );
 }
 
-export type BotRailTab = "tasks" | "memory" | "files";
+const RAIL_TAB_ORDER = ["tasks", "memory", "files"] as const;
+export type BotRailTab = (typeof RAIL_TAB_ORDER)[number];
 
 function isSameLocalDay(iso: string | null | undefined, refDate: Date): boolean {
   if (!iso) return false;
@@ -430,6 +431,8 @@ export function BotRail({
   size,
   tab,
   onTab,
+  botInfo,
+  onOpenFullMemory,
   worklogOpen,
   onOpenWorklog,
   onCloseWorklog,
@@ -457,6 +460,8 @@ export function BotRail({
   size?: SidebarSize;
   tab: BotRailTab;
   onTab: (tab: BotRailTab) => void;
+  botInfo?: BotInfo | null;
+  onOpenFullMemory?: () => void;
   worklogOpen: boolean;
   onOpenWorklog: () => void;
   onCloseWorklog: () => void;
@@ -523,6 +528,15 @@ export function BotRail({
         isSameLocalDay(task.created_at, today)
     ).length;
   }, [tasks]);
+
+  const handleTabKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const delta = event.key === "ArrowRight" ? 1 : -1;
+    const next = (RAIL_TAB_ORDER.indexOf(tab) + delta + RAIL_TAB_ORDER.length) % RAIL_TAB_ORDER.length;
+    onTab(RAIL_TAB_ORDER[next]);
+    event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+  };
 
   const backLabel = worklogOpen ? "← 工作记录" : "← 任务";
   const footerSummary = openTasks.length === 0
@@ -701,12 +715,13 @@ export function BotRail({
           </>
         ) : (
           <>
-            <div className="bot-rail-bar bot-rail-bar-tabs">
-              <div className="bot-rail-segmented bot-rail-segmented-full" role="tablist" aria-label="金乌右侧栏">
+            <div className="bot-rail-bar bot-rail-bar-muse">
+              <div className="bot-rail-pill-tabs" role="tablist" aria-label="金乌右侧栏" onKeyDown={handleTabKeyDown}>
                 <button
                   type="button"
                   role="tab"
                   aria-selected={tab === "tasks"}
+                  data-testid="bot-rail-tab-tasks"
                   onClick={() => onTab("tasks")}
                 >
                   <ClipboardCheck size={15} aria-hidden="true" />
@@ -717,6 +732,7 @@ export function BotRail({
                   type="button"
                   role="tab"
                   aria-selected={tab === "memory"}
+                  data-testid="bot-rail-tab-memory"
                   onClick={() => onTab("memory")}
                 >
                   <Lightbulb size={15} aria-hidden="true" />
@@ -726,6 +742,7 @@ export function BotRail({
                   type="button"
                   role="tab"
                   aria-selected={tab === "files"}
+                  data-testid="bot-rail-tab-files"
                   onClick={() => onTab("files")}
                 >
                   <Folder size={15} aria-hidden="true" />
@@ -803,7 +820,7 @@ export function BotRail({
                   )}
                 </>
               )}
-              {tab === "memory" && <BotMemoryTab />}
+              {tab === "memory" && <BotMemorySidebar botInfo={botInfo} onOpenFullMemory={onOpenFullMemory} />}
               {tab === "files" && (
                 <BotFilesTab deliveries={deliveries} onSelectTask={onSelectTask} />
               )}

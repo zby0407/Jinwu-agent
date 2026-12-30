@@ -1,5 +1,7 @@
 """Shell command validation shared by scoped memory execution and legacy backends."""
 
+from __future__ import annotations
+
 import posixpath
 import re
 import shlex
@@ -9,11 +11,12 @@ from contextvars import ContextVar
 import uuid
 from collections.abc import Mapping
 from pathlib import Path
-
-import tree_sitter_bash
-from tree_sitter import Language, Node, Parser
+from typing import TYPE_CHECKING
 
 from .. import paths
+
+if TYPE_CHECKING:
+    from tree_sitter import Node
 
 _BUILTIN_SKILLS_DIR = Path(__file__).parents[1] / "subagents"
 _shell_settings = ContextVar("memory_shell_settings", default=(None, None))
@@ -64,7 +67,18 @@ def _is_safe_shell_device_path(path: str) -> bool:
     )
 
 
-_BASH_LANGUAGE = Language(tree_sitter_bash.language())
+_BASH_LANGUAGE = None
+
+
+def _get_bash_language():
+    """Lazily initialize tree-sitter-bash only when shell AST parsing is needed."""
+    global _BASH_LANGUAGE
+    if _BASH_LANGUAGE is None:
+        import tree_sitter_bash
+        from tree_sitter import Language
+
+        _BASH_LANGUAGE = Language(tree_sitter_bash.language())
+    return _BASH_LANGUAGE
 
 
 _PATH_PATTERNS = [
@@ -860,8 +874,10 @@ _INLINE_CODE_VIRTUAL_LITERAL = re.compile(
 
 def _parse_shell(command: str) -> tuple[bytes, Node]:
     """Parse *command* with the maintained tree-sitter Bash grammar."""
+    from tree_sitter import Parser
+
     source = command.encode("utf-8")
-    return source, Parser(_BASH_LANGUAGE).parse(source).root_node
+    return source, Parser(_get_bash_language()).parse(source).root_node
 
 
 def _node_text(source: bytes, node: Node) -> str:

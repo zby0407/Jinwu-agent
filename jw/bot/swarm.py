@@ -2342,6 +2342,49 @@ def synthesize_swarm(
         "workspace_revision": revision,
     }
     _record_mutation(service, scope_key, mutation_id, replay_body, response)
+    try:
+        from jw.bot.service import (
+            record_delegation_memory,
+            resolve_task_project_workspace,
+        )
+
+        project_ws = None
+        for branch in view.get("branches") or []:
+            tid = branch.get("task_id")
+            if not tid:
+                continue
+            try:
+                t_doc = service.get(tid)["task"]
+                ws = resolve_task_project_workspace(service, t_doc)
+                if ws:
+                    project_ws = ws
+                    break
+            except Exception:
+                continue
+        neg_line = (
+            f"\n负结果/失败分支：{'；'.join(negative_results[:4])}"
+            if negative_results
+            else ""
+        )
+        limit_line = f"\n局限：{'；'.join(limitations[:3])}" if limitations else ""
+        record_delegation_memory(
+            service.base,
+            summary=f"研究集群 {doc['code']} 汇总完成（推荐：{recommended_branch}）：{doc['title']}"[
+                :200
+            ],
+            observation=(
+                f"研究集群 {doc['code']}（目标：{doc['goal'][:300]}）已汇总完成。\n"
+                f"推荐分支：{recommended_branch}\n"
+                f"综合结论：{summary_text[:1200]}"
+                f"{neg_line}{limit_line}"
+            ),
+            why_it_matters="沉淀多分支并行研究集群的对比结论、负结果与局限，避免重复探索并指导后续迭代。",
+            evidence=f"swarm:{doc['code']} report:{report_rel_path}",
+            project_workspace=project_ws or service.base,
+            memory_type="procedural",
+        )
+    except Exception:
+        logger.debug("Swarm synthesis delegation memory harvest skipped", exc_info=True)
     return response
 
 

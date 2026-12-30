@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from langchain.agents.middleware.types import AgentState
     from langgraph.runtime import Runtime
 
-from .types import MemorySourceType
+from .types import AgentMemoryContext, MemorySourceType
 
 
 class CompactMessage(TypedDict, total=False):
@@ -42,6 +42,8 @@ class MemorySourceContext:
     session_id: str
     trajectory: list[CompactMessage]
     trajectory_digest: str
+    bot_id: str | None = None
+    agent_context: AgentMemoryContext = AgentMemoryContext.PRIMARY
 
 
 def _task_tool_call_ids(messages: list[BaseMessage]) -> set[str]:
@@ -219,6 +221,8 @@ def build_memory_source_context(
     project_id: str,
     source_type: MemorySourceType,
     source_agent: str,
+    bot_id: str | None = None,
+    agent_context: AgentMemoryContext = AgentMemoryContext.PRIMARY,
 ) -> MemorySourceContext | None:
     """Capture the current source run as a reusable memory context."""
     session_id = _runtime_thread_id(runtime)
@@ -244,4 +248,6 @@ def build_memory_source_context(
         session_id=session_id,
         trajectory=trajectory,
         trajectory_digest=_trajectory_digest(trajectory),
+        bot_id=bot_id,
+        agent_context=agent_context,
     )

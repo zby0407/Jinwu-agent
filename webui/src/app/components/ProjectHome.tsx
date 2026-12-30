@@ -10,7 +10,7 @@ import {
   type DragEvent,
 } from "react";
 import * as Menu from "@radix-ui/react-dropdown-menu";
-import type { ObsNode } from "@/lib/observationGraph";
+import type { ObsNode, ObsProjectSummary } from "@/lib/observationGraph";
 import styles from "./ProjectHome.module.css";
 import useSWR from "swr";
 import {
@@ -292,13 +292,17 @@ function MenuList({ children }: { children: ReactNode }) {
 
 function ProjectMemory({ projectId }: { projectId: string }) {
   const { data, error, isLoading } = useSWR(
-    `/api/memory/observations?scope=project&project_id=${encodeURIComponent(projectId)}`,
+    `/api/memory/observations?scope=project&project_slug=${encodeURIComponent(projectId)}`,
     async (url: string) => {
       const response = await fetch(url, { cache: "no-store" });
       if (!response.ok) throw new Error("读取课题记忆失败。");
-      const result: { nodes: ObsNode[] } = await response.json();
+      const result: { nodes: ObsNode[]; projects?: ObsProjectSummary[] } = await response.json();
+      const memoryId = result.projects?.find(
+        project => project.is_jinwu_project && project.slug === projectId
+      )?.project_id;
+      if (!memoryId) return [];
       return result.nodes.filter(
-        (node) => node.scope === "project" && node.project_id === projectId
+        (node) => node.scope === "project" && node.project_id === memoryId
       );
     }
   );
@@ -313,10 +317,10 @@ function ProjectMemory({ projectId }: { projectId: string }) {
   return (
     <ul className="divide-y divide-border/70">
       {data.map((node) => (
-        <li key={node.id} className="space-y-2 py-3 text-sm leading-6">
+        <li key={node.key} className="space-y-2 py-3 text-sm leading-6">
           <p className="whitespace-pre-wrap break-words">{node.summary}</p>
           <span className="text-xs text-muted-foreground">
-            {formatIsoCompact(node.created_at)}
+            {formatIsoCompact(node.updated_at || node.created_at)}
           </span>
         </li>
       ))}

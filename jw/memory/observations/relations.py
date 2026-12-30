@@ -2,20 +2,19 @@
 
 from __future__ import annotations
 
-import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ..types import ObservationRelation
+from ..index_db import MemoryIndexDB
+from ..types import MemoryScope, ObservationRelation, sanitize_bot_id
 from .store import (
     ObservationFrontmatter,
     RelatedObservationEntry,
+    memory_file_lock,
     observation_document_by_id,
     related_observation_entries,
     write_observation_document,
 )
-
-_link_write_lock = threading.Lock()
 
 
 def _relation_value(value: ObservationRelation | str) -> str:
@@ -28,6 +27,14 @@ def _relation_value(value: ObservationRelation | str) -> str:
 
 def _can_write_reverse_relation(relation: str) -> bool:
     return relation != ObservationRelation.SUPERSEDES.value
+
+
+def _scope_id_for_metadata(metadata: ObservationFrontmatter) -> str:
+    if metadata.scope == MemoryScope.PROJECT:
+        return metadata.project_id or ""
+    if metadata.scope == MemoryScope.BOT:
+        return sanitize_bot_id(metadata.bot_id)
+    return ""
 
 
 def _upsert_related_observation(
@@ -66,14 +73,23 @@ def _upsert_related_observation(
 def link_observation_files(
     *,
     memory_dir: str | Path,
-    project_id: str,
+    project_id: str | None = None,
     source_observation_id: str,
     target_observation_id: str,
     reason: str,
     relation: ObservationRelation = ObservationRelation.COMPLEMENTS,
     bidirectional: bool = True,
+    bot_id: str | None = None,
+    actor: str = "linker",
 ) -> dict[str, object]:
-    """Link two observations by amending their frontmatter metadata."""
+    """Link two observations by amending their frontmatter metadata.
+
+    When ``relation == ObservationRelation.SUPERSEDES``, linking remains
+    directional (no reverse ``related_observations`` entry on the target) AND
+    soft-invalidates the superseded target (``status="invalidated"``,
+    ``invalid_at``, ``expired_at``, ``superseded_by=source_id``) while logging
+    a ``SUPERSEDE`` event in ``memory_history``.
+    """
     source_id = source_observation_id.strip()
     target_id = target_observation_id.strip()
     reason_text = reason.strip()
@@ -87,16 +103,24 @@ def link_observation_files(
     if not reason_text:
         raise ValueError("reason must not be empty")
 
-    with _link_write_lock:
+    root = Path(memory_dir).expanduser()
+    db = MemoryIndexDB(root)
+
+    with memory_file_lock(root):
         source_document = observation_document_by_id(
-            memory_dir=memory_dir,
+            memory_dir=root,
             project_id=project_id,
+            bot_id=bot_id,
             observation_id=source_id,
+            include_invalidated=False,
         )
+        # Allow idempotent superseding check even if target was already superseded by source.
         target_document = observation_document_by_id(
-            memory_dir=memory_dir,
+            memory_dir=root,
             project_id=project_id,
+            bot_id=bot_id,
             observation_id=target_id,
+            include_invalidated=(relation_text == ObservationRelation.SUPERSEDES.value),
         )
         missing = [
             observation_id
@@ -119,7 +143,10 @@ def link_observation_files(
         linked_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         updates: list[tuple[str, Path, ObservationFrontmatter, str]] = []
         assert source_document is not None
+        assert target_document is not None
         source_path, source_metadata, source_body = source_document
+        target_path, target_metadata, target_body = target_document
+
         if _upsert_related_observation(
             source_metadata,
             target_observation_id=target_id,
@@ -129,9 +156,22 @@ def link_observation_files(
         ):
             updates.append((source_id, source_path, source_metadata, source_body))
 
-        if bidirectional and _can_write_reverse_relation(relation_text):
-            assert target_document is not None
-            target_path, target_metadata, target_body = target_document
+        target_invalidated = False
+        if relation_text == ObservationRelation.SUPERSEDES.value:
+            already_superseded = (
+                target_metadata.status == "invalidated"
+                and target_metadata.superseded_by == source_id
+                and target_metadata.invalid_at is not None
+            )
+            if not already_superseded:
+                target_metadata.status = "invalidated"
+                target_metadata.invalid_at = target_metadata.invalid_at or linked_at
+                target_metadata.expired_at = target_metadata.expired_at or linked_at
+                target_metadata.superseded_by = source_id
+                target_metadata.updated_at = linked_at
+                updates.append((target_id, target_path, target_metadata, target_body))
+                target_invalidated = True
+        elif bidirectional and _can_write_reverse_relation(relation_text):
             if _upsert_related_observation(
                 target_metadata,
                 target_observation_id=source_id,
@@ -143,8 +183,22 @@ def link_observation_files(
 
         for _observation_id, path, metadata, body in updates:
             write_observation_document(path, metadata=metadata, body=body)
+            db.upsert_file(path)
 
-        return {
+        if target_invalidated:
+            db.record_history(
+                memory_id=target_id,
+                scope=target_metadata.scope,
+                scope_id=_scope_id_for_metadata(target_metadata),
+                event="SUPERSEDE",
+                old_content=target_metadata.summary,
+                new_content=source_metadata.summary,
+                reason=reason_text,
+                actor=actor,
+                created_at=linked_at,
+            )
+
+        result: dict[str, object] = {
             "linked": bool(updates),
             "source_observation_id": source_id,
             "target_observation_id": target_id,
@@ -154,3 +208,6 @@ def link_observation_files(
             ],
             "missing_observation_ids": [],
         }
+        if target_invalidated:
+            result["invalidated_observation_ids"] = [target_id]
+        return result

@@ -269,9 +269,9 @@ async function installProjectHomeBackend(page, { configured = false, empty = fal
     }
     if (path === "/api/memory") return json({ entries: [] });
     if (path === "/api/memory/observations") {
-      const scoped = url.searchParams.get("scope") === "project" && url.searchParams.get("project_id") === "flare-lab";
-      return json({ nodes: scoped ? [
-        { id: "1", scope: "project", project_id: "flare-lab", summary: "始终使用 UTC" },
+      const scoped = url.searchParams.get("scope") === "project" && url.searchParams.get("project_slug") === "flare-lab";
+      return json({ projects: [{project_id: "P-1234", slug: "flare-lab", is_jinwu_project: true}], nodes: scoped ? [
+        { key: "project:P-1234:1", id: "1", scope: "project", project_id: "P-1234", summary: "始终使用 UTC" },
         { id: "2", scope: "project", project_id: "other", summary: "其他课题记忆" },
       ] : [] });
     }

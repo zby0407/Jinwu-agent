@@ -3,18 +3,39 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   initPositions,
+  kindLabel,
+  memoryTypeLabel,
   nodeColor,
   nodeRadius,
+  normalizeMemoryType,
+  normalizeScope,
   relationColor,
   relationLabel,
+  scopeColor,
+  scopeLabel,
   tickSimulation,
   type NodePos,
   type ObsEdge,
   type ObsGraphData,
   type ObsNode,
 } from "@/lib/observationGraph";
-import { Maximize as Maximize2, X, ZoomIn, ZoomOut } from "@/components/kubai-icons";
+import {
+  Archive,
+  Eye,
+  EyeOff,
+  LoaderCircle as Loader2,
+  Maximize as Maximize2,
+  Pin,
+  PinOff,
+  RotateCcw,
+  Sparkles,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from "@/components/kubai-icons";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 
 // ---------------------------------------------------------------------------
 // Force simulation hook
@@ -27,6 +48,14 @@ const GRAPH_BUTTON_CLASS =
 
 const ALL_RELATIONS = ["complements", "contradicts", "supersedes"] as const;
 type RelationType = (typeof ALL_RELATIONS)[number];
+
+const ALL_MEMORY_TYPES = [
+  ["semantic", "语义记忆"],
+  ["procedural", "过程记忆"],
+  ["episodic", "情景记忆"],
+] as const;
+
+type ScopeFilter = "all" | "bot" | "project" | "global";
 
 function stripFrontMatter(content: string): string {
   return content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "").trim();
@@ -98,33 +127,40 @@ function useForceSimulation(
 }
 
 // ---------------------------------------------------------------------------
-// Detail panel
+// Detail panel (Inspector drawer with DeepMem observability & controls)
 // ---------------------------------------------------------------------------
 
 interface DetailPanelProps {
   node: ObsNode;
   edges: ObsEdge[];
   nodeMap: Map<string, ObsNode>;
+  allNodesById: Map<string, ObsNode>;
   onClose: () => void;
-  onNavigate: (id: string) => void;
+  onNavigate: (keyOrId: string) => void;
+  onMutated?: () => void;
 }
 
 function NodeDetailPanel({
   node,
   edges,
   nodeMap,
+  allNodesById,
   onClose,
   onNavigate,
+  onMutated,
 }: DetailPanelProps) {
   const [content, setContent] = useState<string | null>(null);
   const [loadingContent, setLoadingContent] = useState(true);
   const [contentError, setContentError] = useState<string | null>(null);
+  const [mutating, setMutating] = useState<string | null>(null);
+  const [mutateError, setMutateError] = useState<string | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
     setLoadingContent(true);
     setContent(null);
     setContentError(null);
+    setMutateError(null);
     fetch(`/api/memory?path=${encodeURIComponent(node.path)}`, {
       cache: "no-store",
       signal: controller.signal,
@@ -135,7 +171,7 @@ function NodeDetailPanel({
           error?: string;
         };
         if (!res.ok) {
-          throw new Error(data.error || "加载观察记录失败。" );
+          throw new Error(data.error || "加载观察记录失败。");
         }
         setContent(data.content ?? null);
       })
@@ -151,14 +187,36 @@ function NodeDetailPanel({
       });
 
     return () => controller.abort();
-  }, [node.path]);
+  }, [node.path, node.updated_at]);
 
+  const runAction = async (action: "pin" | "unpin" | "invalidate" | "restore") => {
+    setMutating(action);
+    setMutateError(null);
+    try {
+      const res = await fetch("/api/memory/observations", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: node.path, action }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        throw new Error(data.error || "更新观察记录失败。");
+      }
+      onMutated?.();
+    } catch (e) {
+      setMutateError(e instanceof Error ? e.message : "更新观察记录失败。");
+    } finally {
+      setMutating(null);
+    }
+  };
+
+  const nodeKey = node.key || node.id;
   const relatedEdges = (() => {
     const seen = new Set<string>();
     return edges.filter((e) => {
-      if (e.source !== node.id && e.target !== node.id) return false;
-      const otherId = e.source === node.id ? e.target : e.source;
-      const key = `${otherId}::${e.relation}`;
+      if (e.source !== nodeKey && e.target !== nodeKey) return false;
+      const otherKey = e.source === nodeKey ? e.target : e.source;
+      const key = `${otherKey}::${e.relation}`;
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
@@ -166,36 +224,80 @@ function NodeDetailPanel({
   })();
   const displayContent = content ? stripFrontMatter(content) : "";
 
-  const formatDate = (iso: string) => {
+  const formatDate = (iso?: string) => {
+    if (!iso) return "—";
     try {
       const date = new Date(iso);
       if (Number.isNaN(date.getTime())) return iso;
-      return date.toLocaleDateString("zh-CN", {
+      return date.toLocaleString("zh-CN", {
         year: "numeric",
         month: "short",
         day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
       });
     } catch {
       return iso;
     }
   };
 
+  const isInvalidated = node.status === "invalidated";
+  const hitRatePct =
+    node.injected_count > 0
+      ? Math.round((node.hit_count / node.injected_count) * 100)
+      : null;
+  const supersededTarget = node.superseded_by
+    ? allNodesById.get(node.superseded_by)
+    : undefined;
+
   return (
     <div className="flex h-full flex-col overflow-hidden border-l border-border bg-background shadow-xl md:shadow-none">
       {/* Header */}
       <div className="flex items-start justify-between gap-2 border-b border-border px-4 py-3">
         <div className="min-w-0 flex-1">
-          <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-            {node.memory_type} · {node.scope}
-          </p>
-          <h3 className="mt-0.5 line-clamp-3 text-sm font-semibold leading-snug text-foreground">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span
+              className="rounded px-1.5 py-0.5 text-[10px] font-semibold text-white"
+              style={{ background: scopeColor(node.scope) }}
+            >
+              {scopeLabel(node.scope)}
+              {node.scope === "project" && (node.project_name || node.project_id)
+                ? ` · ${node.project_name || node.project_id}`
+                : node.scope === "bot" && node.bot_id
+                ? ` · ${node.bot_id}`
+                : ""}
+            </span>
+            <span
+              className="rounded px-1.5 py-0.5 text-[10px] font-semibold text-white"
+              style={{ background: nodeColor(node.memory_type) }}
+            >
+              {memoryTypeLabel(node.memory_type)}
+            </span>
+            {node.kind && node.kind !== "observation" && (
+              <span className="inline-flex items-center gap-0.5 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-600 dark:text-amber-400">
+                <Sparkles className="size-2.5" aria-hidden="true" />
+                {kindLabel(node.kind)}
+              </span>
+            )}
+            {node.pinned && (
+              <span className="inline-flex items-center gap-0.5 rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-violet-600 dark:text-violet-400">
+                <Pin className="size-2.5" aria-hidden="true" />
+                已置顶
+              </span>
+            )}
+            {isInvalidated && (
+              <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-600 dark:text-rose-400">
+                已失效
+              </span>
+            )}
+          </div>
+          <h3 className="mt-1.5 line-clamp-3 text-sm font-semibold leading-snug text-foreground">
             {node.summary}
           </h3>
-          {node.created_at && (
-            <p className="mt-1 text-xs text-muted-foreground">
-              {formatDate(node.created_at)}
-            </p>
-          )}
+          <p className="mt-1 font-mono text-[11px] text-muted-foreground">
+            {node.id}
+            {node.created_at ? ` · ${formatDate(node.created_at)}` : ""}
+          </p>
         </div>
         <button
           type="button"
@@ -211,10 +313,133 @@ function NodeDetailPanel({
         </button>
       </div>
 
+      {/* Lifecycle Controls */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-border bg-muted/20 px-4 py-2">
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-7 px-2.5 text-xs"
+          disabled={mutating !== null}
+          onClick={() => void runAction(node.pinned ? "unpin" : "pin")}
+        >
+          {mutating === "pin" || mutating === "unpin" ? (
+            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+          ) : node.pinned ? (
+            <PinOff className="size-3.5" aria-hidden="true" />
+          ) : (
+            <Pin className="size-3.5" aria-hidden="true" />
+          )}
+          {node.pinned ? "取消置顶" : "置顶记忆"}
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          className={cn(
+            "h-7 px-2.5 text-xs",
+            isInvalidated
+              ? "text-emerald-600 hover:text-emerald-700 dark:text-emerald-400"
+              : "text-rose-600 hover:text-rose-700 dark:text-rose-400"
+          )}
+          disabled={mutating !== null}
+          onClick={() =>
+            void runAction(isInvalidated ? "restore" : "invalidate")
+          }
+        >
+          {mutating === "invalidate" || mutating === "restore" ? (
+            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+          ) : isInvalidated ? (
+            <RotateCcw className="size-3.5" aria-hidden="true" />
+          ) : (
+            <Archive className="size-3.5" aria-hidden="true" />
+          )}
+          {isInvalidated ? "恢复生效" : "设为失效"}
+        </Button>
+        {mutateError && (
+          <p
+            role="alert"
+            className="w-full text-[11px] text-destructive"
+          >
+            {mutateError}
+          </p>
+        )}
+      </div>
+
       <div
         className="flex-1 overflow-y-auto"
         aria-live={loadingContent ? "polite" : "off"}
       >
+        {/* DeepMem Observability Metrics */}
+        <div className="border-b border-border px-4 py-3">
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            <div className="rounded-md border border-border bg-[var(--color-surface)] px-2.5 py-1.5">
+              <span className="block text-[10px] text-muted-foreground">
+                置信度 / 确认次数
+              </span>
+              <span className="font-medium tabular-nums text-foreground">
+                {Math.round((node.confidence ?? 0.7) * 100)}% ·{" "}
+                {node.confirmation_count ?? 0} 次确认
+              </span>
+            </div>
+            <div className="rounded-md border border-border bg-[var(--color-surface)] px-2.5 py-1.5">
+              <span className="block text-[10px] text-muted-foreground">
+                注入 / 命中
+              </span>
+              <span className="font-medium tabular-nums text-foreground">
+                {node.injected_count ?? 0} / {node.hit_count ?? 0}
+                {hitRatePct !== null ? ` (${hitRatePct}%)` : ""}
+              </span>
+            </div>
+          </div>
+
+          <dl className="mt-2.5 space-y-1 text-[11px]">
+            {node.valid_at && (
+              <div className="flex justify-between gap-2">
+                <dt className="text-muted-foreground">生效时间</dt>
+                <dd className="tabular-nums text-foreground">
+                  {formatDate(node.valid_at)}
+                </dd>
+              </div>
+            )}
+            {node.invalid_at && (
+              <div className="flex justify-between gap-2">
+                <dt className="text-muted-foreground">失效时间</dt>
+                <dd className="tabular-nums text-rose-600 dark:text-rose-400">
+                  {formatDate(node.invalid_at)}
+                </dd>
+              </div>
+            )}
+            {node.superseded_by && (
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-muted-foreground">被取代于</dt>
+                <dd>
+                  {supersededTarget ? (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate(supersededTarget.key)}
+                      className="font-mono text-[var(--brand)] hover:underline"
+                    >
+                      {node.superseded_by}
+                    </button>
+                  ) : (
+                    <span className="font-mono text-foreground">
+                      {node.superseded_by}
+                    </span>
+                  )}
+                </dd>
+              </div>
+            )}
+            {node.source?.agent && (
+              <div className="flex justify-between gap-2">
+                <dt className="text-muted-foreground">来源</dt>
+                <dd className="truncate text-foreground">
+                  {node.source.agent}
+                  {node.source.type ? ` (${node.source.type})` : ""}
+                </dd>
+              </div>
+            )}
+          </dl>
+        </div>
+
         {/* Relations */}
         {relatedEdges.length > 0 && (
           <div className="border-b border-border px-4 py-3">
@@ -223,8 +448,8 @@ function NodeDetailPanel({
             </p>
             <ul className="space-y-1.5">
               {relatedEdges.map((e, idx) => {
-                const otherId = e.source === node.id ? e.target : e.source;
-                const other = nodeMap.get(otherId);
+                const otherKey = e.source === nodeKey ? e.target : e.source;
+                const other = nodeMap.get(otherKey);
                 return (
                   <li
                     key={idx}
@@ -239,14 +464,14 @@ function NodeDetailPanel({
                     {other ? (
                       <button
                         type="button"
-                        onClick={() => onNavigate(otherId)}
+                        onClick={() => onNavigate(otherKey)}
                         className="min-w-0 rounded-sm text-left text-xs text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         {other.summary}
                       </button>
                     ) : (
                       <span className="text-xs text-muted-foreground">
-                        {otherId}
+                        {e.target_id || otherKey}
                       </span>
                     )}
                   </li>
@@ -288,25 +513,33 @@ function NodeDetailPanel({
 // ---------------------------------------------------------------------------
 
 interface GraphCanvasProps {
-  data: ObsGraphData;
-  selectedId: string | null;
-  onSelect: (id: string | null) => void;
+  nodes: ObsNode[];
+  edges: ObsEdge[];
+  selectedKey: string | null;
+  onSelect: (key: string | null) => void;
   w: number;
   h: number;
 }
 
-function GraphCanvas({ data, selectedId, onSelect, w, h }: GraphCanvasProps) {
+function GraphCanvas({
+  nodes,
+  edges,
+  selectedKey,
+  onSelect,
+  w,
+  h,
+}: GraphCanvasProps) {
   const physicsEdges = useMemo(() => {
     const seen = new Set<string>();
-    return data.edges.filter((e) => {
+    return edges.filter((e) => {
       const key = [e.source, e.target].sort().join("::");
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
     });
-  }, [data.edges]);
+  }, [edges]);
 
-  const positions = useForceSimulation(data.nodes, physicsEdges, w, h);
+  const positions = useForceSimulation(nodes, physicsEdges, w, h);
 
   // Zoom / pan state.
   const [tx, setTx] = useState(0);
@@ -324,7 +557,7 @@ function GraphCanvas({ data, selectedId, onSelect, w, h }: GraphCanvasProps) {
     new Set(ALL_RELATIONS)
   );
   const [activeTypes, setActiveTypes] = useState<Set<string>>(
-    new Set(["semantic", "procedural"])
+    new Set(["semantic", "procedural", "episodic"])
   );
 
   const posMap = useMemo(
@@ -332,8 +565,8 @@ function GraphCanvas({ data, selectedId, onSelect, w, h }: GraphCanvasProps) {
     [positions]
   );
   const nodeMap = useMemo(
-    () => new Map(data.nodes.map((n) => [n.id, n])),
-    [data.nodes]
+    () => new Map(nodes.map((n) => [n.key || n.id, n])),
+    [nodes]
   );
 
   const viewRef = useRef({ tx, ty, scale });
@@ -421,19 +654,16 @@ function GraphCanvas({ data, selectedId, onSelect, w, h }: GraphCanvasProps) {
 
   if (w === 0 || h === 0) return null;
 
-  const typeOf = (memory_type: string) =>
-    memory_type === "procedural" ? "procedural" : "semantic";
-
-  const visibleNodeIds = new Set(
-    data.nodes
-      .filter((n) => activeTypes.has(typeOf(n.memory_type)))
-      .map((n) => n.id)
+  const visibleNodeKeys = new Set(
+    nodes
+      .filter((n) => activeTypes.has(normalizeMemoryType(n.memory_type)))
+      .map((n) => n.key || n.id)
   );
 
-  const visibleEdges = data.edges.filter(
+  const visibleEdges = edges.filter(
     (e) =>
-      visibleNodeIds.has(e.source) &&
-      visibleNodeIds.has(e.target) &&
+      visibleNodeKeys.has(e.source) &&
+      visibleNodeKeys.has(e.target) &&
       (activeFilters.has(e.relation) ||
         !ALL_RELATIONS.includes(e.relation as RelationType))
   );
@@ -442,7 +672,7 @@ function GraphCanvas({ data, selectedId, onSelect, w, h }: GraphCanvasProps) {
 
   return (
     <>
-      {/* Toolbar */}
+      {/* Zoom toolbar */}
       <div className="absolute left-3 top-3 z-10 flex gap-1">
         <button
           type="button"
@@ -482,6 +712,7 @@ function GraphCanvas({ data, selectedId, onSelect, w, h }: GraphCanvasProps) {
         </button>
       </div>
 
+      {/* Legend: Relations + 3 Cognitive Types + Badges */}
       <div className="absolute right-3 top-3 z-10 flex max-w-[calc(100%-1.5rem)] select-none flex-col gap-1 rounded border border-border bg-background/90 px-2.5 py-2 text-[11px] shadow-sm backdrop-blur-sm">
         {(["complements", "contradicts", "supersedes"] as const).map((r) => {
           const active = activeFilters.has(r);
@@ -500,19 +731,12 @@ function GraphCanvas({ data, selectedId, onSelect, w, h }: GraphCanvasProps) {
                 className="inline-block h-2 w-6 flex-shrink-0 rounded-sm"
                 style={{ background: relationColor(r) }}
               />
-              <span className="capitalize text-muted-foreground">
-                {relationLabel(r)}
-              </span>
+              <span className="text-muted-foreground">{relationLabel(r)}</span>
             </button>
           );
         })}
         <div className="mt-1 flex flex-col gap-0.5 border-t border-border pt-1">
-          {(
-            [
-              ["semantic", "语义记忆"],
-              ["procedural", "过程记忆"],
-            ] as const
-          ).map(([type, label]) => {
+          {ALL_MEMORY_TYPES.map(([type, label]) => {
             const active = activeTypes.has(type);
             return (
               <button
@@ -533,6 +757,16 @@ function GraphCanvas({ data, selectedId, onSelect, w, h }: GraphCanvasProps) {
               </button>
             );
           })}
+        </div>
+        <div className="mt-1 flex flex-col gap-0.5 border-t border-border pt-1 text-[10px] text-muted-foreground">
+          <div className="flex items-center gap-1.5">
+            <span className="inline-block h-2.5 w-2.5 rounded-full border-2 border-amber-500 bg-transparent" />
+            <span>经验规则</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="inline-block h-2.5 w-2.5 rounded-full border-2 border-violet-500 bg-violet-500/30" />
+            <span>已置顶</span>
+          </div>
         </div>
       </div>
 
@@ -589,7 +823,6 @@ function GraphCanvas({ data, selectedId, onSelect, w, h }: GraphCanvasProps) {
             const sr = sNode ? nodeRadius(sNode.degree) : 9;
             const tr = tNode ? nodeRadius(tNode.degree) : 9;
 
-            // Offset endpoints to the circle edge so arrow doesn't overlap.
             const dx = t.x - s.x;
             const dy = t.y - s.y;
             const dist = Math.max(Math.sqrt(dx * dx + dy * dy), 1);
@@ -606,16 +839,15 @@ function GraphCanvas({ data, selectedId, onSelect, w, h }: GraphCanvasProps) {
                 : "default";
             const color = relationColor(edge.relation);
             const gradId = `edge-grad-${idx}`;
-            // complements is a mutual (undirected) relation — no single
-            // arrow direction, so fade both ends symmetrically and drop the
-            // arrowhead. Directional relations fade only into the arrow.
             const symmetric = edge.relation === "complements";
+            const edgeInvalid =
+              sNode?.status === "invalidated" || tNode?.status === "invalidated";
 
             const lineLen = Math.max(dist - sr - (tr + 2), 1);
             const fadePct = Math.min(45, (7 / lineLen) * 100);
 
             return (
-              <g key={idx}>
+              <g key={idx} opacity={edgeInvalid ? 0.35 : 1}>
                 <linearGradient
                   id={gradId}
                   gradientUnits="userSpaceOnUse"
@@ -626,44 +858,16 @@ function GraphCanvas({ data, selectedId, onSelect, w, h }: GraphCanvasProps) {
                 >
                   {symmetric ? (
                     <>
-                      <stop
-                        offset="0%"
-                        stopColor={color}
-                        stopOpacity={0}
-                      />
-                      <stop
-                        offset={`${fadePct}%`}
-                        stopColor={color}
-                        stopOpacity={0.7}
-                      />
-                      <stop
-                        offset={`${100 - fadePct}%`}
-                        stopColor={color}
-                        stopOpacity={0.7}
-                      />
-                      <stop
-                        offset="100%"
-                        stopColor={color}
-                        stopOpacity={0}
-                      />
+                      <stop offset="0%" stopColor={color} stopOpacity={0} />
+                      <stop offset={`${fadePct}%`} stopColor={color} stopOpacity={0.7} />
+                      <stop offset={`${100 - fadePct}%`} stopColor={color} stopOpacity={0.7} />
+                      <stop offset="100%" stopColor={color} stopOpacity={0} />
                     </>
                   ) : (
                     <>
-                      <stop
-                        offset="0%"
-                        stopColor={color}
-                        stopOpacity={0.7}
-                      />
-                      <stop
-                        offset={`${100 - fadePct}%`}
-                        stopColor={color}
-                        stopOpacity={0.7}
-                      />
-                      <stop
-                        offset="100%"
-                        stopColor={color}
-                        stopOpacity={0}
-                      />
+                      <stop offset="0%" stopColor={color} stopOpacity={0.7} />
+                      <stop offset={`${100 - fadePct}%`} stopColor={color} stopOpacity={0.7} />
+                      <stop offset="100%" stopColor={color} stopOpacity={0} />
                     </>
                   )}
                 </linearGradient>
@@ -675,7 +879,9 @@ function GraphCanvas({ data, selectedId, onSelect, w, h }: GraphCanvasProps) {
                   stroke={`url(#${gradId})`}
                   strokeWidth={1.5}
                   strokeDasharray={
-                    edge.relation === "contradicts" ? "5,3" : undefined
+                    edge.relation === "contradicts" || edgeInvalid
+                      ? "5,3"
+                      : undefined
                   }
                   markerEnd={symmetric ? undefined : `url(#arrow-${rel})`}
                 />
@@ -684,12 +890,15 @@ function GraphCanvas({ data, selectedId, onSelect, w, h }: GraphCanvasProps) {
           })}
 
           {/* Nodes */}
-          {data.nodes.map((node) => {
-            const pos = posMap.get(node.id);
+          {nodes.map((node) => {
+            const nodeKey = node.key || node.id;
+            const pos = posMap.get(nodeKey);
             if (!pos) return null;
-            if (!visibleNodeIds.has(node.id)) return null;
+            if (!visibleNodeKeys.has(nodeKey)) return null;
             const r = nodeRadius(node.degree);
-            const isSelected = node.id === selectedId;
+            const isSelected = nodeKey === selectedKey;
+            const isInvalid = node.status === "invalidated";
+            const isRule = node.kind === "hindsight_rule";
             const label =
               node.summary.length > 28
                 ? node.summary.slice(0, 26) + "…"
@@ -697,30 +906,31 @@ function GraphCanvas({ data, selectedId, onSelect, w, h }: GraphCanvasProps) {
 
             return (
               <g
-                key={node.id}
+                key={nodeKey}
                 role="button"
                 tabIndex={0}
-            aria-label={`选择观察记录：${node.summary}`}
+                aria-label={`选择观察记录：${node.summary}`}
                 className="outline-none [&:focus-visible]:outline-none [&:focus]:outline-none"
                 style={{ cursor: "pointer" }}
+                opacity={isInvalid ? 0.42 : 1}
                 onClick={(e) => {
                   e.stopPropagation();
-                  onSelect(node.id === selectedId ? null : node.id);
+                  onSelect(nodeKey === selectedKey ? null : nodeKey);
                 }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
-                    onSelect(node.id === selectedId ? null : node.id);
+                    onSelect(nodeKey === selectedKey ? null : nodeKey);
                   }
                 }}
               >
-                {/* Selection ring — brand accent with a soft halo */}
+                {/* Selection ring */}
                 {isSelected && (
                   <>
                     <circle
                       cx={pos.x}
                       cy={pos.y}
-                      r={r + 7}
+                      r={r + 8}
                       fill="none"
                       style={{ stroke: "var(--brand)" }}
                       strokeWidth={2}
@@ -729,22 +939,51 @@ function GraphCanvas({ data, selectedId, onSelect, w, h }: GraphCanvasProps) {
                     <circle
                       cx={pos.x}
                       cy={pos.y}
-                      r={r + 4}
+                      r={r + 5}
                       fill="none"
                       style={{ stroke: "var(--brand)" }}
                       strokeWidth={2.5}
                     />
                   </>
                 )}
+
+                {/* Hindsight rule outer ring */}
+                {isRule && (
+                  <circle
+                    cx={pos.x}
+                    cy={pos.y}
+                    r={r + 3}
+                    fill="none"
+                    stroke="#f59e0b"
+                    strokeWidth={1.75}
+                    strokeDasharray="3,2"
+                  />
+                )}
+
+                {/* Main node circle */}
                 <circle
                   cx={pos.x}
                   cy={pos.y}
                   r={r}
                   fill={nodeColor(node.memory_type)}
-                  stroke="#fff"
-                  strokeWidth={1.5}
-                  opacity={0.9}
+                  stroke={node.pinned ? "#8b5cf6" : "#fff"}
+                  strokeWidth={node.pinned ? 2.5 : 1.5}
+                  strokeDasharray={isInvalid ? "3,2" : undefined}
+                  opacity={0.92}
                 />
+
+                {/* Pin badge dot */}
+                {node.pinned && (
+                  <circle
+                    cx={pos.x + r * 0.72}
+                    cy={pos.y - r * 0.72}
+                    r={3.5}
+                    fill="#8b5cf6"
+                    stroke="#fff"
+                    strokeWidth={1}
+                  />
+                )}
+
                 <text
                   x={pos.x}
                   y={pos.y + r + 12}
@@ -755,7 +994,13 @@ function GraphCanvas({ data, selectedId, onSelect, w, h }: GraphCanvasProps) {
                 >
                   {label}
                 </text>
-                <title>{node.summary}</title>
+                <title>
+                  {`${scopeLabel(node.scope)} · ${memoryTypeLabel(node.memory_type)}${
+                    isRule ? " · 经验规则" : ""
+                  }${node.pinned ? " · 已置顶" : ""}${
+                    isInvalid ? " · 已失效" : ""
+                  }\n${node.summary}`}
+                </title>
               </g>
             );
           })}
@@ -766,7 +1011,7 @@ function GraphCanvas({ data, selectedId, onSelect, w, h }: GraphCanvasProps) {
 }
 
 // ---------------------------------------------------------------------------
-// Empty / loading / error states
+// Empty state
 // ---------------------------------------------------------------------------
 
 function EmptyState({ message }: { message: string }) {
@@ -786,6 +1031,7 @@ interface ObservationGraphProps {
   loading: boolean;
   error: string | null;
   highlightNodeId?: string | null;
+  onMutated?: () => void;
 }
 
 export function ObservationGraph({
@@ -793,19 +1039,62 @@ export function ObservationGraph({
   loading,
   error,
   highlightNodeId,
+  onMutated,
 }: ObservationGraphProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [dims, setDims] = useState({ w: 0, h: 0 });
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [scopeFilter, setScopeFilter] = useState<ScopeFilter>("all");
+  const [projectFilter, setProjectFilter] = useState<string>("all");
+  const [showInvalidated, setShowInvalidated] = useState(false);
   const [isDesktop, setIsDesktop] = useState(false);
-  const [detailWidth, setDetailWidth] = useState(360);
+  const [detailWidth, setDetailWidth] = useState(380);
   const resizeRef = useRef<{ startX: number; startW: number } | null>(null);
 
-  useEffect(() => {
-    if (highlightNodeId != null) {
-      setSelectedId(highlightNodeId);
+  const allNodes = useMemo(() => data?.nodes ?? [], [data?.nodes]);
+  const allEdges = useMemo(() => data?.edges ?? [], [data?.edges]);
+
+  const allNodesByKey = useMemo(
+    () => new Map(allNodes.map((n) => [n.key || n.id, n])),
+    [allNodes]
+  );
+  const allNodesById = useMemo(() => {
+    const m = new Map<string, ObsNode>();
+    for (const n of allNodes) {
+      if (!m.has(n.id) || n.status !== "invalidated") m.set(n.id, n);
     }
-  }, [highlightNodeId]);
+    return m;
+  }, [allNodes]);
+
+  const resolveKey = useCallback(
+    (keyOrId: string): string | null => {
+      if (allNodesByKey.has(keyOrId)) return keyOrId;
+      const byId = allNodesById.get(keyOrId);
+      return byId ? byId.key || byId.id : null;
+    },
+    [allNodesByKey, allNodesById]
+  );
+
+  // When externally highlighted (from HistoryTab or URL), ensure the node is visible.
+  useEffect(() => {
+    if (!highlightNodeId) return;
+    const resolved = resolveKey(highlightNodeId);
+    if (!resolved) return;
+    const target = allNodesByKey.get(resolved);
+    if (target) {
+      if (target.status === "invalidated") setShowInvalidated(true);
+      if (scopeFilter !== "all" && normalizeScope(target.scope) !== scopeFilter) {
+        setScopeFilter("all");
+      }
+      if (
+        projectFilter !== "all" &&
+        target.project_id !== projectFilter
+      ) {
+        setProjectFilter("all");
+      }
+    }
+    setSelectedKey(resolved);
+  }, [highlightNodeId, resolveKey, allNodesByKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const mq = window.matchMedia("(min-width: 768px)");
@@ -830,7 +1119,7 @@ export function ObservationGraph({
       typeof window !== "undefined"
         ? Math.max(640, window.innerWidth * 0.6)
         : 640;
-    setDetailWidth(Math.min(max, Math.max(280, resizeRef.current.startW - dx)));
+    setDetailWidth(Math.min(max, Math.max(300, resizeRef.current.startW - dx)));
   }, []);
 
   const onResizeUp = useCallback(() => {
@@ -851,18 +1140,168 @@ export function ObservationGraph({
     return () => ro.disconnect();
   }, []);
 
-  const nodeMap = new Map((data?.nodes ?? []).map((n) => [n.id, n]));
-  const selectedNode = selectedId ? nodeMap.get(selectedId) ?? null : null;
+  // Scope counts (respecting active/invalidated toggle)
+  const scopeCounts = useMemo(() => {
+    const counts = { all: 0, bot: 0, project: 0, global: 0, invalidated: 0 };
+    for (const n of allNodes) {
+      if (n.status === "invalidated") {
+        counts.invalidated += 1;
+        if (!showInvalidated) continue;
+      }
+      counts.all += 1;
+      const sc = normalizeScope(n.scope);
+      counts[sc] += 1;
+    }
+    return counts;
+  }, [allNodes, showInvalidated]);
 
+  // Filter nodes + edges according to scope, project, and active/invalidated toggle.
+  const { filteredNodes, filteredEdges } = useMemo(() => {
+    const keptNodes = allNodes.filter((n) => {
+      if (!showInvalidated && n.status === "invalidated") return false;
+      const sc = normalizeScope(n.scope);
+      if (scopeFilter !== "all" && sc !== scopeFilter) return false;
+      if (
+        (scopeFilter === "project" || scopeFilter === "all") &&
+        projectFilter !== "all" &&
+        n.project_id !== projectFilter
+      ) {
+        return false;
+      }
+      return true;
+    });
+    const keySet = new Set(keptNodes.map((n) => n.key || n.id));
+    const keptEdges = allEdges.filter(
+      (e) => keySet.has(e.source) && keySet.has(e.target)
+    );
+    return { filteredNodes: keptNodes, filteredEdges: keptEdges };
+  }, [allNodes, allEdges, showInvalidated, scopeFilter, projectFilter]);
+
+  const projectOptions = useMemo(() => {
+    if (data?.projects && data.projects.length > 0) return data.projects;
+    const byPid = new Map<string, { project_id: string; display_name: string; observation_count: number; is_jinwu_project: boolean }>();
+    for (const n of allNodes) {
+      if (normalizeScope(n.scope) !== "project" || !n.project_id) continue;
+      const cur = byPid.get(n.project_id);
+      if (cur) cur.observation_count += 1;
+      else {
+        byPid.set(n.project_id, {
+          project_id: n.project_id,
+          display_name: n.project_name || n.project_id,
+          observation_count: 1,
+          is_jinwu_project: false,
+        });
+      }
+    }
+    return Array.from(byPid.values());
+  }, [data?.projects, allNodes]);
+
+  const selectedNode = selectedKey ? allNodesByKey.get(selectedKey) ?? null : null;
   const showDetail = selectedNode !== null;
+
+  const SCOPE_BUTTONS: Array<{ id: ScopeFilter; label: string; count: number }> = [
+    { id: "all", label: "全部", count: scopeCounts.all },
+    { id: "bot", label: "Bot", count: scopeCounts.bot },
+    { id: "project", label: "项目", count: scopeCounts.project },
+    { id: "global", label: "全局", count: scopeCounts.global },
+  ];
+
+  const handleNavigate = useCallback(
+    (keyOrId: string) => {
+      const resolved = resolveKey(keyOrId);
+      if (!resolved) return;
+      const target = allNodesByKey.get(resolved);
+      if (target && target.status === "invalidated") setShowInvalidated(true);
+      setSelectedKey(resolved);
+    },
+    [resolveKey, allNodesByKey]
+  );
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col">
-      {/* Toolbar — no "Observations" title; the parent tab already says that */}
-      <div className="flex items-center border-b border-border px-4 py-2">
+      {/* Filter Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Layer/Scope Filter */}
+          <div
+            className="inline-flex items-center rounded-md border border-border bg-muted/40 p-0.5"
+            role="group"
+            aria-label="按记忆层级筛选"
+          >
+            {SCOPE_BUTTONS.map(({ id, label, count }) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={scopeFilter === id}
+                onClick={() => {
+                  setScopeFilter(id);
+                  if (id !== "project" && id !== "all") {
+                    setProjectFilter("all");
+                  }
+                }}
+                className={cn(
+                  "rounded px-2 py-0.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  scopeFilter === id
+                    ? "bg-background font-medium text-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                {label}
+                <span className="ml-1 text-[10px] opacity-70">{count}</span>
+              </button>
+            ))}
+          </div>
+
+          {/* Project Dropdown */}
+          {(scopeFilter === "all" || scopeFilter === "project") &&
+            projectOptions.length > 0 && (
+              <select
+                aria-label="按项目筛选观察"
+                value={projectFilter}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setProjectFilter(val);
+                  if (val !== "all" && scopeFilter !== "project") {
+                    setScopeFilter("project");
+                  }
+                }}
+                className="h-7 max-w-[220px] rounded-md border border-border bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+              >
+                <option value="all">全部项目 ({projectOptions.length})</option>
+                {projectOptions.map((p) => (
+                  <option key={p.project_id} value={p.project_id}>
+                    {p.display_name} ({p.observation_count})
+                  </option>
+                ))}
+              </select>
+            )}
+
+          {/* Invalidated Toggle */}
+          {scopeCounts.invalidated > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowInvalidated((v) => !v)}
+              aria-pressed={showInvalidated}
+              className={cn(
+                "inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                showInvalidated
+                  ? "border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-400"
+                  : "border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground"
+              )}
+            >
+              {showInvalidated ? (
+                <Eye className="size-3.5" aria-hidden="true" />
+              ) : (
+                <EyeOff className="size-3.5" aria-hidden="true" />
+              )}
+              已失效 ({scopeCounts.invalidated})
+            </button>
+          )}
+        </div>
+
         <span className="text-xs text-muted-foreground">
           {data
-            ? `${data.nodes.length} 个节点 · ${data.edges.length} 条关系`
+            ? `${filteredNodes.length} 个节点 · ${filteredEdges.length} 条关系`
             : loading
             ? "加载中…"
             : ""}
@@ -871,32 +1310,35 @@ export function ObservationGraph({
 
       {/* Body */}
       <div className="relative flex min-h-0 flex-1">
-        {/* Graph area — always the first child so it never remounts */}
+        {/* Graph area */}
         <div
           ref={containerRef}
           className="relative min-w-0 flex-1 overflow-hidden bg-muted/20"
         >
-          {loading && <EmptyState message="正在加载观察记录…" />}
+          {loading && !data && <EmptyState message="正在加载观察记录…" />}
           {!loading && error && <EmptyState message={`错误：${error}`} />}
-          {!loading && !error && data && data.nodes.length === 0 && (
-            <EmptyState message="暂无观察记录。" />
+          {!error && data && filteredNodes.length === 0 && (
+            <EmptyState
+              message={
+                allNodes.length === 0
+                  ? "暂无观察记录。"
+                  : "当前筛选条件下暂无观察记录。"
+              }
+            />
           )}
-          {!loading &&
-            !error &&
-            data &&
-            data.nodes.length > 0 &&
-            dims.w > 0 && (
-              <GraphCanvas
-                data={data}
-                selectedId={selectedId}
-                onSelect={setSelectedId}
-                w={dims.w}
-                h={dims.h}
-              />
-            )}
+          {!error && data && filteredNodes.length > 0 && dims.w > 0 && (
+            <GraphCanvas
+              nodes={filteredNodes}
+              edges={filteredEdges}
+              selectedKey={selectedKey}
+              onSelect={setSelectedKey}
+              w={dims.w}
+              h={dims.h}
+            />
+          )}
         </div>
 
-        {/* Detail panel — resizable side panel on desktop, overlay on mobile */}
+        {/* Detail panel */}
         {showDetail && isDesktop && (
           <div
             role="separator"
@@ -918,10 +1360,12 @@ export function ObservationGraph({
           >
             <NodeDetailPanel
               node={selectedNode!}
-              edges={data?.edges ?? []}
-              nodeMap={nodeMap}
-              onClose={() => setSelectedId(null)}
-              onNavigate={(id) => setSelectedId(id)}
+              edges={allEdges}
+              nodeMap={allNodesByKey}
+              allNodesById={allNodesById}
+              onClose={() => setSelectedKey(null)}
+              onNavigate={handleNavigate}
+              onMutated={onMutated}
             />
           </div>
         )}

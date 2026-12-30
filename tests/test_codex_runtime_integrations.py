@@ -18,6 +18,18 @@ from jw.codex_runtime.jw_integrations import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _isolate_memories_and_queue(tmp_path, monkeypatch):
+    """Prevent integration tests from polluting live ~/.jw/memories or queue SQLite."""
+    import jw.codex_runtime.mcp_bridge as bridge
+
+    mem_dir = tmp_path / "_isolated_memories"
+    queue_path = tmp_path / "_isolated_memory_queue.sqlite3"
+    monkeypatch.setenv("JW_MEMORIES_DIR", str(mem_dir))
+    monkeypatch.setenv("JW_MEMORY_QUEUE", str(queue_path))
+    monkeypatch.setattr(bridge, "MEMORIES_DIR", mem_dir)
+
+
 def test_sync_jw_skills_links_all_bundle_skills(tmp_path):
     home = tmp_path / "codex-home"
 
@@ -149,12 +161,18 @@ def test_mcp_bridge_lists_builtin_workflow_and_domain_subagents():
     assert all(agent["available"] for agent in payload["agents"])
 
 
-def test_mcp_bridge_memory_record_search_read_roundtrip(tmp_path):
+def test_mcp_bridge_memory_record_search_read_roundtrip(tmp_path, monkeypatch):
+    import jw.codex_runtime.mcp_bridge as bridge
     from jw.codex_runtime.mcp_bridge import (
         jw_memory_read,
         jw_memory_record,
         jw_memory_search,
     )
+
+    isolated_memories = tmp_path / "memories"
+    monkeypatch.setenv("JW_MEMORIES_DIR", str(isolated_memories))
+    monkeypatch.setenv("JW_MEMORY_QUEUE", str(tmp_path / "queue.sqlite3"))
+    monkeypatch.setattr(bridge, "MEMORIES_DIR", isolated_memories)
 
     recorded = json.loads(
         jw_memory_record(
@@ -168,6 +186,7 @@ def test_mcp_bridge_memory_record_search_read_roundtrip(tmp_path):
     )
     assert recorded["status"] == "ok"
     observation_id = recorded["result"]["observation_id"]
+    assert any(isolated_memories.rglob(f"{observation_id}.md"))
 
     hits = json.loads(
         jw_memory_search("MCP integration verification", workspace=str(tmp_path))
@@ -457,7 +476,8 @@ async def test_specialist_bridge_returns_actionable_error_for_observed_bad_contr
 def test_pretool_hook_enforces_restricted_boundary_and_rewrites_workspace():
     from jw.codex_runtime.hook import _pretool_result
 
-    direct = _pretool_result(
+    # solar-knowledge is read-only: read-only memory search allowed, writes & Bash denied.
+    readonly_mem = _pretool_result(
         {
             "agent_type": "solar-knowledge",
             "cwd": "/tmp/task-workspace",
@@ -465,8 +485,42 @@ def test_pretool_hook_enforces_restricted_boundary_and_rewrites_workspace():
             "tool_input": {"query": "solar"},
         }
     )
-    direct_output = direct["hookSpecificOutput"]
-    assert direct_output["permissionDecision"] == "deny"
+    assert readonly_mem["hookSpecificOutput"]["permissionDecision"] == "allow"
+    assert (
+        readonly_mem["hookSpecificOutput"]["updatedInput"]["workspace"]
+        == "/tmp/task-workspace"
+    )
+
+    write_denied = _pretool_result(
+        {
+            "agent_type": "solar-knowledge",
+            "cwd": "/tmp/task-workspace",
+            "tool_name": "mcp__jw__jw_memory_record",
+            "tool_input": {"summary": "s"},
+        }
+    )
+    assert write_denied["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+    bash_denied = _pretool_result(
+        {
+            "agent_type": "solar-knowledge",
+            "cwd": "/tmp/task-workspace",
+            "tool_name": "Bash",
+            "tool_input": {"command": "ls"},
+        }
+    )
+    assert bash_denied["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+    # critic-agent is a closed blind audit: all memory access remains denied.
+    critic_denied = _pretool_result(
+        {
+            "agent_type": "critic-agent",
+            "cwd": "/tmp/task-workspace",
+            "tool_name": "mcp__jw__jw_memory_search",
+            "tool_input": {"query": "solar"},
+        }
+    )
+    assert critic_denied["hookSpecificOutput"]["permissionDecision"] == "deny"
 
     allowed = _pretool_result(
         {
@@ -680,9 +734,13 @@ def test_memory_record_preserves_native_agent_and_thread_provenance(
         "/"
     )
     text = memory_file.read_text(encoding="utf-8")
-    assert 'agent: "research-agent"' in text
-    assert "type: subagent" in text
-    assert 'session_id: "memory-provenance-test"' in text
+    import yaml
+
+    frontmatter_raw = text.split("---", 2)[1]
+    frontmatter = yaml.safe_load(frontmatter_raw)
+    assert frontmatter["source"]["agent"] == "research-agent"
+    assert frontmatter["source"]["type"] == "subagent"
+    assert frontmatter["source"]["session_id"] == "memory-provenance-test"
 
 
 def test_curated_acquisition_authorization_is_task_bound_and_bounded(tmp_path):

@@ -211,6 +211,7 @@ class CodexRuntimeService:
         self._collab_hydration_keys: set[tuple[str, str]] = set()
         self._collab_hydrated_terminal: set[tuple[str, str]] = set()
         self._workspace_git_checkpoint_tasks: set[asyncio.Task[None]] = set()
+        self._message_scrubbers: dict[tuple[str, str], Any] = {}
         self._last_save = 0.0
         self._save_dirty = False
         self._save_task: asyncio.Task[None] | None = None
@@ -1900,6 +1901,88 @@ class CodexRuntimeService:
             "cleanupConfirmed": True,
         }
 
+    def _flush_pre_compaction_memory(
+        self, thread_id: str, record: dict[str, Any]
+    ) -> bool:
+        """Flush unsaved recent turn context to the memory worker before compaction."""
+        try:
+            from jw.codex_runtime.memory_worker_runner import (
+                _digest,
+                _parse_codex_transcript_with_offset,
+                _read_cursor,
+                _resolve_memories_dir,
+                _resolve_memory_source_type,
+                strip_injected_context_blocks,
+            )
+            from jw.memory.project import resolve_project_id
+            from jw.memory.runtime import enqueue_worker
+            from jw.memory.source_context import MemorySourceContext
+
+            workspace_str = str(record.get("cwd") or "").strip()
+            if not workspace_str:
+                return False
+            workspace_path = Path(workspace_str).expanduser().resolve()
+            codex_id = str(record.get("codexThreadId") or "")
+            is_bot = record.get("kind") == "bot"
+            trajectory: list[dict[str, Any]] = []
+
+            if codex_id:
+                sessions_root = self.state_dir / "codex-home" / "sessions"
+                try:
+                    paths = sorted(
+                        sessions_root.rglob(f"*{codex_id}.jsonl"),
+                        key=lambda p: p.stat().st_mtime,
+                        reverse=True,
+                    )
+                except OSError:
+                    paths = []
+                if paths:
+                    transcript = str(paths[0])
+                    start_line = _read_cursor("turn", codex_id, transcript)
+                    trajectory, _ = _parse_codex_transcript_with_offset(
+                        transcript,
+                        source_type="pre_compress",
+                        start_line=start_line,
+                        latest_turn_only=False,
+                    )
+
+            if not trajectory:
+                raw_msgs = self._messages.get(thread_id, [])[-12:]
+                for msg in raw_msgs:
+                    if not isinstance(msg, dict):
+                        continue
+                    role = msg.get("type")
+                    if role not in {"human", "ai"}:
+                        continue
+                    cleaned = strip_injected_context_blocks(
+                        str(msg.get("content") or "")
+                    )
+                    if cleaned:
+                        trajectory.append({"role": role, "content": cleaned[:6000]})
+
+            if not trajectory:
+                return False
+
+            context = MemorySourceContext(
+                source_type=_resolve_memory_source_type("pre_compress"),
+                memory_dir=_resolve_memories_dir(),
+                workspace_dir=workspace_path,
+                project_id=resolve_project_id(workspace_path),
+                source_agent="jinwu-bot" if is_bot else "JW",
+                session_id=thread_id,
+                trajectory=trajectory,
+                trajectory_digest=_digest(trajectory),
+            )
+            enqueue_worker(
+                context,
+                agent_context="pre_compress",
+                bot_id="jinwu" if is_bot else None,
+                raw_source_type="pre_compress",
+            )
+            return True
+        except Exception:
+            return False
+
     async def compact_thread(self, thread_id: str) -> dict[str, Any]:
         client = await self._thread_client(thread_id)
         record = self._threads.get(thread_id)
@@ -1913,6 +1996,9 @@ class CodexRuntimeService:
                 record.get("provider"),
                 resume_only=True,
             )
+        memory_flushed = await asyncio.to_thread(
+            self._flush_pre_compaction_memory, thread_id, record
+        )
         try:
             response = await client.request(
                 "thread/compact/start",
@@ -1921,7 +2007,12 @@ class CodexRuntimeService:
             )
         except CodexRpcError as exc:
             raise CodexRuntimeError(f"Unable to compact Codex thread: {exc}") from exc
-        return {"threadId": thread_id, "started": True, "response": response}
+        return {
+            "threadId": thread_id,
+            "started": True,
+            "memoryFlushed": memory_flushed,
+            "response": response,
+        }
 
     @staticmethod
     def _format_usage_info(rate_limits: dict[str, Any], usage: dict[str, Any]) -> str:
@@ -1988,6 +2079,100 @@ class CodexRuntimeService:
             )
             if entry.get("toolsError"):
                 lines.append(f"    error: {entry['toolsError']}")
+        return "\n".join(lines)
+
+    @staticmethod
+    def _format_memory_info(
+        cwd: str, codex_status: dict[str, Any] | None = None
+    ) -> str:
+        from jw.codex_runtime.memory_worker_runner import _resolve_memories_dir
+        from jw.memory.project import resolve_project_id
+        from jw.memory.runtime import get_queue_stats
+
+        memory_dir = _resolve_memories_dir()
+        project_id = resolve_project_id(cwd)
+        lines = [f"金乌三层记忆系统（目录：{memory_dir}）"]
+
+        stats: dict[str, Any] | None = None
+        try:
+            from jw.memory.observations import store as obs_store
+
+            getter = getattr(obs_store, "get_memory_stats", None)
+            if getter is not None:
+                stats = getter(
+                    memory_dir=memory_dir,
+                    project_id=project_id,
+                    bot_id="jinwu",
+                )
+        except Exception:
+            stats = None
+
+        if isinstance(stats, dict) and stats:
+            by_scope = (
+                stats.get("by_scope")
+                if isinstance(stats.get("by_scope"), dict)
+                else stats
+            )
+            bot_s = by_scope.get("bot") if isinstance(by_scope.get("bot"), dict) else {}
+            proj_s = (
+                by_scope.get("project")
+                if isinstance(by_scope.get("project"), dict)
+                else {}
+            )
+            glob_s = (
+                by_scope.get("global")
+                if isinstance(by_scope.get("global"), dict)
+                else {}
+            )
+            cur_bot = (
+                stats.get("current_bot")
+                if isinstance(stats.get("current_bot"), dict)
+                else {}
+            )
+            cur_proj = (
+                stats.get("current_project")
+                if isinstance(stats.get("current_project"), dict)
+                else {}
+            )
+            hindsight = (
+                stats.get("hindsight_rules")
+                if isinstance(stats.get("hindsight_rules"), dict)
+                else {}
+            )
+            lines.extend(
+                [
+                    f"  Layer 1 · Bot 记忆 (jinwu): 活跃 {cur_bot.get('active', bot_s.get('active', 0))} / 已失效 {cur_bot.get('invalidated', bot_s.get('invalidated', 0))} / 反思规则 {bot_s.get('hindsight_rules', 0)}",
+                    f"  Layer 2 · 项目记忆 ({project_id}): 当前项目活跃 {cur_proj.get('active', 0)} / 已失效 {cur_proj.get('invalidated', 0)}（全项目活跃 {proj_s.get('active', 0)} / 反思规则 {proj_s.get('hindsight_rules', 0)}）",
+                    f"  Layer 3 · 全局记忆 (global): 活跃 {glob_s.get('active', 0)} / 已失效 {glob_s.get('invalidated', 0)} / 反思规则 {glob_s.get('hindsight_rules', 0)}",
+                    f"  总计：活跃 {stats.get('total_active', 0)}，已失效 {stats.get('total_invalidated', 0)}，活跃反思规则 {hindsight.get('active', 0)}（已退役 {hindsight.get('retired', 0)}），审计日志 {stats.get('history_count', 0)} 条",
+                ]
+            )
+        else:
+
+            def _count_md(folder: Path) -> int:
+                return sum(1 for _ in folder.glob("*.md")) if folder.is_dir() else 0
+
+            bot_cnt = _count_md(memory_dir / "observations" / "bots" / "jinwu")
+            proj_cnt = _count_md(memory_dir / "observations" / "projects" / project_id)
+            glob_cnt = _count_md(memory_dir / "observations" / "global")
+            lines.extend(
+                [
+                    f"  Layer 1 · Bot 记忆 (jinwu): {bot_cnt} 条观察",
+                    f"  Layer 2 · 项目记忆 ({project_id}): {proj_cnt} 条观察",
+                    f"  Layer 3 · 全局记忆 (global): {glob_cnt} 条观察",
+                ]
+            )
+
+        queue = get_queue_stats()
+        lines.append(
+            f"维护队列：待处理 {queue.get('pending', 0)} / 运行中 {queue.get('running', 0)} / "
+            f"重试中 {queue.get('error', 0)} / 失败 {queue.get('failed', 0)} / 已完成 {queue.get('ok', 0)}"
+        )
+        if isinstance(codex_status, dict):
+            lines.append(
+                f"Codex 运行时记忆：v2Ready={codex_status.get('v2Ready')}，"
+                f"已合并线程数={codex_status.get('v2ConsolidatedThreads')}"
+            )
         return "\n".join(lines)
 
     @staticmethod
@@ -2074,10 +2259,19 @@ class CodexRuntimeService:
                     "text": self._format_skills_info(payload),
                 }
             if kind == "memory":
-                payload = await client.request("memory/status", {}, timeout=20)
-                text = (
-                    f"记忆 v2 ready: {payload.get('v2Ready')}\n"
-                    f"已合并线程数: {payload.get('v2ConsolidatedThreads')}"
+                record = self._threads.get(thread_id or "")
+                cwd = (
+                    str(record.get("cwd"))
+                    if record and record.get("cwd")
+                    else os.getcwd()
+                )
+                codex_status: dict[str, Any] | None = None
+                try:
+                    codex_status = await client.request("memory/status", {}, timeout=10)
+                except Exception:
+                    codex_status = None
+                text = await asyncio.to_thread(
+                    self._format_memory_info, cwd, codex_status
                 )
                 return {"kind": kind, "title": "记忆状态", "text": text}
         except CodexRpcError as exc:
@@ -2793,6 +2987,25 @@ class CodexRuntimeService:
             item = params.get("item")
             if isinstance(item, dict):
                 stored = self._normalize_collab_item(dict(item))
+                if method == "item/completed" and stored.get("type") == "agentMessage":
+                    item_key = (jw_thread_id, str(stored.get("id") or ""))
+                    scrubber = self._message_scrubbers.pop(item_key, None)
+                    if scrubber is not None:
+                        flushed = scrubber.flush()
+                        if flushed:
+                            self._append_event(
+                                jw_thread_id,
+                                {
+                                    "type": "message.delta",
+                                    "turnId": turn_id,
+                                    "itemId": item_key[1],
+                                    "delta": flushed,
+                                },
+                            )
+                    if isinstance(stored.get("text"), str):
+                        from jw.memory.scrubber import strip_injected_memory_tags
+
+                        stored["text"] = strip_injected_memory_tags(stored["text"])
                 if turn_id:
                     stored["turnId"] = turn_id
                     record = self._threads.get(jw_thread_id) or {}
@@ -2829,23 +3042,35 @@ class CodexRuntimeService:
             item_id = params.get("itemId")
             delta = params.get("delta")
             if isinstance(item_id, str) and isinstance(delta, str):
+                from jw.memory.scrubber import StreamingContextScrubber
+
+                scrubber_key = (jw_thread_id, item_id)
+                scrubber = self._message_scrubbers.get(scrubber_key)
+                if scrubber is None:
+                    scrubber = StreamingContextScrubber()
+                    self._message_scrubbers[scrubber_key] = scrubber
+                clean_delta = scrubber.feed(delta)
+                if not clean_delta:
+                    return
                 messages = self._messages.setdefault(jw_thread_id, [])
                 for index, message in enumerate(messages):
                     if message.get("id") == item_id:
                         messages[index] = {
                             **message,
-                            "content": str(message.get("content") or "") + delta,
+                            "content": str(message.get("content") or "") + clean_delta,
                         }
                         break
                 else:
-                    messages.append({"type": "ai", "id": item_id, "content": delta})
+                    messages.append(
+                        {"type": "ai", "id": item_id, "content": clean_delta}
+                    )
                 self._append_event(
                     jw_thread_id,
                     {
                         "type": "message.delta",
                         "turnId": turn_id,
                         "itemId": item_id,
-                        "delta": delta,
+                        "delta": clean_delta,
                     },
                 )
             return
@@ -3011,6 +3236,22 @@ class CodexRuntimeService:
             )
             return
         if method == "turn/completed":
+            for scrubber_key in [
+                key for key in self._message_scrubbers if key[0] == jw_thread_id
+            ]:
+                scrubber = self._message_scrubbers.pop(scrubber_key, None)
+                if scrubber is not None:
+                    flushed = scrubber.flush()
+                    if flushed:
+                        self._append_event(
+                            jw_thread_id,
+                            {
+                                "type": "message.delta",
+                                "turnId": turn_id,
+                                "itemId": scrubber_key[1],
+                                "delta": flushed,
+                            },
+                        )
             turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
             completed_turn = str(turn.get("id") or turn_id or "")
             if self._active_turns.get(jw_thread_id) == completed_turn:

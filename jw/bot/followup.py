@@ -42,6 +42,89 @@ def _service(base: str) -> TaskService:
     return _services[base]
 
 
+def _harvest_swarm_settled_memory(
+    service: TaskService, summary: dict[str, Any]
+) -> None:
+    """Record a concise delegation observation when a research swarm settles."""
+    try:
+        from jw.bot.service import (
+            record_delegation_memory,
+            resolve_task_project_workspace,
+        )
+
+        code = str(summary.get("code") or summary.get("swarm_id") or "")
+        title = str(summary.get("title") or "")
+        progress = summary.get("progress") or {}
+        branches = summary.get("branches") or []
+        branch_notes = []
+        project_ws = None
+        for br in branches[:8]:
+            if not isinstance(br, dict):
+                continue
+            b_key = br.get("branch_key") or ""
+            b_state = br.get("branch_state") or ""
+            concl = str(br.get("conclusion") or "").strip()[:160]
+            line = f"- {b_key} [{b_state}]" + (f": {concl}" if concl else "")
+            branch_notes.append(line)
+            if project_ws is None and br.get("task_id"):
+                try:
+                    t_doc = service.get(br["task_id"])["task"]
+                    project_ws = resolve_task_project_workspace(service, t_doc)
+                except Exception:
+                    pass
+        record_delegation_memory(
+            service.base,
+            summary=f"研究集群 {code} 全部并行分支已收敛：{title}"[:200],
+            observation=(
+                f"研究集群 {code}（{title}）共 {progress.get('total', len(branches))} 个分支全部收敛"
+                f"（done={progress.get('done', 0)}, failed={progress.get('failed', 0)}, "
+                f"interrupted={progress.get('interrupted', 0)}）。\n"
+                + "\n".join(branch_notes)
+            ),
+            why_it_matters="记录并行研究集群各分支收敛状态与关键结果，便于金乌 bot 汇总复盘与跨轮记忆。",
+            evidence=f"swarm:{code}",
+            project_workspace=project_ws,
+        )
+    except Exception:
+        logger.debug("Swarm settled memory harvest skipped", exc_info=True)
+
+
+def _harvest_task_completed_memory(
+    service: TaskService, task: dict[str, Any], rows: list[dict[str, Any]]
+) -> None:
+    """Record delegation outcome when follow-up observes a completed worker task."""
+    try:
+        completed_event = any(
+            str(r.get("type") or "") in {"completed", "dispatch_finished"} for r in rows
+        )
+        if not completed_event and task.get("status") != "done":
+            return
+        from jw.bot.service import (
+            record_delegation_memory,
+            resolve_task_project_workspace,
+        )
+
+        project_ws = resolve_task_project_workspace(service, task)
+        conclusion = str((task.get("result") or {}).get("conclusion") or "").strip()
+        if not conclusion and task.get("status") != "done":
+            return
+        record_delegation_memory(
+            service.base,
+            summary=f"委托任务 {task.get('code') or task.get('id', '')[:8]} 交付完成：{task.get('title', '')}"[
+                :200
+            ],
+            observation=(
+                f"任务 {task.get('code') or task.get('id')}（{task.get('title', '')}）执行完成。"
+                + (f"\n交付结论：{conclusion[:1000]}" if conclusion else "")
+            ),
+            why_it_matters="记录派发任务的执行结果，供金乌 bot 和同项目后续会话检索复用。",
+            evidence=f"task:{task.get('code') or task.get('id')}",
+            project_workspace=project_ws,
+        )
+    except Exception:
+        logger.debug("Task completed follow-up memory harvest skipped", exc_info=True)
+
+
 def _swarm_wake_message(summary: dict[str, Any], *, research: bool = False) -> str:
     payload = {
         **summary,
@@ -135,6 +218,7 @@ def _queue_settled(
     start, end, _ = swarm_branch_activity_bounds(service, swarm_id)
     if not end:
         return False
+    _harvest_swarm_settled_memory(service, summary)
     enqueue_wake(
         service,
         f"{SWARM_WAKE_PREFIX}{swarm_id}",
@@ -275,6 +359,7 @@ def _plan_pass(service: TaskService, codex, bot_id: str) -> dict[str, Any] | Non
             continue
         group = [row for row in rows if row["task_id"] == task_id]
         task = service.get(task_id)["task"]
+        _harvest_task_completed_memory(service, task, group)
         cursor_to = group[-1]["rowid"]
         message = _wake_message(task, group)
         enqueue_wake(service, task_id, group[0]["rowid"], cursor_to, message, now=now())
