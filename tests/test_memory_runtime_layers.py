@@ -10,12 +10,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from jw.bot import followup, swarm as bot_swarm, tools as bot_tools
+from jw.bot import swarm as bot_swarm, tools as bot_tools
 from jw.bot.service import bot_actor, bot_thread_id
 from jw.codex_runtime import hook, mcp_bridge, memory_worker_runner, research_control
 from jw.codex_runtime.jw_integrations import sync_jw_hooks
 from jw.codex_runtime.service import CodexRuntimeService
-from jw.memory import codex_agent, launch, runtime, scheduler
+from jw.memory import codex_agent, runtime, scheduler
 from jw.workspaces import ensure_thread_workspace
 
 
@@ -115,7 +115,10 @@ async def test_execute_agent_omits_mcp_servers_when_none_have_valid_transport(
                 )
                 await self.notification(
                     "turn/completed",
-                    {"threadId": "t-1", "turn": {"id": "turn-1", "status": "completed"}},
+                    {
+                        "threadId": "t-1",
+                        "turn": {"id": "turn-1", "status": "completed"},
+                    },
                 )
                 return {"turn": {"id": "turn-1"}}
             return {}
@@ -145,7 +148,9 @@ async def test_execute_agent_omits_mcp_servers_when_none_have_valid_transport(
     )
     monkeypatch.setattr("jw.codex_runtime.service.map_jw_model", lambda *_a: None)
 
-    out = await codex_agent.execute_agent({"workspace_dir": str(tmp_path), "prompt": "p"})
+    out = await codex_agent.execute_agent(
+        {"workspace_dir": str(tmp_path), "prompt": "p"}
+    )
     assert out == "ok"
     start_params = dict(captured_requests)["thread/start"]
     assert "mcp_servers" not in start_params["config"]
@@ -182,7 +187,7 @@ def test_memory_worker_runner_strips_injected_tags_and_slices_incrementally(
             "<observation_memory>obs index</observation_memory>\n"
             "<profile_memory>profile data</profile_memory>\n"
             "<memory-context>recalled fence</memory-context>\n"
-            "<knowledge_context>{\"entries\":[]}</knowledge_context>\n"
+            '<knowledge_context>{"entries":[]}</knowledge_context>\n'
             "第一轮真实用户问题：请用 AR-disjoint 划分验证耀斑模型。",
         ),
         _jsonl_msg("assistant", "好的，第一轮已采用 AR-disjoint 划分。"),
@@ -306,7 +311,9 @@ async def test_runtime_queue_enforces_max_attempts_and_terminal_failed(
     # Attempt 1 -> status='error', backoff set
     assert await runtime.run_pending() is True
     with runtime.connect() as db:
-        row1 = dict(db.execute("SELECT * FROM jobs WHERE id=?", (run.run_id,)).fetchone())
+        row1 = dict(
+            db.execute("SELECT * FROM jobs WHERE id=?", (run.run_id,)).fetchone()
+        )
         assert row1["status"] == "error"
         assert row1["attempts"] == 1
         assert row1["next_at"] > time.time() - 1
@@ -316,7 +323,9 @@ async def test_runtime_queue_enforces_max_attempts_and_terminal_failed(
     # Attempt 2 -> terminal status='failed'
     assert await runtime.run_pending() is True
     with runtime.connect() as db:
-        row2 = dict(db.execute("SELECT * FROM jobs WHERE id=?", (run.run_id,)).fetchone())
+        row2 = dict(
+            db.execute("SELECT * FROM jobs WHERE id=?", (run.run_id,)).fetchone()
+        )
         assert row2["status"] == "failed"
         assert row2["attempts"] == 2
         assert row2["next_at"] == 0
@@ -338,7 +347,14 @@ def test_runtime_queue_lease_recovery_and_pruning(tmp_path):
             "VALUES (?,?,?,?,?,?,?,?,?)",
             (
                 "stale-1",
-                json.dumps({"id": "stale-1", "kind": "worker", "memory_dir": str(mem_dir), "workspace_dir": str(tmp_path)}),
+                json.dumps(
+                    {
+                        "id": "stale-1",
+                        "kind": "worker",
+                        "memory_dir": str(mem_dir),
+                        "workspace_dir": str(tmp_path),
+                    }
+                ),
                 "running",
                 1,
                 0,
@@ -412,7 +428,9 @@ def test_runtime_scoped_follow_up_ignores_other_project_observations(
     write_obs(proj_b_dir, "O-bbbbbbbbbbbbbbbb", "P-proj-b")
 
     linked_batches: list[scheduler.ObservationLinkerContext] = []
-    monkeypatch.setattr(runtime, "enqueue_linker", lambda ctx, **kw: linked_batches.append(ctx))
+    monkeypatch.setattr(
+        runtime, "enqueue_linker", lambda ctx, **kw: linked_batches.append(ctx)
+    )
     monkeypatch.setattr(runtime, "_maybe_trigger_consolidation", lambda _job: None)
 
     runtime._follow_up(
@@ -432,7 +450,9 @@ def test_runtime_scoped_follow_up_ignores_other_project_observations(
     assert linked_batches[0].observation_ids == ("O-aaaaaaaaaaaaaaaa",)
 
 
-def test_runtime_avoids_duplicate_linker_when_scheduler_owns_hook(tmp_path, monkeypatch):
+def test_runtime_avoids_duplicate_linker_when_scheduler_owns_hook(
+    tmp_path, monkeypatch
+):
     mem_dir = tmp_path / "memories"
     proj_dir = mem_dir / "observations" / "projects" / "P-proj-dup"
     proj_dir.mkdir(parents=True)
@@ -449,7 +469,10 @@ def test_runtime_avoids_duplicate_linker_when_scheduler_owns_hook(tmp_path, monk
     monkeypatch.setattr(runtime, "_maybe_trigger_consolidation", lambda _job: None)
 
     job_id = "job-with-scheduler"
-    runtime._hooks[job_id] = (SimpleNamespace(on_finished=lambda _r: None), SimpleNamespace())
+    runtime._hooks[job_id] = (
+        SimpleNamespace(on_finished=lambda _r: None),
+        SimpleNamespace(),
+    )
     try:
         runtime._follow_up(
             {
@@ -595,7 +618,10 @@ def test_bot_hooks_allow_memory_injection_tools_notification_and_stop(
         }
     )
     assert len(launched) == 2
-    assert all(item["agent_context"] == "bot" and item["bot_id"] == "jinwu" for item in launched)
+    assert all(
+        item["agent_context"] == "bot" and item["bot_id"] == "jinwu"
+        for item in launched
+    )
 
 
 def test_review_and_clarify_inject_readonly_memory_and_gate_writes(
@@ -603,7 +629,9 @@ def test_review_and_clarify_inject_readonly_memory_and_gate_writes(
 ):
     state_dir = tmp_path / "runtime-state"
     monkeypatch.setenv("JW_CODEX_RUNTIME_STATE_DIR", str(state_dir))
-    binding = ensure_thread_workspace("rev-thread", tmp_path, first_request="只读复核实验")
+    binding = ensure_thread_workspace(
+        "rev-thread", tmp_path, first_request="只读复核实验"
+    )
     ws = Path(binding.workspace)
 
     mem_dir = Path(mcp_bridge.MEMORIES_DIR)
@@ -681,7 +709,9 @@ def test_subagent_guardrails_block_bot_scope_and_allow_producer_specialists(tmp_
         }
     )
     assert solar_rec["hookSpecificOutput"]["permissionDecision"] == "allow"
-    assert solar_rec["hookSpecificOutput"]["updatedInput"]["agent_context"] == "subagent"
+    assert (
+        solar_rec["hookSpecificOutput"]["updatedInput"]["agent_context"] == "subagent"
+    )
     assert solar_rec["hookSpecificOutput"]["updatedInput"]["scope"] == "project"
 
     # Subagent attempting scope="bot" is hard-denied by PreToolUse guardrail
@@ -858,8 +888,7 @@ def test_mcp_memory_record_respects_controls_and_enqueues_linker(tmp_path, monke
             for r in db.execute("SELECT payload FROM jobs").fetchall()
         ]
     assert any(
-        j["kind"] == "linker"
-        and ok["result"]["observation_id"] in j["observation_ids"]
+        j["kind"] == "linker" and ok["result"]["observation_id"] in j["observation_ids"]
         for j in linker_jobs
     )
 
@@ -988,7 +1017,10 @@ def test_codex_agent_honors_job_scope_includes_index_and_injects_runtime_all_too
         set(ltools.keys())
     )
     l_args = codex_agent._tool_arguments(ltools["link_observations"], {}, linker_job)
-    assert l_args["runtime"].config["configurable"]["jwmemory_project_id"] == "P-explicit-proj"
+    assert (
+        l_args["runtime"].config["configurable"]["jwmemory_project_id"]
+        == "P-explicit-proj"
+    )
     assert l_args["runtime"].config["configurable"]["jwmemory_bot_id"] == "jinwu"
 
 
@@ -1079,7 +1111,10 @@ async def test_consolidation_dreaming_job_executes_and_applies_explicit_ops(
                     }
                 ],
                 "stale": [
-                    {"memory_id": o3["observation_id"], "reason": "one-off debug check expired"}
+                    {
+                        "memory_id": o3["observation_id"],
+                        "reason": "one-off debug check expired",
+                    }
                 ],
                 "deductions": [
                     {
@@ -1141,7 +1176,9 @@ async def test_consolidation_dreaming_job_executes_and_applies_explicit_ops(
     assert o1_inv["superseded_by"] == o2["observation_id"]
 
     # History contains CONSOLIDATE_INVALIDATE and ADD for derived memories
-    history = get_memory_history(memory_dir=mem_dir, scope="project", scope_id=pid, limit=50)
+    history = get_memory_history(
+        memory_dir=mem_dir, scope="project", scope_id=pid, limit=50
+    )
     events = {h["event"] for h in history}
     assert "CONSOLIDATE_INVALIDATE" in events
 
@@ -1373,9 +1410,7 @@ def test_mcp_all_memory_tools_three_layer_roundtrip(tmp_path):
     )
 
     # 6. jw_memory_history reflects ADD, UPDATE, INVALIDATE, PROFILE_UPDATE
-    hist = json.loads(
-        mcp_bridge.jw_memory_history(workspace=str(run_ws), limit=50)
-    )
+    hist = json.loads(mcp_bridge.jw_memory_history(workspace=str(run_ws), limit=50))
     assert hist["status"] == "ok"
     event_types = {e["event"] for e in hist["events"]}
     assert {"ADD", "UPDATE", "INVALIDATE", "PROFILE_UPDATE"}.issubset(event_types)
@@ -1404,7 +1439,9 @@ def test_bot_delegation_hooks_harvest_into_bot_and_project_memory(
     binding = ensure_thread_workspace(worker_tid, base, first_request="测试委托收获")
     ws = Path(binding.workspace)
     (ws / "deliverables").mkdir(exist_ok=True)
-    (ws / "deliverables" / "metrics.json").write_text('{"pauc10": 0.52}', encoding="utf-8")
+    (ws / "deliverables" / "metrics.json").write_text(
+        '{"pauc10": 0.52}', encoding="utf-8"
+    )
 
     created = bot_tools.run_bot_tool(
         "create",
@@ -1427,7 +1464,9 @@ def test_bot_delegation_hooks_harvest_into_bot_and_project_memory(
             "task_id": created["id"],
             "expected_revision": fresh["revision"],
             "conclusion": "年份留一折复算验证 pAUC10=0.52，无泄漏。",
-            "artifacts": [{"thread_id": worker_tid, "path": "deliverables/metrics.json"}],
+            "artifacts": [
+                {"thread_id": worker_tid, "path": "deliverables/metrics.json"}
+            ],
             "mutation_id": str(uuid.uuid4()),
         },
         thread_id=bot_tid,
@@ -1484,14 +1523,19 @@ def test_bot_delegation_hooks_harvest_into_bot_and_project_memory(
         actor=actor,
     )
     launched = bot_swarm.launch_swarm(
-        service, {"swarm_id": s_doc["id"], "mutation_id": str(uuid.uuid4())}, actor=actor
+        service,
+        {"swarm_id": s_doc["id"], "mutation_id": str(uuid.uuid4())},
+        actor=actor,
     )
     for br in launched["branches"]:
         t = service.get(br["task_id"])["task"]
         service.mutate(
             br["task_id"],
             "complete",
-            {"expected_revision": t["revision"], "conclusion": f"{br['branch_key']} 完成"},
+            {
+                "expected_revision": t["revision"],
+                "conclusion": f"{br['branch_key']} 完成",
+            },
             str(uuid.uuid4()),
             actor=actor,
         )
@@ -1816,7 +1860,9 @@ def test_agent_context_guardrails_block_subagent_and_cron_across_all_write_tools
         }
     )
     assert cron_proj_allow["hookSpecificOutput"]["permissionDecision"] == "allow"
-    assert cron_proj_allow["hookSpecificOutput"]["updatedInput"]["agent_context"] == "cron"
+    assert (
+        cron_proj_allow["hookSpecificOutput"]["updatedInput"]["agent_context"] == "cron"
+    )
     assert cron_proj_allow["hookSpecificOutput"]["updatedInput"]["scope"] == "project"
 
     cron_launches: list[dict] = []

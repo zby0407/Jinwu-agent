@@ -2312,9 +2312,7 @@ def synthesize_swarm(
             if negative_results
             else ""
         )
-        limit_line = (
-            f"\n局限：{'；'.join(limitations[:3])}" if limitations else ""
-        )
+        limit_line = f"\n局限：{'；'.join(limitations[:3])}" if limitations else ""
         record_delegation_memory(
             service.base,
             summary=f"研究集群 {doc['code']} 汇总完成（推荐：{recommended_branch}）：{doc['title']}"[

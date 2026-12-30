@@ -445,7 +445,11 @@ def _enqueue_post_record_maintenance(
         from jw.memory.runtime import _maybe_trigger_consolidation, enqueue_linker
         from jw.memory.scheduler import ObservationLinkerContext
 
-        ws_path = Path(workspace).expanduser().resolve() if workspace else Path(WORKSPACE_ROOT).expanduser().resolve()
+        ws_path = (
+            Path(workspace).expanduser().resolve()
+            if workspace
+            else Path(WORKSPACE_ROOT).expanduser().resolve()
+        )
         enqueue_linker(
             ObservationLinkerContext(
                 memory_dir=memory_dir,
@@ -491,7 +495,9 @@ def jw_memory_search(
     memory_dir, project_id = _memory_context(workspace)
     try:
         parsed_scope = _parse_memory_scope(scope)
-        effective_bot_id = bot_id.strip() or ("jinwu" if scope.strip().lower() == "bot" else "")
+        effective_bot_id = bot_id.strip() or (
+            "jinwu" if scope.strip().lower() == "bot" else ""
+        )
         kwargs: dict[str, Any] = {
             "memory_dir": memory_dir,
             "project_id": project_id,
@@ -610,11 +616,7 @@ def jw_memory_record(
         if normalized_ctx in {"subagent", "cron"}
         else (
             bot_id.strip()
-            or (
-                "jinwu"
-                if normalized_scope == "bot" or normalized_ctx == "bot"
-                else ""
-            )
+            or ("jinwu" if normalized_scope == "bot" or normalized_ctx == "bot" else "")
         )
     )
     try:
@@ -673,7 +675,11 @@ def jw_memory_record(
     except Exception as exc:
         return _dump({"status": "error", "error": str(exc)})
 
-    if isinstance(result, dict) and result.get("created") and result.get("observation_id"):
+    if (
+        isinstance(result, dict)
+        and result.get("created")
+        and result.get("observation_id")
+    ):
         _enqueue_post_record_maintenance(
             memory_dir=memory_dir,
             workspace=workspace,

@@ -13,12 +13,11 @@ and append-only audit logging (`memory_history`).
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import re
 import tempfile
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, date, datetime
@@ -28,12 +27,11 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from ..index_db import EmbedderFn, MemoryIndexDB, memory_composite_key
+from ..index_db import EmbedderFn, MemoryIndexDB
 from ..project import write_project_meta_if_needed
 from ..scoring import cosine_similarity, tokenize_fts_list, unpack_embedding
 from ..search import search_documents
 from ..types import (
-    DEFAULT_BOT_ID,
     MemoryHistoryEntry,
     MemoryKind,
     MemoryScope,

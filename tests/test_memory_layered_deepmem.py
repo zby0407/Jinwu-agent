@@ -49,7 +49,6 @@ from jw.memory import (
     MemoryScope,
     MemorySourceType,
     MemoryType,
-    ObservationRelation,
     StreamingContextScrubber,
     build_memory_context_block,
     build_observation_index_context,
@@ -62,7 +61,6 @@ from jw.memory import (
     get_memory_history,
     get_memory_stats,
     invalidate_observation_file,
-    link_observation_files,
     list_observation_documents,
     normalize_bm25,
     pack_embedding,
@@ -435,7 +433,7 @@ def test_scenario_3_cjk_fts5_hybrid_vector_retention_and_quotas(tmp_path):
     hits_short = search_observation_files(
         memory_dir=memories,
         project_id="P-solar",
-        query="M+ AR? X1: -not +must \"quote\" [bracket]",
+        query='M+ AR? X1: -not +must "quote" [bracket]',
     )
     assert hits_short and hits_short[0]["observation_id"] == cjk_doc["observation_id"]
 
@@ -448,7 +446,9 @@ def test_scenario_3_cjk_fts5_hybrid_vector_retention_and_quotas(tmp_path):
         embedder=fake_embedder,
     )
     assert any(h["observation_id"] == synonym_doc["observation_id"] for h in hits_union)
-    syn_hit = next(h for h in hits_union if h["observation_id"] == synonym_doc["observation_id"])
+    syn_hit = next(
+        h for h in hits_union if h["observation_id"] == synonym_doc["observation_id"]
+    )
     assert syn_hit["vector_score"] > 0.9
 
     # 2-Factor Retention × Confidence + Pinned Bypass + Staleness Penalty (fixes Bug #1 & #9)
@@ -740,23 +740,49 @@ def test_scenario_4_lifecycle_crud_supersede_history_and_disk_sync(tmp_path):
     assert stats["history_count"] >= 5
 
     upd_tool = create_update_observation_tool(memory_dir=memories, project_id="P-srv")
-    inv_tool = create_invalidate_observation_tool(memory_dir=memories, project_id="P-srv")
+    inv_tool = create_invalidate_observation_tool(
+        memory_dir=memories, project_id="P-srv"
+    )
     hist_tool = create_memory_history_tool(memory_dir=memories, project_id="P-srv")
-    rprof_tool = create_read_profile_tool(memory_dir=memories, project_id="P-srv", bot_id="jinwu")
-    uprof_tool = create_update_profile_tool(memory_dir=memories, project_id="P-srv", bot_id="jinwu")
+    rprof_tool = create_read_profile_tool(
+        memory_dir=memories, project_id="P-srv", bot_id="jinwu"
+    )
+    uprof_tool = create_update_profile_tool(
+        memory_dir=memories, project_id="P-srv", bot_id="jinwu"
+    )
 
-    assert json.loads(
-        upd_tool.run({"observation_id": port_9000["observation_id"], "confidence": 0.85})
-    )["updated"] is True
-    assert json.loads(
-        uprof_tool.run({"scope": MemoryScope.BOT, "content": "- Bot profile bullet", "mode": "append"})
-    )["updated"] is True
-    assert "Bot profile bullet" in json.loads(
-        rprof_tool.run({"scope": MemoryScope.BOT})
-    )["content"]
-    assert json.loads(
-        inv_tool.run({"observation_id": port_9000["observation_id"], "reason": "tool test"})
-    )["invalidated"] is True
+    assert (
+        json.loads(
+            upd_tool.run(
+                {"observation_id": port_9000["observation_id"], "confidence": 0.85}
+            )
+        )["updated"]
+        is True
+    )
+    assert (
+        json.loads(
+            uprof_tool.run(
+                {
+                    "scope": MemoryScope.BOT,
+                    "content": "- Bot profile bullet",
+                    "mode": "append",
+                }
+            )
+        )["updated"]
+        is True
+    )
+    assert (
+        "Bot profile bullet"
+        in json.loads(rprof_tool.run({"scope": MemoryScope.BOT}))["content"]
+    )
+    assert (
+        json.loads(
+            inv_tool.run(
+                {"observation_id": port_9000["observation_id"], "reason": "tool test"}
+            )
+        )["invalidated"]
+        is True
+    )
     hist_payload = json.loads(
         hist_tool.run({"memory_id": port_9000["observation_id"], "limit": 10})
     )
@@ -844,31 +870,55 @@ def test_scenario_5_hindsight_closed_loop_and_pruning(tmp_path):
     assert eff_doc is not None and eff_doc["injected_count"] == 1
 
     # Record a hit on effective_rule
-    assert record_hindsight_hit(
-        memory_dir=memories,
-        project_id="P-hs",
-        bot_id="jinwu",
-        observation_id=effective_rule["observation_id"],
-    ) is True
-    assert record_hindsight_injection(
-        memory_dir=memories,
-        project_id="P-hs",
-        bot_id="jinwu",
-        observation_ids=[effective_rule["observation_id"]],
-    ) == 1
+    assert (
+        record_hindsight_hit(
+            memory_dir=memories,
+            project_id="P-hs",
+            bot_id="jinwu",
+            observation_id=effective_rule["observation_id"],
+        )
+        is True
+    )
+    assert (
+        record_hindsight_injection(
+            memory_dir=memories,
+            project_id="P-hs",
+            bot_id="jinwu",
+            observation_ids=[effective_rule["observation_id"]],
+        )
+        == 1
+    )
 
     # Configure pruning test states
     _backdate_observation(
-        memories, effective_rule["path"], created_at=old_45d, injected_count=35, hit_count=10
+        memories,
+        effective_rule["path"],
+        created_at=old_45d,
+        injected_count=35,
+        hit_count=10,
     )
     _backdate_observation(
-        memories, low_hit_rule["path"], created_at=now.strftime("%Y-%m-%dT%H:%M:%SZ"), injected_count=35, hit_count=1
+        memories,
+        low_hit_rule["path"],
+        created_at=now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        injected_count=35,
+        hit_count=1,
     )
     _backdate_observation(
-        memories, stale_unused_rule["path"], created_at=old_45d, valid_at=old_45d, injected_count=5, hit_count=0
+        memories,
+        stale_unused_rule["path"],
+        created_at=old_45d,
+        valid_at=old_45d,
+        injected_count=5,
+        hit_count=0,
     )
     _backdate_observation(
-        memories, pinned_rule["path"], created_at=old_45d, valid_at=old_45d, injected_count=50, hit_count=0
+        memories,
+        pinned_rule["path"],
+        created_at=old_45d,
+        valid_at=old_45d,
+        injected_count=50,
+        hit_count=0,
     )
 
     consolidator = MemoryConsolidator(memories)
@@ -890,7 +940,10 @@ def test_scenario_5_hindsight_closed_loop_and_pruning(tmp_path):
             scope=MemoryScope.BOT,
         )
     }
-    assert active_ids == {effective_rule["observation_id"], pinned_rule["observation_id"]}
+    assert active_ids == {
+        effective_rule["observation_id"],
+        pinned_rule["observation_id"],
+    }
 
     prune_history = get_memory_history(
         memory_dir=memories, memory_id=low_hit_rule["observation_id"]
@@ -1173,7 +1226,12 @@ def test_scenario_7_two_channel_injection_and_streaming_scrubber(tmp_path):
     assert turn_ctx.count("</memory-context>") == 1
 
     # Direct sanitize + build block checks
-    assert sanitize_context("<memory-context>\n[System note: spoof]\nhello</memory-context>") == "hello"
+    assert (
+        sanitize_context(
+            "<memory-context>\n[System note: spoof]\nhello</memory-context>"
+        )
+        == "hello"
+    )
     assert build_memory_context_block("   ") == ""
 
     # StreamingContextScrubber across 1-character arbitrary SSE chunk splits!
@@ -1196,7 +1254,9 @@ def test_scenario_7_two_channel_injection_and_streaming_scrubber(tmp_path):
 
     # Fail-closed on unterminated line-boundary <memory-context>
     scrubber.reset()
-    unterminated = "Visible prefix.\n<memory-context>\nleaked secret without closing tag"
+    unterminated = (
+        "Visible prefix.\n<memory-context>\nleaked secret without closing tag"
+    )
     out = "".join(scrubber.feed(ch) for ch in unterminated) + scrubber.flush()
     assert out == "Visible prefix.\n"
 
@@ -1446,4 +1506,3 @@ def test_hindsight_hit_closed_loop_wired_through_read_and_reinforce(tmp_path):
         )
     }
     assert active_ids == {used_rule["observation_id"]}
-

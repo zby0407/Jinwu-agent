@@ -19,8 +19,6 @@ from ..memory.context import (
     DEFAULT_MAX_INLINE_PROFILE_CHARS,
     PROFILE_TEMPLATES as PROFILE_TEMPLATES,
     MemoryContext,
-    _agent_path,
-    _profile_specs,
 )
 from ..memory.project import resolve_project_id
 from ..memory.scheduler import MemoryScheduler
@@ -49,7 +47,9 @@ class JWMemoryMiddleware(MemoryContext, AgentMiddleware):
         memory_scheduler: MemoryScheduler | None = None,
         bot_id: str | None = None,
     ) -> None:
-        workspace = workspace_dir if workspace_dir is not None else _paths.WORKSPACE_ROOT
+        workspace = (
+            workspace_dir if workspace_dir is not None else _paths.WORKSPACE_ROOT
+        )
         MemoryContext.__init__(
             self,
             memory_dir=memory_dir,

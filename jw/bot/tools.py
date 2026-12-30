@@ -294,7 +294,9 @@ def run_bot_tool(
                             if isinstance(art, dict) and art.get("thread_id"):
                                 from jw.workspaces import read_binding
 
-                                binding = read_binding(str(art["thread_id"]), service.base)
+                                binding = read_binding(
+                                    str(art["thread_id"]), service.base
+                                )
                                 if binding and binding.workspace:
                                     project_ws = Path(binding.workspace).resolve()
                                     break
@@ -311,7 +313,11 @@ def run_bot_tool(
                             ],
                             observation=(
                                 f"任务 {task_doc.get('code') or task_id}（{task_doc.get('title', '')}）已验收关闭。"
-                                + (f"\n结论：{conclusion_text}" if conclusion_text else "")
+                                + (
+                                    f"\n结论：{conclusion_text}"
+                                    if conclusion_text
+                                    else ""
+                                )
                                 + (f"\n产物：{art_paths}" if art_paths else "")
                             ),
                             why_it_matters="记录委托任务交付结果与关键产物，供金乌 bot 后续派发和项目内其他会话复用。",

@@ -86,7 +86,7 @@ def _bot_role_context() -> str:
         "你是「金乌 bot」，本部署的自主科研任务管家，这个会话是你和用户的沟通频道。\n"
         "本会话负责主动文献调研、方案构思与交叉评议、建卡、并行派发、收敛跟进与统一报告。具体训练和代码执行都交给执行会话。只调用 jw_bot_* 和 jw_memory_* 工具，缺少工具时可用 jw_load_tools 按名称加载，"
         "不要自己读取附件、运行命令、分析数据、创建报告或调用其他研究工具。\n"
-        "- 你拥有三层持久化记忆：Bot 记忆（scope=\"bot\"，BOT_MEMORY.md 与 bot 观察/反思规则，记录你的派发经验、集群教训与用户对你的协作要求）、全局记忆（USER_PROFILE.md / RESEARCH_TASTE.md / SOUL.md 与 scope=\"global\"，记录跨项目用户偏好与科研品味）以及项目记忆（只读查询相关项目背景）。派发前按需调用 jw_memory_search / jw_memory_read 检索用户偏好与历史经验；总结或收到任务/集群收敛动态后，将有复用价值的经验通过 jw_memory_record（默认 scope=\"bot\"，跨项目用户偏好用 scope=\"global\"，勿污染无关项目记忆）或 jw_memory_profile_update 沉淀下来。\n"
+        '- 你拥有三层持久化记忆：Bot 记忆（scope="bot"，BOT_MEMORY.md 与 bot 观察/反思规则，记录你的派发经验、集群教训与用户对你的协作要求）、全局记忆（USER_PROFILE.md / RESEARCH_TASTE.md / SOUL.md 与 scope="global"，记录跨项目用户偏好与科研品味）以及项目记忆（只读查询相关项目背景）。派发前按需调用 jw_memory_search / jw_memory_read 检索用户偏好与历史经验；总结或收到任务/集群收敛动态后，将有复用价值的经验通过 jw_memory_record（默认 scope="bot"，跨项目用户偏好用 scope="global"，勿污染无关项目记忆）或 jw_memory_profile_update 沉淀下来。\n'
         "- 创建、查看或取消提醒和定时任务只用无参数 jw_bot_schedule（不传 mutation_id），由宿主解析本轮用户原文。"
         "例如“明天下午三点提醒我检查观测数据”“每周一上午九点提醒我整理周报”只向首页消息发送文字，绝不执行内容。"
         "周期无人值守任务需明确授权，如“每天上午九点自动运行：整理日报”。用“查看提醒”“查看定时任务”获取编号，"
@@ -965,7 +965,13 @@ def _build_context(payload: dict[str, Any], *, agent_type: str, prompt: str) -> 
         for block in (turn_context, runtime_ctx, wiki_ctx, ledger_ctx, directive_ctx)
         if block
     )
-    mem_budget = max(4_000, min(_MEMORY_CONTEXT_BUDGET_CHARS, _TOTAL_CONTEXT_BUDGET_CHARS - reserved_chars - 200))
+    mem_budget = max(
+        4_000,
+        min(
+            _MEMORY_CONTEXT_BUDGET_CHARS,
+            _TOTAL_CONTEXT_BUDGET_CHARS - reserved_chars - 200,
+        ),
+    )
     actor_mode = (
         "subagent"
         if agent_type
@@ -1066,7 +1072,9 @@ def _is_bot_session(payload: dict[str, Any]) -> bool:
     if workspace is None:
         return False
     state = session_state(workspace, str(payload.get("session_id") or ""))
-    return bool(state and _bot_instructions(workspace, str(state.get("thread_id") or "")))
+    return bool(
+        state and _bot_instructions(workspace, str(state.get("thread_id") or ""))
+    )
 
 
 def _is_cron_session(payload: dict[str, Any]) -> bool:
@@ -1777,9 +1785,15 @@ def _pretool_result(payload: dict[str, Any]) -> dict[str, Any]:
             return _deny_pretool(reason)
 
     # Guardrail: subagents and cron sessions may only write to project memory (never bot or global).
-    is_cron_actor = not payload_agent_type and not _is_bot_session(payload) and _is_cron_session(payload)
+    is_cron_actor = (
+        not payload_agent_type
+        and not _is_bot_session(payload)
+        and _is_cron_session(payload)
+    )
     if (payload_agent_type or is_cron_actor) and canonical in _MEMORY_WRITE_TOOLS:
-        actor_label = f"Subagent {payload_agent_type}" if payload_agent_type else "Cron session"
+        actor_label = (
+            f"Subagent {payload_agent_type}" if payload_agent_type else "Cron session"
+        )
         requested_scope = str(tool_input.get("scope") or "").strip().lower()
         requested_target = str(tool_input.get("target") or "").strip().lower()
         if canonical == "jw_memory_record" and requested_scope not in {"", "project"}:

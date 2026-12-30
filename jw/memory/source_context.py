@@ -16,7 +16,6 @@ if TYPE_CHECKING:
     from langchain.agents.middleware.types import AgentState
     from langgraph.runtime import Runtime
 
-from .scrubber import strip_injected_memory_tags
 from .types import AgentMemoryContext, MemorySourceType
 
 

@@ -96,7 +96,14 @@ def thread_tools(
 
 
 RESEARCH_GROUPS = {
-    "memory": ("jw_memory_record",),
+    "memory": (
+        "jw_memory_record",
+        "jw_memory_update",
+        "jw_memory_invalidate",
+        "jw_memory_history",
+        "jw_memory_profile_read",
+        "jw_memory_profile_update",
+    ),
     "wiki": (
         "jw_kb_context",
         "jw_kb_propose",

@@ -249,7 +249,11 @@ def _parse_codex_transcript_with_offset(
             if not cleaned:
                 continue
             if len(cleaned) > _MAX_MESSAGE_CHARS:
-                cleaned = cleaned[: _MAX_MESSAGE_CHARS // 2] + "\n...\n" + cleaned[-(_MAX_MESSAGE_CHARS // 2) :]
+                cleaned = (
+                    cleaned[: _MAX_MESSAGE_CHARS // 2]
+                    + "\n...\n"
+                    + cleaned[-(_MAX_MESSAGE_CHARS // 2) :]
+                )
             trajectory.append(
                 {"role": "human" if role == "user" else "ai", "content": cleaned}
             )
@@ -377,9 +381,7 @@ def run_memory_worker(
     hindsight_credited: bool = False,
 ) -> dict[str, Any]:
     effective_context = agent_context.strip()
-    effective_bot_id = bot_id.strip() or (
-        "jinwu" if effective_context == "bot" else ""
-    )
+    effective_bot_id = bot_id.strip() or ("jinwu" if effective_context == "bot" else "")
     if not effective_context:
         if source_type == "pre_compress":
             effective_context = "pre_compress"

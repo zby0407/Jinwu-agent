@@ -95,8 +95,7 @@ def _harvest_task_completed_memory(
     """Record delegation outcome when follow-up observes a completed worker task."""
     try:
         completed_event = any(
-            str(r.get("type") or "") in {"completed", "dispatch_finished"}
-            for r in rows
+            str(r.get("type") or "") in {"completed", "dispatch_finished"} for r in rows
         )
         if not completed_event and task.get("status") != "done":
             return

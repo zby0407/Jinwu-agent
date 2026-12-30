@@ -486,7 +486,10 @@ def test_pretool_hook_enforces_restricted_boundary_and_rewrites_workspace():
         }
     )
     assert readonly_mem["hookSpecificOutput"]["permissionDecision"] == "allow"
-    assert readonly_mem["hookSpecificOutput"]["updatedInput"]["workspace"] == "/tmp/task-workspace"
+    assert (
+        readonly_mem["hookSpecificOutput"]["updatedInput"]["workspace"]
+        == "/tmp/task-workspace"
+    )
 
     write_denied = _pretool_result(
         {

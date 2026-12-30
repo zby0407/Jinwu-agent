@@ -2148,6 +2148,7 @@ class CodexRuntimeService:
                 ]
             )
         else:
+
             def _count_md(folder: Path) -> int:
                 return sum(1 for _ in folder.glob("*.md")) if folder.is_dir() else 0
 
@@ -2986,10 +2987,7 @@ class CodexRuntimeService:
             item = params.get("item")
             if isinstance(item, dict):
                 stored = self._normalize_collab_item(dict(item))
-                if (
-                    method == "item/completed"
-                    and stored.get("type") == "agentMessage"
-                ):
+                if method == "item/completed" and stored.get("type") == "agentMessage":
                     item_key = (jw_thread_id, str(stored.get("id") or ""))
                     scrubber = self._message_scrubbers.pop(item_key, None)
                     if scrubber is not None:
@@ -3063,7 +3061,9 @@ class CodexRuntimeService:
                         }
                         break
                 else:
-                    messages.append({"type": "ai", "id": item_id, "content": clean_delta})
+                    messages.append(
+                        {"type": "ai", "id": item_id, "content": clean_delta}
+                    )
                 self._append_event(
                     jw_thread_id,
                     {
