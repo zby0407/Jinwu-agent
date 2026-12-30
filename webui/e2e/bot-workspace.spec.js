@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { mkdir } from "node:fs/promises";
 import { botThreadId, mockBotBackend, normalThreadId } from "./helpers/bot-backend.js";
+import { taskFixture } from "./helpers/task-backend.js";
 
 const shots = process.env.BOT_SCREENSHOT_DIR;
 async function screenshot(page, name) {
@@ -9,14 +10,96 @@ async function screenshot(page, name) {
   await page.screenshot({ path: `${shots}/${name}.png`, animations: "disabled" });
 }
 const rail = page => page.getByRole("complementary", { name: "交付与任务" });
+const worklog = page => page.getByRole("complementary", { name: "工作记录" });
 const detail = page => page.getByRole("complementary", { name: "任务详情" });
 const botEntry = page => page.getByRole("button", { name: /金乌 bot/ }).first();
-const botMenu = page => page.getByRole("button", { name: "更多金乌 bot 操作" });
+const railToggle = page => page.locator(".bot-head-rail-toggle");
+const historyButton = page => page.getByRole("button", { name: "bot 历史对话记录" });
+const newChatButton = page => page.getByRole("button", { name: "新建对话" });
 
 async function openBotRail(page) {
-  await botMenu(page).click();
-  await page.getByRole("menuitem", { name: "交付与任务", exact: true }).click();
+  await railToggle(page).click();
 }
+
+test("a single experiment row opens each branch and the summary without merging deliveries", async ({ page }) => {
+  const swarms = [];
+  const { tasks } = await mockBotBackend(page, { swarms });
+  const title = "SC早期18个月信号改善峰值预测：三分支并行验证";
+  const { result } = tasks.find(task => task.result);
+  const parent = { ...taskFixture(4, "done"), title: `[SWARM-1] ${title}`, result: { ...result, conclusion: "三组回测已完成" } };
+  const names = ["轨迹表征与轻量骨干对比", "前周物理特征增量回测", "稳健损失与保形区间校准：同特征下的误差尾部改善验证"];
+  const children = names.map((name, i) => ({
+    ...taskFixture(5 + i, "done"), parent_task_id: parent.id, title: `[SWARM-1·model_${i}] ${name}`, result,
+  }));
+  const branches = children.map((task, i) => ({
+    branch_key: `model_${i}`, title: names[i], task_id: task.id, task_code: task.code, branch_state: "done",
+  }));
+  tasks.push(...children, parent);
+  swarms.push({ id: "s1", code: "SWARM-1", title, parent_task_id: parent.id, parent_task_code: parent.code,
+    status: "completed", branches, progress: { total: 3, done: 3, settled: 3 }, recommended_branch: "model_1" });
+  await page.goto("/?view=bot");
+  await rail(page).getByTestId("bot-rail-worklog-btn").click();
+  const panel = worklog(page);
+  await panel.getByRole("tab", { name: /已结束.*3/ }).click();
+  const closed = panel.getByRole("region", { name: "已结束的任务" });
+  const toggle = closed.getByRole("button", { name: /SC早期/ });
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(toggle).toContainText("3/3");
+  await expect(closed).toContainText("已结束3");
+  await expect(panel.getByText(/SC早期/)).toHaveCount(1);
+  await expect(panel.getByTestId("bot-task-TASK-6")).toHaveCount(0);
+  await toggle.press("Enter");
+  const list = closed.getByRole("list", { name: "实验分支" });
+  await expect(list.getByRole("listitem")).toHaveCount(3);
+  await expect(list.getByTestId("bot-task-TASK-7")).toContainText("推荐");
+  await expect(list.getByTestId("bot-task-TASK-5")).toHaveCount(0);
+  await expect(closed.getByRole("button", { name: /研究汇总/ })).toContainText("三组回测已完成");
+  await expect(panel).not.toContainText("model_");
+  await page.setViewportSize({ width: 360, height: 800 });
+  await expect(panel).toHaveCSS("width", "360px");
+  expect(await panel.getByTestId("bot-worklog-view").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  for (const task of [...children, parent]) {
+    await closed.getByTestId(`bot-task-${task.code}`).click();
+    await expect(detail(page).getByRole("heading", { name: task.title })).toBeVisible();
+    await detail(page).getByRole("button", { name: "← 工作记录" }).click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  }
+  await toggle.click();
+  await expect(closed.getByText("三组回测已完成")).toHaveCount(0);
+  await panel.getByRole("tab", { name: /交付.*5/ }).click();
+  await panel.getByTestId("bot-delivery-TASK-6").click();
+  await expect(detail(page).getByRole("heading", { name: children[0].title })).toBeVisible();
+});
+
+test("mixed branch states and unlinked experiments stay reachable in the active rail", async ({ page }) => {
+  const draft = { id: "s2", code: "SWARM-2", title: "太阳风跨周期复核", status: "proposed", paper_count: 8, goal: "验证跨周期稳定性" };
+  const swarms = [draft];
+  const { tasks } = await mockBotBackend(page, { swarms });
+  const [parent, running, done] = tasks;
+  const swarm = { id: "s1", code: "SWARM-1", title: parent.title, parent_task_id: parent.id, status: "running",
+    progress: { total: 3, settled: 2, done: 1, interrupted: 1 }, branches: [
+      { branch_key: "a", title: done.title, task_id: done.id, branch_state: "done" },
+      { branch_key: "b", title: running.title, task_id: running.id, branch_state: "running" },
+      { branch_key: "c", title: "对照组", task_id: null, branch_state: "interrupted" },
+    ] };
+  swarms.push(swarm);
+  await page.goto("/?view=bot");
+  const active = rail(page).getByRole("region", { name: "进行中的任务" });
+  await expect(rail(page).getByRole("tab", { name: /任务.*2/ })).toBeVisible();
+  await rail(page).getByTestId("bot-rail-worklog-btn").click();
+  await worklog(page).getByRole("tab", { name: /已结束.*1/ }).click();
+  await expect(worklog(page).getByTestId("bot-task-TASK-4")).toBeVisible();
+  await expect(worklog(page)).not.toContainText(done.title);
+  await worklog(page).getByRole("button", { name: "← 返回" }).click();
+  await active.getByRole("button", { name: /分支完成 1\/3/ }).click();
+  await expect(active.getByRole("button", { name: /对照组.*已中断/ })).toBeDisabled();
+  await expect(active.getByTestId(`bot-task-${done.code}`)).toBeEnabled();
+  await active.getByRole("button", { name: /太阳风跨周期复核/ }).click();
+  await expect(active.getByRole("heading", { name: "研究目标" })).toBeVisible();
+  await expect(active.getByRole("list", { name: "实验分支" })).toHaveCount(1);
+  await expect(active).toContainText(draft.goal);
+  await expect(active).toContainText("参考文献 8 篇");
+});
 
 test("bot chat Markdown opens the collapsed mobile rail in the bot thread", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -40,8 +123,8 @@ test("bot chat Markdown opens the collapsed mobile rail in the bot thread", asyn
 test("bot Markdown delivery reuses the task rail and preserves the comment draft", async ({ page }) => {
   await mockBotBackend(page);
   await page.goto("/?view=bot");
-  await rail(page).getByRole("tab", { name: /交付/ }).click();
-  await rail(page).getByTestId("bot-delivery-TASK-3").click();
+  await rail(page).getByTestId("bot-rail-worklog-btn").click();
+  await worklog(page).getByTestId("bot-delivery-TASK-3").click();
   const comment = detail(page).locator("textarea").first();
   await comment.fill("保留这条评论");
   await detail(page).getByRole("button", { name: "预览 复核报告" }).click();
@@ -57,11 +140,11 @@ test("bot Markdown delivery reuses the task rail and preserves the comment draft
   await page.keyboard.press("Escape");
   await expect(preview).toHaveCount(0);
   await expect(comment).toHaveValue("保留这条评论");
-  await detail(page).getByRole("button", { name: "← 交付与任务" }).click();
-  await expect(rail(page).getByTestId("bot-delivery-TASK-3")).toBeVisible();
+  await detail(page).getByRole("button", { name: "← 工作记录" }).click();
+  await expect(worklog(page).getByTestId("bot-delivery-TASK-3")).toBeVisible();
 });
 
-test("bot entry opens a simple conversation with tasks and deliveries", async ({ page }) => {
+test("bot entry opens a simple conversation with 3-tab right rail and worklog", async ({ page }) => {
   const backend = await mockBotBackend(page);
   await page.goto("/");
   await expect(botEntry(page)).toBeVisible();
@@ -73,13 +156,29 @@ test("bot entry opens a simple conversation with tasks and deliveries", async ({
   await expect(heading.getByRole("img")).toBeVisible();
   await expect(page.getByTestId("bot-intro")).toBeVisible();
   await expect(rail(page)).toBeVisible();
-  await expect(rail(page).getByRole("tab", { name: /任务/ })).toBeVisible();
+  await expect(rail(page).getByRole("tab", { name: "任务" })).toBeVisible();
+  await expect(rail(page).getByRole("tab", { name: "记忆" })).toBeVisible();
+  await expect(rail(page).getByRole("tab", { name: "文件" })).toBeVisible();
+  await expect(rail(page).getByRole("button", { name: "收起右侧栏" })).not.toBeVisible();
   await expect(rail(page).getByTestId("bot-task-TASK-1")).toBeVisible();
   await expect(rail(page).getByTestId("bot-task-TASK-2")).toBeVisible();
-  await botMenu(page).click();
-  await expect(page.getByRole("menuitem", { name: "收起交付与任务栏" })).toBeVisible();
-  await expect(page.getByRole("menuitem", { name: "删除 bot 会话" })).toHaveCount(0);
-  await page.keyboard.press("Escape");
+  await expect(rail(page).getByTestId("bot-rail-footer-summary")).toContainText("2 个进行中");
+
+  await expect(railToggle(page)).toHaveAttribute("aria-label", "收起右侧栏");
+  await railToggle(page).click();
+  await expect(rail(page)).not.toBeVisible();
+  await expect(railToggle(page)).toHaveAttribute("aria-label", "展开右侧栏");
+  await railToggle(page).click();
+  await expect(rail(page)).toBeVisible();
+
+  await rail(page).getByRole("tab", { name: "记忆" }).click();
+  await expect(rail(page).getByTestId("bot-memory-tab")).toBeVisible();
+  await expect(rail(page).getByText("用户档案")).toBeVisible();
+  await rail(page).getByRole("tab", { name: "文件" }).click();
+  await expect(rail(page).getByTestId("bot-files-tab")).toBeVisible();
+  await expect(rail(page).getByText("复核报告")).toBeVisible();
+  await rail(page).getByRole("tab", { name: "任务" }).click();
+
   const railBox = await rail(page).boundingBox();
   expect(railBox.width).toBeGreaterThan(280);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
@@ -93,18 +192,18 @@ test("bot entry opens a simple conversation with tasks and deliveries", async ({
   await complete.getByLabel("结论（必填）").fill("误差集中在低样本区，报告已交付。");
   await complete.getByRole("button", { name: "完成任务", exact: true }).click();
   await expect(detail(page).getByRole("region", { name: "任务结果" })).toContainText("误差集中在低样本区");
-  await detail(page).getByRole("button", { name: "← 交付与任务" }).click();
+  await detail(page).getByRole("button", { name: "← 任务" }).click();
 
-  await rail(page).getByRole("tab", { name: /交付/ }).click();
-  await expect(rail(page).getByTestId("bot-delivery-TASK-1")).toBeVisible();
-  await expect(rail(page).getByTestId("bot-delivery-TASK-3")).toBeVisible();
+  await rail(page).getByTestId("bot-rail-worklog-btn").click();
+  await expect(worklog(page).getByTestId("bot-delivery-TASK-1")).toBeVisible();
+  await expect(worklog(page).getByTestId("bot-delivery-TASK-3")).toBeVisible();
   await screenshot(page, "bot-deliveries-light");
 
   await page.evaluate(() => document.documentElement.classList.add("dark"));
   await screenshot(page, "bot-deliveries-dark");
   await page.evaluate(() => document.documentElement.classList.remove("dark"));
 
-  await rail(page).getByRole("tab", { name: /任务/ }).click();
+  await worklog(page).getByRole("button", { name: "← 返回" }).click();
   await rail(page).getByTestId("bot-task-TASK-2").click();
   await detail(page).getByRole("button", { name: "派发给会话" }).click();
   const dispatch = page.getByRole("dialog", { name: "派发任务", exact: true });
@@ -112,6 +211,20 @@ test("bot entry opens a simple conversation with tasks and deliveries", async ({
   await dispatch.getByRole("button", { name: "派发任务", exact: true }).click();
   await expect(detail(page).getByText("等待派发", { exact: true })).toBeVisible();
   expect(backend.requests.filter(request => request.path.endsWith("/dispatch")).at(-1)?.body.target).toEqual({ kind: "existing", thread_id: "c7e341bc-9172-4917-bf00-9569d4a88c46" });
+});
+
+test("bot right rail shows calm empty state when no active tasks exist", async ({ page }) => {
+  const backend = await mockBotBackend(page);
+  for (const task of backend.tasks) {
+    if (task.status === "in_progress" || task.status === "todo") {
+      task.status = "canceled";
+    }
+  }
+  await page.goto("/?view=bot");
+  await expect(rail(page).getByTestId("bot-tasks-empty")).toBeVisible();
+  await expect(rail(page).getByText("没有等你的事，也没有在做的活")).toBeVisible();
+  await expect(rail(page).getByTestId("bot-rail-footer-summary")).toContainText("没有在做的");
+  await screenshot(page, "bot-rail-calm-empty");
 });
 
 for (const narrow of [false, true]) {
@@ -158,6 +271,10 @@ for (const narrow of [false, true]) {
   });
 }
 
+function activity(payload) {
+  return { role: "user", content: `[金乌任务动态]\n${typeof payload === "string" ? payload : JSON.stringify(payload)}` };
+}
+
 test("bot task activity messages are not shown as user input", async ({ page }) => {
   await mockBotBackend(page, {
     messages: [
@@ -169,14 +286,147 @@ test("bot task activity messages are not shown as user input", async ({ page }) 
     ],
   });
   await page.goto("/?view=bot");
-  await expect(page.getByTestId("bot-task-activity")).toBeVisible();
-  await expect(page.getByTestId("bot-task-activity")).toContainText("任务动态");
-  await expect(page.getByTestId("bot-task-activity")).toContainText("TASK-3");
-  await expect(page.getByTestId("bot-task-activity")).toContainText("提交了交付");
+  const note = page.getByTestId("bot-task-activity");
+  await expect(note).toHaveText("为任务 TASK-3 提交了交付 · 复核太阳风数据处理结果");
+  await expect(note.locator("p")).toHaveCSS("text-align", "center");
+  await expect(note).toHaveCSS("border-top-width", "0px");
+  await expect(note).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(note).toHaveCSS("box-shadow", "none");
+  const link = note.getByRole("link", { name: "TASK-3" });
+  await expect(link).toHaveAttribute("href", "?view=tasks&taskId=00000000-0000-4000-8000-000000000003");
+  await expect(link).toHaveCSS("text-decoration-line", "underline");
   await expect(page.getByText("[金乌任务动态]", { exact: false })).toHaveCount(0);
   await expect(page.locator(".chat-user-message").filter({ hasText: "金乌任务动态" })).toHaveCount(0);
   await expect(page.getByText("TASK-3 已交付，我把结论和报告放在右侧交付里了。")).toBeVisible();
   await screenshot(page, "bot-activity-light");
+  await link.click();
+  await expect(detail(page).getByRole("heading", { name: "复核太阳风数据处理结果" })).toBeVisible();
+});
+
+test("task activity links open referenced tasks outside the chat too", async ({ page, context }) => {
+  const { tasks } = await mockBotBackend(context, { messages: [
+    activity({ code: "TASK-3", task_id: "00000000-0000-4000-8000-000000000003", title: "复核 TASK-2", events: [{ type: "created" }] }),
+  ] });
+  await page.goto("/?view=bot");
+  const link = page.getByTestId("bot-task-activity").getByRole("link", { name: "TASK-2" });
+  const copy = await link.evaluate(a => a.href);
+  const other = await context.newPage();
+  await other.goto(copy);
+  await expect(detail(other).getByRole("heading", { name: tasks[1].title })).toBeVisible();
+  await expect(other).toHaveURL(new RegExp(`taskId=${tasks[1].id}`));
+  await other.close();
+  for (const click of [{ modifiers: ["ControlOrMeta"] }, { button: "middle" }]) {
+    const popup = context.waitForEvent("page");
+    await link.click(click);
+    const opened = await popup;
+    await opened.bringToFront();
+    await expect(detail(opened).getByRole("heading", { name: tasks[1].title })).toBeVisible();
+    await opened.close();
+  }
+  await expect(page).toHaveURL(/view=bot/);
+  await expect(detail(page)).toHaveCount(0);
+});
+
+test("task activity preserves a title and link when all events are invalid", async ({ page }) => {
+  await mockBotBackend(page, { messages: [
+    activity({ code: "TASK-3", title: "Review", events: [null] }),
+  ] });
+  await page.goto("/?view=bot");
+  const note = page.getByTestId("bot-task-activity");
+  await expect(note).toHaveText("TASK-3 · Review");
+  await expect(note.getByRole("link", { name: "TASK-3" })).toBeVisible();
+});
+
+test("bot task activity uses compact lines and links only the task codes", async ({ page }) => {
+  const event = type => ({ type, actor: { kind: "user" } });
+  const task = { code: "TASK-4", title: "旧数据清洗方案" };
+  await mockBotBackend(page, { messages: [
+    activity({ ...task, events: [event("created")] }),
+    activity({ ...task, events: [event("canceled")] }),
+    activity({ title: "未编号", events: [event("reopened")] }),
+    activity("合并 TASK-2 和 task-03，跳过 /task-4"),
+  ] });
+  await page.goto("/?view=bot");
+  const notes = page.getByTestId("bot-task-activity");
+  await expect(notes).toHaveText([
+    "用户创建了任务 TASK-4 · 旧数据清洗方案",
+    "用户取消了任务 TASK-4 · 旧数据清洗方案",
+    "用户重开了任务 · 未编号",
+    "合并 TASK-2 和 task-03，跳过 /task-4",
+  ]);
+  await expect(notes.getByRole("link")).toHaveText(["TASK-4", "TASK-4", "TASK-2", "task-03"]);
+  await expect(notes.locator("svg, button")).toHaveCount(0);
+  await notes.nth(1).getByRole("link").click();
+  await expect(detail(page).getByRole("heading", { name: task.title })).toBeVisible();
+  await notes.last().getByRole("link", { name: "task-03" }).press("Enter");
+  await expect(detail(page).getByRole("heading", { name: "复核太阳风数据处理结果" })).toBeVisible();
+});
+
+test("bot task activity wraps long titles on mobile and opens the referenced task by keyboard", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const title = `与TASK-2对照的观测序列${"ABC123".repeat(20)}`;
+  await mockBotBackend(page, { messages: [
+    activity({ code: "TASK-1", title, events: [
+      { type: "updated", actor: { kind: "agent" }, data: { changed_fields: ["title", "priority"] } },
+      { type: "dispatch_updated", data: { state: "interrupted" } },
+      { type: "commented", actor: { kind: "user" } },
+    ] }),
+  ] });
+  await page.goto("/?view=bot");
+  const note = page.getByTestId("bot-task-activity");
+  await expect(note.locator("p")).toHaveText([
+    `Agent 更新了任务 TASK-1 · 标题、优先级 · ${title}`,
+    "任务 TASK-1 运行状态更新 · 已中断",
+    "用户评论了任务 TASK-1",
+  ]);
+  const wrapped = note.locator("p").first();
+  await expect(wrapped).toHaveCSS("text-align", "center");
+  expect(await wrapped.evaluate(p => p.clientHeight > parseFloat(getComputedStyle(p).lineHeight) * 1.5)).toBe(true);
+  await page.evaluate(() => document.documentElement.classList.add("dark"));
+  const link = note.getByRole("link", { name: "TASK-2" });
+  await expect(link).toHaveCSS("color", "rgb(147, 197, 253)");
+  await expect(link).toHaveCSS("text-decoration-line", "underline");
+  expect(await note.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth)).toBe(true);
+  await note.getByRole("link").first().focus();
+  await page.keyboard.press("Tab");
+  await expect(link).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(detail(page).getByRole("heading", { name: "整理活动区观测资料" })).toBeVisible();
+});
+
+test("ordinary chat only styles marked task activity and leaves user text alone", async ({ page }) => {
+  const { tasks } = await mockBotBackend(page);
+  const items = [
+    "保留 TASK-1 这段原文",
+    activity({ code: "TASK-2", title: "整理活动区观测资料", events: [{ type: "dispatched", actor: { kind: "bot" } }] }).content,
+  ].map((text, i) => ({ type: "userMessage", id: `msg-${i}`, turnId: `turn-${i}`, content: [{ type: "text", text }] }));
+  await page.route(`**/be/api/codex/threads/${normalThreadId}`, route => route.fulfill({ json: { items, activeTurnId: null } }));
+  await page.goto(`/?threadId=${normalThreadId}`);
+  await expect(page.locator(".chat-user-message")).toHaveText("保留 TASK-1 这段原文");
+  const note = page.getByTestId("bot-task-activity");
+  await expect(note).toHaveText("金乌 bot 派发了任务 TASK-2 · 整理活动区观测资料");
+  await expect(note.locator("p")).toHaveCSS("text-align", "center");
+  await note.getByRole("link", { name: "TASK-2" }).click();
+  await expect(page).toHaveURL(new RegExp(`taskId=${tasks[1].id}`));
+  await expect(detail(page).getByRole("heading", { name: tasks[1].title })).toBeVisible();
+});
+
+test("bot task activity keeps swarm context and links branch and conclusion codes", async ({ page }) => {
+  await mockBotBackend(page, { messages: [
+    activity({ kind: "swarm_settled", code: "SWARM-1", title: "核对结果", goal: "参考 TASK-1",
+      progress: { total: 2, settled: 2, failed: 1, done: 1, all_settled: true },
+      branches: [
+        { task_code: "TASK-3", branch_state: "failed", title: "重新采样" },
+        { task_code: "TASK-2", branch_state: "done", title: "审阅", conclusion: "见 TASK-4" },
+      ], instruction: "internal-only",
+    }),
+  ] });
+  await page.goto("/?view=bot");
+  const note = page.getByTestId("bot-task-activity");
+  await expect(note).toContainText("SWARM-1 · 核对结果");
+  await expect(note).not.toContainText("internal-only");
+  await expect(note.getByRole("listitem")).toHaveText(["TASK-2 · 审阅 · 已完成 · 见 TASK-4", "TASK-3 · 重新采样 · 失败"]);
+  await expect(note.getByRole("link")).toHaveText(["TASK-1", "TASK-2", "TASK-4", "TASK-3"]);
 });
 
 test("bot streams into one bubble until a tool separates replies and keeps one folded process", async ({ page }) => {
@@ -301,22 +551,30 @@ test("Bot only exposes actions for the hovered message and keeps them reachable"
   await expect(regenerate).toHaveCSS("pointer-events", "none");
 });
 
-test("deleting the bot conversation pauses follow-up and can be resumed", async ({ page }) => {
-  const backend = await mockBotBackend(page, {
-    messages: [{ role: "assistant", content: "早上好，我会继续跟进任务。" }],
+test("starting a new bot conversation archives history and lets the user view or resume it", async ({ page }) => {
+  await mockBotBackend(page, {
+    messages: [
+      { role: "user", content: "整理本周耀斑观测任务" },
+      { role: "assistant", content: "早上好，我会继续跟进任务。" },
+    ],
   });
   await page.goto("/?view=bot");
   await expect(page.getByRole("heading", { name: "金乌 bot", exact: true })).toBeVisible();
-  await botMenu(page).click();
-  await page.getByRole("menuitem", { name: "删除 bot 会话" }).click();
-  const dialog = page.getByRole("dialog", { name: "删除金乌 bot 会话" });
-  await expect(dialog).toBeVisible();
-  await dialog.getByRole("button", { name: "删除", exact: true }).click();
-  await expect(page.getByText("你删除了 bot 会话，后台跟进已暂停。", { exact: false })).toBeVisible();
-  await screenshot(page, "bot-paused-light");
-  await page.getByRole("button", { name: "恢复", exact: true }).click();
-  await expect.poll(() => backend.enableCalls).toBe(1);
-  await expect(page.getByText("你删除了 bot 会话，后台跟进已暂停。", { exact: false })).toHaveCount(0);
+  await expect(page.getByText("早上好，我会继续跟进任务。")).toBeVisible();
+
+  await newChatButton(page).click();
+  await expect(page.getByTestId("bot-intro")).toBeVisible();
+  await expect(page.getByText("早上好，我会继续跟进任务。")).toHaveCount(0);
+
+  await historyButton(page).click();
+  await expect(page.getByRole("menuitem", { name: /整理本周耀斑观测任务/ })).toBeVisible();
+  await page.getByRole("menuitem", { name: /整理本周耀斑观测任务/ }).click();
+  await expect(page.getByText("正在查看历史对话")).toBeVisible();
+  await expect(page.getByText("早上好，我会继续跟进任务。")).toBeVisible();
+
+  await page.getByRole("button", { name: "继续此对话" }).click();
+  await expect(page.getByText("正在查看历史对话")).toHaveCount(0);
+  await expect(page.getByText("早上好，我会继续跟进任务。")).toBeVisible();
 });
 
 test("narrow screens keep the bot rail reachable and the session list usable", async ({ page }) => {
@@ -334,8 +592,46 @@ test("narrow screens keep the bot rail reachable and the session list usable", a
   await expect(rail(page)).toHaveCSS("width", "390px");
   await screenshot(page, "bot-mobile-rail");
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
-  await rail(page).getByRole("button", { name: "收起交付与任务栏" }).click();
+  await rail(page).getByRole("button", { name: "收起右侧栏" }).click();
   await expect(rail(page)).not.toBeVisible();
+});
+
+test("Bot messages scroll behind both frosted edges without blurring the controls", async ({ page }) => {
+  await mockBotBackend(page, {
+    messages: Array.from({ length: 24 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: `第 ${i + 1} 条消息` })),
+  });
+  await page.goto("/?view=bot");
+  const chat = page.locator("[data-jw-chat-scroll-root]");
+  await expect(chat.getByText("第 24 条消息", { exact: true })).toBeVisible();
+  const header = page.getByRole("banner", { name: "金乌 bot" });
+  const composer = page.locator(".chat-composer-field");
+  const viewport = await chat.boundingBox();
+  const top = await header.boundingBox();
+  const bottom = await composer.boundingBox();
+  expect(viewport.y).toBeCloseTo(top.y, 0);
+  expect(viewport.y + viewport.height).toBeGreaterThanOrEqual(bottom.y + bottom.height);
+  expect(await chat.evaluate(node => {
+    const { right, bottom } = node.getBoundingClientRect();
+    return node.contains(document.elementFromPoint(right - 3, bottom - 32));
+  })).toBe(true);
+  await chat.evaluate(node => { node.scrollTop = node.scrollHeight / 2; });
+  const dock = page.locator(".bot-composer-dock");
+  const blurStarts = await dock.evaluate(node => ["::before", "::after"].map(pseudo => getComputedStyle(node, pseudo).top));
+  expect(blurStarts).toEqual(["0px", "0px"]);
+  for (const edge of [header, dock]) {
+    await expect(edge).toHaveCSS("filter", "none");
+    const layers = await edge.evaluate(node => ["::before", "::after"].map(pseudo => {
+      const style = getComputedStyle(node, pseudo);
+      return { blur: style.backdropFilter, mask: style.maskImage, pointer: style.pointerEvents };
+    }));
+    for (const layer of layers) {
+      expect(layer.blur).toMatch(/blur\([1-9]/);
+      expect(layer.mask).toContain("linear-gradient");
+      expect(layer.pointer).toBe("none");
+    }
+  }
+  await historyButton(page).click();
+  await expect(page.getByRole("menuitem", { name: /第 1 条消息/ })).toBeVisible();
 });
 
 test("growing a Bot draft keeps the latest reply visible unless the reader scrolled up", async ({ page }) => {
@@ -346,19 +642,29 @@ test("growing a Bot draft keeps the latest reply visible unless the reader scrol
   await page.goto("/?view=bot");
   const chat = page.locator("[data-jw-chat-scroll-root]");
   const input = page.getByRole("textbox", { name: "消息", exact: true });
-  const latest = chat.getByText("第 15 批已核对。");
+  const latest = chat.locator(".bot-incoming").filter({ hasText: "第 15 批已核对。" });
+  const clearOfInput = async () => {
+    const reply = await latest.boundingBox();
+    return reply.y + reply.height <= (await input.boundingBox()).y;
+  };
   await expect(latest).toBeInViewport({ ratio: 1 });
+  await expect.poll(clearOfInput).toBe(true);
   const initial = await input.boundingBox();
   const draft = "请列出\n日期、\n时间、\n等级、\n预报、\n实测值。";
   await input.fill(draft);
   await expect.poll(async () => (await input.boundingBox()).height).toBeGreaterThan(initial.height);
   await expect(latest).toBeInViewport({ ratio: 1 });
+  await expect.poll(clearOfInput).toBe(true);
 
   await chat.hover();
   await page.mouse.wheel(0, -1500);
-  await expect(chat.getByText("第 1 批已核对。")).toBeInViewport();
+  await expect.poll(() => chat.evaluate(node => node.scrollTop)).toBe(0);
+  const first = chat.locator(".bot-incoming").filter({ hasText: "第 1 批已核对。" });
+  await expect(first).toBeInViewport({ ratio: 1 });
   await input.fill(`${draft}\n按月份分组。`);
-  await expect(chat.getByText("第 1 批已核对。")).toBeInViewport();
+  const header = await page.locator(".bot-head").boundingBox();
+  expect((await first.boundingBox()).y).toBeGreaterThanOrEqual(header.y + header.height);
+  expect(await chat.evaluate(node => node.scrollTop)).toBe(0);
   await expect(latest).not.toBeInViewport();
 });
 
@@ -397,8 +703,7 @@ test("keyboard opens the bot conversation and closes the rail", async ({ page })
   await expect(detail(page).getByRole("heading", { level: 2 })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(detail(page)).toBeHidden();
-  await botMenu(page).press("Enter");
-  await page.getByRole("menuitem", { name: "交付与任务", exact: true }).press("Enter");
+  await railToggle(page).press("Enter");
   await expect(detail(page)).toBeVisible();
 });
 

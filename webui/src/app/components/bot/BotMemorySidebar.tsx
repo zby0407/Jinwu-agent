@@ -1,5 +1,7 @@
 "use client";
 
+import { BotMemoryTab } from "./BotMemoryTab";
+
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Archive,
@@ -929,6 +931,7 @@ export function BotMemorySidebar({
           </span>
         </button>
       </div>
+      <BotMemoryTab />
     </div>
   );
 }

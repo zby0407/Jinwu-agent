@@ -294,7 +294,7 @@ export function ModelPickerDialog(props: ModelPickerDialogProps) {
       className={
         dispatch
           ? "flex max-h-[min(26rem,calc(100dvh-12rem))] min-w-0 flex-col"
-          : "absolute bottom-full left-0 z-50 mb-2 flex max-h-[min(32rem,calc(100dvh-10rem))] w-[29rem] max-w-[100cqw] flex-col overflow-hidden rounded-xl border border-border bg-background text-foreground shadow-xl shadow-black/10 dark:border-[#404754] dark:bg-[#21252b] dark:text-[#c7cdd8] dark:shadow-black/35"
+          : "absolute bottom-full left-0 z-50 mb-2 flex max-h-[min(32rem,calc(var(--model-picker-room,100dvh)_-_var(--bot-head-space,0px)_-_1rem))] w-[29rem] max-w-[100cqw] flex-col overflow-hidden rounded-xl border border-border bg-background text-foreground shadow-xl shadow-black/10 dark:border-[#404754] dark:bg-[#21252b] dark:text-[#c7cdd8] dark:shadow-black/35"
       }
     >
       {/* Reserve the unfiltered list height so typing never moves the search field. */}

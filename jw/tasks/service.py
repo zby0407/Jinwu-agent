@@ -581,6 +581,13 @@ class TaskService:
                 ),
                 "revision": 0,
                 "created_by": actor or USER,
+                **(
+                    {"project_id": actor["project_id"]}
+                    if actor
+                    and actor.get("kind") == "research"
+                    and actor.get("project_id")
+                    else {}
+                ),
                 "assigned_thread_id": None,
                 "active_dispatch_id": None,
                 "latest_dispatch": None,
@@ -1232,6 +1239,9 @@ def dispatch_prompt(task, dispatch, instructions):
         "description": task["description"],
         "instructions": instructions,
     }
+    if dispatch.get("project_context_digest"):
+        context["project_context_digest"] = dispatch["project_context_digest"]
+        context["project_id"] = dispatch["project_id"]
     if "network" in dispatch:
         context["network"] = dispatch["network"]
     if dispatch.get("uploads"):

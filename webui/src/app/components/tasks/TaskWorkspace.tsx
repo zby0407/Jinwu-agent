@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQueryState } from "nuqs";
+import { toast } from "sonner";
 import { ArrowLeft, ChevronDown, ChevronRight, ClipboardList, Layers as Columns, ListTodo, MessageSquare, Plus, RefreshCw, Search } from "@/components/kubai-icons";
 import type { DeploymentConfig } from "@/lib/config";
 import { createTaskClient, dispatchNames, isTaskClosed, taskPriorities, taskStatuses, type TaskFilters, type TaskResponse, type TaskStatus, type WorkspaceTask } from "@/lib/tasks";
@@ -19,6 +20,7 @@ export const taskPanelSlotId = "task-detail-slot";
 export function TaskWorkspace({ config, panelSize, onOpenThread, onBack }: { config: DeploymentConfig; panelSize?: SidebarSize; onOpenThread: (id: string) => void; onBack: () => void }) {
   const client = useMemo(() => createTaskClient(config), [config]);
   const [selectedId, setSelectedId] = useQueryState("taskId");
+  const [taskCode, setTaskCode] = useQueryState("taskCode");
   const [view, setView] = useState<"list" | "kanban">("list");
   const [search, setSearch] = useState("");
   const [filters, setFilters] = useState<TaskFilters>({});
@@ -35,6 +37,17 @@ export function TaskWorkspace({ config, panelSize, onOpenThread, onBack }: { con
   const claimPanelFocus = useCallback(() => { const claim = focusPanel.current; focusPanel.current = false; return claim; }, []);
   const openTask = (id: string) => { focusPanel.current = true; void setSelectedId(id); };
   useEffect(() => setPanelSlot(document.getElementById(taskPanelSlotId)), []);
+
+  // Inline references can name a task without carrying its workspace UUID.
+  useEffect(() => {
+    if (!taskCode || workspace.loading || workspace.error) return;
+    if (!selectedId) {
+      const task = workspace.tasks.find(item => item.code === taskCode);
+      if (task) void setSelectedId(task.id);
+      else toast.error("未找到对应任务");
+    }
+    void setTaskCode(null);
+  }, [taskCode, selectedId, setSelectedId, setTaskCode, workspace.loading, workspace.error, workspace.tasks]);
 
   useEffect(() => {
     try { if (localStorage.getItem("jw-tasks-view") === "kanban") setView("kanban"); } catch { setView("list"); }

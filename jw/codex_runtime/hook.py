@@ -797,6 +797,81 @@ def _wiki_scope(payload: dict[str, Any]):
     return project_scope(None)
 
 
+def _project_context_frozen(
+    workspace: Path | None,
+    *,
+    session_id: str,
+) -> tuple[str, str]:
+    """Return ``(frozen_prefix, tail_delta_notice)`` preserving KV Prefix Cache.
+
+    Freezes the project's ``<project_context>`` per Codex ``session_id`` inside
+    ``<workspace>/context_snapshot.json`` so mid-session edits to ``project.json``
+    never invalidate the prefix KV cache; instead, any subsequent digest change is
+    reported via an append-only tail delta notice.
+    """
+    if workspace is None:
+        return "", ""
+    try:
+        from jw.project_workspace import (
+            build_project_system_prefix,
+            resolve_project_from_workspace,
+        )
+
+        resolved = resolve_project_from_workspace(workspace)
+        if resolved is None:
+            return "", ""
+        base, project_id = resolved
+        live = build_project_system_prefix(base, project_id)
+    except Exception:
+        return "", ""
+
+    if not session_id:
+        return live.text, ""
+
+    snapshot_path = workspace / "context_snapshot.json"
+    if snapshot_path.is_symlink():
+        return live.text, ""
+    snapshot_doc = _read_json(snapshot_path)
+    sessions_map = snapshot_doc.get("project_context_sessions")
+    if not isinstance(sessions_map, dict):
+        sessions_map = {}
+
+    entry = sessions_map.get(session_id)
+    if (
+        isinstance(entry, dict)
+        and entry.get("project_id") == project_id
+        and isinstance(entry.get("text"), str)
+    ):
+        frozen_text = entry["text"]
+        frozen_digest = str(entry.get("digest") or "")
+        if live.digest and frozen_digest and live.digest != frozen_digest:
+            delta = (
+                f'<project_context_delta project_id="{project_id}" previous_digest="{frozen_digest}" current_digest="{live.digest}">\n'
+                "注意：本课题的课题章程或置顶基准库已更新（为保护前缀缓存，初始前缀快照保持冻结；以下为最新变更摘要，请以最新课题章程为准）：\n"
+                f"{live.text[:2000]}\n"
+                "</project_context_delta>"
+            )
+            return frozen_text, delta
+        return frozen_text, ""
+
+    # First turn in this session: freeze snapshot to disk.
+    sessions_map[session_id] = {
+        "project_id": project_id,
+        "digest": live.digest,
+        "text": live.text,
+    }
+    while len(sessions_map) > 24:
+        sessions_map.pop(next(iter(sessions_map)))
+    snapshot_doc["project_context_sessions"] = sessions_map
+    try:
+        from jw.workspaces import _atomic_write_json
+
+        _atomic_write_json(snapshot_path, snapshot_doc)
+    except OSError:
+        pass
+    return live.text, ""
+
+
 def _build_context(payload: dict[str, Any], *, agent_type: str, prompt: str) -> str:
     from jw.codex_runtime.research_control import (
         hook_scope,
@@ -808,8 +883,16 @@ def _build_context(payload: dict[str, Any], *, agent_type: str, prompt: str) -> 
     scope = hook_scope(workspace, payload)
     turn_context = scope_context(scope)
 
-    state = session_state(workspace, _SESSION.get())
+    session_id = _SESSION.get() or str(payload.get("session_id") or "").strip()
+    state = session_state(workspace, session_id)
     role = _bot_instructions(workspace, state["thread_id"]) if state else ""
+    project_prefix, project_delta = (
+        ("", "") if role else _project_context_frozen(workspace, session_id=session_id)
+    )
+
+    def _with_project_prefix(body: str) -> str:
+        return "\n\n".join(p for p in (project_prefix, body, project_delta) if p)
+
     live_request = False
     if prompt and not agent_type and not role:
         from jw.flare_forecast.chat import is_live_request
@@ -850,7 +933,7 @@ def _build_context(payload: dict[str, Any], *, agent_type: str, prompt: str) -> 
         )
     if state and scope.get("swarm_action") and not agent_type:
         if scope["mode"] == "notification":
-            return turn_context
+            return _with_project_prefix(turn_context)
         turn_context += "\n本轮附件 " + json.dumps(
             state.get("uploads", []), ensure_ascii=False
         )
@@ -890,7 +973,7 @@ def _build_context(payload: dict[str, Any], *, agent_type: str, prompt: str) -> 
                 tables = [
                     path for path in scope["inputs"] if path.lower().endswith(".csv")
                 ]
-                return (
+                return _with_project_prefix(
                     turn_context
                     + f"\nTask workspace: {workspace}\n本轮沙箱联网{network}。"
                     + f"\n候选附件 {json.dumps(tables, ensure_ascii=False)}。"
@@ -921,7 +1004,7 @@ def _build_context(payload: dict[str, Any], *, agent_type: str, prompt: str) -> 
             if readonly_memory:
                 readonly_parts.append(readonly_memory)
         return _truncate_budget(
-            "\n\n".join(part for part in readonly_parts if part),
+            _with_project_prefix("\n\n".join(part for part in readonly_parts if part)),
             _TOTAL_CONTEXT_BUDGET_CHARS,
         )
     runtime_ctx = _runtime_context(workspace)
@@ -962,7 +1045,15 @@ def _build_context(payload: dict[str, Any], *, agent_type: str, prompt: str) -> 
         )
     reserved_chars = sum(
         len(block)
-        for block in (turn_context, runtime_ctx, wiki_ctx, ledger_ctx, directive_ctx)
+        for block in (
+            project_prefix,
+            turn_context,
+            runtime_ctx,
+            wiki_ctx,
+            ledger_ctx,
+            directive_ctx,
+            project_delta,
+        )
         if block
     )
     mem_budget = max(
@@ -999,7 +1090,7 @@ def _build_context(payload: dict[str, Any], *, agent_type: str, prompt: str) -> 
         directive_ctx,
     ]
     return _truncate_budget(
-        "\n\n".join(part for part in parts if part),
+        _with_project_prefix("\n\n".join(part for part in parts if part)),
         _TOTAL_CONTEXT_BUDGET_CHARS,
     )
 

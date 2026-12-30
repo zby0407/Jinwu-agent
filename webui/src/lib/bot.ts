@@ -12,6 +12,23 @@ export type BotInfo = {
   paused: boolean;
 };
 
+export type BotConversationSummary = {
+  thread_id: string;
+  title: string;
+  preview: string;
+  message_count: number;
+  created_at: number | null;
+  updated_at: number | null;
+  archived_at: number | null;
+  is_current: boolean;
+  status: BotStatus;
+};
+
+export type BotConversationsResponse = {
+  active_thread_id: string;
+  conversations: BotConversationSummary[];
+};
+
 export type BotDeliverable = {
   task_id: string;
   code: string;
@@ -153,6 +170,25 @@ function normalizeSwarmSummary(value: unknown): BotSwarmSummary {
   };
 }
 
+function normalizeConversation(value: unknown): BotConversationSummary {
+  const rec = value && typeof value === "object" ? value as Record<string, unknown> : {};
+  return {
+    thread_id: typeof rec.thread_id === "string" ? rec.thread_id : "",
+    title: typeof rec.title === "string" && rec.title.trim() ? rec.title : "金乌 bot",
+    preview: typeof rec.preview === "string" ? rec.preview : "",
+    message_count: typeof rec.message_count === "number" ? rec.message_count : 0,
+    created_at: typeof rec.created_at === "number" ? rec.created_at : null,
+    updated_at: typeof rec.updated_at === "number" ? rec.updated_at : null,
+    archived_at: typeof rec.archived_at === "number" ? rec.archived_at : null,
+    is_current: rec.is_current === true,
+    status: rec.status === "busy" || rec.status === "interrupted" || rec.status === "error" ? rec.status : "idle",
+  };
+}
+
+function normalizeConversations(value: unknown): BotConversationSummary[] {
+  return Array.isArray(value) ? value.map(normalizeConversation) : [];
+}
+
 function normalizeOverview(value: unknown): BotOverview {
   const record = value && typeof value === "object" ? value as Record<string, unknown> : {};
   return {
@@ -186,6 +222,36 @@ export function createBotClient(config: { deploymentUrl: string; langsmithApiKey
     },
     async enable(signal?: AbortSignal) {
       return normalizeInfo(await request("/api/bot/enable", signal, "POST"));
+    },
+    async conversations(signal?: AbortSignal): Promise<BotConversationsResponse> {
+      const payload = await request("/api/bot/conversations", signal);
+      return {
+        active_thread_id: typeof payload?.active_thread_id === "string" ? payload.active_thread_id : "",
+        conversations: normalizeConversations(payload?.conversations),
+      };
+    },
+    async newConversation(signal?: AbortSignal) {
+      const payload = await request("/api/bot/conversations/new", signal, "POST");
+      return {
+        bot: normalizeInfo(payload),
+        archived: payload?.archived ? normalizeConversation(payload.archived) : null,
+        conversations: normalizeConversations(payload?.conversations),
+      };
+    },
+    async activateConversation(threadId: string, signal?: AbortSignal) {
+      const payload = await request(`/api/bot/conversations/${encodeURIComponent(threadId)}/activate`, signal, "POST");
+      return {
+        bot: normalizeInfo(payload),
+        conversations: normalizeConversations(payload?.conversations),
+      };
+    },
+    async deleteConversation(threadId: string, signal?: AbortSignal) {
+      const payload = await request(`/api/bot/conversations/${encodeURIComponent(threadId)}`, signal, "DELETE");
+      return {
+        deleted: payload?.deleted === true,
+        thread_id: typeof payload?.thread_id === "string" ? payload.thread_id : threadId,
+        conversations: normalizeConversations(payload?.conversations),
+      };
     },
     async swarms(signal?: AbortSignal) {
       const payload = await request("/api/bot/swarms", signal);

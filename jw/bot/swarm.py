@@ -807,6 +807,7 @@ def survey_swarm(
                 "baseline_summary": baseline_summary,
                 "status": "surveyed",
                 "created_by": actor,
+                "project_id": _resolve_swarm_project_id(None, actor=actor),
                 "parent_task_id": None,
                 "parent_task_code": None,
                 "survey": fresh_survey,
@@ -1399,24 +1400,61 @@ def propose_swarm(
     return {"swarm": fresh, "workspace_revision": revision}
 
 
+def _resolve_swarm_project_id(
+    doc: dict[str, Any] | None,
+    *,
+    actor: dict[str, Any] | None = None,
+    bot_turn: dict[str, Any] | None = None,
+) -> str:
+    for source in (doc, (doc or {}).get("created_by"), actor, bot_turn):
+        if isinstance(source, dict):
+            pid = str(source.get("project_id") or "").strip()
+            if pid:
+                return pid
+    return "default"
+
+
+def _swarm_project_prefix(base: str | Path, project_id: str) -> tuple[str, str, bool]:
+    """Return ``(prefix_text, digest, truncated)`` for a swarm's project."""
+    try:
+        from jw.project_workspace import build_project_system_prefix
+
+        result = build_project_system_prefix(base, project_id)
+        return result.text, result.digest, result.truncated
+    except Exception:
+        return "", "", False
+
+
 def _branch_description(
     swarm_doc: dict[str, Any],
     proposal: dict[str, Any],
     sibling_titles: list[str],
     critiques_for_branch: list[dict[str, Any]],
     shared_instructions: str,
+    *,
+    project_id: str = "",
+    project_context_digest: str = "",
 ) -> str:
     papers_by_id = {
         p["id"]: p
         for p in ((swarm_doc.get("survey") or {}).get("papers") or [])
         if p.get("id")
     }
-    lines = [
+    lines: list[str] = [
         f"# 并行研究集群 {swarm_doc['code']} — 分支 `{proposal['branch_key']}`",
         "",
         f"**研究总目标**：{swarm_doc['goal']}",
         f"**本分支题目**：{proposal['title']}",
     ]
+    if project_id or project_context_digest:
+        digest_part = (
+            f"（digest `{project_context_digest[:12]}`）"
+            if project_context_digest
+            else ""
+        )
+        lines.append(
+            f"**所属课题**：`{project_id or 'default'}`{digest_part}（完整课题章程与置顶基准由运行环境按会话冻结前缀自动注入）"
+        )
     if proposal.get("angle"):
         lines.append(f"**探索角度**：{proposal['angle']}")
     if sibling_titles:
@@ -1585,6 +1623,10 @@ def launch_swarm(
 
     dispatcher = (dispatcher_factory or _default_dispatcher_factory)(service)
     critiques = doc.get("critiques") or []
+    swarm_project_id = _resolve_swarm_project_id(doc, actor=actor, bot_turn=bot_turn)
+    _, project_prefix_digest, project_prefix_truncated = _swarm_project_prefix(
+        service.base, swarm_project_id
+    )
     launched_branches: list[dict[str, Any]] = []
     branch_task_ids: list[str] = []
 
@@ -1593,7 +1635,13 @@ def launch_swarm(
         siblings = [p["title"] for p in selected if p["branch_key"] != branch_key]
         branch_critiques = [c for c in critiques if c.get("target") == branch_key]
         desc = _branch_description(
-            doc, proposal, siblings, branch_critiques, shared_instructions
+            doc,
+            proposal,
+            siblings,
+            branch_critiques,
+            shared_instructions,
+            project_id=swarm_project_id,
+            project_context_digest=project_prefix_digest,
         )
         task_title = f"[{doc['code']}·{branch_key}] {proposal['title']}"[:240]
         created = service.create(
@@ -1642,6 +1690,9 @@ def launch_swarm(
             "boundary_check": proposal["boundary_check"],
             "dispatch_id": dispatched["dispatch"]["id"],
             "thread_id": dispatched["dispatch"]["thread_id"],
+            "project_id": swarm_project_id,
+            "project_context_digest": project_prefix_digest,
+            "project_context_truncated": project_prefix_truncated,
             "launched_at": now(),
         }
         launched_branches.append(branch_record)
@@ -1657,6 +1708,9 @@ def launch_swarm(
             )
         fresh["status"] = "running"
         fresh["launched_at"] = now()
+        fresh["project_id"] = swarm_project_id
+        fresh["project_context_digest"] = project_prefix_digest
+        fresh["project_context_truncated"] = project_prefix_truncated
         fresh["branch_task_ids"] = branch_task_ids
         fresh["total_branches"] = len(launched_branches)
         _save_swarm_doc(conn, fresh)

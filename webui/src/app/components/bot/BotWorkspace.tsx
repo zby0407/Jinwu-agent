@@ -28,6 +28,7 @@ export function BotWorkspace({ config, open, onClose, panelSize, onOpenThread, o
   const [selectedId, setSelectedId] = useQueryState("taskId");
   const detail = useBotTaskDetail(taskClient, selectedId, overview.revision);
   const [tab, setTab] = useState<BotRailTab>("tasks");
+  const [worklogOpen, setWorklogOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [action, setAction] = useState<{ kind: TaskAction; task: WorkspaceTask } | null>(null);
   const [mutationError, setMutationError] = useState("");
@@ -92,7 +93,10 @@ export function BotWorkspace({ config, open, onClose, panelSize, onOpenThread, o
       open={open}
       size={panelSize}
       tab={tab}
-      onTab={setTab}
+      onTab={(nextTab) => { setWorklogOpen(false); setTab(nextTab); }}
+      worklogOpen={worklogOpen}
+      onOpenWorklog={() => setWorklogOpen(true)}
+      onCloseWorklog={() => setWorklogOpen(false)}
       botInfo={botInfo}
       tasks={tasks}
       deliveries={deliveries}

@@ -20,8 +20,12 @@ export interface ProjectItem {
   name: string;
   description: string;
   createdAt: string;
+  updatedAt?: string;
   runs: number;
   isDefault: boolean;
+  hasInstructions?: boolean;
+  pinnedCount?: number;
+  contextBudgetTokens?: number;
 }
 
 export interface ProjectThreadSummary {
@@ -51,7 +55,33 @@ export function normalizeProjectRow(raw: unknown): ProjectItem | null {
     typeof record.isDefault === "boolean"
       ? record.isDefault
       : id === DEFAULT_PROJECT_ID;
-  return { id, name, description, createdAt, runs, isDefault };
+  const updatedAt =
+    typeof record.updatedAt === "string" ? record.updatedAt : createdAt;
+  const hasInstructions =
+    typeof record.hasInstructions === "boolean"
+      ? record.hasInstructions
+      : undefined;
+  const pinnedCount =
+    typeof record.pinnedCount === "number" && Number.isFinite(record.pinnedCount)
+      ? record.pinnedCount
+      : undefined;
+  const contextBudgetTokens =
+    typeof record.contextBudgetTokens === "number" &&
+    Number.isFinite(record.contextBudgetTokens)
+      ? record.contextBudgetTokens
+      : undefined;
+  return {
+    id,
+    name,
+    description,
+    createdAt,
+    updatedAt,
+    runs,
+    isDefault,
+    ...(hasInstructions !== undefined ? { hasInstructions } : {}),
+    ...(pinnedCount !== undefined ? { pinnedCount } : {}),
+    ...(contextBudgetTokens !== undefined ? { contextBudgetTokens } : {}),
+  };
 }
 
 function sortProjects(rows: ProjectItem[]): ProjectItem[] {

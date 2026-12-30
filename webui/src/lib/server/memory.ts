@@ -938,7 +938,7 @@ function yamlQuoteString(val: string): string {
     /[:#[\]{}&*!|>'"%@`,?]/.test(val) ||
     /^[-?]/.test(val);
   if (!needsQuote) return val;
-  if (!val.includes("'") && !/[\x00-\x1f]/.test(val)) {
+  if (!val.includes("'") && !hasControlChar(val)) {
     return `'${val}'`;
   }
   return JSON.stringify(val);
@@ -1813,6 +1813,7 @@ function parseObservationFile(
 }
 
 export interface ListObservationsOptions {
+  projectSlug?: string;
   includeInvalidated?: boolean;
   scope?: string;
   projectId?: string;
@@ -1946,6 +1947,10 @@ export async function listObservations(
   const includeInvalidated = Boolean(opts.includeInvalidated);
   const scopeFilter = opts.scope && opts.scope !== "all" ? normalizeScope(opts.scope) : null;
   const projectFilter = opts.projectId?.trim() || null;
+  // Project Home links use the workspace slug; memory is keyed by canonical root.
+  const scopedProject = opts.projectSlug === undefined ? undefined : projectsInfo.find(
+    project => project.is_jinwu_project && project.slug === opts.projectSlug
+  );
   const botFilter = opts.botId?.trim() || null;
 
   const visibleNodes = new Map<string, ObsNode>();
@@ -1953,6 +1958,9 @@ export async function listObservations(
     if (!includeInvalidated && n.status === "invalidated") continue;
     if (scopeFilter && n.scope !== scopeFilter) continue;
     if (projectFilter && n.project_id !== projectFilter) continue;
+    if (opts.projectSlug !== undefined && (
+      !scopedProject || n.scope !== "project" || n.project_id !== scopedProject.project_id
+    )) continue;
     if (botFilter && n.bot_id !== botFilter) continue;
     visibleNodes.set(n.key, n);
   }

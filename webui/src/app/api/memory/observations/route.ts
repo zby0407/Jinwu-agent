@@ -68,6 +68,7 @@ export async function GET(request: NextRequest) {
         includeInvalidated,
         scope,
         projectId,
+        projectSlug: sp.get("project_slug") ?? undefined,
         botId,
       }),
       { headers: NO_STORE_HEADERS }

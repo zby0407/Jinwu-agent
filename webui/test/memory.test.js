@@ -379,6 +379,24 @@ Body content stays untouched.
 // 4. 3-Layer Observations, Composite Keying & DeepMem Metadata
 // ---------------------------------------------------------------------------
 
+test("project home only sees observations for the current workspace project", async () => {
+  await withTempMemoryDir(async ({ base, memDir }) => {
+    const root = join(base, "projects", "flare-lab");
+    await mkdir(root, { recursive: true });
+    const expected = hashJinwuProjectRoot(await realpath(root));
+    for (const id of [expected, "P-aaaaaaaaaaaaaaaa"]) {
+      const dir = join(memDir, "observations", "projects", id);
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, "O-example.md"), "---\nscope: project\nsummary: example\n---\n");
+    }
+    const lookup = projectSlug => listObservations({ workspaceBase: base, scope: "project", projectSlug });
+    const result = await lookup("flare-lab");
+    assert.deepEqual(result.nodes.map(node => node.project_id), [expected]);
+    assert.equal(result.projects.find(p => p.project_id === expected).slug, "flare-lab");
+    assert.deepEqual((await lookup("missing")).nodes, []);
+  });
+});
+
 test("listObservations supports bot/project/global layers, composite keying, DeepMem metadata, and scope isolation", async () => {
   await withTempMemoryDir(async ({ memDir }) => {
     await mkdir(join(memDir, "observations", "bots", "jinwu"), {

@@ -13,7 +13,8 @@ for (const [view, threadId] of [["chat", normalThreadId], ["bot", botThreadId]])
       await page.route("**/api/model-config", route => route.fulfill({
         json: { ok: true, available: true, configured: true, provider, model: models[0] },
       }));
-      await page.route("**/api/model-config/models", route => route.fulfill({ json: { ok: true, models } }));
+      const available = width === 390 ? [...models, ...Array.from({ length: 16 }, (_, i) => `openai/test-${i}`)] : models;
+      await page.route("**/api/model-config/models", route => route.fulfill({ json: { ok: true, models: available } }));
       page.on("request", request => {
         const path = new URL(request.url()).pathname;
         if (path === "/api/model-config" && request.method() !== "GET") writes.push(path);
@@ -65,6 +66,18 @@ for (const [view, threadId] of [["chat", normalThreadId], ["bot", botThreadId]])
       await expect(nextModel).toHaveAttribute("aria-pressed", "true");
       await trigger.click();
       await expect(panel).toBeHidden();
+      if (width === 390) {
+        await input.fill("整理观测结果\n".repeat(24));
+        await trigger.click();
+        const search = panel.getByPlaceholder("搜索模型");
+        const first = panel.getByRole("button", { name: /^选择模型 / }).first();
+        await expect(search).toBeInViewport({ ratio: 1 });
+        await expect(first).toBeInViewport({ ratio: 1 });
+        await search.click();
+        await first.click({ trial: true });
+        await input.click({ position: { x: 12, y: 12 } });
+        await expect(panel).toBeHidden();
+      }
       expect(writes).toEqual([[`/be/api/codex/threads/${threadId}/metadata`, {
         model: models[1], model_provider: provider,
       }]]);
