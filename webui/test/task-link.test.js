@@ -5,7 +5,19 @@ import {
   normalizeTaskCode,
   parseTaskLinkHref,
   rehypeTaskLinks,
+  splitTaskLinks,
 } from "../src/lib/taskLink.ts";
+
+test("splitTaskLinks preserves text around multiple references and skips invalid codes", () => {
+  const text = "跟进TASK-9、task-02和 TASK 3；subtask-4、/task-5、task-0、TASK-1000000 不跳转";
+  const parts = splitTaskLinks(text);
+  assert.equal(parts.map(part => part.text).join(""), text);
+  assert.deepEqual(parts.filter(part => part.code), [
+    { text: "TASK-9", code: "TASK-9" },
+    { text: "task-02", code: "TASK-2" },
+    { text: "TASK 3", code: "TASK-3" },
+  ]);
+});
 
 test("normalizeTaskCode, detectTaskLink, and parseTaskLinkHref handle valid and invalid inputs", () => {
   assert.equal(normalizeTaskCode("TASK-2"), "TASK-2");

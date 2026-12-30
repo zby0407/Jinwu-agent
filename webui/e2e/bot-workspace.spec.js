@@ -233,6 +233,10 @@ for (const narrow of [false, true]) {
   });
 }
 
+function activity(payload) {
+  return { role: "user", content: `[金乌任务动态]\n${typeof payload === "string" ? payload : JSON.stringify(payload)}` };
+}
+
 test("bot task activity messages are not shown as user input", async ({ page }) => {
   await mockBotBackend(page, {
     messages: [
@@ -244,14 +248,147 @@ test("bot task activity messages are not shown as user input", async ({ page }) 
     ],
   });
   await page.goto("/?view=bot");
-  await expect(page.getByTestId("bot-task-activity")).toBeVisible();
-  await expect(page.getByTestId("bot-task-activity")).toContainText("任务动态");
-  await expect(page.getByTestId("bot-task-activity")).toContainText("TASK-3");
-  await expect(page.getByTestId("bot-task-activity")).toContainText("提交了交付");
+  const note = page.getByTestId("bot-task-activity");
+  await expect(note).toHaveText("为任务 TASK-3 提交了交付 · 复核太阳风数据处理结果");
+  await expect(note.locator("p")).toHaveCSS("text-align", "center");
+  await expect(note).toHaveCSS("border-top-width", "0px");
+  await expect(note).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(note).toHaveCSS("box-shadow", "none");
+  const link = note.getByRole("link", { name: "TASK-3" });
+  await expect(link).toHaveAttribute("href", "?view=tasks&taskId=00000000-0000-4000-8000-000000000003");
+  await expect(link).toHaveCSS("text-decoration-line", "underline");
   await expect(page.getByText("[金乌任务动态]", { exact: false })).toHaveCount(0);
   await expect(page.locator(".chat-user-message").filter({ hasText: "金乌任务动态" })).toHaveCount(0);
   await expect(page.getByText("TASK-3 已交付，我把结论和报告放在右侧交付里了。")).toBeVisible();
   await screenshot(page, "bot-activity-light");
+  await link.click();
+  await expect(detail(page).getByRole("heading", { name: "复核太阳风数据处理结果" })).toBeVisible();
+});
+
+test("task activity links open referenced tasks outside the chat too", async ({ page, context }) => {
+  const { tasks } = await mockBotBackend(context, { messages: [
+    activity({ code: "TASK-3", task_id: "00000000-0000-4000-8000-000000000003", title: "复核 TASK-2", events: [{ type: "created" }] }),
+  ] });
+  await page.goto("/?view=bot");
+  const link = page.getByTestId("bot-task-activity").getByRole("link", { name: "TASK-2" });
+  const copy = await link.evaluate(a => a.href);
+  const other = await context.newPage();
+  await other.goto(copy);
+  await expect(detail(other).getByRole("heading", { name: tasks[1].title })).toBeVisible();
+  await expect(other).toHaveURL(new RegExp(`taskId=${tasks[1].id}`));
+  await other.close();
+  for (const click of [{ modifiers: ["ControlOrMeta"] }, { button: "middle" }]) {
+    const popup = context.waitForEvent("page");
+    await link.click(click);
+    const opened = await popup;
+    await opened.bringToFront();
+    await expect(detail(opened).getByRole("heading", { name: tasks[1].title })).toBeVisible();
+    await opened.close();
+  }
+  await expect(page).toHaveURL(/view=bot/);
+  await expect(detail(page)).toHaveCount(0);
+});
+
+test("task activity preserves a title and link when all events are invalid", async ({ page }) => {
+  await mockBotBackend(page, { messages: [
+    activity({ code: "TASK-3", title: "Review", events: [null] }),
+  ] });
+  await page.goto("/?view=bot");
+  const note = page.getByTestId("bot-task-activity");
+  await expect(note).toHaveText("TASK-3 · Review");
+  await expect(note.getByRole("link", { name: "TASK-3" })).toBeVisible();
+});
+
+test("bot task activity uses compact lines and links only the task codes", async ({ page }) => {
+  const event = type => ({ type, actor: { kind: "user" } });
+  const task = { code: "TASK-4", title: "旧数据清洗方案" };
+  await mockBotBackend(page, { messages: [
+    activity({ ...task, events: [event("created")] }),
+    activity({ ...task, events: [event("canceled")] }),
+    activity({ title: "未编号", events: [event("reopened")] }),
+    activity("合并 TASK-2 和 task-03，跳过 /task-4"),
+  ] });
+  await page.goto("/?view=bot");
+  const notes = page.getByTestId("bot-task-activity");
+  await expect(notes).toHaveText([
+    "用户创建了任务 TASK-4 · 旧数据清洗方案",
+    "用户取消了任务 TASK-4 · 旧数据清洗方案",
+    "用户重开了任务 · 未编号",
+    "合并 TASK-2 和 task-03，跳过 /task-4",
+  ]);
+  await expect(notes.getByRole("link")).toHaveText(["TASK-4", "TASK-4", "TASK-2", "task-03"]);
+  await expect(notes.locator("svg, button")).toHaveCount(0);
+  await notes.nth(1).getByRole("link").click();
+  await expect(detail(page).getByRole("heading", { name: task.title })).toBeVisible();
+  await notes.last().getByRole("link", { name: "task-03" }).press("Enter");
+  await expect(detail(page).getByRole("heading", { name: "复核太阳风数据处理结果" })).toBeVisible();
+});
+
+test("bot task activity wraps long titles on mobile and opens the referenced task by keyboard", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const title = `与TASK-2对照的观测序列${"ABC123".repeat(20)}`;
+  await mockBotBackend(page, { messages: [
+    activity({ code: "TASK-1", title, events: [
+      { type: "updated", actor: { kind: "agent" }, data: { changed_fields: ["title", "priority"] } },
+      { type: "dispatch_updated", data: { state: "interrupted" } },
+      { type: "commented", actor: { kind: "user" } },
+    ] }),
+  ] });
+  await page.goto("/?view=bot");
+  const note = page.getByTestId("bot-task-activity");
+  await expect(note.locator("p")).toHaveText([
+    `Agent 更新了任务 TASK-1 · 标题、优先级 · ${title}`,
+    "任务 TASK-1 运行状态更新 · 已中断",
+    "用户评论了任务 TASK-1",
+  ]);
+  const wrapped = note.locator("p").first();
+  await expect(wrapped).toHaveCSS("text-align", "center");
+  expect(await wrapped.evaluate(p => p.clientHeight > parseFloat(getComputedStyle(p).lineHeight) * 1.5)).toBe(true);
+  await page.evaluate(() => document.documentElement.classList.add("dark"));
+  const link = note.getByRole("link", { name: "TASK-2" });
+  await expect(link).toHaveCSS("color", "rgb(147, 197, 253)");
+  await expect(link).toHaveCSS("text-decoration-line", "underline");
+  expect(await note.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth)).toBe(true);
+  await note.getByRole("link").first().focus();
+  await page.keyboard.press("Tab");
+  await expect(link).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(detail(page).getByRole("heading", { name: "整理活动区观测资料" })).toBeVisible();
+});
+
+test("ordinary chat only styles marked task activity and leaves user text alone", async ({ page }) => {
+  const { tasks } = await mockBotBackend(page);
+  const items = [
+    "保留 TASK-1 这段原文",
+    activity({ code: "TASK-2", title: "整理活动区观测资料", events: [{ type: "dispatched", actor: { kind: "bot" } }] }).content,
+  ].map((text, i) => ({ type: "userMessage", id: `msg-${i}`, turnId: `turn-${i}`, content: [{ type: "text", text }] }));
+  await page.route(`**/be/api/codex/threads/${normalThreadId}`, route => route.fulfill({ json: { items, activeTurnId: null } }));
+  await page.goto(`/?threadId=${normalThreadId}`);
+  await expect(page.locator(".chat-user-message")).toHaveText("保留 TASK-1 这段原文");
+  const note = page.getByTestId("bot-task-activity");
+  await expect(note).toHaveText("金乌 bot 派发了任务 TASK-2 · 整理活动区观测资料");
+  await expect(note.locator("p")).toHaveCSS("text-align", "center");
+  await note.getByRole("link", { name: "TASK-2" }).click();
+  await expect(page).toHaveURL(new RegExp(`taskId=${tasks[1].id}`));
+  await expect(detail(page).getByRole("heading", { name: tasks[1].title })).toBeVisible();
+});
+
+test("bot task activity keeps swarm context and links branch and conclusion codes", async ({ page }) => {
+  await mockBotBackend(page, { messages: [
+    activity({ kind: "swarm_settled", code: "SWARM-1", title: "核对结果", goal: "参考 TASK-1",
+      progress: { total: 2, settled: 2, failed: 1, done: 1, all_settled: true },
+      branches: [
+        { task_code: "TASK-3", branch_state: "failed", title: "重新采样" },
+        { task_code: "TASK-2", branch_state: "done", title: "审阅", conclusion: "见 TASK-4" },
+      ], instruction: "internal-only",
+    }),
+  ] });
+  await page.goto("/?view=bot");
+  const note = page.getByTestId("bot-task-activity");
+  await expect(note).toContainText("SWARM-1 · 核对结果");
+  await expect(note).not.toContainText("internal-only");
+  await expect(note.getByRole("listitem")).toHaveText(["TASK-2 · 审阅 · 已完成 · 见 TASK-4", "TASK-3 · 重新采样 · 失败"]);
+  await expect(note.getByRole("link")).toHaveText(["TASK-1", "TASK-2", "TASK-4", "TASK-3"]);
 });
 
 test("bot streams into one bubble until a tool separates replies and keeps one folded process", async ({ page }) => {
@@ -413,6 +550,44 @@ test("narrow screens keep the bot rail reachable and the session list usable", a
   await expect(rail(page)).not.toBeVisible();
 });
 
+test("Bot messages scroll behind both frosted edges without blurring the controls", async ({ page }) => {
+  await mockBotBackend(page, {
+    messages: Array.from({ length: 24 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: `第 ${i + 1} 条消息` })),
+  });
+  await page.goto("/?view=bot");
+  const chat = page.locator("[data-jw-chat-scroll-root]");
+  await expect(chat.getByText("第 24 条消息", { exact: true })).toBeVisible();
+  const header = page.getByRole("banner", { name: "金乌 bot" });
+  const composer = page.locator(".chat-composer-field");
+  const viewport = await chat.boundingBox();
+  const top = await header.boundingBox();
+  const bottom = await composer.boundingBox();
+  expect(viewport.y).toBeCloseTo(top.y, 0);
+  expect(viewport.y + viewport.height).toBeGreaterThanOrEqual(bottom.y + bottom.height);
+  expect(await chat.evaluate(node => {
+    const { right, bottom } = node.getBoundingClientRect();
+    return node.contains(document.elementFromPoint(right - 3, bottom - 32));
+  })).toBe(true);
+  await chat.evaluate(node => { node.scrollTop = node.scrollHeight / 2; });
+  const dock = page.locator(".bot-composer-dock");
+  const blurStarts = await dock.evaluate(node => ["::before", "::after"].map(pseudo => getComputedStyle(node, pseudo).top));
+  expect(blurStarts).toEqual(["0px", "0px"]);
+  for (const edge of [header, dock]) {
+    await expect(edge).toHaveCSS("filter", "none");
+    const layers = await edge.evaluate(node => ["::before", "::after"].map(pseudo => {
+      const style = getComputedStyle(node, pseudo);
+      return { blur: style.backdropFilter, mask: style.maskImage, pointer: style.pointerEvents };
+    }));
+    for (const layer of layers) {
+      expect(layer.blur).toMatch(/blur\([1-9]/);
+      expect(layer.mask).toContain("linear-gradient");
+      expect(layer.pointer).toBe("none");
+    }
+  }
+  await botMenu(page).click();
+  await expect(page.getByRole("menuitem", { name: "删除 bot 会话" })).toBeVisible();
+});
+
 test("growing a Bot draft keeps the latest reply visible unless the reader scrolled up", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await mockBotBackend(page, {
@@ -421,19 +596,29 @@ test("growing a Bot draft keeps the latest reply visible unless the reader scrol
   await page.goto("/?view=bot");
   const chat = page.locator("[data-jw-chat-scroll-root]");
   const input = page.getByRole("textbox", { name: "消息", exact: true });
-  const latest = chat.getByText("第 15 批已核对。");
+  const latest = chat.locator(".bot-incoming").filter({ hasText: "第 15 批已核对。" });
+  const clearOfInput = async () => {
+    const reply = await latest.boundingBox();
+    return reply.y + reply.height <= (await input.boundingBox()).y;
+  };
   await expect(latest).toBeInViewport({ ratio: 1 });
+  await expect.poll(clearOfInput).toBe(true);
   const initial = await input.boundingBox();
   const draft = "请列出\n日期、\n时间、\n等级、\n预报、\n实测值。";
   await input.fill(draft);
   await expect.poll(async () => (await input.boundingBox()).height).toBeGreaterThan(initial.height);
   await expect(latest).toBeInViewport({ ratio: 1 });
+  await expect.poll(clearOfInput).toBe(true);
 
   await chat.hover();
   await page.mouse.wheel(0, -1500);
-  await expect(chat.getByText("第 1 批已核对。")).toBeInViewport();
+  await expect.poll(() => chat.evaluate(node => node.scrollTop)).toBe(0);
+  const first = chat.locator(".bot-incoming").filter({ hasText: "第 1 批已核对。" });
+  await expect(first).toBeInViewport({ ratio: 1 });
   await input.fill(`${draft}\n按月份分组。`);
-  await expect(chat.getByText("第 1 批已核对。")).toBeInViewport();
+  const header = await page.locator(".bot-head").boundingBox();
+  expect((await first.boundingBox()).y).toBeGreaterThanOrEqual(header.y + header.height);
+  expect(await chat.evaluate(node => node.scrollTop)).toBe(0);
   await expect(latest).not.toBeInViewport();
 });
 
