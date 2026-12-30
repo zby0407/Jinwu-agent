@@ -23,6 +23,9 @@ function errorResponse(error: unknown, fallback: string) {
 interface UpdateProjectRequest {
   name?: unknown;
   description?: unknown;
+  instructions?: unknown;
+  pinned_ground_truth?: unknown;
+  context_budget_tokens?: unknown;
 }
 
 export async function PATCH(request: NextRequest, context: RouteContext) {
@@ -58,15 +61,59 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
         { status: 400 }
       );
     }
+    if (
+      "instructions" in body &&
+      body.instructions !== null &&
+      typeof body.instructions !== "string"
+    ) {
+      return NextResponse.json(
+        { error: "课题章程格式无效。" },
+        { status: 400 }
+      );
+    }
+    if (
+      "pinned_ground_truth" in body &&
+      !Array.isArray(body.pinned_ground_truth)
+    ) {
+      return NextResponse.json(
+        { error: "pinned_ground_truth 必须为数组。" },
+        { status: 400 }
+      );
+    }
+    if (
+      "context_budget_tokens" in body &&
+      typeof body.context_budget_tokens !== "number"
+    ) {
+      return NextResponse.json(
+        { error: "context_budget_tokens 必须为数字。" },
+        { status: 400 }
+      );
+    }
     const { id } = await context.params;
     const base = await getBaseWorkspaceDir();
-    const patch: { name?: string; description?: string } = {};
+    const patch: {
+      name?: string;
+      description?: string;
+      instructions?: string;
+      pinned_ground_truth?: unknown[];
+      context_budget_tokens?: number;
+    } = {};
     if (typeof body.name === "string") {
       patch.name = body.name;
     }
     if ("description" in body) {
       patch.description =
         typeof body.description === "string" ? body.description : "";
+    }
+    if ("instructions" in body) {
+      patch.instructions =
+        typeof body.instructions === "string" ? body.instructions : "";
+    }
+    if (Array.isArray(body.pinned_ground_truth)) {
+      patch.pinned_ground_truth = body.pinned_ground_truth;
+    }
+    if (typeof body.context_budget_tokens === "number") {
+      patch.context_budget_tokens = body.context_budget_tokens;
     }
     const project = await updateProject(base, id, patch);
     return NextResponse.json({ project });

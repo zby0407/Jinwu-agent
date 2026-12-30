@@ -321,6 +321,25 @@ class RuntimeAdapter:
         return state, run_id
 
 
+def project_dispatch_context(base: str | Path, project_id: str | None) -> dict:
+    """Build stable project charter + pinned ground truth metadata for dispatch."""
+    pid = str(project_id or "").strip()
+    if not pid:
+        return {}
+    try:
+        from jw.project_workspace import build_project_system_prefix
+
+        result = build_project_system_prefix(base, pid)
+    except Exception:
+        return {}
+    if not result.text:
+        return {}
+    return {
+        "project_context_digest": result.digest,
+        "project_context_truncated": result.truncated,
+    }
+
+
 def _unavailable(exc):
     if isinstance(exc, TaskError):
         return exc
@@ -409,6 +428,9 @@ class Dispatcher:
                 and prepared["project_id"] != selection["source_project"]
             ):
                 raise TaskError("workspace_mismatch", "请在原项目内派发", 403)
+            project_ctx = await asyncio.to_thread(
+                project_dispatch_context, self.service.base, prepared.get("project_id")
+            )
         except Exception as exc:
             raise _unavailable(exc) from None
         return await asyncio.to_thread(
@@ -417,7 +439,7 @@ class Dispatcher:
             "dispatch",
             body,
             key,
-            prepared={**prepared, **selection},
+            prepared={**prepared, **selection, **project_ctx},
             actor=actor,
             wake=wake,
         )
