@@ -394,13 +394,14 @@ def submit_review(
         "sampling": {i["path"]: i["sampling"] for i in packet if "sampling" in i},
         **({"report": linked} if linked else {}),
     }
-    _atomic_write_json(receipt, pending, create_only=True)
+    created = _atomic_write_json(receipt, pending, create_only=True)
     saved = json.loads(receipt.read_text(encoding="utf-8"))
     if origin and scope["mode"] in {"execute", "review", "followup"}:
         from .research_jobs import register_review
 
         register_review(root, workspace, scope, origin, saved)
-    if json.loads(receipt.read_text(encoding="utf-8")) != pending:
+    # Equal deadlines can produce identical receipts. Only the creator owns the launch.
+    if not created or json.loads(receipt.read_text(encoding="utf-8")) != pending:
         return _read_receipt(receipt, workspace, scope)
     try:
         _launch(

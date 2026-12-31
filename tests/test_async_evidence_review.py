@@ -86,6 +86,9 @@ async def test_concurrent_submissions_share_pending_and_retrieve_review(
     root, workspace, scope = bound
     run = AsyncMock(return_value="Check sample size.")
     monkeypatch.setattr(evidence, "run_isolated", run)
+    # Windows may give both submissions the same timestamp and deadline.
+    now = evidence.time.time()
+    monkeypatch.setattr(evidence, "time", SimpleNamespace(time=lambda: now))
     first, second = await asyncio.gather(
         review(files=["work/run.py", "work/raw.csv"]),
         review(files=["work//raw.csv", "work/run.py"]),
