@@ -190,7 +190,7 @@ def test_swarm_end_to_end(work, synthetic, iteration, monkeypatch):
             row["selected_" + level] = 0.2
             row["selected_alarm_" + level] = 0
     table = study / "predictions.csv"
-    with table.open("w") as stream:
+    with table.open("w", encoding="utf-8", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)

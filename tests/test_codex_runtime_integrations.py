@@ -77,7 +77,9 @@ def test_sync_jw_agents_generates_native_roles_and_registration_overrides(tmp_pa
     assert result["count"] == 7
     assert set(result["agents"]) == set(agent_settings.MODES)
     assert not (home / "agents/scientific-data.toml").exists()
-    role = tomllib.loads((home / "agents/data-analysis-agent.toml").read_text())
+    role = tomllib.loads(
+        (home / "agents/data-analysis-agent.toml").read_text(encoding="utf-8")
+    )
     assert role["name"] == "data-analysis-agent"
     assert "jw_specialist_tool_call" in role["developer_instructions"]
     assert role["skills"]["config"]
@@ -96,7 +98,9 @@ def test_sync_jw_agents_generates_native_roles_and_registration_overrides(tmp_pa
         result["roles"]["planner-agent"]["profiles"]["solar-planner"]["modelCallLimit"]
         == 48
     )
-    research = tomllib.loads((home / "agents/research-agent.toml").read_text())
+    research = tomllib.loads(
+        (home / "agents/research-agent.toml").read_text(encoding="utf-8")
+    )
     assert "features" not in research
     assert "tavily_search" in specialist_instructions(profiles["research-agent"])
     overrides = "\n".join(jw_custom_agent_config_overrides(home))

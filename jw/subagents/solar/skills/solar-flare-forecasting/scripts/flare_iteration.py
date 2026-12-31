@@ -579,7 +579,7 @@ def failure_evidence(rows, report, option):
 def run(parent, study, plan=None, output=None, *, preflight=False):
     start = time.time_ns()
     manifest = {
-        str(p.relative_to(study)): check.sha(p)
+        p.relative_to(study).as_posix(): check.sha(p)
         for p in (study / "receipt.json", study / "predictions.csv")
     }
     code = {p: check.sha(Path(__file__).with_name(p)) for p in SCRIPTS}
@@ -649,7 +649,8 @@ def run(parent, study, plan=None, output=None, *, preflight=False):
             writer.writerows(rows)
         report["predictions_sha256"] = check.sha(output / "predictions.csv")
         (output / "diagnostics.json").write_text(
-            json.dumps(report, ensure_ascii=False, allow_nan=False, indent=2)
+            json.dumps(report, ensure_ascii=False, allow_nan=False, indent=2),
+            encoding="utf-8",
         )
     return report
 

@@ -427,29 +427,20 @@ def _save_report(workspace, text):
     """Create one content-addressed report without following or overwriting links."""
     import hashlib
     import os
-    from jw.tasks.service import open_beneath
+    from jw.tasks.service import create_run_file, open_beneath
 
     data = text.encode()
     name = "flare-audit-" + hashlib.sha256(data).hexdigest()[:16] + ".md"
-    folder = workspace / "deliverables"
-    folder.mkdir(exist_ok=True)
-    fd = os.open(folder, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    (workspace / "deliverables").mkdir(exist_ok=True)
     try:
-        try:
-            output = os.open(
-                name, os.O_EXCL | os.O_WRONLY | os.O_CREAT, 0o644, dir_fd=fd
-            )
-        except FileExistsError:
-            with os.fdopen(
-                open_beneath(workspace, ("deliverables", name)), "rb"
-            ) as existing:
-                if existing.read(len(data) + 1) != data:
-                    raise ValueError("同名复核报告已变更，保留原件")
-        else:
-            with os.fdopen(output, "wb") as f:
-                f.write(data)
-    finally:
-        os.close(fd)
+        with create_run_file(workspace, "deliverables", name) as output:
+            output.write(data)
+    except FileExistsError:
+        with os.fdopen(
+            open_beneath(workspace, ("deliverables", name)), "rb"
+        ) as existing:
+            if existing.read(len(data) + 1) != data:
+                raise ValueError("同名复核报告已变更，保留原件")
     return "deliverables/" + name
 
 

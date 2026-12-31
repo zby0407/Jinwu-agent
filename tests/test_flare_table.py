@@ -182,10 +182,10 @@ async def test_mcp_uses_registered_uploads_and_honors_read_only(tmp_path, monkey
     bind("耀斑预报回测")
     result = await call(save=True)
     report = root / result["artifact"]
-    assert report.read_text().startswith(result["report"])
+    assert report.read_text(encoding="utf-8").startswith(result["report"])
     assert (await call(save=True)) == result
-    report.write_text("已编辑")
+    report.write_text("已编辑", encoding="utf-8")
     assert (await call(save=True))["status"] == "blocked"
-    assert report.read_text() == "已编辑"
+    assert report.read_text(encoding="utf-8") == "已编辑"
     (root / path).write_bytes(data + b"\n")
     assert (await call())["status"] == "blocked"

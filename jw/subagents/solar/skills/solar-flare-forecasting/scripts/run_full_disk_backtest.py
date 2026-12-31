@@ -145,7 +145,7 @@ def run(inputs: Path, output: Path, dates: list[str], lag: int, cap: float):
     rows = schedule(boundaries, lag)
     catalog, xrs = annual_files(inputs, boundaries[0], boundaries[-1])
     files = catalog + xrs
-    hashes = {str(path.relative_to(inputs)): digest(path) for path in files}
+    hashes = {path.relative_to(inputs).as_posix(): digest(path) for path in files}
     events = read_catalog(catalog)
     for boundary in boundaries[1:-1]:
         if (
@@ -161,7 +161,7 @@ def run(inputs: Path, output: Path, dates: list[str], lag: int, cap: float):
         predictions, scores = evaluate_models(
             rows, labels, history, summary, sequence, coverage, cap
         )
-    if any(digest(p) != hashes[str(p.relative_to(inputs))] for p in files):
+    if any(digest(p) != hashes[p.relative_to(inputs).as_posix()] for p in files):
         raise ValueError("input changed during backtest")
     receipt = {
         "mode": "exploratory_backtest",

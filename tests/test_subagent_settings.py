@@ -71,7 +71,7 @@ def test_management_api_and_native_whitelist(api, tmp_path):
     assert metadata["count"] == len(settings.BUILTINS) + 1
     assert metadata["roles"][key]["modelCallLimit"] == 5
     generated = home / "agents" / f"{key}.toml"
-    role = tomllib.loads(generated.read_text())
+    role = tomllib.loads(generated.read_text(encoding="utf-8"))
     assert role["model_reasoning_effort"] == "low"
     assert role["developer_instructions"].startswith(AGENT["prompt"])
     spec = json.loads(mcp_bridge.jw_subagent_spec(key))
@@ -129,7 +129,7 @@ def test_artist_tools_and_skill_follow_settings(api, tmp_path):
     home = tmp_path / "codex-home"
     role = home / "agents" / f"{key}.toml"
     sync_jw_agents(home)
-    original = tomllib.loads(role.read_text())
+    original = tomllib.loads(role.read_text(encoding="utf-8"))
     assert not original["features"]["shell_tool"]
     changed = client.post(
         URL,
@@ -147,7 +147,7 @@ def test_artist_tools_and_skill_follow_settings(api, tmp_path):
     sync_jw_agents(home)
     assert (
         "excalidraw-whiteboard"
-        not in tomllib.loads(role.read_text())["developer_instructions"]
+        not in tomllib.loads(role.read_text(encoding="utf-8"))["developer_instructions"]
     )
 
 
@@ -316,12 +316,16 @@ def test_agent_model_override_and_subscription_inheritance(tmp_path, monkeypatch
     assert settings.roster(data)[1]["name"] == "文献"
     api_home = tmp_path / "custom" / "codex-home"
     sync_jw_agents(api_home, state_dir=tmp_path)
-    api_role = tomllib.loads((api_home / "agents/research-agent.toml").read_text())
+    api_role = tomllib.loads(
+        (api_home / "agents/research-agent.toml").read_text(encoding="utf-8")
+    )
     assert api_role["model"] == "test-model"
     assert api_role["model_provider"] == "openai"
     chat_home = tmp_path / "chatgpt-home"
     sync_jw_agents(chat_home, inherit_model=True)
-    chat_role = tomllib.loads((chat_home / "agents/research-agent.toml").read_text())
+    chat_role = tomllib.loads(
+        (chat_home / "agents/research-agent.toml").read_text(encoding="utf-8")
+    )
     assert "model" not in chat_role and "model_provider" not in chat_role
     assert chat_role["model_reasoning_effort"] == "medium"
 

@@ -103,7 +103,7 @@ def main(path: Path, command: list[str], retries=0, timeout=0) -> int:
             emit("failed", error=f"{type(exc).__name__}: {exc}", attempts=attempts)
             raise
         attempt = dict(
-            attempt=index + 1, exit_code=code, diagnosis=diagnosis, log=str(log)
+            attempt=index + 1, exit_code=code, diagnosis=diagnosis, log=log.as_posix()
         )
         attempts.append(attempt)
         if not code:
@@ -165,7 +165,9 @@ if __name__ == "__main__":
         )
         for _ in range(100):
             if args.status.is_file():
-                print(json.dumps(dict(pid=proc.pid, status_file=str(args.status))))
+                print(
+                    json.dumps(dict(pid=proc.pid, status_file=args.status.as_posix()))
+                )
                 raise SystemExit(0)
             if proc.poll() is not None:
                 break

@@ -96,7 +96,7 @@ async def test_every_chat_supports_experts_without_changing_threads_or_repeating
         return Client()
 
     monkeypatch.setattr(service, "_ensure_client", client)
-    (work / "数据.csv").write_text("sample,1\n@独审 不能触发")
+    (work / "数据.csv").write_text("sample,1\n@独审 不能触发", encoding="utf-8")
     text = '@文献 @数据 核对 @"数据.csv"'
     result = await service.start_turn(
         "chat", text, str(work), None, None, user_input=True

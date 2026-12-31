@@ -14,7 +14,7 @@ import threading
 import time
 import csv
 import io
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from jw.workspaces import _atomic_write_json
 
@@ -356,7 +356,9 @@ def submit_review(
     report=None,
 ) -> dict:
     scope = _authorized_scope(workspace, thread_id)
-    packet = evidence_packet(workspace, sorted(str(Path(name)) for name in files))
+    packet = evidence_packet(
+        workspace, sorted(PurePosixPath(name).as_posix() for name in files)
+    )
     manifest = _manifest(packet)
     from .research_jobs import job_key
     from .comparison import read, digest

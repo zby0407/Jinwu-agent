@@ -145,16 +145,12 @@ def _compute(
     preflight=False,
 ):
     cmd = [
-        sys.executable,
-        "-E",
-        "-s",
-        "-B",
         str(SCRIPT),
         str(folder / "inputs"),
         str(folder / "replay"),
     ]
     if study:
-        cmd[4:] = [str(SCRIPT.with_name("flare_iteration.py")), str(folder), str(study)]
+        cmd = [str(SCRIPT.with_name("flare_iteration.py")), str(folder), str(study)]
         if plan:
             cmd.extend(["--plan", str(plan)])
         if preflight:
@@ -166,7 +162,11 @@ def _compute(
     if output:
         cmd.extend(["--output", str(output)])
     proc = subprocess.run(
-        cmd, cwd=SCRIPT.parent, capture_output=True, text=True, timeout=180
+        [sys.executable, "-E", "-s", "-B", "-X", "utf8", *cmd],
+        cwd=SCRIPT.parent,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=180,
     )
     if proc.returncode:
         error = proc.stderr.strip().splitlines()

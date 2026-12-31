@@ -151,7 +151,7 @@ def test_new_paper_requires_distinct_body_passages_and_exact_local_version(
     first = f"[page 1]\n{title}\narXiv:{version}\nAbstract\nResults are preliminary.\n"
     body = f"{first}[page 2]\n2. Methods\n{method}\n[page 3]\n3. Results\n{experiment}\nReferences\n"
     path = tmp_path / "article.txt"
-    path.write_text(body)
+    path.write_bytes(body.encode("utf-8"))
 
     def fetch(*args, **kwargs):
         return dict(full_text_retrieved=True, path=path, text_sha256=notebook.sha(path))
@@ -694,7 +694,7 @@ def test_cross_review_revision_and_scoped_memory(
             row["selected_" + level] = 0.2
             row["selected_alarm_" + level] = 0
     table = study / "predictions.csv"
-    with table.open("w") as stream:
+    with table.open("w", encoding="utf-8", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
@@ -789,7 +789,7 @@ def test_cross_review_revision_and_scoped_memory(
     chat = json.loads(raw)
     assert chat["status"] == "ok" and chat["recorded"] == 3
     assert "research_genui" not in chat
-    result = json.loads((w / chat["artifacts"][0]).read_text())
+    result = json.loads((w / chat["artifacts"][0]).read_text(encoding="utf-8"))
     for sent, full in zip(chat["branches"], result["branches"], strict=True):
         if "score_fields" in chat:
             sent["scores"] = {
@@ -814,9 +814,9 @@ def test_cross_review_revision_and_scoped_memory(
         assert sent["failure_evidence"]["observed_auc_delta_vs"] == {
             ref: s["auc_delta_when_observed"] for ref, s in changes.items()
         }
-    assert json.loads((w / chat["artifacts"][1]).read_text())["critique"][
-        "revised"
-    ] == ["quiet_c"]
+    assert json.loads((w / chat["artifacts"][1]).read_text(encoding="utf-8"))[
+        "critique"
+    ]["revised"] == ["quiet_c"]
     bound = replay.selected_study(replay.selected(root, project))
     history = notebook.recall(root, project, bound)
     assert len(history["experiments"]) == 3

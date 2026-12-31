@@ -134,7 +134,9 @@ def synthetic(work, monkeypatch):
     (inputs / "catalog").mkdir(parents=True)
     (inputs / "xrs").mkdir()
     start = data.minute("2014-01-01")
-    with (inputs / "catalog/sci_xrsf-l2-flrpt_geo_y2014_v1.csv").open("w") as f:
+    with (inputs / "catalog/sci_xrsf-l2-flrpt_geo_y2014_v1.csv").open(
+        "w", encoding="utf-8", newline=""
+    ) as f:
         writer = csv.writer(f)
         writer.writerow(["start_time", "time", "flare_id", "flare_class"])
         for day in range(1, 180, 6):

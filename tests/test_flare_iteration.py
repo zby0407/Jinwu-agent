@@ -233,7 +233,7 @@ def test_study_from_verified_snapshot(work, synthetic, iteration, monkeypatch):
             row["selected_" + level] = 0.2
             row["selected_alarm_" + level] = 0
     table = study / "predictions.csv"
-    with table.open("w") as stream:
+    with table.open("w", encoding="utf-8", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
@@ -291,9 +291,11 @@ def test_study_from_verified_snapshot(work, synthetic, iteration, monkeypatch):
     result = call("trial", **plan)
     assert not result["decision"]["retain_for_research"]
     assert result["research_genui"]["hypotheses"][0]["status"] == "unsupported"
-    diag = json.loads((cwd / result["artifacts"][0]).read_text())
+    diag = json.loads((cwd / result["artifacts"][0]).read_text(encoding="utf-8"))
     assert diag["plan"] == json.loads(
-        (root / "flare-contrasts" / scope["scope_id"] / "plan.json").read_text()
+        (root / "flare-contrasts" / scope["scope_id"] / "plan.json").read_text(
+            encoding="utf-8"
+        )
     )
     assert diag["plan"]["diagnosis_sha256"] == finding["receipt_sha256"]
     assert diag["levels"]["m"]["differences"]["parent"]["tss"] is None

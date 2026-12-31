@@ -94,8 +94,8 @@ def test_paired_comparison_both_directions_and_stable_delivery(run):
     assert snr["regressed_cases"][0]["id"] == "c"
     assert snr["unchanged"] == 1
     report, manifest, *_ = result["artifacts"]
-    assert "退化样本 b" in (run.work / report["path"]).read_text()
-    assert not json.loads((run.work / manifest["path"]).read_text())[
+    assert "退化样本 b" in (run.work / report["path"]).read_text(encoding="utf-8")
+    assert not json.loads((run.work / manifest["path"]).read_text(encoding="utf-8"))[
         "frozen_before_run"
     ]
     (run.work / report["path"]).write_text("edited")
@@ -368,7 +368,9 @@ def test_real_local_process_observed_by_host(run, code):
     ]
     result = subprocess.run(task, cwd=run.work, timeout=15)
     assert result.returncode == code
-    assert (run.work / "work/status.log").read_text().strip() == "local test"
+    assert (run.work / "work/status.log").read_text(
+        encoding="utf-8"
+    ).strip() == "local test"
     jobs.advance(run.root, run.service._threads)
     receipt = jobs.results(run.root, run.work, run.scope, ack=True)[0]
     if code:
@@ -545,7 +547,7 @@ async def test_sampled_review_query_attachment_and_version(run, monkeypatch):
     table = run.work / "work/large.csv"
     table.write_text("id,v\n" + "".join(f"{i},{i + 1}\n" for i in range(30000)))
     author = run.work / "deliverables/report.md"
-    author.write_text("作者的秘密结论")
+    author.write_text("作者的秘密结论", encoding="utf-8")
     submitted = json.loads(await mcp_bridge.jw_evidence_review(["work/large.csv"], CTX))
     assert submitted["sampling"]["work/large.csv"]["total"] == 30000
     assert len(queued[0]["packet"][0]["text"].encode()) <= 96000
@@ -562,9 +564,9 @@ async def test_sampled_review_query_attachment_and_version(run, monkeypatch):
     jobs.record_response(run.root, run.work, run.scope, "1. 修正范围")
     item = jobs.results(run.root, run.work, run.scope)[0]
     assert len(item["attachments"]) == 2
-    note = (run.work / item["attachments"][1]["path"]).read_text()
+    note = (run.work / item["attachments"][1]["path"]).read_text(encoding="utf-8")
     assert "1. 修正范围" in note and "核对极值" in note
-    assert author.read_text() == "作者的秘密结论"
+    assert author.read_text(encoding="utf-8") == "作者的秘密结论"
     author.write_text("new")
     assert jobs.results(run.root, run.work, run.scope)[0]["status"] == "outdated"
 
@@ -655,7 +657,11 @@ missing,,,,,,,,,,,
     assert result["checks"]["uncertain_candidate"] == 1
     assert result["metrics"][0]["outcome"] == "unchanged"
     assert result["frames"][0]["baseline_row"] == 1
-    assert (run.work / result["artifacts"][4]["path"]).read_text().startswith("<svg")
+    assert (
+        (run.work / result["artifacts"][4]["path"])
+        .read_text(encoding="utf-8")
+        .startswith("<svg")
+    )
     for a, b in [
         ("dB", "W"),
         ("1,2,dB", "1,4,dB"),

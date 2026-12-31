@@ -1,6 +1,7 @@
 import base64
 import json
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 from mcp.shared.memory import create_connected_server_and_client_session
@@ -547,7 +548,7 @@ def test_dispatch_five_places_as_one_turn_and_continue_in_project(
     assert len(calls) == 2
     turn = calls[-1]
     assert turn["thread_id"] == sent.json()["threadId"]
-    assert turn["user_input"] and "/projects/a/runs/" in turn["cwd"]
+    assert turn["user_input"] and "/projects/a/runs/" in Path(turn["cwd"]).as_posix()
     assert "一起复核" in turn["text"]
     for i in range(5):
         assert f"第{i}处待查" in turn["text"] and f"stroke-{i}" in turn["text"]
