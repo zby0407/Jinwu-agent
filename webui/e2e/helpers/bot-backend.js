@@ -35,7 +35,7 @@ function makeResult(task, conclusion, artifacts = []) {
   };
 }
 
-export async function mockBotBackend(page, { messages = [], infoDelayMs = 0, swarms = [] } = {}) {
+export async function mockBotBackend(page, { messages = [], infoDelayMs = 0, swarms = [], botStatus = "idle" } = {}) {
   const deliverableTask = fixtureTask({ code: "TASK-3", title: "复核太阳风数据处理结果", status: "done" });
   deliverableTask.result = makeResult(deliverableTask, "复核完成：数据版本一致，报告已交付。", [{ thread_id: botSessionThreadId, path: "deliverables/review.md", label: "复核报告" }]);
   deliverableTask.completed_at = now;
@@ -91,7 +91,7 @@ export async function mockBotBackend(page, { messages = [], infoDelayMs = 0, swa
   }));
   const botInfo = () => ({
     thread_id: botThreadId, title: "金乌 bot", kind: "bot",
-    status: "idle",
+    status: botStatus,
     updated_at: 1765430400, has_conversation: snapshotItems.length > 0, paused,
   });
   const envelope = task => ({ task, workspace_revision: revision });

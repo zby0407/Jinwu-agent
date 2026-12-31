@@ -634,6 +634,38 @@ test("Bot messages scroll behind both frosted edges without blurring the control
   await expect(page.getByRole("menuitem", { name: /第 1 条消息/ })).toBeVisible();
 });
 
+for (const notice of ["error", "paused"]) {
+  test(`Bot messages fade below the ${notice} notice on narrow screens`, async ({ page }) => {
+    await page.setViewportSize({ width: 477, height: 665 });
+    const backend = await mockBotBackend(page, {
+      messages: Array.from({ length: 18 }, (_, i) => ({ role: "assistant", content: `进度 ${i + 1}` })),
+      botStatus: notice === "error" ? "error" : "idle",
+    });
+    backend.setPaused(notice === "paused");
+    await page.goto("/?view=bot");
+    const chat = page.locator("[data-jw-chat-scroll-root]");
+    const header = page.getByRole("banner", { name: "金乌 bot" });
+    const banner = header.getByText(notice === "error" ? /连接异常/ : /后台跟进已暂停/);
+    await expect(banner).toBeVisible();
+    await expect(chat.getByText("进度 18", { exact: true })).toBeInViewport();
+    const bounds = await header.boundingBox();
+    expect((await chat.boundingBox()).y).toBeCloseTo(bounds.y, 0);
+    const fade = await header.evaluate(node => getComputedStyle(node, "::before").bottom);
+    expect(parseFloat(fade)).toBeLessThan(0);
+
+    await chat.hover();
+    await page.mouse.wheel(0, -3000);
+    const first = chat.locator(".bot-incoming").first();
+    await expect(first).toBeInViewport({ ratio: 1 });
+    await expect.poll(async () => (await first.boundingBox()).y).toBeGreaterThanOrEqual(bounds.y + bounds.height);
+    if (notice === "paused") {
+      await header.getByRole("button", { name: "恢复" }).click();
+      await expect(banner).toHaveCount(0);
+      await expect.poll(async () => (await first.boundingBox()).y).toBeLessThan(bounds.y + bounds.height);
+    }
+  });
+}
+
 test("growing a Bot draft keeps the latest reply visible unless the reader scrolled up", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await mockBotBackend(page, {

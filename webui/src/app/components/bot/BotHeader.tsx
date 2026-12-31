@@ -1,6 +1,7 @@
 "use client";
 
 import Image from "next/image";
+import { useLayoutEffect, useRef } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
   History,
@@ -66,9 +67,25 @@ export function BotHeader({
   const activeArchived = viewingArchived
     ? conversations.find((item) => item.thread_id === activeThreadId) ?? null
     : null;
+  const headerRef = useRef<HTMLElement>(null);
 
-  return <>
-    <header className="bot-head" aria-label="金乌 bot">
+  // Notices can wrap. Keep the first message clear of the entire floating header.
+  useLayoutEffect(() => {
+    const header = headerRef.current;
+    const chat = header?.parentElement;
+    if (!header || !chat) return;
+    const measure = () => chat.style.setProperty("--bot-head-height", `${header.offsetHeight}px`);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(header, { box: "border-box" });
+    return () => {
+      observer.disconnect();
+      chat.style.removeProperty("--bot-head-height");
+    };
+  }, []);
+
+  return (
+    <header ref={headerRef} className="bot-head" aria-label="金乌 bot">
       <div className="bot-head-left">
         <DropdownMenu.Root modal={false} onOpenChange={(open) => { if (open) onOpenHistory(); }}>
           <DropdownMenu.Trigger asChild>
@@ -177,31 +194,31 @@ export function BotHeader({
           {railOpen ? <PanelRightClose size={19} /> : <PanelRightOpen size={19} />}
         </button>
       </div>
-    </header>
-    {viewingArchived && activeThreadId ? (
-      <div className="bot-notice bot-history-banner" role="status">
-        <span>正在查看历史对话{activeArchived?.title ? ` · ${activeArchived.title}` : ""}</span>
-        <div className="bot-history-banner-actions">
-          <button
-            type="button"
-            className="bot-resume"
-            disabled={mutatingConversation || busy}
-            onClick={() => { void onActivateConversation(activeThreadId); }}
-          >
-            {mutatingConversation ? "切换中…" : "继续此对话"}
-          </button>
-          <button type="button" className="bot-text-button" onClick={onBackToCurrent}>
-            回到当前对话
-          </button>
+      {viewingArchived && activeThreadId ? (
+        <div className="bot-notice bot-history-banner" role="status">
+          <span>正在查看历史对话{activeArchived?.title ? ` · ${activeArchived.title}` : ""}</span>
+          <div className="bot-history-banner-actions">
+            <button
+              type="button"
+              className="bot-resume"
+              disabled={mutatingConversation || busy}
+              onClick={() => { void onActivateConversation(activeThreadId); }}
+            >
+              {mutatingConversation ? "切换中…" : "继续此对话"}
+            </button>
+            <button type="button" className="bot-text-button" onClick={onBackToCurrent}>
+              回到当前对话
+            </button>
+          </div>
         </div>
-      </div>
-    ) : paused ? (
-      <div className="bot-notice" role="status">
-        <p>你删除了 bot 会话，后台跟进已暂停。恢复不会立即调用模型，会在下一条任务动态或你的消息后继续。</p>
-        <button type="button" className="bot-resume" onClick={onResume} disabled={resuming}>{resuming ? "恢复中…" : "恢复"}</button>
-      </div>
-    ) : info?.status === "error" && (
-      <p className="bot-notice" role="alert">连接异常，稍后会重试</p>
-    )}
-  </>;
+      ) : paused ? (
+        <div className="bot-notice" role="status">
+          <p>你删除了 bot 会话，后台跟进已暂停。恢复不会立即调用模型，会在下一条任务动态或你的消息后继续。</p>
+          <button type="button" className="bot-resume" onClick={onResume} disabled={resuming}>{resuming ? "恢复中…" : "恢复"}</button>
+        </div>
+      ) : info?.status === "error" && (
+        <p className="bot-notice" role="alert">连接异常，稍后会重试</p>
+      )}
+    </header>
+  );
 }
