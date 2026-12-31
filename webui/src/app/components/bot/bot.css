@@ -11,7 +11,7 @@
 }
 .chat-content:has(> .bot-head) {
   --bot-blue: light-dark(#0072eb, #0072e5);
-  --bot-head-space: 4.5rem;
+  --bot-head-space: max(4.5rem, calc(var(--bot-head-height, 0px) + 0.5rem));
 
   .bot-composer-dock {
     position: absolute;
@@ -59,7 +59,6 @@
     }
   }
   .bot-composer-dock::before, .bot-composer-dock::after { inset: 0; }
-  &:has(> .bot-notice) { --bot-head-space: 0px; }
   [data-jw-chat-scroll-root] {
     /* useStickToBottom detects a wheel escape via the overflow shorthand.
        "hidden auto" lets a pending scroll animation pull the reader back. */
@@ -332,16 +331,19 @@
   gap: 6px;
 }
 .bot-notice {
+  grid-column: 1 / -1;
+  min-width: 0;
+  overflow-wrap: anywhere;
   display: flex;
-  flex-shrink: 0;
   align-items: center;
   justify-content: center;
   gap: 12px;
-  margin: 4.5rem 1.25rem 0;
+  margin: 0.5rem 0 0;
   color: var(--text-secondary);
   font-size: 12px;
   line-height: 1.6;
 }
+.bot-notice button { pointer-events: auto; }
 .bot-notice[role=alert] { color: var(--text-error); }
 
 .bot-resume { flex-shrink: 0; padding: 4px 10px; border: 1px solid var(--canvas-border); border-radius: 8px; background: var(--canvas-bg); color: var(--text-primary); font-size: 12px; font-weight: 500; transition: background-color 140ms ease, border-color 140ms ease; }
