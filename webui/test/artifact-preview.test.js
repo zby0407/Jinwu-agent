@@ -32,9 +32,12 @@ test("image preview offers button and click-to-toggle zoom", () => {
   assert.match(dialogSource, /onClick=\{\(\) => setImageZoomed/);
 });
 
-test("sidebar previews render inline with a return-to-files action", () => {
+test("inline sidebar previews offer close for links and return to files for workspace entries", () => {
   assert.match(dialogSource, /inline\?: boolean/);
-  assert.match(dialogSource, /aria-label="返回文件列表"/);
+  assert.match(
+    dialogSource,
+    /aria-label=\{\s*linked\s*\?\s*"关闭预览"\s*:\s*"返回文件列表"\s*\}/
+  );
   assert.match(dialogSource, /const PreviewSurface = inline \? "section" : DialogContent/);
   assert.match(dialogSource, /inline \? \(\s*preview\s*\)/);
 });
