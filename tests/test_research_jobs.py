@@ -1196,6 +1196,35 @@ def test_no_tools_short_delivery_check_is_bounded(run):
     assert not check_stop(*args, dict(payload, stop_hook_active=True))
 
 
+def test_tracker_publishes_completion_after_a_transient_reader_lock(run, monkeypatch):
+    import os
+    import runpy
+    import sys
+
+    script = (
+        Path(__file__).resolve().parents[1]
+        / "jw/subagents/core/skills/experiment-tracking/scripts/track.py"
+    )
+    track = runpy.run_path(str(script))["main"]
+    monkeypatch.chdir(run.work)
+    status = Path("work/status.json")
+    replace = os.replace
+    blocked = False
+
+    def replace_with_reader(source, target):
+        nonlocal blocked
+        if target == status and not blocked:
+            if json.loads(Path(source).read_bytes())["status"] == "completed":
+                blocked = True
+                raise PermissionError("status still open by the monitor")
+        return replace(source, target)
+
+    monkeypatch.setattr(os, "replace", replace_with_reader)
+    assert track(status, [sys.executable, "-c", "pass"]) == 0
+    assert blocked
+    assert json.loads(status.read_bytes())["status"] == "completed"
+
+
 async def test_real_detached_execution_survives_monitor_restart(run):
     import asyncio, sys
 
@@ -1227,11 +1256,12 @@ async def test_real_detached_execution_survives_monitor_restart(run):
     run.service._write_state_payload(run.service._build_state_payload())
     restarted = CodexRuntimeService(state_dir=run.root)
     restarted.start_turn = AsyncMock()
-    for _ in range(60):
-        await jobs.reconcile(restarted)
-        if restarted.start_turn.await_count:
-            break
-        await asyncio.sleep(0.05)
+    # Allow the six-second command budget plus monitor and process startup.
+    async with asyncio.timeout(10):
+        while not restarted.start_turn.await_count:
+            await jobs.reconcile(restarted)
+            if not restarted.start_turn.await_count:
+                await asyncio.sleep(0.05)
     await jobs.reconcile(restarted)
     restarted.start_turn.assert_awaited_once()
     job = jobs.results(run.root, run.work, run.scope, ack=True)[0]

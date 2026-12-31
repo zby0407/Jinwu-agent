@@ -56,7 +56,16 @@ def main(path: Path, command: list[str], retries=0, timeout=0) -> int:
             if status == "running" and "pid" not in fields:
                 os.link(f.name, path)
             else:
-                os.replace(f.name, path)
+                # A Windows monitor may still have the old status file open.
+                # Retry only publication, never the command itself.
+                for attempt in range(5):
+                    try:
+                        os.replace(f.name, path)
+                        break
+                    except PermissionError:
+                        if attempt == 4:
+                            raise
+                        time.sleep(0.01 * (attempt + 1))
         finally:
             Path(f.name).unlink(missing_ok=True)
 
