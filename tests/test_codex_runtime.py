@@ -1002,16 +1002,22 @@ async def test_turn_start_includes_model_provider_for_custom_models(
 @pytest.mark.asyncio
 async def test_turn_start_replaces_missing_loaded_codex_thread(tmp_path, monkeypatch):
     from jw.codex_runtime.client import CodexRpcError
-
-    from pathlib import Path
     from jw.codex_runtime.research_control import session_state
+    from jw.config import JWConfig
 
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    config = JWConfig(
+        custom_openai_api_key="test-only",
+        custom_openai_base_url="https://example.invalid/v1",
+    )
+    monkeypatch.setattr("jw.config.get_effective_config", lambda: config)
     monkeypatch.setenv("JW_CODEX_RUNTIME_STATE_DIR", str(tmp_path))
     service = CodexRuntimeService(state_dir=tmp_path)
     record = {
         "threadId": "jw-1",
         "codexThreadId": "codex-old",
-        "cwd": "/tmp/work",
+        "cwd": str(workspace),
         "model": "devin/swe-2-1",
         "provider": "custom-openai",
     }
@@ -1050,11 +1056,11 @@ async def test_turn_start_replaces_missing_loaded_codex_thread(tmp_path, monkeyp
     )
 
     result = await service.start_turn(
-        "jw-1", "hello", "/tmp/work", "devin/swe-2-1", "custom-openai"
+        "jw-1", "hello", str(workspace), "devin/swe-2-1", "custom-openai"
     )
 
-    assert not session_state(Path("/tmp/work"), "codex-old")
-    assert session_state(Path("/tmp/work"), "codex-new")["thread_id"] == "jw-1"
+    assert not session_state(workspace, "codex-old")
+    assert session_state(workspace, "codex-new")["thread_id"] == "jw-1"
     assert result["codexThreadId"] == "codex-new"
     assert record["codexThreadId"] == "codex-new"
     turn_starts = [params for method, params in requests if method == "turn/start"]

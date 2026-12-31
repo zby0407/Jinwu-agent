@@ -2,6 +2,7 @@ import asyncio
 import csv
 import hashlib
 import json
+from threading import Barrier
 
 import pytest
 
@@ -258,10 +259,24 @@ def test_swarm_end_to_end(work, synthetic, iteration, monkeypatch):
     )
     with pytest.raises(ValueError, match="计划与文献"):
         run("swarm", diagnosis_id=identifier, panel_id="forged")
+    # The CI scheduler can serialize short child processes. Synchronize the
+    # three real job launches so a sequential dispatcher cannot pass.
+    launches = Barrier(3, timeout=5)
+    job = swarm._job
+
+    def concurrent_job(parent, study, path):
+        launches.wait()
+        return job(parent, study, path)
+
+    monkeypatch.setattr(swarm, "_job", concurrent_job)
     result = run("swarm", diagnosis_id=identifier, panel_id=team["panel_id"])
     assert result["status"] == "ok" and not result["retained"], result["branches"]
-    assert len({r["worker"]["pid"] for r in result["branches"]}) == 3
-    assert result["overlap_seconds"] > 0
+    workers = [branch["worker"] for branch in result["branches"]]
+    assert len({w["pid"] for w in workers}) == 3
+    assert all(w["finish_ns"] > w["start_ns"] for w in workers)
+    start = max(w["start_ns"] for w in workers)
+    end = min(w["finish_ns"] for w in workers)
+    assert result["overlap_seconds"] == max(0, end - start) / 1e9
     assert (w / result["artifacts"][1]).is_file()
     for b in result["branches"]:
         assert b["tss_intervals"]["parent"] is None
