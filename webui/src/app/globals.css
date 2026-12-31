@@ -1308,12 +1308,10 @@ button {
 .workbench-thread-chevron {
   color: var(--wb-teal);
   opacity: 0;
-  transform: translateX(-3px);
-  transition: opacity 140ms ease, transform 140ms ease;
+  transition: opacity 140ms ease;
 }
 .workbench-thread-row:hover .workbench-thread-chevron {
   opacity: .75;
-  transform: translateX(0);
 }
 
 .workbench-list-status {
@@ -1450,13 +1448,13 @@ button {
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 .workbench-starter svg:first-child { color: var(--wb-teal); }
-.workbench-starter svg:last-child { color: var(--wb-dim); transition: transform 140ms ease, color 140ms ease; }
+.workbench-starter svg:last-child { color: var(--wb-dim); transition: color 140ms ease; }
 .workbench-starter:hover {
   border-color: light-dark(#b7d2de, var(--color-border));
   background: var(--wb-teal-soft);
   color: var(--wb-teal);
 }
-.workbench-starter:hover svg:last-child { color: var(--wb-teal); transform: translate(1px, -1px); }
+.workbench-starter:hover svg:last-child { color: var(--wb-teal); }
 
 /* Right column: Solar Observatory card */
 .workbench-obs-head-left {
@@ -1567,9 +1565,9 @@ button {
   bottom: 6px;
   color: #d6e8f2;
   opacity: .55;
-  transition: opacity 140ms ease, transform 140ms ease;
+  transition: opacity 140ms ease;
 }
-.workbench-image-link:hover .workbench-image-arrow { opacity: 1; transform: translate(1px, -1px); }
+.workbench-image-link:hover .workbench-image-arrow { opacity: 1; }
 .workbench-obs-plate-status { padding: 0 10px; color: #9cb6c7; font-size: 12px; text-align: center; }
 .workbench-obs-stagefoot {
   display: flex;
@@ -1603,9 +1601,9 @@ button {
   flex: none;
   color: var(--wb-teal);
   opacity: .35;
-  transition: opacity 140ms ease, transform 140ms ease;
+  transition: opacity 140ms ease;
 }
-.workbench-obs-metric:hover .workbench-metric-link svg { opacity: 1; transform: translate(1px, -1px); }
+.workbench-obs-metric:hover .workbench-metric-link svg { opacity: 1; }
 .workbench-obs-metric:focus-within { outline: 2px solid var(--wb-teal); outline-offset: -2px; }
 .workbench-obs-metric dd {
   font-size: 18px;
@@ -2799,6 +2797,44 @@ button {
 /* 3. Chat Surface & Composer Refinement */
 .chat-surface {
   background-color: var(--canvas-bg);
+}
+
+.chat-composer-dock {
+  position: relative;
+  z-index: 10;
+  flex-shrink: 0;
+  --chat-fade-direction: to top;
+}
+
+/* Bot messages scroll behind the dock. In a regular thread, the viewport
+   ends at the dock, so start the same fade just inside the message list. */
+.chat-composer-dock:not(.bot-composer-dock) {
+  --chat-fade-inset: -2rem 0 0;
+}
+
+:is(.bot-head, .chat-composer-dock) {
+  &::before, &::after {
+    content: "";
+    position: absolute;
+    inset: var(--chat-fade-inset, 0);
+    z-index: -1;
+    pointer-events: none;
+  }
+  &::before {
+    background: linear-gradient(
+      var(--chat-fade-direction),
+      var(--canvas-bg),
+      color-mix(in srgb, var(--canvas-bg) 80%, transparent) calc(100% - 3rem),
+      transparent
+    );
+    backdrop-filter: blur(12px) saturate(135%);
+    mask-image: linear-gradient(var(--chat-fade-direction), black calc(100% - 2.75rem), transparent);
+  }
+  /* A single masked blur leaves a sharp copy of the text in the transition. */
+  &::after {
+    backdrop-filter: blur(3px);
+    mask-image: linear-gradient(var(--chat-fade-direction), black calc(100% - 2rem), transparent);
+  }
 }
 
 /* A titled chat has one fade for both messages and traces. While the title
@@ -4101,30 +4137,36 @@ form:has(textarea[aria-label]) {
   inset: 0;
   z-index: 65;
   display: flex;
+  align-items: center;
   justify-content: flex-end;
-  background: rgba(15, 23, 42, 0.48);
-  backdrop-filter: blur(4px);
+  padding: clamp(12px, 2vw, 28px);
+  background: rgba(15, 23, 42, 0.24);
 }
 
 :root.dark .sm-drawer-backdrop {
-  background: rgba(0, 0, 0, 0.66);
+  background: rgba(0, 0, 0, 0.36);
 }
 
 .sm-drawer {
-  display: flex;
-  flex-direction: column;
-  width: min(100vw, 520px);
-  height: 100%;
-  overflow: hidden;
-  border-left: 1px solid rgba(15, 23, 42, 0.12);
-  background: linear-gradient(180deg, #fcfcfd 0%, #f4f6f9 100%);
-  box-shadow: -12px 0 36px -12px rgba(15, 23, 42, 0.28);
+  width: min(100%, 420px);
+  max-height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--canvas-border);
+  border-radius: 18px;
+  background: var(--canvas-bg);
+  box-shadow: 0 18px 60px -12px rgba(15, 23, 42, 0.32);
 }
 
-:root.dark .sm-drawer {
-  border-left-color: rgba(255, 255, 255, 0.1);
-  background: linear-gradient(180deg, #1b1f2a 0%, #13161f 100%);
-  box-shadow: -16px 0 42px -10px rgba(0, 0, 0, 0.72);
+.sm-drawer textarea,
+.sm-drawer textarea:focus {
+  border: 0;
+  box-shadow: none;
+}
+
+.sm-drawer ul {
+  padding: 0;
+  list-style: none;
 }
 
 /* ===== 用量统计 usage statistics ===== */

@@ -226,16 +226,36 @@ function agentStateFor(item: JsonObject, receiverId: string): JsonObject | null 
   if (!isObject(states)) return null;
   const direct = states[receiverId];
   if (isObject(direct)) return direct;
-  for (const value of Object.values(states)) {
-    if (isObject(value)) return value;
-  }
+  // A wait for several agents can return just the first one to finish.
   return null;
 }
 
 function nativeChildItemsFor(item: JsonObject, receiverId: string): unknown {
   const byThread = item.childItemsByThreadId;
   if (isObject(byThread) && Array.isArray(byThread[receiverId])) return byThread[receiverId];
-  return item.childItems;
+  return receiverThreadIds(item).length === 1 ? item.childItems : undefined;
+}
+
+const expertNames: Record<string, string> = {
+  "planner-agent": "规划", "solar-planner": "规划",
+  "research-agent": "文献", "research-influence": "文献", "solar-knowledge": "文献", "writing-agent": "文献",
+  "data-analysis-agent": "数据", "scientific-data": "数据", "solar-data": "数据",
+  "solar-hypothesis": "假设",
+  "code-agent": "实验", "debug-agent": "实验", "solar-experiment": "实验",
+  "critic-agent": "独审", "solar-evidence": "独审",
+  "excalidraw-agent": "Excelidraw",
+};
+export function expertDisplayName(agent: string): string {
+  return Object.hasOwn(expertNames, agent) ? expertNames[agent] : agent;
+}
+
+export function expertAssignment(run: CodexSubAgentRun) {
+  const header = run.native ? /^(课题专家|金乌邀请) (@[^\s@]{1,24})\r?\n/.exec(run.task) : null;
+  return {
+    expert: header?.[2],
+    automatic: header?.[1] === "金乌邀请",
+    task: header ? run.task.slice(header[0].length) : run.task,
+  };
 }
 
 function nativeSubagentName(prompt: string): string {
@@ -264,7 +284,7 @@ function nativeChildProgress(items: unknown): JsonObject[] {
     if (type === "userMessage") continue;
     if (type === "agentMessage") {
       const phase = String(raw.phase || "");
-      if (phase === "final_answer") continue;
+      if (phase === "final_answer" || phase === "final") continue;
       out.push({ type: "child_message", name: "子 Agent 消息", output: compactJson(raw.text || "") });
       continue;
     }
@@ -301,6 +321,40 @@ function nativeChildProgress(items: unknown): JsonObject[] {
   return out.slice(-100);
 }
 
+function updateNativeRun(item: JsonObject, raw: JsonObject, receiverId: string) {
+  const children = nativeChildItemsFor(raw, receiverId);
+  const state = agentStateFor(raw, receiverId);
+  if (Array.isArray(children) && children.length) {
+    item.progress = [
+      { type: "agent_start", agent: item.agent, threadId: receiverId },
+      ...nativeChildProgress(children),
+    ];
+    // The final child message can be hydrated before a wait receipt arrives.
+    const final = children.findLast(child => isObject(child) && child.type === "agentMessage"
+      && (child.phase === "final_answer" || child.phase === "final"));
+    if (final && typeof final.text === "string" && final.text.trim()) {
+      item.result = { status: "ok", result: final.text };
+      if (typeof final.completedAtMs === "number") {
+        item.completedAtMs = final.completedAtMs;
+        item.state = item.status = "completed";
+      }
+    }
+  }
+  const status = String(state?.status ?? "").toLowerCase();
+  const message = typeof state?.message === "string" ? state.message.trim() : "";
+  // Closing an already finished agent must not replace its answer with "shutdown".
+  if (status === "completed") {
+    item.status = item.state = "completed";
+    if (message) item.result = { status: "ok", result: message };
+    item.completedAtMs ??= raw.completedAtMs;
+  } else if (item.status !== "completed" && ["failed", "error", "errored", "shutdown", "not_found", "interrupted"].includes(status)) {
+    item.state = status;
+    item.status = "failed";
+    item.error = message || "专家任务已结束，未收到完整回复。";
+    item.completedAtMs ??= raw.completedAtMs;
+  }
+}
+
 function collapseSubagentToolItems(items: readonly unknown[]): unknown[] {
   const out: unknown[] = [];
   const jobs = new Map<string, JsonObject>();
@@ -318,15 +372,16 @@ function collapseSubagentToolItems(items: readonly unknown[]): unknown[] {
             id: `native-subagent-${receiverId}`,
             jobId: receiverId,
             agent,
-            task: prompt.replace(new RegExp("^JINWU_SPECIALIST:[^\\s]+\\n?"), ""),
+            task: prompt.replace(/^JINWU_SPECIALIST:\S+\r?\n?/, ""),
             state: typeof state?.status === "string" ? state.status : "running",
             status: "inProgress",
-            progress: [{ type: "agent_start", agent, threadId: receiverId }, ...nativeChildProgress(nativeChildItemsFor(raw, receiverId))],
+            progress: [{ type: "agent_start", agent, threadId: receiverId }],
             calls: [jsonClone(raw)],
             native: true,
             startedAtMs: raw.startedAtMs,
             turnId: raw.turnId,
           };
+          updateNativeRun(item, raw, receiverId);
           jobs.set(receiverId, item);
           out.push(item);
         }
@@ -338,25 +393,7 @@ function collapseSubagentToolItems(items: readonly unknown[]): unknown[] {
           if (!item) continue;
           const calls = item.calls;
           if (Array.isArray(calls)) calls.push(jsonClone(raw));
-          const childItems = nativeChildItemsFor(raw, receiverId);
-          if (Array.isArray(childItems) && childItems.length > 0) {
-            item.progress = [{ type: "agent_start", agent: item.agent, threadId: receiverId }, ...nativeChildProgress(childItems)];
-          }
-          const state = agentStateFor(raw, receiverId);
-          if (state) {
-            if (typeof state.status === "string") item.state = state.status;
-            if (typeof state.message === "string" && state.message.trim()) {
-              item.result = { status: "ok", result: state.message };
-            }
-            if (state.status === "completed") {
-              item.status = "completed";
-              item.completedAtMs = raw.completedAtMs;
-            } else if (state.status === "failed" || state.status === "error") {
-              item.status = "failed";
-              item.error = typeof state.message === "string" ? state.message : "native subagent failed";
-              item.completedAtMs = raw.completedAtMs;
-            }
-          }
+          updateNativeRun(item, raw, receiverId);
         }
         continue;
       }
@@ -485,13 +522,28 @@ export function codexItemsToThreadMessages(
 
   const out: ThreadMessageLike[] = [];
   let trace: CodexItem[] = [];
+  // Match the entire user turn, including commentary before the first invitation.
+  // Older snapshots don't always carry turnId on the user's message.
+  const groupTurns = new Set<string>();
+  let userId = "";
+  if (!botTrace) {
+    for (const item of items) {
+      if (!isObject(item)) continue;
+      if (item.type === "userMessage") userId = String(item.id);
+      if (item.type === "jwSubagent") groupTurns.add(userId);
+    }
+  }
+  let groupChat = groupTurns.has("");
 
   const flushTrace = (hasAnswer = false) => {
     if (trace.length === 0) return;
     const parts = trace.map(tracePart).filter((part) => part !== null);
     if (parts.length > 0) {
       const runId = typeof trace[0].turnId === "string" ? trace[0].turnId : undefined;
-      const custom: Record<string, unknown> = { jwKind: "codex-trace" };
+      const custom: Record<string, unknown> = {
+        jwKind: groupChat && trace[0].type === "jwSubagent" ? "codex-experts" : "codex-trace",
+        ...(groupChat && { groupChat: true }),
+      };
       if (botTrace) {
         const active = !hasAnswer && activeRunId && runId === activeRunId;
         custom.botStatus = active
@@ -516,12 +568,20 @@ export function codexItemsToThreadMessages(
     if (!id) continue;
     if (type === "userMessage") {
       flushTrace();
+      groupChat = groupTurns.has(id);
       out.push({
         id,
         role: "user",
         content: [{ type: "text", id, text: textFromUnknownContent(raw.content) }],
+        ...(botTrace && typeof raw.turnId === "string" && { metadata: { runId: raw.turnId } }),
+        ...(groupChat && { metadata: { custom: { groupChat: true } } }),
       });
       continue;
+    }
+    // Expert messages have their own position in the timeline. Group adjacent
+    // invitations, but never bury them (or duplicate them) in a tool trace.
+    if (groupChat && trace.length && (type === "jwSubagent") !== (trace[0].type === "jwSubagent")) {
+      flushTrace();
     }
     if (type === "agentMessage") {
       const text = streamedText.get(id) || (typeof raw.text === "string" ? raw.text : "");
@@ -538,7 +598,7 @@ export function codexItemsToThreadMessages(
           raw.turnId === activeRunId;
         // Bot renders utterances from the ordered trace so tool boundaries
         // stay intact both while streaming and when reloading a finished turn.
-        if (inActiveTurn && !botTrace) {
+        if (!botTrace && (inActiveTurn || (groupChat && raw.phase === "commentary"))) {
           flushTrace();
           out.push({
             id,
@@ -546,7 +606,7 @@ export function codexItemsToThreadMessages(
             content: [{ type: "text", id, text }],
             metadata: {
               runId: typeof raw.turnId === "string" ? raw.turnId : undefined,
-              custom: { jwKind: "codex-update" },
+              custom: { jwKind: "codex-update", ...(groupChat && { groupChat: true }) },
             },
           });
           continue;
@@ -566,7 +626,7 @@ export function codexItemsToThreadMessages(
             : { type: "incomplete", reason: "other" },
         metadata: {
           runId: typeof raw.turnId === "string" ? raw.turnId : undefined,
-          custom: botTrace ? { jwKind: "bot-answer" } : undefined,
+          custom: botTrace ? { jwKind: "bot-answer" } : groupChat ? { groupChat: true } : undefined,
         },
       });
       continue;

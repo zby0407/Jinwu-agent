@@ -35,6 +35,7 @@ import { MarkdownSidebar, useMarkdownSidebar } from "@/app/hooks/useMarkdownSide
 import { SidebarResizeHandle } from "@/app/components/SidebarResizeHandle";
 import { PlatformNavigation, ResearchWorkbench, PlatformPlaceholder } from "@/app/components/ResearchPlatform";
 import { PlatformSettings, resolveSettingsSection } from "@/app/components/PlatformSettings";
+import { SubAgentSettings } from "@/app/components/SubAgentSettings";
 import { ProjectsSettings } from "@/app/components/ProjectsSettings";
 import { ProjectHome } from "@/app/components/ProjectHome";
 import { Connections } from "@/app/components/Connections";
@@ -263,8 +264,14 @@ function HomePageInner({
     const client = createTaskClient(config);
     let cancelled = false;
     const onOpenTaskLink = (event: Event) => {
-      const code = (event as CustomEvent<TaskLinkDetail>).detail?.code;
+      const { code, taskId } = (event as CustomEvent<TaskLinkDetail>).detail ?? {};
       if (!code) return;
+      const open = (id: string) => {
+        void setTaskId(id);
+        if (view === "bot") setBotRailOpen(true);
+        else void setView("tasks");
+      };
+      if (taskId) return open(taskId);
       const targetUpper = code.toUpperCase();
       void (async () => {
         try {
@@ -279,12 +286,7 @@ function HomePageInner({
             toast.error(`未找到任务 ${code}`);
             return;
           }
-          void setTaskId(matched.id);
-          if (view === "bot") {
-            setBotRailOpen(true);
-          } else {
-            void setView("tasks");
-          }
+          open(matched.id);
         } catch {
           if (!cancelled) toast.error(`无法打开任务 ${code}`);
         }
@@ -626,6 +628,7 @@ function HomePageInner({
                 {settingsSection && (
                   <PlatformSettings active={settingsSection} onSelect={navigate}>
                     {settingsSection === "models" && <main className="h-full overflow-y-auto" aria-label="模型管理"><ModelManagement /></main>}
+                    {settingsSection === "subagents" && <SubAgentSettings />}
                     {settingsSection === "projects" && <ProjectsSettings onStartChatInProject={startNewChatInProject} onOpenProjectHome={openProjectHome} />}
                     {settingsSection === "tools" && <Connections />}
                     {settingsSection === "skills" && <SkillsMarketplace />}

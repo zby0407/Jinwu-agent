@@ -1,5 +1,6 @@
 "use client";
 
+import { stripSwarmPrefix } from "@/lib/taskLink";
 import { useEffect, useMemo, useState, useRef, useCallback } from "react";
 import Image from "next/image";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
@@ -255,6 +256,7 @@ function ThreadRow({
 }) {
   const moreRef = useRef<HTMLButtonElement>(null);
   const openingDialog = useRef(false);
+  const displayTitle = stripSwarmPrefix(thread.title);
   const pinLabel = thread.pinned ? "取消置顶" : "置顶";
   const PinMenuIcon = thread.pinned ? PinOff : Pin;
   const titleGenerating =
@@ -274,7 +276,7 @@ function ThreadRow({
       <button
         type="button"
         onClick={onSelect}
-        title={`${thread.title} · ${formatFullTime(thread.updatedAt)}`}
+        title={`${displayTitle} · ${formatFullTime(thread.updatedAt)}`}
         aria-current={selected}
         className={cn(
           "thread-list-open flex h-8 w-full min-w-0 items-center gap-2 rounded-lg pl-2.5 text-left text-[13px] leading-snug transition-colors duration-150",
@@ -285,7 +287,7 @@ function ThreadRow({
         )}
       >
         <span className="thread-list-title min-w-0 flex-1 overflow-hidden whitespace-nowrap">
-          {thread.title}
+          {displayTitle}
         </span>
         {showProjectBadge && projectLabel && (
           <span
@@ -310,7 +312,7 @@ function ThreadRow({
       <div className="thread-list-actions absolute inset-y-0 right-1 flex items-center gap-0.5 transition-opacity duration-150">
         <button
           type="button"
-          aria-label={`${pinLabel}“${thread.title}”`}
+          aria-label={`${pinLabel}“${displayTitle}”`}
           aria-pressed={thread.pinned}
           title={pinLabel}
           onClick={onPin}
@@ -325,7 +327,7 @@ function ThreadRow({
         <DropdownMenu.Root modal={false}>
           <DropdownMenu.Trigger
             ref={moreRef}
-            aria-label={`更多会话操作“${thread.title}”`}
+            aria-label={`更多会话操作“${displayTitle}”`}
             title="更多"
             className={cn(
               rowActionClass,

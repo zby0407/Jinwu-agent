@@ -58,9 +58,9 @@ test("a single experiment row opens each branch and the summary without merging 
   await page.setViewportSize({ width: 360, height: 800 });
   await expect(panel).toHaveCSS("width", "360px");
   expect(await panel.getByTestId("bot-worklog-view").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-  for (const task of [...children, parent]) {
+  for (const [index, task] of [...children, parent].entries()) {
     await closed.getByTestId(`bot-task-${task.code}`).click();
-    await expect(detail(page).getByRole("heading", { name: task.title })).toBeVisible();
+    await expect(detail(page).getByRole("heading", { name: names[index] ?? title, exact: true })).toBeVisible();
     await detail(page).getByRole("button", { name: "← 工作记录" }).click();
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
   }
@@ -68,7 +68,7 @@ test("a single experiment row opens each branch and the summary without merging 
   await expect(closed.getByText("三组回测已完成")).toHaveCount(0);
   await panel.getByRole("tab", { name: /交付.*5/ }).click();
   await panel.getByTestId("bot-delivery-TASK-6").click();
-  await expect(detail(page).getByRole("heading", { name: children[0].title })).toBeVisible();
+  await expect(detail(page).getByRole("heading", { name: names[0], exact: true })).toBeVisible();
 });
 
 test("mixed branch states and unlinked experiments stay reachable in the active rail", async ({ page }) => {
@@ -118,6 +118,97 @@ test("bot chat Markdown opens the collapsed mobile rail in the bot thread", asyn
   await rail(page).getByRole("button", { name: "关闭预览" }).click();
   await expect(rail(page)).not.toBeVisible();
   await expect(page).toHaveURL(/view=bot/);
+});
+
+test("wide Markdown tables scroll independently of the bot report on mobile and desktop", async ({ page }) => {
+  await mockBotBackend(page, { messages: [{ role: "assistant", content: "报告见 `deliverables/review.md`。" }] });
+  const title = "均值与中位数对末项异常值敏感性对比 — 并行实验综合报告";
+  const body = [
+    `# ${title}`,
+    "把序列的末项改为 100 后，平均数与中位数哪个更稳？分别计算两个指标的变化前后值及差值。",
+    `分支标识 \`${"long_branch_id_".repeat(8)}\``,
+    "| 分支 | 结果 | 核心指标 | 相对基线 | 统计说明 | 判定 |\n|---|---|---|---|---|---|\n| mean_shift_last_term_2_to_100 | neutral | 平均数 | +18 | 样本数 5 | 已完成 |",
+    "## 结论",
+  ].join("\n\n");
+  await page.route("**/api/workspace/file?**", route => route.fulfill({ contentType: "text/markdown", body }));
+  for (const width of [477, 1280]) {
+    await page.setViewportSize({ width, height: 665 });
+    await page.goto("/?view=bot");
+    await page.getByTitle("打开 deliverables/review.md").click();
+    const preview = rail(page).getByRole("region", { name: "文件预览 deliverables/review.md" });
+    const heading = preview.getByRole("heading", { name: title });
+    const table = preview.getByRole("table");
+    await expect(heading).toBeVisible();
+    const checkFit = async () => {
+      const overflow = await preview.evaluate(root => {
+        const viewport = root.querySelector("[data-slot=scroll-area-viewport]");
+        const content = root.querySelector("[data-jw-file-selectable] > div");
+        return [viewport, content, ...content.querySelectorAll("h1, p")].map(el => el.scrollWidth - el.clientWidth);
+      });
+      expect(Math.max(...overflow)).toBeLessThanOrEqual(1);
+    };
+    await checkFit();
+    expect(await heading.evaluate(el => el.clientHeight / parseFloat(getComputedStyle(el).lineHeight))).toBeGreaterThan(1.5);
+    expect(await table.evaluate(el => {
+      const scroller = el.parentElement;
+      scroller.scrollLeft = 100;
+      return scroller.scrollLeft;
+    })).toBeGreaterThan(0);
+    await preview.getByRole("button", { name: "全屏", exact: true }).click();
+    await checkFit();
+    await preview.getByRole("button", { name: "退出全屏" }).click();
+    await checkFit();
+    await preview.getByRole("button", { name: "关闭预览" }).click();
+  }
+});
+
+test("a finished assignment keeps one thread entry and ends the activity feed with its delivery", async ({ page }) => {
+  const backend = await mockBotBackend(page);
+  const task = backend.tasks[2];
+  task.title = "[SWARM-2·mean_shift_last_term_2_to_100] 末项改动下平均数的变化";
+  task.swarm = {
+    id: "s2", role: "branch", code: "SWARM-2", branch_key: "mean_shift_last_term_2_to_100",
+    title: "比较稳定性", status: "completed", progress: { total: 2, done: 2, settled: 2 },
+  };
+  task.description = "# 并行研究集群 SWARM-2 — 分支 `mean_shift_last_term_2_to_100`\n\n**研究总目标**：比较稳定性\n**探索角度**：计算两组平均数";
+  backend.conversations[0].title = `${task.code} ${task.title}`;
+  task.assigned_thread_id = backend.conversations[0].thread_id;
+  task.latest_dispatch = {
+    ...backend.tasks[0].latest_dispatch, id: crypto.randomUUID(), thread_id: task.assigned_thread_id,
+    state: "finished", model: "atlas/research-flash",
+  };
+  backend.event(task, "created", { kind: "bot" });
+  backend.event(task, "dispatched", { kind: "bot" });
+  backend.event(task, "dispatch_updated", { kind: "system" }, { state: "interrupted", dispatch_id: "earlier" });
+  for (const state of ["starting", "running"]) {
+    backend.event(task, "dispatch_updated", { kind: "system" }, { state, dispatch_id: task.latest_dispatch.id });
+  }
+  backend.event(task, "completed", task.result.author);
+  backend.event(task, "dispatch_updated", { kind: "system" }, { state: "finished" });
+  await page.goto("/?view=bot");
+  await rail(page).getByTestId("bot-rail-worklog-btn").click();
+  await worklog(page).getByTestId("bot-delivery-TASK-3").click();
+  const panel = detail(page);
+  const activity = panel.getByRole("region", { name: "评论与活动" });
+  const result = activity.getByRole("region", { name: "任务结果" });
+  await expect(panel.getByRole("heading", { name: "末项改动下平均数的变化", exact: true })).toBeVisible();
+  await expect(panel.getByRole("button", { name: /^指派会话/ })).not.toContainText("mean_shift");
+  await expect(panel.getByText("计算两组平均数", { exact: true })).toBeVisible();
+  await expect(panel.getByText("比较稳定性", { exact: false })).toBeHidden();
+  await panel.getByText("完整任务说明").click();
+  await expect(panel.getByText("比较稳定性", { exact: false })).toBeVisible();
+  await expect(activity).not.toContainText(/正在启动会话|会话运行中|会话已结束/);
+  await expect(activity).toContainText("本轮已中断");
+  for (const text of ["创建了任务", "派发了任务", "提交了交付结果"]) await expect(activity).toContainText(text);
+  await expect(panel.getByRole("region", { name: "派发状态" })).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: /^指派会话/ })).toHaveAttribute("title", /atlas\/research-flash/);
+  await expect(result.getByRole("button", { name: "预览 复核报告" })).toBeVisible();
+  await expect(result.getByRole("button", { name: "下载 复核报告" })).toBeVisible();
+  expect(await result.evaluate(el => el === el.parentElement.lastElementChild)).toBe(true);
+  await panel.getByRole("textbox", { name: "添加评论" }).fill("复核完毕");
+  await panel.getByRole("button", { name: "发表评论" }).click();
+  await expect(activity.getByText("复核完毕")).toBeVisible();
+  expect(await result.evaluate(el => el === el.parentElement.lastElementChild)).toBe(true);
 });
 
 test("bot Markdown delivery reuses the task rail and preserves the comment draft", async ({ page }) => {
@@ -275,7 +366,7 @@ function activity(payload) {
   return { role: "user", content: `[金乌任务动态]\n${typeof payload === "string" ? payload : JSON.stringify(payload)}` };
 }
 
-test("bot task activity messages are not shown as user input", async ({ page }) => {
+test("a bot follow-up quotes the task instead of displaying the wake as a status or user input", async ({ page }) => {
   await mockBotBackend(page, {
     messages: [
       {
@@ -286,21 +377,105 @@ test("bot task activity messages are not shown as user input", async ({ page }) 
     ],
   });
   await page.goto("/?view=bot");
-  const note = page.getByTestId("bot-task-activity");
-  await expect(note).toHaveText("为任务 TASK-3 提交了交付 · 复核太阳风数据处理结果");
-  await expect(note.locator("p")).toHaveCSS("text-align", "center");
-  await expect(note).toHaveCSS("border-top-width", "0px");
-  await expect(note).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-  await expect(note).toHaveCSS("box-shadow", "none");
-  const link = note.getByRole("link", { name: "TASK-3" });
+  await expect(page.getByTestId("bot-task-activity")).toHaveCount(0);
+  const note = page.getByTestId("bot-task-quote");
+  const link = note.getByRole("link", { name: /TASK-3.*复核太阳风数据处理结果/ });
   await expect(link).toHaveAttribute("href", "?view=tasks&taskId=00000000-0000-4000-8000-000000000003");
-  await expect(link).toHaveCSS("text-decoration-line", "underline");
   await expect(page.getByText("[金乌任务动态]", { exact: false })).toHaveCount(0);
   await expect(page.locator(".chat-user-message").filter({ hasText: "金乌任务动态" })).toHaveCount(0);
   await expect(page.getByText("TASK-3 已交付，我把结论和报告放在右侧交付里了。")).toBeVisible();
   await screenshot(page, "bot-activity-light");
   await link.click();
   await expect(detail(page).getByRole("heading", { name: "复核太阳风数据处理结果" })).toBeVisible();
+});
+
+test("swarm reports reference the dispatched tasks across streaming and reload", async ({ page }) => {
+  const swarms = [];
+  const { tasks } = await mockBotBackend(page, { swarms });
+  // A finished experiment is no longer in the active rail. Chat links must
+  // still open the original records, including after reloading the thread.
+  const [parent, observations, wind] = tasks;
+  for (const task of [parent, observations]) {
+    Object.assign(task, { status: "done", completed_at: wind.completed_at });
+    if (task.latest_dispatch) task.latest_dispatch.state = "finished";
+  }
+  observations.parent_task_id = wind.parent_task_id = parent.id;
+  await page.addInitScript(() => {
+    window.EventSource = class {
+      constructor() { window.events = this; }
+      close() {}
+    };
+  });
+  const branches = [tasks[1], tasks[2]].map((t, i) => ({
+    task_code: t.code, task_id: t.id, title: t.title, branch_key: `branch_${i}`, branch_state: "done",
+  }));
+  const wake = activity({
+    kind: "swarm_settled", code: "SWARM-1", title: tasks[0].title,
+    parent_task_code: tasks[0].code, parent_task_id: tasks[0].id,
+    progress: { total: 2, settled: 2, done: 2, all_settled: true },
+    branches, instruction: "internal-only",
+  });
+  swarms.push({ id: "s1", code: "SWARM-1", title: parent.title, status: "completed",
+    parent_task_id: parent.id, parent_task_code: parent.code, branches, progress: { total: 2, settled: 2, done: 2 } });
+  const items = [
+    { type: "userMessage", id: "u1", turnId: "run", content: "/swarm 帮我查一下两批预报为什么有差异" },
+    { type: "agentMessage", id: "plan", turnId: "run", phase: "commentary", text: "我会分两路查，先核对观测资料，再对照太阳风数据的处理方式。" },
+    { type: "mcpToolCall", id: "launch", turnId: "run", server: "jw", tool: "jw_bot_swarm_launch", status: "completed",
+      result: { content: [{ type: "text", text: JSON.stringify({ branches, swarm: swarms[0] }) }] } },
+    { type: "agentMessage", id: "a1", turnId: "run", phase: "final_answer",
+      text: "我把两项检查分别派给了两个会话。「观测资料」负责列出缺测时段（TASK-2），「太阳风」负责核对处理流程（TASK-3）。等两边都查完，我会回来汇总。" },
+    { type: "userMessage", id: "u2", turnId: "wake", content: wake.content },
+    { type: "mcpToolCall", id: "read", turnId: "wake", server: "jw", tool: "jw_bot_swarms", status: "inProgress" },
+  ];
+  const snapshot = { items, activeTurnId: "wake", turnStatuses: { run: "completed" } };
+  await page.route(`**/be/api/codex/threads/${botThreadId}`, route => route.fulfill({ json: snapshot }));
+  await page.goto("/?view=bot");
+  const chat = page.locator("[data-jw-chat-scroll-root]");
+  const bubbles = chat.getByTestId("bot-agent-bubble");
+  const dispatch = bubbles.filter({ hasText: "分别派给" });
+  await expect(dispatch.getByRole("link")).toHaveText(["TASK-2", "TASK-3"]);
+  await expect(dispatch.getByRole("link").first()).toHaveAttribute("href", `?view=tasks&taskId=${tasks[1].id}`);
+  await expect(chat.getByTestId("bot-task-activity")).toHaveCount(0);
+  await expect(chat.locator(".chat-user-message")).toHaveCount(1);
+  await expect(chat.getByRole("status").locator(".sr-only")).toHaveText("金乌正在输入");
+  const answer = { type: "agentMessage", id: "a2", turnId: "wake", phase: "final_answer", text: "差异来自采样时段。TASK-2 发现第二批少了两小时观测，太阳风数据的处理方式一致。" };
+  items.at(-1).status = "completed";
+  const emit = (...events) => page.evaluate(batch => {
+    for (const event of batch) window.events.onmessage({ data: JSON.stringify(event) });
+  }, events);
+  await emit({ type: "item.completed", item: items.at(-1) },
+    { type: "item.started", item: { ...answer, text: "" } },
+    { type: "message.delta", itemId: answer.id, delta: "差异来自采样时段。" });
+  const quotes = chat.getByTestId("bot-task-quote");
+  await expect(quotes).toHaveCount(2);
+  await expect(quotes.first()).toContainText("SWARM-1 · TASK-1");
+  await expect(quotes.first().getByRole("link")).toHaveAttribute("href", `?view=tasks&taskId=${tasks[0].id}`);
+  const quote = quotes.last();
+  await expect(quote).toContainText("SWARM-1 · TASK-1");
+  await expect(quote.getByRole("link")).toHaveAttribute("href", `?view=tasks&taskId=${tasks[0].id}`);
+  items.push(answer);
+  snapshot.activeTurnId = null;
+  snapshot.turnStatuses.wake = "completed";
+  await emit({ type: "item.completed", item: answer }, { type: "turn.completed", turnId: "wake", status: "completed" });
+  const report = bubbles.filter({ hasText: "差异来自" });
+  await expect(report.getByRole("link")).toHaveText(["TASK-2", /TASK-3.*复核/]);
+  await expect(chat).not.toContainText(/internal-only|金乌任务动态|全部完成|branch_0/);
+  await screenshot(page, "bot-swarm-reply");
+  await report.getByRole("link").last().press("Enter");
+  await expect(detail(page).getByRole("heading", { name: tasks[2].title })).toBeVisible();
+  await expect(page).toHaveURL(/view=bot/);
+  await quote.getByRole("link").click();
+  await expect(detail(page).getByRole("heading", { name: tasks[0].title })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/?view=bot");
+  await page.reload();
+  await page.evaluate(() => document.documentElement.classList.add("dark"));
+  await expect(quotes).toHaveCount(2);
+  await expect(report.getByRole("link")).toHaveCount(2);
+  expect(await chat.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await screenshot(page, "bot-swarm-mobile");
+  await report.getByRole("link").first().click();
+  await expect(detail(page).getByRole("heading", { name: observations.title })).toBeVisible();
 });
 
 test("task activity links open referenced tasks outside the chat too", async ({ page, context }) => {
@@ -457,7 +632,7 @@ test("bot streams into one bubble until a tool separates replies and keeps one f
   const bubbles = chat.getByTestId("bot-agent-bubble");
   const toggle = chat.getByRole("button", { name: /展开过程|收起过程/ });
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
-  await expect(chat.getByRole("status")).toHaveText("正在查看任务进度");
+  await expect(chat.getByRole("status")).toHaveText("金乌正在输入");
   expect(await page.evaluate(() => window.bubbleEntries.size)).toBe(0);
   await toggle.focus();
   const emit = (...events) => page.evaluate(batch => {
@@ -504,7 +679,7 @@ test("bot streams into one bubble until a tool separates replies and keeps one f
   snapshot.activeTurnId = null;
   snapshot.turnStatuses = { [turnId]: "completed" };
   await emit({ type: "item.completed", item: answer }, { type: "turn.completed", turnId, status: "completed" });
-  await expect(toggle).toContainText("已完成");
+  await expect(toggle).toHaveAccessibleName("展开过程");
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
   await expect(bubbles).toHaveText([...updates, answer.text]);
   await expect(chat.getByRole("button", { name: "重新生成回答" })).toHaveCount(1);

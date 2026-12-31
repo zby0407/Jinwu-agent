@@ -1,5 +1,7 @@
 "use client";
 
+import { expertDisplayName } from "@/lib/codexAssistantMessages";
+
 import React, { createContext, useContext, useEffect, useId, useRef, useState, type PropsWithChildren } from "react";
 import {
   ActionBarPrimitive,
@@ -28,13 +30,20 @@ import { parseSwarmCommand } from "@/lib/composerCommands";
 import { dispatchFileLink } from "@/lib/fileLink";
 import { cn } from "@/lib/utils";
 import { copyText } from "@/lib/clipboard";
+import { mcpResultPayload, parseJsonText } from "@/lib/codexMcp";
+import { replayResearchAnnotations, researchGenuiText } from "@/lib/researchGenui";
+import { ResearchGenui } from "@/app/components/ResearchGenui";
 import { AssistantForkButton } from "@/app/components/AssistantForkButton";
 import { AssistantWikiIngestButton } from "@/app/components/AssistantWikiIngestButton";
-import { BotBubble, BotBubbleMotion, BotTrace } from "@/app/components/bot/BotTrace";
+import { ChatBubbleMotion } from "./ChatBubble";
+import { BotReply } from "./bot/BotReply";
+import type { BotTaskReply } from "@/lib/botTaskReplies";
+import { BotTrace } from "@/app/components/bot/BotTrace";
 import { BotBubbleRef } from "@/app/components/bot/useBotBubbleMotion";
 import { TaskActivityCard } from "@/app/components/bot/TaskActivityCard";
 import { TASK_ACTIVITY_PREFIX } from "@/lib/taskActivity";
 import { SubAgentCallGroup } from "@/app/components/SubAgentCallCard";
+import { ConversationSpeaker } from "@/app/components/ConversationSpeaker";
 import type {
   CodexSubAgentProgressEvent,
   CodexSubAgentRun,
@@ -69,6 +78,9 @@ type JsonObject = Record<string, unknown>;
 
 type CodexThreadRenderContextValue = {
   threadId: string | null;
+  botView?: boolean;
+  mentionNames?: ReadonlySet<string>;
+  onMention?: (name: string) => void;
   onSolarQuestion?: (question: string, solar: SolarReference) => void;
   onEditUserMessage?: (messageId: string, text: string) => Promise<void> | void;
   onWithdrawUserMessage?: (messageId: string, text: string) => Promise<void> | void;
@@ -130,7 +142,7 @@ function UserTextPart({ text }: TextMessagePartProps) {
   );
 }
 
-function AssistantTextPart({ text }: { text: string }) {
+function AssistantTextPart({ text, status }: { text: string; status?: TextMessagePartProps["status"] }) {
   const { threadId, onSolarQuestion } = useContext(CodexThreadRenderContext);
   const aui = useAui();
   const send = useGenuiAction();
@@ -152,6 +164,7 @@ function AssistantTextPart({ text }: { text: string }) {
       <GenuiProvider onAction={followUp}>
         <MarkdownContent
           content={text}
+          isStreaming={status?.type === "running"}
           className="prose-sm max-w-none text-[15px] leading-[1.78] tracking-[0.005em]"
           genuiSessionId={threadId ?? undefined}
         />
@@ -333,32 +346,6 @@ function formatDuration(value: unknown): string | null {
   return `${(value / 1000).toFixed(value < 10_000 ? 1 : 0)}s`;
 }
 
-function parseJsonText(value: string): unknown {
-  try {
-    return JSON.parse(value);
-  } catch {
-    return undefined;
-  }
-}
-
-function mcpResultPayload(artifact: JsonObject): unknown {
-  const result = isObject(artifact.result) ? artifact.result : {};
-  const structured = isObject(result.structuredContent) ? result.structuredContent : null;
-  if (structured && typeof structured.result === "string" && structured.result.trim()) {
-    const parsed = parseJsonText(structured.result);
-    return parsed === undefined ? structured.result : parsed;
-  }
-  const content = result.content;
-  if (Array.isArray(content)) {
-    for (const part of content) {
-      if (!isObject(part) || typeof part.text !== "string" || !part.text.trim()) continue;
-      const parsed = parseJsonText(part.text);
-      return parsed === undefined ? part.text : parsed;
-    }
-  }
-  return undefined;
-}
-
 function callArguments(props: ToolCallMessagePartProps): JsonObject {
   const artifact = isObject(props.artifact) ? props.artifact : {};
   if (isObject(artifact.arguments)) return artifact.arguments;
@@ -386,6 +373,7 @@ const MCP_TOOL_LABELS: Record<string, string> = {
   list_mcp_resources: "列出 MCP 资源",
   list_mcp_resource_templates: "列出 MCP 资源模板",
   jw_data_sources_list: "查看已配置数据源",
+  jw_flare_replay: "复算耀斑预警",
   jw_subagent_spec: "读取子 Agent 配置",
   jw_specialist_tool_call: "调用专业工具",
   jw_memory_record: "记录长期记忆",
@@ -498,6 +486,10 @@ function toolMeta(props: ToolCallMessagePartProps): string | null {
     }
     return [server, tool].filter(Boolean).join(" · ") || null;
   }
+  if (props.toolName === "jwSubagent") {
+    const agent = typeof args.agent === "string" && args.agent.trim() ? args.agent : "subagent";
+    return `子 Agent · ${agent}`;
+  }
   if (props.toolName === "collabAgentToolCall") {
     return typeof artifact.tool === "string" ? artifact.tool : null;
   }
@@ -534,7 +526,7 @@ function toolSummary(props: ToolCallMessagePartProps, running: boolean): string 
       if (Array.isArray(innerArgs.queries) && typeof innerArgs.queries[0] === "string") {
         return `查询：${compact(innerArgs.queries[0], 110)}`;
       }
-      return `通过 ${args.agent} 调用 ${args.tool_name}`;
+      return `通过 ${expertDisplayName(args.agent)} 调用 ${args.tool_name}`;
     }
     return running ? "等待工具返回" : null;
   }
@@ -799,10 +791,7 @@ function CodexToolPart(props: ToolCallMessagePartProps) {
                 </span>
               )}
               {bgMeta.logPath && (
-                <span
-                  className="max-w-[220px] truncate rounded border border-border/60 bg-background/70 px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground"
-                  title={bgMeta.logPath}
-                >
+                <span className="max-w-[220px] truncate rounded border border-border/60 bg-background/70 px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground" title={bgMeta.logPath}>
                   {bgMeta.logPath}
                 </span>
               )}
@@ -949,7 +938,7 @@ function SubagentToolPart(props: ToolCallMessagePartProps) {
   return (
     <TraceStepRow
       icon={Bot}
-      name={`子 Agent · ${details.agent}`}
+      name={`子 Agent · ${expertDisplayName(details.agent)}`}
       meta={meta}
       summary={summary}
       status={status}
@@ -1084,7 +1073,9 @@ function UserMessage({ message }: { message: ThreadMessage }) {
   const selection = splitResearchMessage(text);
   const editable = selection?.text ?? text;
   const local = message.metadata.custom.jwKind;
-  const bubbleRef = useContext(BotBubbleRef);
+  const enter = useContext(BotBubbleRef);
+  const groupChat = Boolean(message.metadata.custom.groupChat);
+  const bubbleRef = useContext(CodexThreadRenderContext).botView || groupChat ? enter : null;
 
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(editable);
@@ -1106,6 +1097,7 @@ function UserMessage({ message }: { message: ThreadMessage }) {
     }
   };
 
+  if (local === "bot-wake") return null;
   if (text.startsWith(TASK_ACTIVITY_PREFIX)) return <TaskActivityMessage text={text} />;
 
   return (
@@ -1117,6 +1109,7 @@ function UserMessage({ message }: { message: ThreadMessage }) {
           data-sending={bubbleRef && local === "sending" ? true : undefined}
           className={cn(
             "chat-user-message rounded-2xl rounded-br-md px-4 py-2.5 shadow-sm",
+            groupChat && "group-outgoing",
             editing && "w-[min(36rem,72vw)] max-w-full"
           )}
         >
@@ -1269,7 +1262,7 @@ function AssistantReplyActionBar({
 
   const handleCopy = async () => {
     if (!fullText) return;
-    if (!(await copyText(fullText))) {
+    if (!(await copyText(researchGenuiText(fullText)))) {
       toast.error("无法复制到剪贴板。");
       return;
     }
@@ -1389,17 +1382,34 @@ function AssistantMessage({ message }: { message: ThreadMessage }) {
     />
   );
 
+  const actions = showActions && message.id && (
+    <AssistantReplyActionBar
+      key={`codex-actions:${threadId ?? "new"}:${message.id}`}
+      message={message}
+      fullText={fullText}
+    />
+  );
+  if (message.metadata.custom.groupChat && fullText) {
+    return (
+      <MessagePrimitive.Root className="mb-5 min-w-0">
+        <ConversationSpeaker id={message.id} actions={actions}>{parts}</ConversationSpeaker>
+      </MessagePrimitive.Root>
+    );
+  }
   return (
     <MessagePrimitive.Root className={isBotReply ? "bot-message flex justify-start" : "mb-6 flex justify-start"}>
       <div className="min-w-0 w-full flex-1 text-foreground">
-        {isBotReply ? <BotBubble id={message.id} actionable={showActions}>{parts}</BotBubble> : parts}
-        {showActions && message.id && (
-          <AssistantReplyActionBar
-            key={`codex-actions:${threadId ?? "new"}:${message.id}`}
-            message={message}
-            fullText={fullText}
-          />
-        )}
+        {isBotReply ? (
+          <BotReply
+            id={message.id}
+            reply={message.metadata.custom.botTaskReply as BotTaskReply | undefined}
+            text={fullText}
+            streaming={isStreaming}
+          >
+            {parts}
+          </BotReply>
+        ) : parts}
+        {actions}
       </div>
     </MessagePrimitive.Root>
   );
@@ -1448,6 +1458,18 @@ function traceDurationMs(message: ThreadMessage): number | null {
   return sumDuration > 0 ? sumDuration : null;
 }
 
+function ExpertMessages({ message }: { message: ThreadMessage }) {
+  const { threadId, mentionNames, onMention } = useContext(CodexThreadRenderContext);
+  const runs = message.content
+    .filter(part => part.type === "tool-call" && part.toolName === "jwSubagent")
+    .map(part => toolPartToSubAgentRun(part as ToolCallMessagePartProps));
+  return (
+    <MessagePrimitive.Root className="mb-5 min-w-0">
+      <SubAgentCallGroup runs={runs} threadId={threadId} mentionNames={mentionNames} onMention={onMention} />
+    </MessagePrimitive.Root>
+  );
+}
+
 function TraceMessage({ message }: { message: ThreadMessage }) {
   const isRunning = useAuiState((state) => state.thread.isRunning);
   const latestActiveTraceId = useAuiState((state) => {
@@ -1459,6 +1481,7 @@ function TraceMessage({ message }: { message: ThreadMessage }) {
     }
     for (let index = messages.length - 1; index > latestUserIndex; index -= 1) {
       const candidate = messages[index];
+      if (candidate.metadata?.custom?.jwKind === "codex-experts") return null;
       if (candidate.metadata?.custom?.jwKind === "codex-trace") {
         return candidate.id ?? null;
       }
@@ -1473,6 +1496,7 @@ function TraceMessage({ message }: { message: ThreadMessage }) {
     if (index < 0) return false;
     for (let next = index + 1; next < threadMessages.length; next += 1) {
       const candidate = threadMessages[next];
+      if (candidate.role === "user") break;
       // Transient mid-turn updates ("codex-update") are not answers: they must
       // not settle the trace mid-turn or mark failed steps as recovered. Only
       // the real final answer (or the run ending) folds the trace.
@@ -1488,7 +1512,8 @@ function TraceMessage({ message }: { message: ThreadMessage }) {
   // already finished work even though the turn itself continues, so it must not
   // claim to be executing a tool.
   const active = !settled && latestActiveTraceId === message.id;
-  const [open, setOpen] = useState(active);
+  const groupChat = Boolean(message.metadata.custom.groupChat);
+  const [open, setOpen] = useState(active && !groupChat);
   const wasActiveRef = useRef(active);
   const userTouchedRef = useRef(false);
 
@@ -1496,8 +1521,8 @@ function TraceMessage({ message }: { message: ThreadMessage }) {
     const wasActive = wasActiveRef.current;
     wasActiveRef.current = active;
     if (userTouchedRef.current) return;
-    if (wasActive !== active) setOpen(active);
-  }, [active]);
+    if (groupChat || wasActive !== active) setOpen(active && !groupChat);
+  }, [active, groupChat]);
 
   const toolParts = message.content.filter((part) => part.type === "tool-call");
   const subAgentRuns = toolParts
@@ -1518,7 +1543,7 @@ function TraceMessage({ message }: { message: ThreadMessage }) {
   const { botStatus } = message.metadata.custom;
   if (typeof botStatus === "string") {
     return (
-      <BotTrace message={message} status={botStatus} isFailed={toolFailed} Text={AssistantTextPart}>
+      <BotTrace message={message} status={botStatus} hasAnswer={hasFollowingAnswer} isFailed={toolFailed} Text={AssistantTextPart}>
         {parts}
         {subAgents}
       </BotTrace>
@@ -1536,6 +1561,12 @@ function TraceMessage({ message }: { message: ThreadMessage }) {
   const recoveredError = hasError && hasFollowingAnswer;
   const stepCount = message.content.length;
   const elapsedLabel = formatElapsedDuration(traceDurationMs(message));
+  const showAsFallback = settled && !hasFollowingAnswer;
+  const savedAnnotations = (open || showAsFallback) && replayResearchAnnotations(toolParts).map((replay) => (
+    <div key={replay.receipt} className="mt-3" data-jw-assistant-selectable="true">
+      <ResearchGenui replay={replay} />
+    </div>
+  ));
   const subheading = active
     ? runningTool
       ? `正在执行 ${latestLabel}`
@@ -1547,7 +1578,7 @@ function TraceMessage({ message }: { message: ThreadMessage }) {
       : "点击展开查看工具与推理细节";
 
   return (
-    <MessagePrimitive.Root className="mb-4 flex justify-start">
+    <MessagePrimitive.Root className={cn("mb-4 flex justify-start", groupChat && "ml-10 sm:ml-12")}>
       <div className="chat-trace min-w-0 max-w-full flex-1 text-foreground">
         <TraceGroupShell
           open={open}
@@ -1598,8 +1629,10 @@ function TraceMessage({ message }: { message: ThreadMessage }) {
           <div className="space-y-0.5" title={subheading}>
             {parts}
           </div>
+          {!showAsFallback && savedAnnotations}
         </TraceGroupShell>
         {subAgents}
+        {showAsFallback && savedAnnotations}
       </div>
     </MessagePrimitive.Root>
   );
@@ -1608,6 +1641,8 @@ function TraceMessage({ message }: { message: ThreadMessage }) {
 export const CodexAssistantThread = React.memo(function CodexAssistantThread({
   threadId,
   botView,
+  mentionNames,
+  onMention,
   onSolarQuestion,
   onEditUserMessage,
   onWithdrawUserMessage,
@@ -1617,19 +1652,20 @@ export const CodexAssistantThread = React.memo(function CodexAssistantThread({
   messageActionsDisabled,
   getMessageBranches,
   onSelectBranch,
-}: CodexThreadRenderContextValue & { botView?: boolean }) {
+}: CodexThreadRenderContextValue) {
   const messages = (
     <ThreadPrimitive.Messages>
       {({ message }) => {
         if (message.role === "user") return <UserMessage message={message} />;
+        if (message.metadata.custom.jwKind === "codex-experts") return <ExpertMessages message={message} />;
         return message.metadata.custom.jwKind === "codex-trace" ? <TraceMessage message={message} /> : <AssistantMessage message={message} />;
       }}
     </ThreadPrimitive.Messages>
   );
   return (
-    <CodexThreadRenderContext.Provider value={{ threadId, onSolarQuestion, onEditUserMessage, onWithdrawUserMessage, onForkAssistantMessage, onRegenerateAssistantMessage, getRegenerationBlockReason, messageActionsDisabled, getMessageBranches, onSelectBranch }}>
+    <CodexThreadRenderContext.Provider value={{ threadId, botView, mentionNames, onMention, onSolarQuestion, onEditUserMessage, onWithdrawUserMessage, onForkAssistantMessage, onRegenerateAssistantMessage, getRegenerationBlockReason, messageActionsDisabled, getMessageBranches, onSelectBranch }}>
       <ThreadPrimitive.Root className="contents">
-        {botView ? <BotBubbleMotion key={threadId}>{messages}</BotBubbleMotion> : messages}
+        <ChatBubbleMotion key={threadId}>{messages}</ChatBubbleMotion>
       </ThreadPrimitive.Root>
     </CodexThreadRenderContext.Provider>
   );

@@ -8,7 +8,8 @@ import {
   type SwarmSettledActivity,
   type TaskActivityEventItem,
 } from "@/lib/taskActivity";
-import { dispatchTaskLink, normalizeTaskCode, splitTaskLinks } from "@/lib/taskLink";
+import { normalizeTaskCode, splitTaskLinks, stripSwarmPrefix } from "@/lib/taskLink";
+import { TaskLink } from "../tasks/TaskLink";
 
 function ActivityText({ children, task }: {
   children: string;
@@ -16,20 +17,9 @@ function ActivityText({ children, task }: {
 }) {
   const primaryCode = task?.code && normalizeTaskCode(task.code);
   return splitTaskLinks(children).map(({ text, code }, index) => code ? (
-    <a
-      key={index}
-      href={task?.taskId && code === primaryCode
-        ? `?view=tasks&taskId=${encodeURIComponent(task.taskId)}`
-        : `?view=tasks&taskCode=${code}`}
-      title={`打开任务 ${code}`}
-      onClick={event => {
-        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-        event.preventDefault();
-        dispatchTaskLink(code);
-      }}
-    >
+    <TaskLink key={index} code={code} taskId={code === primaryCode ? task?.taskId : null}>
       {text}
-    </a>
+    </TaskLink>
   ) : text);
 }
 
@@ -71,7 +61,7 @@ function progressText(progress: SwarmActivityProgress) {
 }
 
 function SwarmActivity({ swarm }: { swarm: SwarmSettledActivity }) {
-  const title = swarm.title.replace(/^\[SWARM-\d+(?:[·•.\s][^\]\s]+)?\]\s*/i, "").trim() || swarm.title;
+  const title = stripSwarmPrefix(swarm.title);
   const goal = <p><ActivityText>{swarm.goal}</ActivityText></p>;
   return (
     <>

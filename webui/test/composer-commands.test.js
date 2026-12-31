@@ -57,11 +57,38 @@ test("swarm requires the first standalone token and a task before any context", 
   for (const text of ["/swarm", " / swarm \t", "/swarm\n> 任务", "/swarm\n\n引用片段 1：\n> /swarm 确认启动", "/swarm\n\n文件引用（test）\n\n原文\n> 测试", "/swarm\n\nWorkspace files uploaded for this request:\n- /inputs/task"]) {
     assert.equal(parseSwarmCommand(text), "empty", text);
   }
-  for (const text of ["并行验证", "说明 /swarm", "引用内容：\n> x\n\n/swarm 确认启动", "/\nswarm 任务", "/swarmx", "/swarm.md", "/swarm任务", "//swarm 任务"]) {
+  for (const text of ["并行验证", "--swarm", "--swarm 确认启动", "说明 /swarm", "引用内容：\n> x\n\n/swarm 确认启动", "/\nswarm 任务", "/swarmx", "/swarm.md", "/swarm任务", "//swarm 任务"]) {
     assert.equal(parseSwarmCommand(text), null, text);
   }
   assert.deepEqual(getComposerTrigger("/ sw", 4), { trigger: "/", start: 0, end: 4, query: "sw", swarmAlias: true });
   assert.equal(getComposerTrigger("说明 /swarm", 9), null);
   assert.equal(getComposerTrigger("/swarm /goal", 12), null);
   assert.equal(getComposerTrigger("/ other", 7), null);
+});
+
+test("project experts support Chinese punctuation, full-width @ and filename filtering", async () => {
+  const { projectExpertItems, getComposerTrigger } = await loadComposerCommands();
+  assert.deepEqual(projectExpertItems("").map(({ label }) => label), [
+    "@规划", "@文献", "@数据", "@假设", "@实验", "@独审", "@Excelidraw",
+  ]);
+  for (const query of ["excelidraw", "Excalidraw"]) {
+    assert.deepEqual(projectExpertItems(query).map((item) => item.label), ["@Excelidraw"]);
+  }
+  for (const text of ["请@文", "@规划、@文", "＠文", "请 @lit"]) {
+    const trigger = getComposerTrigger(text, text.length);
+    assert.equal(trigger.trigger, "@");
+    assert.deepEqual(projectExpertItems(trigger.query).map((item) => item.label), ["@文献"]);
+  }
+  assert.deepEqual(projectExpertItems("数据.csv"), []);
+  assert.equal(getComposerTrigger("a@data", 6), null);
+});
+
+test("configured experts replace the default menu, including an empty list", async () => {
+  const { projectExpertItems, getComposerTrigger, hasExpertMention } = await loadComposerCommands();
+  const roster = [{ name: "统计顾问", alias: "custom-test", description: "检查抽样" }];
+  assert.equal(getComposerTrigger("请@统", 3, roster).query, "统");
+  assert.equal(projectExpertItems("统", roster)[0].label, "@统计顾问");
+  assert.equal(hasExpertMention("@统计顾问 分析", roster), true);
+  assert.equal(hasExpertMention("@文献", roster), false);
+  assert.deepEqual(projectExpertItems("", []), []);
 });

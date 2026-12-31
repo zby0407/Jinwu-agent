@@ -31,6 +31,7 @@ import {
 } from "@/lib/tasks";
 import type { BotDeliverable, BotInfo, BotSwarmSummary } from "@/lib/bot";
 import { DISPATCH_STATE_LABELS, swarmBranchTone } from "@/lib/taskActivity";
+import { stripSwarmPrefix } from "@/lib/taskLink";
 import { TaskDetail } from "@/app/components/tasks/TaskDetail";
 import type { TaskDetailData } from "@/app/hooks/useWorkspaceTasks";
 import type { TaskAction } from "@/app/components/tasks/TaskDialogs";
@@ -57,11 +58,6 @@ const swarmStatusLabels: Record<BotSwarmSummary["status"], string> = {
 };
 
 const branchStateLabels: Record<string, string> = { ...railStatusLabels, ...DISPATCH_STATE_LABELS, finished_open: "待交付" };
-
-function stripSwarmPrefix(title: string): string {
-  const cleaned = title.replace(/^\[SWARM-\d+(?:[·•.\s][^\]\s]+)?\]\s*/i, "").trim();
-  return cleaned || title;
-}
 
 function ResearchTitle({ title }: { title: string }) {
   const split = title.indexOf("：") + 1;

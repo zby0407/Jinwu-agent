@@ -32,8 +32,10 @@ import {
 import {
   getComposerTrigger,
   goalCommandPrefix,
+  hasExpertMention,
   infoCommandPattern,
   parseSwarmCommand,
+  projectExpertItems,
   replaceComposerRange,
   swarmCommandPrefix,
 } from "@/lib/composerCommands";
@@ -44,6 +46,7 @@ import {
   type WorkspaceMentionFile,
 } from "@/lib/workspaceFileMentions";
 import { hasFileTransfer, transferredFiles } from "@/lib/composerFiles";
+import { useProjectExperts } from "@/app/hooks/useProjectExperts";
 import { useComposerUploads, type UploadedWorkspaceFile } from "@/app/hooks/useComposerUploads";
 import { GenuiProvider } from "@/app/components/GenuiProvider";
 import { ResearchDashboard } from "@/app/components/ResearchDashboard";
@@ -270,10 +273,10 @@ function ComposerTextarea({
       >
         {command && (
           <>
-            {text.slice(0, text.indexOf("/"))}
+            {text.slice(0, text.length - text.trimStart().length)}
             <span
               data-jw-composer-command
-              className="-ml-0.5 rounded-[5px] bg-sky-500/15 py-px pl-0.5 pr-px ring-1 ring-sky-600/40 dark:bg-sky-400/20 dark:ring-sky-300/50"
+              className="-ml-0.5 rounded-[5px] bg-blue-500/20 py-px pl-0.5 pr-px ring-1 ring-blue-500/50 dark:bg-blue-500/40 dark:ring-blue-300/70"
             >
               {command}
             </span>
@@ -469,6 +472,32 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     const [projectMenuOpen, setProjectMenuOpen] = useState(false);
     const projectMenuRef = useRef<HTMLDivElement | null>(null);
     const boundProjectId = projectIdFromWorkspacePath(workspaceDir);
+    const supportsExperts = !botView && !threadId?.startsWith("cronjob-");
+    const roster = useProjectExperts(supportsExperts);
+    const mentionNames = useMemo(
+      () => new Set(roster?.map(expert => expert.name)),
+      [roster]
+    );
+    const replyToExpert = useCallback((name: string) => {
+      const draft = textareaRef.current?.value ?? "";
+      if (!mentionNames.has(name)) return;
+      if (draft.trimStart().startsWith("/")) {
+        toast.info("当前草稿是命令，请先处理命令再回复专家。");
+        return;
+      }
+      const mention = "@" + name;
+      const next = draft.split(/\s+/).includes(mention)
+        ? draft
+        : (draft ? draft + (/\s$/.test(draft) ? "" : " ") : "") + mention + " ";
+      setComposerText(next);
+      setComposerCaret(next.length);
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (el?.value !== next) return;
+        el.focus();
+        el.setSelectionRange(next.length, next.length);
+      });
+    }, [mentionNames, setComposerText]);
     const displayedProjectId = boundProjectId ?? activeProjectId;
     const projectBindingFixed = Boolean(boundProjectId);
     const projectOptions = useMemo(
@@ -1293,7 +1322,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         const messageText = hasPendingFeedback
           ? buildFeedbackMessage({
               userText: rawTrimmed,
-              userTextFirst: swarm === "task",
+              userTextFirst: swarm === "task" || (supportsExperts && hasExpertMention(rawTrimmed, roster)),
               quotes: fb.quotes,
               textAnnotations: fb.textAnnotations,
               imageFeedbacks: fb.imageFeedbacks,
@@ -1359,6 +1388,8 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         isUploadingFiles,
         pendingFiles,
         setPendingFiles,
+        supportsExperts,
+        roster,
         modelOverride,
         modelRegistry.defaultEntry,
         pickerModels,
@@ -1483,11 +1514,12 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
 
     const activeComposerTrigger = useMemo(() => {
       if (!input) return null;
-      const trigger = getComposerTrigger(input, composerCaret);
+      const trigger = getComposerTrigger(input, composerCaret, roster);
       if (!trigger) return null;
       const tokenKey = `${trigger.trigger}:${trigger.start}:${trigger.query}`;
       return commandMenuClosedToken === tokenKey ? null : trigger;
-    }, [commandMenuClosedToken, composerCaret, input]);
+    }, [commandMenuClosedToken, composerCaret, input, roster]);
+    const showSwarmHint = emptySwarm && (!activeComposerTrigger || activeComposerTrigger.query.toLowerCase() === "swarm");
 
     const slashCommandItems = useMemo<ComposerMenuItem[]>(() => {
       const usable: ComposerMenuItem[] = [
@@ -1506,7 +1538,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         { id: "/status", label: "/status", group: "Codex 命令", description: "查看当前会话状态" },
         { id: "/agents", label: "/agents", group: "Codex 命令", description: "打开 Agent 面板", disabled: !onShowAgents },
         { id: "/new", label: "/new", group: "Codex 命令", description: "在同一工作区开始新会话" },
-        { id: "/mention", label: "/mention", group: "Codex 命令", description: "打开工作区文件提示" },
+        { id: "/mention", label: "/mention", group: "Codex 命令", description: supportsExperts ? "邀请专家或引用工作区文件" : "引用工作区文件" },
         { id: "/stop", label: "/stop", group: "Codex 命令", description: "停止当前轮次", disabled: !running },
       ];
       const webCommandCandidates = [
@@ -1569,7 +1601,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         disabled: true,
       }));
       return [...usable, ...webCommandCandidates, ...terminalOnly];
-    }, [running, onShowAgents, threadId]);
+    }, [running, onShowAgents, threadId, supportsExperts]);
 
     const commandItems = useMemo<ComposerMenuItem[]>(() => {
       if (!activeComposerTrigger) return [];
@@ -1581,8 +1613,9 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
           return !query || item.label.toLowerCase().includes(query) || item.description.toLowerCase().includes(query);
         });
       }
+      const experts = supportsExperts && !parseSwarmCommand(input) ? projectExpertItems(query, roster) : [];
       if (workspaceMentionLoading) {
-        return [{
+        return [...experts, {
           id: "loading",
           label: "@…",
           group: "工作区文件",
@@ -1590,13 +1623,13 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
           disabled: true,
         }];
       }
-      return filterWorkspaceMentionFiles(workspaceMentionFiles, activeComposerTrigger.query).map((file) => ({
+      return [...experts, ...filterWorkspaceMentionFiles(workspaceMentionFiles, activeComposerTrigger.query).map((file) => ({
         id: `file:${file.path}`,
         label: formatWorkspaceFileMention(file.path),
         group: "工作区文件",
         description: `${file.ext || "file"} · ${formatFileSize(file.size)}`,
-      }));
-    }, [activeComposerTrigger, input, slashCommandItems, workspaceMentionFiles, workspaceMentionLoading]);
+      }))];
+    }, [activeComposerTrigger, input, slashCommandItems, supportsExperts, roster, workspaceMentionFiles, workspaceMentionLoading]);
 
     useEffect(() => {
       setCommandMenuIndex(0);
@@ -1648,17 +1681,18 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       setComposerText(next);
       setComposerCaret(caret);
       requestAnimationFrame(() => {
-        textareaRef.current?.focus();
-        textareaRef.current?.setSelectionRange(caret, caret);
+        if (textareaRef.current?.value !== next || textareaRef.current.selectionStart !== textareaRef.current.selectionEnd) return;
+        textareaRef.current.focus();
+        textareaRef.current.setSelectionRange(caret, caret);
       });
     }, [activeComposerTrigger, input, setComposerText]);
 
     const selectComposerCommand = useCallback((item: ComposerMenuItem, options?: { submit?: boolean }) => {
       if (item.disabled || !activeComposerTrigger) return;
       if (activeComposerTrigger.trigger === "@") {
-        if (!item.id.startsWith("file:")) return;
-        const path = item.id.slice("file:".length);
-        replaceActiveComposerToken(`${formatWorkspaceFileMention(path)} `);
+        if (item.id.startsWith("expert:") || item.id.startsWith("file:")) {
+          replaceActiveComposerToken(`${item.label} `);
+        }
         return;
       }
 
@@ -1766,7 +1800,8 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
           e.preventDefault();
           return;
         }
-        if (activeComposerTrigger) {
+        // Keep the completion shortcut when the exact command replaces the menu.
+        if (activeComposerTrigger && (!showSwarmHint || e.key === "Enter" || e.key === "Tab")) {
           if (e.key === "Escape") {
             e.preventDefault();
             setCommandMenuClosedToken(`${activeComposerTrigger.trigger}:${activeComposerTrigger.start}:${activeComposerTrigger.query}`);
@@ -1780,9 +1815,10 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
             });
             return;
           }
-          if (e.key === "Enter" || e.key === "Tab") {
-            e.preventDefault();
+          if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
             const item = commandItems[Math.min(commandMenuIndex, commandItems.length - 1)];
+            if (activeComposerTrigger.trigger === "@" && (!item || item.disabled)) return;
+            e.preventDefault();
             if (item) selectComposerCommand(item, { submit: e.key === "Enter" });
             return;
           }
@@ -1829,6 +1865,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         solar,
         paper,
         emptySwarm,
+        showSwarmHint,
         selectComposerCommand,
         submitMessageText,
       ]
@@ -2268,7 +2305,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
             ? "关于这篇论文，你想问什么？"
             : isLoading
             ? botView ? "本轮结束后发送…" : "输入后续消息，将在当前轮次完成后发送…"
-            : "向金乌提问……"
+            : supportsExperts ? "金乌会按需邀请专家，也可用 @ 指定专家或引用文件" : "向金乌提问……"
         }
         className="font-inherit max-h-[45vh] min-h-11 w-full resize-none overflow-y-auto border-0 bg-transparent text-foreground outline-none placeholder:text-secondary focus:border-transparent focus:shadow-none focus:outline-none focus:ring-0 focus:ring-offset-0 disabled:cursor-not-allowed"
         rows={1}
@@ -2278,7 +2315,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       <ComposerPrimitive.Cancel
         disabled={isStopping}
         aria-label={isStopping ? "正在停止生成" : "停止生成"}
-        className="inline-flex items-center justify-center rounded-full p-0 transition-all hover:scale-105 active:scale-95 disabled:cursor-not-allowed"
+        className="inline-flex items-center justify-center rounded-full p-0 transition-transform active:scale-95 disabled:cursor-not-allowed"
       >
         <Square size={12} fill="currentColor" />
       </ComposerPrimitive.Cancel>
@@ -2405,6 +2442,8 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                   <CodexAssistantThread
                     threadId={threadId}
                     botView={botView}
+                    mentionNames={mentionNames}
+                    onMention={replyToExpert}
                     onSolarQuestion={stageSolarQuestion}
                     getMessageBranches={getMessageBranches}
                     onSelectBranch={selectBranch}
@@ -2450,7 +2489,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
 
         <div
           ref={composerDockRef}
-          className={botView ? "bot-composer-dock" : "relative flex-shrink-0 bg-transparent"}
+          className={cn("chat-composer-dock", botView && "bot-composer-dock")}
         >
           {threadId && visible !== false && !isThreadLoading && (
             <BackgroundCommandFloat
@@ -3002,7 +3041,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
               </div>
             )}
             <ComposerPrimitive.Root className="relative flex flex-col [container-type:inline-size]">
-              {activeComposerTrigger && (
+              {!showSwarmHint && activeComposerTrigger && (activeComposerTrigger.trigger !== "@" || commandItems.length > 0) && (
                 <ComposerCommandMenu
                   items={commandItems}
                   activeIndex={Math.min(commandMenuIndex, Math.max(commandItems.length - 1, 0))}
@@ -3010,9 +3049,9 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                   onSelect={selectComposerCommand}
                 />
               )}
-              {emptySwarm && !activeComposerTrigger && (
+              {showSwarmHint && (
                 <p role="status" className="px-4 pt-2 text-xs text-muted-foreground">
-                  请填写研究任务，例如 /swarm 比较两种耀斑预报方法。审阅方案后可发送 /swarm 确认启动。
+                  已识别 /swarm，请在空格后输入任务。
                 </p>
               )}
               <PendingAnnotationsBar

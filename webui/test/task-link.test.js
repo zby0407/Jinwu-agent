@@ -6,7 +6,17 @@ import {
   parseTaskLinkHref,
   rehypeTaskLinks,
   splitTaskLinks,
+  stripSwarmPrefix,
 } from "../src/lib/taskLink.ts";
+
+test("generated labels keep the task and human title without the internal swarm key", () => {
+  assert.equal(stripSwarmPrefix("[SWARM-2] 稳健性对比"), "稳健性对比");
+  assert.equal(stripSwarmPrefix("[SWARM-2·mean_shift] 平均数变化"), "平均数变化");
+  assert.equal(stripSwarmPrefix("TASK-11 [SWARM-2·mean_shift] 平均数变化"), "TASK-11 平均数变化");
+  for (const title of ["[SWARM-2]", "[实验] 标题", "复核 [SWARM-2] 的结论"]) {
+    assert.equal(stripSwarmPrefix(title), title);
+  }
+});
 
 test("splitTaskLinks preserves text around multiple references and skips invalid codes", () => {
   const text = "跟进TASK-9、task-02和 TASK 3；subtask-4、/task-5、task-0、TASK-1000000 不跳转";

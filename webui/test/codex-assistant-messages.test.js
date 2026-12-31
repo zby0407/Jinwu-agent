@@ -536,3 +536,51 @@ test("extractCodexSubAgentRuns extracts both native and MCP sub-agent runs with 
   assert.equal(runs[1].status, "running");
   assert.equal(runs[1].native, false);
 });
+
+test("keeps the original chat order and each speaker when reopening a collaborative turn", async () => {
+  const { codexItemsToThreadMessages } = await loadConverter();
+  const items = [
+    { type: "userMessage", id: "question", content: "比较研究进展" },
+    { type: "agentMessage", id: "intro", phase: "commentary", text: "我请文献核对。" },
+    { type: "commandExecution", id: "check", command: "check", status: "completed" },
+    { type: "collabAgentToolCall", id: "spawn", tool: "spawnAgent", receiverThreadIds: ["papers"],
+      prompt: "JINWU_SPECIALIST:research-agent\n金乌邀请 @文献\n核对证据" },
+    { type: "collabAgentToolCall", id: "wait", tool: "wait", receiverThreadIds: ["papers"],
+      agentsStates: { papers: { status: "completed", message: "已核对。" } } },
+    { type: "agentMessage", id: "summary", phase: "final_answer", text: "汇总" },
+    { type: "userMessage", id: "next", content: "谢谢" },
+    { type: "agentMessage", id: "answer", phase: "final_answer", text: "不客气" },
+  ];
+  const messages = codexItemsToThreadMessages(items);
+  assert.deepEqual(messages.map(m => m.metadata?.custom?.jwKind), [
+    undefined, "codex-update", "codex-trace", "codex-experts", undefined, undefined, undefined,
+  ]);
+  assert.deepEqual(messages.map(m => !!m.metadata?.custom?.groupChat), [true,true,true,true,true,false,false]);
+  assert.equal(messages[3].content[0].result.result.result, "已核对。");
+  assert.deepEqual(messages[2].content.map(p => p.toolName), ["commandExecution"]);
+  const bot = codexItemsToThreadMessages(items, [], null, { turnStatuses: {}, waiting: false });
+  assert.ok(bot.every(m => !m.metadata?.custom?.groupChat));
+});
+
+test("partial waits, failures and close receipts cannot misattribute another expert's words", async () => {
+  const { extractCodexSubAgentRuns } = await loadConverter();
+  const spawn = { type: "collabAgentToolCall", id: "invite", tool: "spawnAgent",
+    prompt: "JINWU_SPECIALIST:research-agent\n金乌邀请 @文献\n核对", receiverThreadIds: ["a", "b"] };
+  const wait = { ...spawn, id: "wait", tool: "wait", agentsStates: { b: { status: "completed", message: "B 的结论" } } };
+  const [a,b] = extractCodexSubAgentRuns([spawn,wait]);
+  assert.equal(a.status, "running");
+  assert.equal(a.resultText, "");
+  assert.equal(b.resultText, "B 的结论");
+  const close = { ...wait, id: "close", tool: "closeAgent",
+    agentsStates: { b: { status: "shutdown" }, a: { status: "errored", message: "任务中断" } } };
+  const [stopped,done] = extractCodexSubAgentRuns([spawn,wait,close]);
+  assert.equal(stopped.status, "failed");
+  assert.equal(stopped.resultText, "");
+  assert.equal(done.status, "completed");
+  assert.equal(done.resultText, "B 的结论");
+  const [hydrated] = extractCodexSubAgentRuns([{ ...spawn, childItemsByThreadId: {
+    a: [{type: "agentMessage", phase: "final_answer", text: "已返回", completedAtMs: 42}]
+  }}]);
+  assert.equal(hydrated.status, "completed");
+  assert.equal(hydrated.resultText, "已返回");
+});
