@@ -293,7 +293,7 @@ function InteractiveTelemetryChart({
       <svg
         ref={svgRef}
         viewBox={`0 0 ${width} ${height}`}
-        className="block w-full cursor-crosshair select-none text-muted-foreground"
+        className="block w-full select-none text-muted-foreground"
         role="img"
         aria-label="空间天气交互式实时监测曲线"
         onPointerMove={(ev) => {
@@ -449,6 +449,9 @@ export function TelemetryModal({
   }, [clear, editing, setEditing]);
 
   const showInteractive = hasLive && !preferArchive;
+  // Reserve room for wrapped range actions so the centered chart stays put during a drag.
+  const rangeBar = "mt-3 flex min-h-8 items-center gap-2 max-[880px]:min-h-[66px] max-sm:min-h-[74px]";
+  const compactActions = "max-[375px]:[&>button]:!px-1 max-[375px]:[&>button]:!text-[11px]";
   const archiveUrl = plotImageSrc(instrument, date);
   const isPlotBroken = plotFailed === archiveUrl;
 
@@ -506,7 +509,11 @@ export function TelemetryModal({
               {showInteractive ? `归档日 ${ymdToIso(date)}` : formatChineseDate(date)}
             </span>
           </div>
-          <div className="ml-auto flex flex-wrap items-center gap-1.5">
+          <div className={cn(
+            "ml-auto flex flex-wrap items-center gap-1.5",
+            showInteractive && "max-md:basis-full max-md:justify-end",
+            showInteractive && compactActions
+          )}>
             {!range && (!showInteractive || live) && actions}
             <div className="sm-well sm-stepper-group">
               <button
@@ -648,7 +655,7 @@ export function TelemetryModal({
             <div
               role="group"
               aria-label={selected ? "已选时段" : "当前窗口"}
-              className="mt-3 flex min-h-8 flex-wrap items-center justify-between gap-2"
+              className={cn(rangeBar, "flex-wrap justify-between")}
             >
               <div className="flex items-center gap-2 text-xs font-semibold tabular-nums text-sky-800 dark:text-sky-300">
                 <Clock className="size-4 shrink-0" aria-hidden="true" />
@@ -665,13 +672,13 @@ export function TelemetryModal({
                   </button>
                 )}
               </div>
-              <div className="flex flex-wrap items-center gap-1.5 max-sm:[&>button]:!px-2">
+              <div className={cn("flex flex-wrap items-center gap-1.5 max-sm:[&>button]:!px-2", compactActions)}>
                 {selected && covered && <button type="button" className="sm-key" onClick={zoom}>放大选区</button>}
                 {actions}
               </div>
             </div>
           ) : showInteractive && live && (
-            <div className="mt-3 flex min-h-8 items-center gap-2 text-xs text-muted-foreground">
+            <div className={cn(rangeBar, "text-xs text-muted-foreground")}>
               <Clock className="size-4 shrink-0" aria-hidden="true" />
               在曲线上横向拖动选择时段，可收藏、批注或询问 Agent
             </div>

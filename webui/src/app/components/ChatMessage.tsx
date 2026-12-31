@@ -29,6 +29,7 @@ import {
 } from "@/app/utils/utils";
 import { cn } from "@/lib/utils";
 import { copyText } from "@/lib/clipboard";
+import { researchGenuiText } from "@/lib/researchGenui";
 import { toast } from "sonner";
 import { parseResearchTerminalMessage } from "@/lib/researchReviewTerminal";
 import { AssistantForkButton } from "@/app/components/AssistantForkButton";
@@ -252,14 +253,14 @@ export const ChatMessage = React.memo<ChatMessageProps>(
     }, [copiedIdentity, copied]);
     const handleCopy = useCallback(async () => {
       if (!messageContent) return;
-      if (await copyText(messageContent)) {
+      if (await copyText(isUser ? messageContent : researchGenuiText(messageContent))) {
         setCopied(true);
         if (copyResetTimer.current) clearTimeout(copyResetTimer.current);
         copyResetTimer.current = setTimeout(() => setCopied(false), 2000);
       } else {
         toast.error("无法复制到剪贴板。");
       }
-    }, [messageContent]);
+    }, [isUser, messageContent]);
     const [expandedSubAgents, setExpandedSubAgents] = useState<
       Record<string, boolean>
     >({});

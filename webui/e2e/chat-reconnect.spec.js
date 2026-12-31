@@ -219,6 +219,7 @@ async function installBackend(
     extraThreads = 0,
     threadTitle = "隔离回放测试",
     threadActions = false,
+    researchJobs = [],
     threadStatus = "idle",
     canonicalThreadId = null,
     editResponseThreadId = null,
@@ -566,6 +567,7 @@ async function installBackend(
       if (method === "GET" && apiPath === `/api/codex/threads/${THREAD_ID}`) {
         return json({
           thread: { reasoningEffort: efforts.get(THREAD_ID) },
+          researchJobs,
           messages: [],
           items: regenerationFlow ? CODEX_REGENERATION_ITEMS : currentCodexItems,
           turnStatuses: {
@@ -1028,6 +1030,262 @@ test("codex ignores a branch selection response after starting a new conversatio
   await expect(page.getByRole("button", { name: "下一个回答版本", exact: true })).toHaveCount(0);
   await expect(page.getByText("过期分支回答", { exact: true })).toHaveCount(0);
   expect(backend.observed.unexpected).toEqual([]);
+});
+
+const researchReply = [
+  "M+ 首发预警建议先保留通量统计，下一轮单独验证磁场信息的增量。",
+  "",
+  "```genui",
+  JSON.stringify({
+    type: "research",
+    scope: "exploratory",
+    diagnosis: {
+      summary: "加入分钟序列后，整体 TSS 略升，首发命中却从 25 次降到 22 次。",
+      detail: "共 73 次可评估首发。TSS 增量为 0.014，95% 区间跨过零。",
+    },
+    hypotheses: [
+      { summary: "报警阈值没有跟上活动水平的变化。", detail: "固定模型，按活动阶段比较相同误报上限下的检出率。" },
+      { summary: "全日面通量缺少局地磁场演化信息。", detail: "保持签发窗口不变，仅增加活动区磁场变化率。" },
+    ],
+    lineage: {
+      summary: "沿用 TASK-3 的 XRS 分钟观测，按 NOAA 合并目录重新标注。",
+      detail: "7,428 个窗口符合覆盖要求。历史测试期已查看，不能当成新盲测。",
+    },
+    decision: {
+      summary: "优先对比通量基线与加入 SHARP 磁场参数的模型。",
+      detail: "同等误报代价下比较提前 12 小时命中数。若没有稳定增益，暂不扩大图像实验。",
+    },
+  }),
+  "```",
+].join("\n");
+
+test("research GenUI renders expandable evidence in history and copies readable annotations", async ({ page, baseURL }) => {
+  await page.setViewportSize({ width: 1280, height: 920 });
+  const backend = await installBackend(page, baseURL, {
+    codex: true,
+    threadTitle: "全日面耀斑预测复核",
+    codexItems: [
+      { ...CODEX_ITEMS[0], content: [{ type: "text", text: "这轮耀斑预测效果怎么样？下一步怎么优化？" }] },
+      { ...CODEX_ITEMS[3], text: researchReply },
+    ],
+  });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: async (text) => { window.copiedResearch = text; } },
+    });
+  });
+  await page.goto(`/?threadId=${THREAD_ID}`);
+  const section = page.getByRole("region", { name: "科研标注" });
+  for (const label of ["主动诊断", "竞争性假设", "实验继承", "自主决策", "探索性分析"]) {
+    await expect(section.getByText(label, { exact: true })).toBeVisible();
+  }
+  await expect(section.locator("iframe")).toHaveCount(0);
+  await expect(section.getByText(/95% 区间/)).toHaveCount(0);
+  await section.getByRole("button", { name: "展开依据" }).click();
+  await expect(section.getByText(/95% 区间/)).toBeVisible();
+  await expect(section.getByText(/如何区分/)).toHaveCount(2);
+  await expect(section.getByText(/判断标准/)).toBeVisible();
+  if (process.env.RESEARCH_SCREENSHOTS) {
+    await page.screenshot({ path: `${process.env.RESEARCH_SCREENSHOTS}/research-desktop.png` });
+  }
+  await section.getByRole("button", { name: "收起依据" }).click();
+  await page.getByRole("button", { name: "复制消息", exact: true }).last().click();
+  await expect.poll(() => page.evaluate(() => window.copiedResearch)).toContain("自主决策：");
+  const copied = await page.evaluate(() => window.copiedResearch);
+  expect(copied).toContain("历史测试期已查看");
+  expect(copied).not.toContain("```genui");
+  await page.reload();
+  await expect(section).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(section).toBeVisible();
+  await expect.poll(() => section.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  if (process.env.RESEARCH_SCREENSHOTS) {
+    await section.screenshot({ path: `${process.env.RESEARCH_SCREENSHOTS}/research-mobile.png` });
+    await page.evaluate(() => document.documentElement.classList.add("dark"));
+    await section.screenshot({ path: `${process.env.RESEARCH_SCREENSHOTS}/research-dark.png` });
+  }
+  expect(backend.observed.submissions).toEqual([]);
+  expect(backend.observed.unexpected).toEqual([]);
+});
+
+test("research GenUI waits for complete structured text when streaming", async ({ page, baseURL }) => {
+  const item = {
+    type: "agentMessage", id: "research-live", turnId: "codex-turn-live",
+    phase: "final_answer", text: researchReply.slice(0, researchReply.indexOf("25 次")), status: "inProgress",
+  };
+  const backend = await installBackend(page, baseURL, {
+    codex: true,
+    codexActiveTurnId: item.turnId,
+    codexItems: [CODEX_STREAMING_ITEMS[0], item],
+    codexEvents: [{ type: "item.completed", item: { ...item, status: "completed", completedAtMs: 4, text: researchReply } }],
+  });
+  await page.goto(`/?threadId=${THREAD_ID}`);
+  await expect(page.getByText("正在整理科研标注…")).toBeVisible();
+  await expect(page.getByText(/"diagnosis":/)).toHaveCount(0);
+  backend.releaseCodexEvents();
+  await expect(page.getByRole("region", { name: "科研标注" })).toHaveCount(1);
+  await expect(page.getByText("正在整理科研标注…")).toHaveCount(0);
+});
+
+test("research GenUI shows TASK-4 replay evidence outside a collapsed Codex trace without an AI answer", async ({ page, baseURL }) => {
+  await page.setViewportSize({ width: 1280, height: 960 });
+  const receipt = "32bc7941ac520a60".repeat(4);
+  const payload = {
+    status: "ok",
+    receipt_sha256: receipt,
+    research_genui: {
+      type: "research",
+      scope: "exploratory",
+      diagnosis: {
+        summary: "加入分钟序列后，整体 TSS 略升，但 M+ 首发命中从 25 次降到 22 次。",
+        detail: "两种模型使用相同的 73 次可评估首发事件。",
+        evidence: "diagnostics.m.episodes · 25/73 → 22/73",
+      },
+      hypotheses: [
+        {
+          summary: "分钟序列能稳定提高整体 TSS。", status: "inconclusive",
+          detail: "配对月度差值的 95% 区间跨过零。",
+          evidence: "diagnostics.m.paired_vs_flux.tss · ΔTSS = +0.014",
+        },
+        {
+          summary: "分钟序列能检出更多首发事件。", status: "unsupported",
+          detail: "在本轮报警阈值下，命中数减少了 3 次。仅为本样本计数，不代表泛化。",
+          evidence: "diagnostics.m.episodes.models",
+        },
+      ],
+      lineage: {
+        summary: "沿用 TASK-3 的 XRS 分钟观测，按 NOAA 合并目录重新标注。",
+        detail: "7,428 个窗口符合覆盖要求。历史测试期已查看，不能当成新盲测。",
+        evidence: "parent_sha256, input_sha256, boundaries_utc",
+      },
+      decision: {
+        summary: "建议固定通量统计，仅增加过去 24 小时同级事件指示量。",
+        detail: "仅当 M+ 首发命中增加、TSS 差的区间下界大于零且误报不超上限时保留候选。建议不构成下一轮授权。",
+        evidence: "diagnostics.m.episodes, paired_vs_flux, pofd_cap",
+      },
+    },
+  };
+  const replay = {
+    type: "mcpToolCall", id: "replay-task-4", turnId: "codex-turn-1",
+    server: "jw", tool: "jw_flare_replay", status: "completed", completedAtMs: 3,
+    result: { structuredContent: { result: JSON.stringify(payload) } },
+  };
+  const backend = await installBackend(page, baseURL, {
+    codex: true,
+    threadTitle: "TASK-4 · 全日面耀斑预警复算",
+    codexItems: [
+      { ...CODEX_ITEMS[0], content: [{ type: "text", text: "复算 TASK-4：分钟序列改善了 M+ 首发预警吗？" }] },
+      replay,
+      { ...replay, id: "replay-task-4-retry" },
+    ],
+  });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: async (text) => { window.copiedResearch = text; } },
+    });
+  });
+  await page.goto(`/?threadId=${THREAD_ID}`);
+  const section = page.getByRole("region", { name: "科研标注" });
+  await expect(page.getByRole("button", { name: /执行轨迹/ })).toHaveAttribute("aria-expanded", "false");
+  await expect(section).toHaveCount(1);
+  for (const text of ["程序复算", "探索性分析", "非独立验证", receipt.slice(0, 12), "尚无定论", "未获支持"]) {
+    await expect(section.getByText(text, { exact: true })).toBeVisible();
+  }
+  await expect(section.getByText(/diagnostics\.m\.episodes/)).toHaveCount(0);
+  await section.getByRole("button", { name: "展开依据" }).click();
+  await expect(section.getByText(/25\/73 → 22\/73/)).toBeVisible();
+  await expect(section.getByText(/ΔTSS = \+0\.014/)).toBeVisible();
+  if (process.env.RESEARCH_SCREENSHOTS) {
+    await page.screenshot({ path: `${process.env.RESEARCH_SCREENSHOTS}/research-replay.png` });
+  }
+  await section.getByRole("button", { name: "收起依据" }).click();
+  await section.getByRole("button", { name: "复制标注" }).click();
+  await expect.poll(() => page.evaluate(() => window.copiedResearch)).toContain(receipt);
+  const copied = await page.evaluate(() => window.copiedResearch);
+  expect(copied).toContain("未获支持");
+  expect(copied).toContain("diagnostics.m.paired_vs_flux.tss · ΔTSS = +0.014");
+  await page.reload();
+  await expect(section).toHaveCount(1);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(() => section.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  if (process.env.RESEARCH_SCREENSHOTS) {
+    await section.screenshot({ path: `${process.env.RESEARCH_SCREENSHOTS}/research-replay-mobile.png` });
+  }
+  expect(backend.observed.submissions).toEqual([]);
+  expect(backend.observed.unexpected).toEqual([]);
+});
+
+test("research GenUI keeps notes inert and preserves ordinary sandboxed diagrams", async ({ page, baseURL }) => {
+  const summary = '<button data-genui-prompt="不应提交">只作为文字</button>';
+  const text = [
+    "这是一条复核意见。",
+    "```genui",
+    JSON.stringify({ type: "research", scope: "review", lineage: { summary, detail: "只读复核" } }),
+    "```",
+    "",
+    "```genui",
+    "<!-- title: 普通图解 -->",
+    "<strong>光球层</strong>",
+    "```",
+  ].join("\n");
+  const backend = await installBackend(page, baseURL, {
+    codex: true,
+    codexItems: [CODEX_ITEMS[0], { ...CODEX_ITEMS[3], text }],
+  });
+  await page.goto(`/?threadId=${THREAD_ID}`);
+  const section = page.getByRole("region", { name: "科研标注" });
+  await expect(section.getByText(summary)).toBeVisible();
+  await expect(section.locator("[data-genui-prompt]")).toHaveCount(0);
+  await expect(section.getByText("自主决策")).toHaveCount(0);
+  const visual = page.locator('iframe[title="普通图解"]');
+  await expect(visual).toHaveAttribute("sandbox", "allow-scripts");
+  await expect(visual.contentFrame().getByText("光球层")).toBeVisible();
+  expect(backend.observed.mutations).toEqual([]);
+});
+
+test("research GenUI keeps saved tool annotations with the trace when there is an answer", async ({ page, baseURL }) => {
+  const annotation = JSON.parse(researchReply.split("```genui\n")[1].split("\n```")[0]);
+  for (const item of annotation.hypotheses) item.status = "untested";
+  const record = { status: "ok", receipt_sha256: "a".repeat(64), research_genui: annotation };
+  const tool = {
+    type: "mcpToolCall", id: "saved-result", turnId: "codex-turn-1",
+    server: "jw", tool: "jw_flare_replay", status: "completed", completedAtMs: 3,
+    result: { structuredContent: { result: JSON.stringify(record) } },
+  };
+  const text = "这次多报对了 4 次首发，也多出了 89 个误报窗口。";
+  await installBackend(page, baseURL, {
+    codex: true,
+    codexItems: [CODEX_ITEMS[0], tool, { ...CODEX_ITEMS[3], text, phase: "final_answer" }],
+  });
+  await page.goto(`/?threadId=${THREAD_ID}`);
+  await expect(page.getByText(text)).toBeVisible();
+  const annotations = page.getByRole("region", { name: "科研标注" });
+  await expect(annotations).toHaveCount(0);
+  const trace = page.getByRole("button", { name: /执行轨迹/ });
+  await trace.click();
+  await expect(annotations).toHaveCount(1);
+  await trace.click();
+  await expect(annotations).toHaveCount(0);
+  await expect(page.getByText(text)).toBeVisible();
+});
+
+test("research GenUI renders only the visual the author chose and skips empty fences", async ({ page, baseURL }) => {
+  const text = [
+    "```genui", "   ", "```", "",
+    "```genui", "<figure data-title='多报对的代价'><strong style='color:#bbb;background:#ccc'>多命中 4 次</strong><svg><circle r='4'><title>原方案的数值</title></circle></svg><figcaption style='color:#eee;background:#111'>同时多出 89 个误报窗口</figcaption></figure>", "```",
+  ].join("\n");
+  await installBackend(page, baseURL, {
+    codex: true,
+    codexItems: [CODEX_ITEMS[0], { ...CODEX_ITEMS[3], text }],
+  });
+  await page.goto(`/?threadId=${THREAD_ID}`);
+  const frame = page.locator('iframe[sandbox="allow-scripts"]');
+  await expect(frame).toHaveCount(1);
+  await expect(frame).toHaveAttribute("title", "多报对的代价");
+  await expect(frame.contentFrame().getByText("多命中 4 次")).toBeVisible();
+  await expect(frame.contentFrame().getByText("多命中 4 次")).toHaveCSS("color", "rgb(0, 0, 0)");
+  await expect(frame.contentFrame().locator("figcaption")).toHaveCSS("color", "rgb(238, 238, 238)");
+  await expect(page.getByRole("region", { name: "科研标注" })).toHaveCount(0);
 });
 
 test("codex keeps only the latest active trace open and toggles segments independently", async ({ page, baseURL }) => {
@@ -2127,3 +2385,78 @@ for (const failCleanup of [false, true]) {
     }
   );
 }
+
+
+test("research jobs follow progress, paired regressions and independent review", async ({ page, baseURL }) => {
+  const job = { job_id: "denoise", name: "声学降噪实验", status: "running", progress: 35 };
+  const researchJobs = [job];
+  await installBackend(page, baseURL, { codex: true, researchJobs });
+  await page.goto(`/?threadId=${THREAD_ID}`);
+  const card = page.getByRole("region", { name: "科研进度与对照" });
+  await expect(card.getByText("运行中 · 35%")).toBeVisible();
+  delete job.progress;
+  Object.assign(job, { status: "completed", comparison: {
+    changed: "修改滤波器", protocol: "录音数据验证集", paired_n: 2, limitation: "按 ID 配对。",
+    metrics: [{name: "误差", direction: "lower", baseline: 4, candidate: 3, delta: -1, outcome: "improved",
+      improved: 1, regressed: 1, unchanged: 0, improved_cases: [{id: "sample-A", baseline: 6, candidate: 3}], regressed_cases: [{id: "sample-B", baseline: 2, candidate: 3}]}],
+    artifacts: [{path: "deliverables/compare.md"}, {path: "deliverables/compare.json"}, {path:"deliverables/baseline.csv"}, {path:"work/new.csv"}],
+  }});
+  researchJobs.push({ job_id: "review", name: "独立复核", status: "review_returned", review: "请复查环境噪声。" });
+  await card.getByText(/修改滤波器/).click();
+  await card.getByText("退化 1", { exact: true }).click();
+  await expect(card.getByText(/sample-B/)).toBeVisible();
+  await expect(card.getByRole("link", { name: "对照报告" })).toHaveAttribute("href", /compare.md.*threadId=/);
+  await card.getByText(/查看复核意见/).click();
+  await expect(card.getByText("请复查环境噪声。")).toBeVisible();
+  await expect(card.getByText(/sample-A/)).toBeVisible();
+  const path = test.info().outputPath("research-comparison.png");
+  await card.screenshot({path});
+  await test.info().attach("科研交付示例", {path, contentType: "image/png"});
+});
+
+test("research jobs replay reveals truth only on the observation frame", async ({ page, baseURL }) => {
+  const researchJobs = [{
+    job_id: "rain", name: "降水预报", status: "verified", frames: [
+      {time: 1000000000, phase:"issued", probability:0.75},
+      {time: 1000086400, phase:"awaiting_truth"},
+      {time: 1000086450, phase:"verified", outcome:false, delay_seconds:50},
+    ],
+  }, {
+    job_id:"wave", name:"声学降噪复算", status:"compared", comparison:{
+      changed:"频段滤波", protocol:"同一录音切片", paired_n:2, limitation:"按录音配对", metrics:[],
+      frames:[{id:"音频 A",baseline:{loss:4},candidate:{loss:2},baseline_row:1,candidate_row:2},
+        {id:"音频 B",baseline:{loss:2},candidate:{loss:3},baseline_row:2,candidate_row:1}],
+      artifacts:[{path:"deliverables/report.md"},{path:"deliverables/stats.json"},{path:"deliverables/base.csv"},{path:"work/filtered.csv"},{path:"deliverables/compare.svg"}],
+    }
+  }, {job_id:"note",name:"复核",status:"review_returned",review:"注意重复样本",attachments:[{path:"deliverables/appendix.md"},{path:"deliverables/reply.md"}]},
+  {job_id:"zip",kind:"package",name:"可复现实验包",status:"completed",attachments:[{path:"deliverables/research.zip"}]}];
+  await installBackend(page, baseURL, { codex: true, researchJobs });
+  await page.goto(`/?threadId=${THREAD_ID}`);
+  const card = page.getByRole("region", { name:"科研进度与对照" });
+  const replay=card.getByRole("region",{name:"科研回放"}).first();
+  await expect(replay.getByText("签发概率 75%")).toBeVisible();
+  await expect(replay.getByText(/未发生/)).toHaveCount(0);
+  await replay.getByRole("button",{name:"播放"}).click();
+  await expect(replay.getByText(/等待真实观测/)).toBeVisible();
+  await replay.getByRole("button",{name:"暂停"}).click();
+  await replay.getByRole("slider").press("End");
+  await expect(replay.getByText(/未发生 · 延迟 50 秒/)).toBeVisible();
+  await replay.screenshot({path:test.info().outputPath("forecast-truth.png")});
+  await replay.getByRole("slider").press("Home");
+  await expect(replay.getByText(/未发生/)).toHaveCount(0);
+  await card.getByText(/频段滤波/).first().click();
+  const samples=card.getByRole("region",{name:"科研回放"}).last();
+  await samples.getByRole("slider").press("End");
+  await expect(samples.getByText(/音频 B · 基线第 2 条/)).toBeVisible();
+  await samples.locator("svg").click({position:{x:5,y:25}});
+  await expect(samples.getByText(/音频 A · 基线第 1 条/)).toBeVisible();
+  await samples.scrollIntoViewIfNeeded();
+  await samples.screenshot({path:test.info().outputPath("paired-samples.png")});
+  await samples.getByRole("slider").press("End");
+  await expect(samples.getByText(/音频 B · 基线第 2 条/)).toBeVisible();
+  await samples.getByText("查看实验步骤").click();
+  await expect(samples.getByText(/base.csv/)).toBeVisible();
+  await expect(card.getByRole("link",{name:"作者更正与回应"})).toHaveAttribute("href",/reply.md/);
+  await expect(card.getByRole("link",{name:"下载复算包"})).toHaveAttribute("href",/research.zip/);
+  await card.screenshot({path:test.info().outputPath("research-replay.png")});
+});

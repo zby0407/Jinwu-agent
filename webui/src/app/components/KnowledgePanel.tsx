@@ -884,7 +884,7 @@ export function KnowledgePanel({
                                     {TYPE_LABELS[rel.type] ?? rel.type}
                                   </div>
                                 </div>
-                                <ArrowUpRight className="size-4 shrink-0 text-muted-foreground/60 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-[var(--brand)]" />
+                                <ArrowUpRight className="size-4 shrink-0 text-muted-foreground/60 transition-colors group-hover:text-[var(--brand)]" />
                               </button>
                             ))
                           )}
@@ -915,7 +915,7 @@ export function KnowledgePanel({
                                     {TYPE_LABELS[back.type] ?? back.type}
                                   </div>
                                 </div>
-                                <ArrowDownLeft className="size-4 shrink-0 text-muted-foreground/60 transition-transform group-hover:-translate-x-0.5 group-hover:translate-y-0.5 group-hover:text-emerald-500" />
+                                <ArrowDownLeft className="size-4 shrink-0 text-muted-foreground/60 transition-colors group-hover:text-emerald-500" />
                               </button>
                             ))
                           )}

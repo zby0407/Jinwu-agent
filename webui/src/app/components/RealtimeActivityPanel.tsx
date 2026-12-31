@@ -14,6 +14,7 @@ import {
 import { MarkdownContent } from "@/app/components/MarkdownContent";
 import { compact, formatElapsedDuration } from "@/components/trace/TraceCard";
 import {
+  expertAssignment, expertDisplayName,
   formatSubAgentProgressDetail,
   formatSubAgentProgressLabel,
   type CodexSubAgentProgressEvent,
@@ -131,6 +132,7 @@ function SubAgentListRow({
   run: CodexSubAgentRun;
   onSelect: () => void;
 }) {
+  const { expert, automatic, task } = expertAssignment(run);
   const elapsedLabel = useLiveElapsedLabel(
     run.status,
     run.startedAtMs,
@@ -148,14 +150,14 @@ function SubAgentListRow({
     >
       <div className="flex items-center justify-between gap-2">
         <span className="truncate text-[13px] font-medium text-foreground">
-          {run.agent}
+          {expert || expertDisplayName(run.agent)}{automatic && " · 金乌邀请"}
         </span>
         <StatusText status={run.status} elapsedLabel={elapsedLabel} />
       </div>
 
-      {run.task && (
+      {task && (
         <p className="line-clamp-2 text-xs leading-5 text-muted-foreground">
-          {run.task}
+          {task}
         </p>
       )}
 
@@ -192,6 +194,7 @@ function SubAgentDetailView({
   onBack: () => void;
   onLocate: () => void;
 }) {
+  const { expert, automatic, task } = expertAssignment(run);
   const elapsedLabel = useLiveElapsedLabel(
     run.status,
     run.startedAtMs,
@@ -225,7 +228,7 @@ function SubAgentDetailView({
         <div className="space-y-1 border-b border-border/60 pb-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="truncate text-sm font-semibold text-foreground">
-              {run.agent}
+              {expert || expertDisplayName(run.agent)}{automatic && " · 金乌邀请"}
             </span>
             <StatusText status={run.status} elapsedLabel={elapsedLabel} />
           </div>
@@ -237,13 +240,13 @@ function SubAgentDetailView({
         </div>
 
         {/* Task prompt */}
-        {run.task && (
+        {task && (
           <section className="space-y-1">
             <h4 className="text-[11px] font-medium text-muted-foreground">
               任务指令
             </h4>
             <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-foreground/90">
-              {run.task}
+              {task}
             </p>
           </section>
         )}

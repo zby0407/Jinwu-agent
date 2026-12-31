@@ -3,12 +3,14 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ReactNode,
   type DragEvent,
 } from "react";
+import { useSearchParams } from "next/navigation";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import type { ObsNode, ObsProjectSummary } from "@/lib/observationGraph";
 import styles from "./ProjectHome.module.css";
@@ -55,6 +57,9 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
+import { ComposerCommandMenu, type ComposerMenuItem } from "@/app/components/ComposerCommandMenu";
+import { useProjectExperts } from "@/app/hooks/useProjectExperts";
+import { getComposerTrigger, parseSwarmCommand, projectExpertItems, replaceComposerRange } from "@/lib/composerCommands";
 import { DeleteProjectDialog, ProjectEditorDialog } from "@/app/components/ProjectDialogs";
 import {
   PinnedGroundTruthEditor,
@@ -760,11 +765,66 @@ export function ProjectHome({
   const onDemandPool = serverBudget?.on_demand_pool;
 
   const [query, setQuery] = useState("");
-  const [prompt, setPrompt] = useState("");
+  const searchParams = useSearchParams();
+  const [prompt, setPrompt] = useState(() => {
+    const board = searchParams?.get("board");
+    if (!board || !/^[\w-]+(?:,[\w-]+)*$/.test(board)) return "";
+    const target = board === "all" ? "整张白板" : `白板上选中的元素（ID 为 ${board}）及周围的内容`;
+    return `请先看当前课题的${target}，结合画面和元素位置，在原图上继续画，保留已有布局。`;
+  });
+  useEffect(() => {
+    if (!searchParams?.has("board")) return;
+    // Consume a selection once. It belongs to this project and draft only.
+    const url = new URL(window.location.href);
+    url.searchParams.delete("board");
+    window.history.replaceState(window.history.state, "", url);
+  }, [searchParams]);
   const input = useRef<HTMLTextAreaElement>(null);
+  const [caret, setCaret] = useState(0);
+  const [dismissedAt, setDismissedAt] = useState<number | null>(null);
+  const roster = useProjectExperts();
+  const [expertIndex, setExpertIndex] = useState(0);
+  const token = dismissedAt === caret ? null : getComposerTrigger(prompt, caret, roster);
+  const experts = token?.trigger === "@" && !parseSwarmCommand(prompt) ? projectExpertItems(token.query, roster) : [];
+  const selectExpert = (item: ComposerMenuItem) => {
+    if (!token) return;
+    const replacement = `${item.label} `;
+    const next = token.start + replacement.length;
+    const value = replaceComposerRange(prompt, token.start, token.end, replacement);
+    setPrompt(value);
+    setCaret(next);
+    requestAnimationFrame(() => {
+      // A new edit or selection already belongs to the user.
+      if (input.current?.value !== value || input.current.selectionStart !== input.current.selectionEnd) return;
+      input.current.focus();
+      input.current.setSelectionRange(next, next);
+    });
+  };
   const title = serverProject?.name || projects.find((p) => p.id === projectId)?.name || projectId;
   const search = query.trim().toLocaleLowerCase();
   const results = threads.filter((thread) => thread.title.toLocaleLowerCase().includes(search));
+  const canvas = useRef<HTMLDivElement>(null);
+  const intro = useRef<HTMLDivElement>(null);
+
+  // Align the independent resource column with the composer's resting position.
+  useLayoutEffect(() => {
+    const root = canvas.current;
+    const heading = intro.current;
+    if (!root || !heading) return;
+    const alignTools = () => {
+      // Reserve six compact rows, their group divider and the bottom inset.
+      const latestStart = Math.max(12, root.clientHeight - (6 * 40 + 15 + 12));
+      const height = heading.offsetHeight;
+      root.style.setProperty("--tools-top", `${Math.min(height, latestStart)}px`);
+      root.toggleAttribute("data-long-intro", height > latestStart);
+    };
+    alignTools();
+    const observer = new ResizeObserver(alignTools);
+    observer.observe(root);
+    observer.observe(heading, { box: "border-box" });
+    return () => observer.disconnect();
+  }, []);
+
   const sidebar = useRef<HTMLElement>(null);
   const restoreFocus = useRef<HTMLElement | null>(null);
   const sidebarOpen = !!(panel || previewDeliverable);
@@ -1010,6 +1070,16 @@ export function ProjectHome({
           </MenuList>
         </Menu.Root>
         <div className="flex-1" />
+        <a
+          className={cn(styles.crumb, "inline-flex shrink-0 items-center gap-1.5")}
+          href={`/projects/${encodeURIComponent(projectId)}/whiteboard`}
+          target="_blank"
+          rel="noopener"
+          title="在新标签页打开课题白板，可与对话并排使用"
+        >
+          <FilePenLine size={17} variant="outline" />
+          白板
+        </a>
         <button
           className={styles.icon}
           aria-label="搜索课题会话"
@@ -1031,26 +1101,28 @@ export function ProjectHome({
       </header>
 
       <div className={cn(styles.workspace, sidebarOpen && styles.withPanel)}>
-        <div className={styles.canvas}>
+        <div className={styles.canvas} ref={canvas}>
           <div className={styles.body}>
-            <h1 className={styles.title}>{title}</h1>
-            {serverProject?.description && (
-              <p className={styles.description}>{serverProject.description}</p>
-            )}
-            {error && (
-              <div className="mt-6 flex items-center justify-between gap-3 text-sm" role="alert">
-                <span>{error.message}</span>
-                <Button size="sm" variant="outline" onClick={() => void mutate()}>
-                  重试
-                </Button>
-              </div>
-            )}
-            {!data && !error && (
-              <Skeleton className="mt-7 h-28 rounded-2xl" aria-label="加载课题" />
-            )}
+            <div className={styles.intro} ref={intro}>
+              <h1 className={styles.title}>{title}</h1>
+              {serverProject?.description && (
+                <p className={styles.description}>{serverProject.description}</p>
+              )}
+              {error && (
+                <div className="mt-6 flex items-center justify-between gap-3 text-sm" role="alert">
+                  <span>{error.message}</span>
+                  <Button size="sm" variant="outline" onClick={() => void mutate()}>
+                    重试
+                  </Button>
+                </div>
+              )}
+              {!data && !error && (
+                <Skeleton className="mt-7 h-28 rounded-2xl" aria-label="加载课题" />
+              )}
+            </div>
             {data && (
-              <>
-                <div className={styles.layout}>
+              <div className={styles.layout}>
+                <div className={styles.dock}>
                   <form
                     className={cn(
                       styles.composer,
@@ -1125,22 +1197,54 @@ export function ProjectHome({
                           : "拖到这里作为上下文"}
                       </div>
                     )}
+                    {experts.length > 0 && (
+                      <ComposerCommandMenu
+                        items={experts}
+                        activeIndex={expertIndex}
+                        onActiveIndexChange={setExpertIndex}
+                        onSelect={selectExpert}
+                        placement="below"
+                      />
+                    )}
                     <textarea
                       ref={input}
                       disabled={preparing}
                       aria-label="课题新会话"
                       rows={2}
-                      placeholder={`在「${title}」中开始新会话`}
+                      placeholder={`在「${title}」中提问，金乌会按需邀请专家，也可用 @ 指定`}
                       value={prompt}
-                      onChange={(event) => setPrompt(event.target.value)}
+                      onChange={(event) => {
+                        setPrompt(event.target.value);
+                        setDismissedAt(null);
+                        setCaret(event.target.selectionStart);
+                        setExpertIndex(0);
+                      }}
+                      onClick={() => setDismissedAt(null)}
+                      onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+                      onBlur={() => setCaret(0)}
                       onKeyDown={(event) => {
-                        if (
-                          event.key !== "Enter" ||
-                          event.shiftKey ||
-                          event.nativeEvent.isComposing ||
-                          event.keyCode === 229
-                        )
-                          return;
+                        if (event.nativeEvent.isComposing || event.keyCode === 229 || event.shiftKey) return;
+                        if (experts.length) {
+                          if (event.key === "Escape") {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            // A textarea selection event can follow Escape at the same caret.
+                            setDismissedAt(caret);
+                            return;
+                          }
+                          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                            event.preventDefault();
+                            const delta = event.key === "ArrowDown" ? 1 : -1;
+                            setExpertIndex((index) => (index + delta + experts.length) % experts.length);
+                            return;
+                          }
+                          if (event.key === "Enter" || event.key === "Tab") {
+                            event.preventDefault();
+                            if (!event.repeat) selectExpert(experts[expertIndex] ?? experts[0]);
+                            return;
+                          }
+                        }
+                        if (event.key !== "Enter") return;
                         event.preventDefault();
                         if (!event.repeat) void submit();
                       }}
@@ -1190,71 +1294,73 @@ export function ProjectHome({
                       </button>
                     </div>
                   </form>
-                  <aside aria-label="课题资源" className={styles.tools}>
-                    {actions.map(({ id, icon: Icon, label, action }) => (
-                      <button
-                        key={id}
-                        className={cn(styles.action, id === "tasks" && styles.groupStart)}
-                        onClick={() => {
-                          if (id === "references" && !pinnedItems.length) editReference(null);
-                          else openPanel(id);
-                        }}
-                      >
-                        <Icon size={19} aria-hidden="true" variant="outline" />
-                        <span>{label}</span>
-                        <span className={styles.hint}>{action}</span>
-                      </button>
-                    ))}
-                    {data.prefix_preview.truncated && (
-                      <button className={styles.warning} onClick={() => openPanel("advanced")}>
-                        <AlertTriangle size={16} />
-                        部分资料超出长度限制，查看详情
-                      </button>
-                    )}
-                  </aside>
-                  <div className={styles.activity}>
-                    {deliverables.length > 0 && (
-                      <section aria-label="课题成果">
-                        <div className={styles.sectionHead}>
-                          <h2>课题成果</h2>
-                          {deliverables.length > 3 && (
-                            <button onClick={() => openPanel("outputs")}>
-                              查看全部 ({deliverables.length})
-                            </button>
-                          )}
-                        </div>
-                        <OutputList
-                          actions={actionsForHome}
-                          items={deliverables}
-                          previewId={previewDeliverable?.id}
-                          preview={previewFile}
-                        />
-                      </section>
-                    )}
-                    <section aria-label="最近会话">
+                </div>
+                <div className={styles.activity}>
+                  {deliverables.length > 0 && (
+                    <section aria-label="课题成果">
                       <div className={styles.sectionHead}>
-                        <h2>最近会话</h2>
-                        {threads.length > 8 && (
-                          <button onClick={() => openPanel("search")}>
-                            查看全部 ({threads.length})
+                        <h2>课题成果</h2>
+                        {deliverables.length > 3 && (
+                          <button onClick={() => openPanel("outputs")}>
+                            查看全部 ({deliverables.length})
                           </button>
                         )}
                       </div>
-                      {threads.length ? (
-                        <ThreadRows
-                          actions={actionsForHome}
-                          rows={threads.slice(0, 8)}
-                          onOpen={onOpenThread}
-                        />
-                      ) : (
-                        <p className={styles.empty}>发出第一条消息后，会话会保存在这里。</p>
-                      )}
+                      <OutputList
+                        actions={actionsForHome}
+                        items={deliverables}
+                        previewId={previewDeliverable?.id}
+                        preview={previewFile}
+                      />
                     </section>
-                  </div>
+                  )}
+                  <section aria-label="最近会话">
+                    <div className={styles.sectionHead}>
+                      <h2>最近会话</h2>
+                      {threads.length > 8 && (
+                        <button onClick={() => openPanel("search")}>
+                          查看全部 ({threads.length})
+                        </button>
+                      )}
+                    </div>
+                    {threads.length ? (
+                      <ThreadRows
+                        actions={actionsForHome}
+                        rows={threads.slice(0, 8)}
+                        onOpen={onOpenThread}
+                      />
+                    ) : (
+                      <p className={styles.empty}>发出第一条消息后，会话会保存在这里。</p>
+                    )}
+                  </section>
                 </div>
-              </>
+              </div>
             )}
           </div>
+          {data && (
+            <aside aria-label="课题资源" className={styles.tools}>
+              {actions.map(({ id, icon: Icon, label, action }) => (
+                <button
+                  key={id}
+                  className={cn(styles.action, id === "tasks" && styles.groupStart)}
+                  onClick={() => {
+                    if (id === "references" && !pinnedItems.length) editReference(null);
+                    else openPanel(id);
+                  }}
+                >
+                  <Icon size={19} aria-hidden="true" variant="outline" />
+                  <span>{label}</span>
+                  <span className={styles.hint}>{action}</span>
+                </button>
+              ))}
+              {data.prefix_preview.truncated && (
+                <button className={styles.warning} onClick={() => openPanel("advanced")}>
+                  <AlertTriangle size={16} />
+                  部分资料超出长度限制，查看详情
+                </button>
+              )}
+            </aside>
+          )}
         </div>
         {data && sidebarOpen && (
           <aside

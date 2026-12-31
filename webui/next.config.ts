@@ -18,6 +18,9 @@ const nextConfig: NextConfig = {
   // Self-contained server bundle for the npm package (the bin launcher runs
   // dist/server.js). Needed because /api/skills is a server route.
   output: "standalone",
+  outputFileTracingIncludes: {
+    "/excalidraw/fonts/**": ["./node_modules/@excalidraw/excalidraw/dist/prod/fonts/**/*.woff2"],
+  },
   // Pin the workspace root to this directory so a stray parent lockfile does
   // not shift the standalone output path.
   turbopack: {

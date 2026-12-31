@@ -63,13 +63,57 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript((value) => localStorage.setItem("jw-config", JSON.stringify(value)), config);
 });
 
-const settingsSections = ["模型管理", "项目管理", "连接", "技能", "金乌记忆", "定时任务", "用量统计"];
+const settingsSections = ["模型管理", "子 Agent", "项目管理", "连接", "技能", "金乌记忆", "定时任务", "用量统计"];
 
 async function openSettings(page) {
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await page.getByRole("menuitem", { name: "设置", exact: true }).click();
   return page.getByRole("navigation", { name: "设置分类" });
 }
+
+// Kubai animates the SVG paths directly, outside the CSS animations API.
+async function iconMoves(icon) {
+  return icon.evaluate(async svg => {
+    const start = svg.innerHTML;
+    for (let frame = 0; frame < 6; frame++) {
+      await new Promise(requestAnimationFrame);
+      if (svg.innerHTML !== start) return true;
+    }
+    return false;
+  });
+}
+
+test("Kubai icons play only on control activation and can replay", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto("/?view=chat");
+  const nav = page.getByRole("navigation", { name: "平台导航" });
+  const assistant = nav.getByRole("button", { name: "金乌科研助手" });
+  const icon = assistant.locator("svg.kubai-icon[data-variant]");
+  await icon.hover();
+  expect(await iconMoves(icon)).toBe(false);
+  await page.mouse.move(0, 0);
+  await nav.getByRole("button", { name: "工作台" }).press("Tab");
+  await expect(assistant).toBeFocused();
+  expect(await iconMoves(icon)).toBe(false);
+
+  await assistant.click({ position: { x: 6, y: 12 } });
+  expect(await iconMoves(icon)).toBe(true);
+  await expect.poll(() => iconMoves(icon)).toBe(false);
+  await icon.click();
+  expect(await iconMoves(icon)).toBe(true);
+  await expect.poll(() => iconMoves(icon)).toBe(false);
+  await assistant.press("Enter");
+  expect(await iconMoves(icon)).toBe(true);
+});
+
+test("Kubai icons respect reduced motion on click", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/?view=chat");
+  const assistant = page.getByRole("navigation", { name: "平台导航" }).getByRole("button", { name: "金乌科研助手" });
+  const icon = assistant.locator("svg.kubai-icon[data-variant]");
+  await icon.click();
+  expect(await iconMoves(icon)).toBe(false);
+});
 
 test("workbench navigation preserves research entry points", async ({ page }) => {
   await page.goto("/?view=home");
@@ -170,7 +214,7 @@ test("workbench empty state opens a draft without submitting a research task", a
   expect(submitted).toBe(false);
 });
 
-test("settings groups five sections and preserves their addresses on refresh", async ({ page }) => {
+test("settings groups sections and preserves their addresses on refresh", async ({ page }) => {
   test.slow();
   await page.goto("/?view=home");
   const navigation = page.getByRole("navigation", { name: "平台导航" });
@@ -192,9 +236,10 @@ test("settings groups five sections and preserves their addresses on refresh", a
   await expect(navigation).toHaveAttribute("data-compact", "true");
   await expect(settings.getByRole("button")).toHaveText(settingsSections);
   await expect(settings.getByRole("button", { name: "模型管理" })).toHaveAttribute("aria-current", "page");
-  const views = ["models", "projects", "tools", "skills", "memory", "schedule", "usage"];
+  const views = ["models", "subagents", "projects", "tools", "skills", "memory", "schedule", "usage"];
   const content = [
     page.getByRole("tab", { name: "模型与 API" }),
+    page.getByRole("heading", { name: "子 Agent", exact: true }),
     page.getByRole("heading", { name: "项目管理" }),
     page.getByRole("main", { name: "连接" }),
     page.getByRole("heading", { name: "JW Skills" }),

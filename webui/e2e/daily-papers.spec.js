@@ -180,6 +180,79 @@ test("original daily papers reader and inspector", async ({ page }) => {
   await expect(page.getByRole("article")).toHaveCount(0);
 });
 
+test("paper inspector adds the selected paper to project references and recognizes existing copies", async ({ page }) => {
+  await setup(page);
+  const paper = { ...papers[1], doi: "10.1234/Loops" };
+  const projects = [
+    { id: "default", name: "默认项目", pinned_ground_truth: [
+      { kind: "anchor_paper", source_id: "other-provider", on_demand_meta: { doi: "https://doi.org/10.1234/loops" } },
+    ] },
+    { id: "flare-lab", name: "太阳耀斑", pinned_ground_truth: [] },
+  ];
+  const writes = [];
+  await page.route("**/be/api/daily-papers", route => route.fulfill({
+    json: { preferences, records: [], issues: [{ ...issue, papers: [papers[0], paper] }] },
+  }));
+  await page.route("**/be/api/projects", route => route.fulfill({ json: { projects } }));
+  await page.route("**/be/api/projects/*/pinned", route => {
+    const req = route.request();
+    const item = req.postDataJSON();
+    writes.push({ path: new URL(req.url()).pathname, method: req.method(), item });
+    projects[1].pinned_ground_truth.push({ ...item, ref_code: "R1" });
+    return route.fulfill({ status: 201, json: { project: projects[1], item } });
+  });
+  await page.setViewportSize({ width: 1440, height: 940 });
+  await page.goto("/?view=papers");
+  const trigger = page.locator(".daily-papers-view aside").last().getByRole("button", { name: "添加到项目参考资料" });
+  await page.getByRole("article").nth(1).getByRole("heading").click();
+  await trigger.click();
+  await expect(page.getByRole("menuitem", { name: /默认项目.*已添加/ })).toBeDisabled();
+  await shot(page, "project-menu");
+  await page.getByRole("menuitem", { name: "太阳耀斑" }).click();
+  await expect(page.getByText("已添加到「太阳耀斑」的参考资料")).toBeVisible();
+  expect(writes).toEqual([{
+    path: "/be/api/projects/flare-lab/pinned", method: "POST",
+    item: {
+      kind: "anchor_paper", mode: "on_demand", title: paper.title, content: paper.abstract,
+      source_id: paper.source_id, source_path: paper.url,
+      summary: "R. Chen, M. Taylor, S. Li · 2026 · 10.1234/Loops",
+      on_demand_meta: { pool: "literature", doi: paper.doi, url: paper.url, authors: paper.authors.join(", "), year: 2026 },
+    },
+  }]);
+  await page.getByRole("article").nth(1).getByRole("button", { name: "收藏论文" }).click();
+  await page.getByRole("button", { name: /收藏夹/ }).click();
+  await trigger.click();
+  await expect(page.getByRole("menuitem", { name: /太阳耀斑.*已添加/ })).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "每日期刊" }).click();
+  await page.getByRole("article").first().getByRole("heading").click();
+  await trigger.click();
+  await expect(page.getByRole("menuitem", { name: "太阳耀斑" })).toBeEnabled();
+  expect(writes).toHaveLength(1);
+});
+
+test("narrow paper inspector retries project loading and reports failed saves", async ({ page }) => {
+  await setup(page);
+  let attempts = 0;
+  await page.route("**/be/api/projects", route => ++attempts === 1
+    ? route.fulfill({ status: 503, json: { error: "加载失败" } })
+    : route.fulfill({ json: { projects: [{ id: "default", name: "默认项目", pinned_ground_truth: [] }] } }));
+  await page.route("**/be/api/projects/default/pinned", route =>
+    route.fulfill({ status: 400, json: { error: "项目参考资料已满" } }));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/?view=papers");
+  await page.getByRole("button", { name: "论文操作台" }).click();
+  const trigger = page.getByRole("button", { name: "添加到项目参考资料" });
+  await trigger.click();
+  await page.getByRole("menuitem", { name: /点击重试/ }).click();
+  await expect(page.getByRole("menuitem", { name: "默认项目" })).toBeEnabled();
+  await shot(page, "narrow-project-menu");
+  await page.getByRole("menuitem", { name: "默认项目" }).click();
+  await expect(page.getByText("项目参考资料已满")).toBeVisible();
+  await trigger.click();
+  await expect(page.getByRole("menuitem", { name: "默认项目" })).toBeEnabled();
+});
+
 test("changing papers preserves the Agent draft and upload through send, edit and withdrawal", async ({ page }) => {
   await setup(page);
   await page.setViewportSize({ width: 1440, height: 900 });

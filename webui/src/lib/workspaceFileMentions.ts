@@ -35,7 +35,9 @@ export function filterWorkspaceMentionFiles(
 }
 
 export function formatWorkspaceFileMention(path: string): string {
-  return path.includes(" ") ? `@"${path}"` : `@${path}`;
+  // The runtime's bare file token is ASCII. Quote Chinese filenames too,
+  // including a file whose whole name happens to be an expert's name.
+  return /[^A-Za-z0-9._~/\\:-]/.test(path) ? `@"${path}"` : `@${path}`;
 }
 
 export function formatFileSize(size: number): string {

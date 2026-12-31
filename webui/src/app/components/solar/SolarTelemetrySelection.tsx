@@ -16,9 +16,16 @@ export function useTelemetrySelection(
   initial: TelemetryRange | null
 ) {
   const [range, setRange] = useState(initial);
-  const drag = useRef<{ id: number; clientX: number; time: number } | null>(
-    null
-  );
+  const drag = useRef<{
+    id: number;
+    clientX: number;
+    clientY: number;
+    timeAt: (clientX: number) => number;
+    time: number;
+    times: number[];
+    index: number;
+    lastIndex?: number;
+  } | null>(null);
 
   // Channels can have different sample times, especially on dual-axis charts.
   const times = useMemo(() => {
@@ -44,7 +51,7 @@ export function useTelemetrySelection(
     return true;
   }, [selected]);
 
-  function nearest(time: number) {
+  function nearestIndex(time: number) {
     let lo = 0;
     let hi = times.length - 1;
     while (lo < hi) {
@@ -52,58 +59,78 @@ export function useTelemetrySelection(
       if (times[mid] < time) lo = mid + 1;
       else hi = mid;
     }
-    return lo && time - times[lo - 1] <= times[lo] - time
-      ? times[lo - 1]
-      : times[lo];
+    return lo && time - times[lo - 1] <= times[lo] - time ? lo - 1 : lo;
   }
 
-  function sampleAt(ev: PointerEvent<SVGRectElement>) {
-    const rect = ev.currentTarget.getBoundingClientRect();
-    const fraction = Math.max(
-      0,
-      Math.min(1, (ev.clientX - rect.left) / rect.width)
-    );
-    const { start, end } = domain!;
-    return nearest(start + fraction * (end - start));
+  function nearest(time: number) {
+    return times[nearestIndex(time)];
   }
 
   function update(ev: PointerEvent<SVGRectElement>) {
     const anchor = drag.current;
-    if (!anchor || anchor.id !== ev.pointerId) return;
-    const time = sampleAt(ev);
-    if (Math.abs(ev.clientX - anchor.clientX) < 4 || anchor.time === time) {
-      setRange(null);
+    if (!anchor || anchor.id !== ev.pointerId || anchor.times !== times) return;
+    const distance = Math.abs(ev.clientX - anchor.clientX);
+    // A tap, vertical scroll or jitter at release must not erase the last valid range.
+    if (distance < 2) return;
+    if (
+      ev.pointerType === "touch" &&
+      anchor.lastIndex === undefined &&
+      (distance < 5 || distance < Math.abs(ev.clientY - anchor.clientY))
+    ) {
       return;
     }
+
+    const time = anchor.timeAt(ev.clientX);
+    let index = nearestIndex(time);
+    if (index === anchor.index) {
+      // Both ends can snap to one sparse sample. Use the interval under the
+      // pointer even when dragging back toward that sample.
+      if (distance < 5 || time === anchor.time) return;
+      index += Math.sign(time - times[index] || anchor.time - times[index]);
+    }
+    if (index < 0 || index >= times.length || index === anchor.lastIndex) return;
+    anchor.lastIndex = index;
     setRange({
-      start: Math.min(anchor.time, time),
-      end: Math.max(anchor.time, time),
+      start: times[Math.min(anchor.index, index)],
+      end: times[Math.max(anchor.index, index)],
     });
   }
 
-  function cancelDrag(ev: PointerEvent<SVGRectElement>) {
-    if (drag.current?.id === ev.pointerId) clear();
+  function finishDrag(ev: PointerEvent<SVGRectElement>) {
+    if (drag.current?.id === ev.pointerId) drag.current = null;
   }
 
   const events = {
     onPointerDown(ev: PointerEvent<SVGRectElement>) {
       if (!ev.isPrimary || ev.button !== 0 || drag.current) return;
+      // Keep the same time scale even if the range toolbar changes the layout.
+      const { left, width } = ev.currentTarget.getBoundingClientRect();
+      if (!width || !domain || times.length < 2) return;
+      const { start, end } = domain;
+      const timeAt = (clientX: number) => {
+        const fraction = Math.max(0, Math.min(1, (clientX - left) / width));
+        return start + fraction * (end - start);
+      };
+      const time = timeAt(ev.clientX);
       ev.preventDefault();
       ev.currentTarget.setPointerCapture(ev.pointerId);
       drag.current = {
         id: ev.pointerId,
         clientX: ev.clientX,
-        time: sampleAt(ev),
+        clientY: ev.clientY,
+        timeAt,
+        time,
+        times,
+        index: nearestIndex(time),
       };
     },
     onPointerMove: update,
     onPointerUp(ev: PointerEvent<SVGRectElement>) {
-      if (drag.current?.id !== ev.pointerId) return;
       update(ev);
-      drag.current = null;
+      finishDrag(ev);
     },
-    onPointerCancel: cancelDrag,
-    onLostPointerCapture: cancelDrag,
+    onPointerCancel: finishDrag,
+    onLostPointerCapture: finishDrag,
   };
 
   function renderBrush({
@@ -158,11 +185,12 @@ export function useTelemetrySelection(
             ))}
           </g>
         )}
+        {/* Start a drag anywhere along the time axis, including its tick labels. */}
         <rect
           x={left}
-          y={top}
+          y={0}
           width={right - left}
-          height={bottom - top}
+          height="100%"
           fill="transparent"
           className="cursor-crosshair touch-pan-y"
           onPointerDownCapture={clearHover}

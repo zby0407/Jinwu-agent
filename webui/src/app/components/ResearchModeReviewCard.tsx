@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { getConfig } from "@/lib/config";
 import { setResearchMode } from "@/lib/researchMode";
 import { toast } from "sonner";
+import { ResearchJobs, type ResearchJob } from "./ResearchJobs";
 
 interface Review {
   review_id: string;
@@ -32,6 +33,7 @@ interface Review {
  * (ResearchModeSettings); this card only surfaces the evidence.
  */
 export function ResearchModeReviewCard({ threadId }: { threadId: string | null }) {
+  const [jobs, setJobs] = useState<ResearchJob[]>([]);
   const [review, setReview] = useState<Review | null>(null);
   const [saving, setSaving] = useState(false);
   const [queuedId, setQueuedId] = useState<string | null>(null);
@@ -39,6 +41,7 @@ export function ResearchModeReviewCard({ threadId }: { threadId: string | null }
 
   useEffect(() => {
     setReview(null);
+    setJobs([]);
     if (!threadId) return;
     let cancelled = false;
     let initialized = false;
@@ -49,6 +52,7 @@ export function ResearchModeReviewCard({ threadId }: { threadId: string | null }
         const snapshot = await response.json();
         if (cancelled) return;
         setReview(snapshot.researchReview || null);
+        setJobs(Array.isArray(snapshot.researchJobs) ? snapshot.researchJobs : []);
         if (!initialized) {
           const savedMode = snapshot.thread?.researchMode;
           if (savedMode === "explore" || savedMode === "rigorous") setResearchMode(threadId, savedMode);
@@ -77,8 +81,9 @@ export function ResearchModeReviewCard({ threadId }: { threadId: string | null }
     finally { setSaving(false); }
   };
 
-  if (!review) return null;
-  return <section aria-label="独立复核证据" data-testid="research-review" className="mx-2 mb-2 max-h-64 overflow-auto rounded-xl border border-border bg-muted/30 p-3 text-xs">
+  const activity = threadId && <ResearchJobs threadId={threadId} jobs={jobs} />;
+  if (!review) return activity;
+  return <>{activity}<section aria-label="独立复核证据" data-testid="research-review" className="mx-2 mb-2 max-h-64 overflow-auto rounded-xl border border-border bg-muted/30 p-3 text-xs">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <strong className="text-sm">独立复核 · {review.level || (review.status === "pending" ? "等待最终结论" : "复核中")}</strong>
       {review.report && <button type="button" onClick={() => void saveWiki()} disabled={saving || queuedId === review.review_id} className="rounded-md border border-border px-2 py-1 disabled:opacity-50">
@@ -96,5 +101,5 @@ export function ResearchModeReviewCard({ threadId }: { threadId: string | null }
       </div>)}
       <details className="mt-2"><summary className="cursor-pointer">完整报告、反证与复算溯源</summary><pre className="mt-2 whitespace-pre-wrap break-all">{JSON.stringify(review, null, 2)}</pre></details>
     </>}
-  </section>;
+  </section></>;
 }

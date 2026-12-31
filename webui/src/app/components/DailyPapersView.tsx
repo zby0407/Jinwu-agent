@@ -20,6 +20,7 @@ import {
   type ProposeKbEntryInput,
 } from "@/lib/knowledgeBase";
 import { useRuntimeStatus } from "@/providers/ClientProvider";
+import { DailyPaperProjectMenu } from "./DailyPaperProjectMenu";
 import { DailyPaperPushSettings } from "./DailyPaperPushSettings";
 
 const READ_STATE_KEY = "jw:daily-papers:read:v2";
@@ -1104,6 +1105,8 @@ export function DailyPapersView({
                     </span>
                     <Plus className="size-3.5 opacity-60" />
                   </button>
+
+                  <DailyPaperProjectMenu paper={activePaper} onNotice={setToast} />
 
                   <button
                     type="button"

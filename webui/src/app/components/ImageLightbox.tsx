@@ -8,7 +8,7 @@ import React, {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { ChevronLeft, ChevronRight, Copy, Download, ExternalLink, Hand, LoaderCircle as Loader2, MapPin, Maximize as Maximize2, RotateCcw, Square, Trash as Trash2, Undo2, X, ZoomIn, ZoomOut } from "@/components/kubai-icons";
+import { ChevronLeft, ChevronRight, Copy, Download, ExternalLink, Hand, LoaderCircle as Loader2, MapPin, RotateCcw, Square, Trash as Trash2, Undo2, X, ZoomIn, ZoomOut } from "@/components/kubai-icons";
 import { cn } from "@/lib/utils";
 import {
   normalizeBoxCoords,

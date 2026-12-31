@@ -137,20 +137,23 @@
   min-width: 0;
 }
 .canvas {
+  --gutter: clamp(20px, 5.2cqw, 64px);
   flex: 1;
   min-width: 0;
-  overflow: auto;
-  overscroll-behavior: contain;
+  max-width: 1140px;
+  margin-inline: auto;
+  padding-inline: var(--gutter);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(270px, 34%);
+  grid-template-rows: minmax(0, 1fr);
+  column-gap: clamp(34px, 5.5cqw, 74px);
 }
 .withPanel .tools {
   display: none;
 }
-.withPanel .layout {
+.withPanel .canvas {
+  --gutter: clamp(20px, 4cqw, 52px);
   grid-template-columns: minmax(0, 1fr);
-  grid-template-areas: "composer" "activity";
-}
-.withPanel .body {
-  padding-inline: clamp(20px, 4cqw, 52px);
   max-width: 820px;
 }
 .sidebar {
@@ -285,9 +288,22 @@
 }
 
 .body {
-  width: min(100%, 1140px);
-  margin-inline: auto;
-  padding: clamp(26px, 4.6cqw, 60px) clamp(20px, 5.2cqw, 64px) 60px;
+  grid-area: 1 / 1 / 2 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-auto-rows: max-content;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin-inline: calc(-1 * var(--gutter));
+  padding-inline: var(--gutter);
+  scroll-padding-top: 160px;
+}
+.intro {
+  grid-column: 1 / -1;
+  padding-block: clamp(26px, 4.6cqw, 60px) clamp(22px, 3.2cqw, 38px);
+}
+.canvas[data-long-intro] .intro {
+  grid-column: 1;
 }
 .title {
   font-family: Georgia, "Songti SC", "STSong", "Noto Serif CJK SC", serif;
@@ -306,16 +322,22 @@
   overflow-wrap: anywhere;
 }
 .layout {
-  margin-top: clamp(22px, 3.2cqw, 38px);
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(270px, 34%);
-  grid-template-areas: "composer tools" "activity tools";
-  gap: 36px clamp(34px, 5.5cqw, 74px);
-  align-items: start;
-  grid-template-rows: auto 1fr;
+  grid-column: 1;
+  min-width: 0;
+  padding-bottom: 60px;
+  display: flex;
+  flex-direction: column;
+  gap: 36px;
+}
+.dock {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: -12px -10px;
+  padding: 12px 10px;
+  background: var(--canvas-bg);
 }
 .composer {
-  grid-area: composer;
   position: relative;
   min-width: 0;
   padding: 15px 13px 11px;
@@ -369,14 +391,19 @@
   opacity: 0.85;
 }
 .tools {
-  grid-area: tools;
+  grid-area: 1 / 2;
+  margin-top: var(--tools-top);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-bottom: 12px;
   display: flex;
   flex-direction: column;
   min-width: 0;
 }
 .action {
   min-width: 0;
-  min-height: 61px;
+  height: 61px;
+  min-height: 40px;
   width: 100%;
   padding-inline: 14px;
   border-radius: 12px;
@@ -413,7 +440,6 @@
   color: var(--subtle);
 }
 .activity {
-  grid-area: activity;
   min-width: 0;
 }
 .activity section + section {
@@ -648,20 +674,39 @@
   outline: 1px solid var(--label-tone);
 }
 @container project (max-width: 760px) {
+  .canvas {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scroll-padding-top: 160px;
+    padding-bottom: 60px;
+  }
+  .body,
   .layout {
-    grid-template-areas: "composer" "tools" "activity";
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto;
-    gap: 26px;
+    display: contents;
   }
   .tools {
+    margin-top: 26px;
     display: grid;
+    overflow: visible;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     padding-block: 7px;
     border-block: 1px solid var(--hairline);
     column-gap: 12px;
   }
+  .tools,
+  .dock,
+  .activity,
+  .intro {
+    flex: none;
+  }
+  .activity {
+    order: 1;
+    margin-top: 26px;
+  }
   .action {
+    height: auto;
     min-height: 46px;
     gap: 9px;
     padding-inline: 6px;
@@ -687,8 +732,8 @@
   .action .hint {
     display: none;
   }
-  .body {
-    padding-inline: 17px;
+  .canvas {
+    --gutter: 17px;
   }
   .toolbar {
     gap: 0;
