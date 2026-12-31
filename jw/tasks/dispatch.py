@@ -380,6 +380,8 @@ class Dispatcher:
         latest = task["latest_dispatch"]
         if latest and latest["state"] in UNSETTLED:
             raise TaskError("dispatch_active", "任务已有未决派发", 409)
+        if wake is not None and latest and latest["state"] == "interrupted":
+            raise TaskError("user_confirmation_required", "请等待用户确认重跑", 409)
         try:
             selection = {}
             owner = task["created_by"]

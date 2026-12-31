@@ -8,6 +8,7 @@ import logging
 import mimetypes
 import os
 import re
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
+from jw.project_whiteboard import MAX_BYTES, MAX_PREVIEW, Whiteboard
 from jw.project_workspace import (
     DEFAULT_PROJECT_ID,
     ProjectWorkspaceError,
@@ -846,8 +848,94 @@ async def get_project_file_content(request: Request) -> Response:
     return Response(content=data, media_type=media_type, headers=headers)
 
 
+async def upload_board_file(request: Request) -> Response:
+    """Give each upload its own folder. Removing a reference leaves the file intact."""
+    name = request.query_params.get("name", "").strip()
+    if (
+        not name
+        or name.startswith(".")
+        or len(name.encode()) > 240
+        or re.search(r"[/\\:\x00-\x1f\x7f]", name)
+    ):
+        return _error(400, "invalid_filename", "请选择有效的文件名。")
+    base, project_id = _workspace_base(), request.path_params["project_id"]
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > 20 * 1024 * 1024:
+            return _error(413, "file_too_large", "单个附件不能超过 20 MB。")
+        data.extend(chunk)
+
+    def save() -> Response:
+        root = resolve_project_root(base, project_id)
+        folder = root
+        for part in ("shared", "whiteboard"):
+            folder = folder / part
+            if folder.is_symlink():
+                raise ProjectWorkspaceError(403, "invalid_path", "附件目录无效。")
+            folder.mkdir(exist_ok=True)
+        upload = folder / uuid.uuid4().hex
+        upload.mkdir(mode=0o700)
+        with (upload / name).open("xb") as stream:
+            stream.write(data)
+        return _json(
+            {"name": name, "path": f"/project/whiteboard/{upload.name}/{name}"}
+        )
+
+    try:
+        return await asyncio.to_thread(save)
+    except ProjectWorkspaceError as exc:
+        return _error(exc.status, exc.code, exc.message)
+    except OSError:
+        return _error(500, "upload_failed", "无法保存到课题文件。")
+
+
+async def project_whiteboard(request: Request) -> Response:
+    base, project_id = _workspace_base(), request.path_params["project_id"]
+    body = bytearray()
+    if request.method in {"PUT", "POST"}:
+        limit = MAX_PREVIEW if request.method == "POST" else MAX_BYTES
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > limit:
+                return _error(
+                    413, "whiteboard_too_large", "白板或预览过大，请压缩图片。"
+                )
+            body.extend(chunk)
+
+    def work() -> Response:
+        board = Whiteboard(base, project_id)
+        if request.method == "PUT":
+            return _json(board.write(json.loads(body)))
+        if request.method == "POST":
+            board.save_preview(
+                int(request.query_params.get("revision", "")), bytes(body)
+            )
+            return Response(status_code=204)
+        stamp = board.stamp()
+        if stamp == request.query_params.get("since"):
+            return Response(status_code=204, headers={"Cache-Control": "no-store"})
+        meta = read_project_metadata(base, project_id, must_exist=True)
+        return _json({**board.read(), "stamp": stamp, "name": meta["display_name"]})
+
+    try:
+        return await asyncio.to_thread(work)
+    except ProjectWorkspaceError as exc:
+        return _error(exc.status, exc.code, exc.message)
+    except (ValueError, RecursionError):
+        return _error(400, "invalid_whiteboard", "白板请求格式无效。")
+
+
 PROJECT_ROUTES = [
     Route("/api/projects", list_projects_endpoint, methods=["GET"]),
+    Route(
+        "/api/projects/{project_id}/whiteboard/files",
+        upload_board_file,
+        methods=["PUT"],
+    ),
+    Route(
+        "/api/projects/{project_id}/whiteboard",
+        project_whiteboard,
+        methods=["GET", "PUT", "POST"],
+    ),
     Route("/api/projects/{project_id}/home", get_project_home, methods=["GET"]),
     Route("/api/projects/{project_id}/context", get_project_context, methods=["GET"]),
     Route(

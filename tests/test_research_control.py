@@ -1,3 +1,4 @@
+import hashlib
 import json
 import uuid
 from pathlib import Path
@@ -6,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from jw.codex_runtime import hook, service
+from jw.codex_runtime import evidence, hook, mcp_bridge, process, service
 from jw.codex_runtime.research_control import (
     current_scope,
     save_scope,
@@ -14,6 +15,8 @@ from jw.codex_runtime.research_control import (
     tool_denial,
     turn_scope,
 )
+from jw.memory.observations.review import review_observation
+from jw.memory.observations.store import read_observation_document
 from jw.tasks.service import TaskService
 from jw.workspaces import ensure_thread_workspace
 
@@ -21,6 +24,7 @@ from jw.workspaces import ensure_thread_workspace
 @pytest.fixture
 def workspace(tmp_path, monkeypatch):
     monkeypatch.setenv("JW_CODEX_RUNTIME_STATE_DIR", str(tmp_path / "runtime"))
+    monkeypatch.setattr(mcp_bridge, "MEMORIES_DIR", tmp_path / "observations-test")
     binding = ensure_thread_workspace("science", tmp_path, first_request="提高预测能力")
     return Path(binding.workspace)
 
@@ -211,6 +215,130 @@ async def test_read_only_review_offline_and_no_background_writes(
     )
 
 
+@pytest.mark.asyncio
+async def test_legacy_research_memory_jobs_are_not_replayed(workspace, monkeypatch):
+    from jw.memory import codex_agent, runtime
+
+    monkeypatch.setenv("JW_MEMORY_QUEUE", str(workspace / "test-memory-queue.sqlite"))
+    monkeypatch.setattr(
+        codex_agent, "execute_agent", AsyncMock(side_effect=AssertionError("memory"))
+    )
+    run = runtime.enqueue(
+        {
+            "kind": "worker",
+            "memory_dir": str(workspace / "memory"),
+            "workspace_dir": str(workspace),
+            "prompt": "old research findings",
+        },
+        key="legacy-research",
+    )
+    assert await runtime.run_pending()
+    with runtime.connect() as database:
+        row = database.execute(
+            "SELECT status,result FROM jobs WHERE id=?", (run.run_id,)
+        ).fetchone()
+    assert tuple(row) == ("ok", "disabled")
+
+
+def test_candidate_requires_human_review_and_can_be_demoted(tmp_path, workspace):
+    save_scope(
+        tmp_path / "runtime", workspace, turn_scope(workspace, "science", "执行 E1", {})
+    )
+    args = dict(
+        memory_type="semantic",
+        summary="test finding",
+        observation="one study",
+        why_it_matters="hypothesis",
+        workspace=str(workspace),
+    )
+    result = json.loads(mcp_bridge.jw_memory_record(**args))["result"]
+    assert result["status"] == "candidate"
+    path = mcp_bridge.MEMORIES_DIR / result["path"].removeprefix("/memories/")
+
+    def visible():
+        return json.loads(
+            mcp_bridge.jw_memory_search("finding", workspace=str(workspace))
+        )["count"]
+
+    assert not visible()
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    review_observation(path, digest, "active", "independent replication")
+    assert visible() == 1
+    with pytest.raises(ValueError, match="changed"):
+        review_observation(path, digest, "candidate", "stale edit")
+    review_observation(
+        path, hashlib.sha256(path.read_bytes()).hexdigest(), "candidate", "needs review"
+    )
+    assert not visible() and "one study" in read_observation_document(path)[1]
+    assert (
+        json.loads(mcp_bridge.jw_memory_record(**args))["result"]["status"]
+        == "candidate"
+    )
+    save_scope(
+        tmp_path / "runtime",
+        workspace,
+        turn_scope(workspace, "science", "只读复核", {}),
+    )
+    assert json.loads(mcp_bridge.jw_memory_record(**args))["status"] == "error"
+
+
+@pytest.mark.asyncio
+async def test_blind_review_uses_bound_inputs_and_flags_changes(
+    tmp_path, workspace, monkeypatch
+):
+    root = tmp_path / "runtime"
+    save_scope(
+        root, workspace, turn_scope(workspace, "science", "仅复核。作者猜测：XX", {})
+    )
+    file = workspace / "deliverables" / "raw.json"
+    file.parent.mkdir(exist_ok=True)
+    file.write_text('{"score":0.1}')
+
+    async def review(**kwargs):
+        assert not kwargs["tools"] and "作者猜测" not in kwargs["prompt"]
+        assert "提高预测能力" in kwargs["prompt"] and "score" in kwargs["prompt"]
+        return "需要检查样本数"
+
+    monkeypatch.setattr(evidence, "run_isolated", review)
+    params = (
+        workspace,
+        "science",
+        ["deliverables/raw.json"],
+        SimpleNamespace(state_dir=root),
+        None,
+    )
+    result = await evidence.independent_review(*params)
+    assert result["status"] == "review_returned" and not result["scientific_acceptance"]
+    assert (
+        result["manifest"][0]["sha256"] == hashlib.sha256(file.read_bytes()).hexdigest()
+    )
+    scope = current_scope(workspace)
+    assert evidence.review_status(root, workspace, scope)["status"] == "review_returned"
+    file.write_text('{"score":0.2}')
+    assert evidence.review_status(root, workspace, scope)["status"] == "unreviewed"
+
+    async def changing(**kwargs):
+        file.write_text("{}")
+        return "review"
+
+    monkeypatch.setattr(evidence, "run_isolated", changing)
+    with pytest.raises(ValueError, match="原件"):
+        await evidence.independent_review(*params)
+    for name in ("../file.json", "work/../task.json", "deliverables/report.md"):
+        with pytest.raises(ValueError):
+            evidence.evidence_packet(workspace, [name])
+
+
+def test_runtime_signature_covers_instructions_and_downloader(tmp_path):
+    original = process.runtime_signature(tmp_path)
+    (tmp_path / "prompts.py").write_text("new instructions")
+    updated = process.runtime_signature(tmp_path)
+    assert original != updated
+    (tmp_path / "scientific_data").mkdir()
+    (tmp_path / "scientific_data" / "policy.py").write_text("changed")
+    assert updated != process.runtime_signature(tmp_path)
+
+
 def test_status_wake_cannot_restart_experiment(tmp_path):
     from jw.bot.service import bot_thread_id, ensure_bot_binding, WAKE_MARKER
     from jw.bot.tools import run_bot_tool
@@ -231,6 +359,98 @@ def test_status_wake_cannot_restart_experiment(tmp_path):
             wake={"cursor_to": 0},
         )
         assert result["error"]["code"] == "user_confirmation_required"
+
+
+@pytest.mark.asyncio
+async def test_old_runtime_does_not_interrupt_active_work(tmp_path, monkeypatch):
+    runtime = process.CodexAppServerProcess(state_dir=tmp_path)
+    monkeypatch.setattr(runtime, "healthy", AsyncMock(return_value=True))
+    client = AsyncMock()
+    client.request.side_effect = [
+        {"data": ["busy"]},
+        {"thread": {"status": {"type": "active"}}},
+    ]
+    monkeypatch.setattr(
+        "jw.codex_runtime.client.CodexAppServerClient", lambda *args: client
+    )
+    monkeypatch.setattr(
+        runtime, "_stop_legacy_processes", lambda: pytest.fail("shutdown")
+    )
+    with pytest.raises(process.CodexAppServerError, match="运行中的会话"):
+        await runtime.ensure_started()
+    client.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_current_server_reused_without_shutdown(tmp_path, monkeypatch):
+    runtime = process.CodexAppServerProcess(state_dir=tmp_path)
+    runtime._process = SimpleNamespace(pid=721)
+    runtime._write_process_metadata()
+    monkeypatch.setattr(runtime, "healthy", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        runtime,
+        "_confirm_idle",
+        AsyncMock(side_effect=AssertionError("unexpected restart")),
+    )
+    assert (await runtime.ensure_started())[2] is False
+
+
+@pytest.mark.asyncio
+async def test_review_thread_has_no_inherited_tools_or_author_context(
+    tmp_path, monkeypatch
+):
+    from jw.codex_runtime.isolated import run_isolated
+
+    client = AsyncMock()
+    handlers = {}
+    client.on_notification = lambda handler: handlers.update(notify=handler)
+    client.on_close = lambda handler: None
+    client.on_server_request = lambda handler: None
+
+    async def request(method, params):
+        if method == "config/read":
+            return {"config": {"mcp_servers": {"external": {}}}}
+        if method == "thread/start":
+            assert params["ephemeral"] and params["sandbox"] == "read-only"
+            assert not params["dynamicTools"]
+            assert params["model"] == "test-model"
+            assert not any(params["config"]["features"].values())
+            assert not any(
+                item["enabled"] for item in params["config"]["mcp_servers"].values()
+            )
+            return {"thread": {"id": "independent"}}
+        if method == "turn/start":
+            for phase in ["commentary", "final_answer"]:
+                await handlers["notify"](
+                    "item/completed",
+                    {
+                        "threadId": "independent",
+                        "item": {"type": "agentMessage", "phase": phase, "text": phase},
+                    },
+                )
+            await handlers["notify"](
+                "turn/completed",
+                {"threadId": "independent", "turn": {"status": "completed"}},
+            )
+            return {"turn": {"id": "turn-review"}}
+        assert method == "thread/unsubscribe"
+
+    client.request = request
+    monkeypatch.setattr(
+        "jw.codex_runtime.client.CodexAppServerClient", lambda *args: client
+    )
+    result = await run_isolated(
+        process=SimpleNamespace(
+            ensure_started=AsyncMock(return_value=("url", "token", False))
+        ),
+        workspace=str(tmp_path),
+        model=("custom", "test-model"),
+        system="review",
+        developer="read only",
+        prompt="metrics",
+        tools={},
+    )
+    assert result == "final_answer"
 
 
 def test_canceled_task_blocks_old_dispatch_and_allows_explicit_new_request(

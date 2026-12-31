@@ -17,6 +17,7 @@ async def run_isolated(
     tools: dict,
     schema=None,
     prepare=None,
+    disable_servers=None,
     timeout=3600,
     model_receipt=None,
     effort=None,
@@ -97,13 +98,19 @@ async def run_isolated(
                 "code_mode_host",
             )
         }
-        isolation_servers = {
-            name: {
-                **{key: value for key, value in server.items() if value is not None},
-                "enabled": False,
+        isolation_servers = (
+            disable_servers(inherited)
+            if disable_servers
+            else {
+                name: {
+                    **{
+                        key: value for key, value in server.items() if value is not None
+                    },
+                    "enabled": False,
+                }
+                for name, server in servers.items()
             }
-            for name, server in servers.items()
-        }
+        )
         params: dict[str, Any] = {
             "cwd": workspace,
             "sandbox": "read-only",
@@ -114,7 +121,11 @@ async def run_isolated(
             "config": {
                 "features": isolation_features,
                 "web_search": "disabled",
-                "mcp_servers": isolation_servers,
+                **(
+                    {"mcp_servers": isolation_servers}
+                    if isolation_servers or disable_servers is None
+                    else {}
+                ),
                 "hooks": {},
             },
             "environments": [],

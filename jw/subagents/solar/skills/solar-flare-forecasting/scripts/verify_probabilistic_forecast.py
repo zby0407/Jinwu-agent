@@ -29,6 +29,8 @@ def verify(
     bins: int = 10,
 ) -> dict[str, Any]:
     issues: list[str] = []
+    if not 0 <= threshold <= 1 or bins < 1:
+        return {"status": "error", "issues": ["invalid threshold or bin count"]}
     parsed: list[tuple[float, int, float]] = []
     required = {probability_column, outcome_column, baseline_column}
     if not rows:
@@ -149,6 +151,8 @@ def verify(
             "fp": fp,
             "fn": fn,
             "pod": _rounded(pod),
+            "pofd": _rounded(false_positive_rate),
+            "accuracy": _rounded((tp + tn) / n),
             "far": _rounded(far),
             "csi": _rounded(csi),
             "tss": _rounded(tss),

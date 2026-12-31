@@ -13,6 +13,7 @@ from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
 from jw.config import get_effective_config
+from jw.codex_runtime import agent_settings
 from jw.codex_runtime.chatgpt import (
     CHATGPT,
     LOCAL_CHAT,
@@ -209,6 +210,94 @@ async def post_codex_turn(request: Request) -> JSONResponse:
             user_input=True,
         )
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    except Exception as exc:
+        return _error(exc)
+
+
+async def post_whiteboard_dispatch(request: Request) -> JSONResponse:
+    """Start exactly one project turn for the selected, saved human comments."""
+    import time
+    import uuid
+    from pathlib import Path
+
+    from filelock import FileLock, Timeout
+
+    from jw.http_api.projects_api import _collect_project_threads, _workspace_base
+    from jw.project_whiteboard import Whiteboard, dispatch_message
+    from jw.project_workspace import (
+        ProjectWorkspaceError,
+        resolve_project_from_workspace,
+    )
+    from jw.workspaces import ensure_thread_workspace
+
+    body = await _json_body(request)
+    if isinstance(body, JSONResponse):
+        return body
+    try:
+        base = _workspace_base()
+        project = _string(body, "projectId") or ""
+        board = Whiteboard(base, project)
+        selected = body.get("commentIds")
+        destination = body.get("threadId")
+        if destination is not None and (
+            not isinstance(destination, str) or not destination.strip()
+        ):
+            raise ValueError("请选择有效的目标会话。")
+        # Serialize sends across tabs, without holding the scene lock over a model call.
+        with FileLock(str(board.dispatch_lock), timeout=0):
+            scene = await asyncio.to_thread(board.read)
+            if scene["revision"] != body.get("revision"):
+                return _error(ValueError("白板已更新，请核对批注后再发送。"), 409)
+            text = dispatch_message(scene, selected, body.get("instruction", ""))
+            if destination:
+                threads = await asyncio.to_thread(
+                    _collect_project_threads, base, project
+                )
+                thread = next((t for t in threads if t["id"] == destination), None)
+                if not thread or resolve_project_from_workspace(
+                    Path(thread["cwd"])
+                ) != (base, project):
+                    raise ValueError("只能派发到本课题已有的会话。")
+                if thread["status"] == "busy" or thread["needs_user_input"]:
+                    return _error(
+                        ValueError("会话正在处理任务，请稍后重试或选择其他会话。"), 409
+                    )
+                thread_id, cwd = destination, thread["cwd"]
+            else:
+                thread_id = str(uuid.uuid4())
+                binding = await asyncio.to_thread(
+                    ensure_thread_workspace,
+                    thread_id,
+                    base,
+                    project_id=project,
+                    shared=True,
+                )
+                cwd = binding.workspace
+                if resolve_project_from_workspace(Path(cwd)) != (base, project):
+                    raise ValueError("无法确定本课题的工作区。")
+            model, provider = await _model_defaults({"threadId": thread_id})
+            result = await codex_runtime_service().start_turn(
+                thread_id=thread_id,
+                cwd=cwd,
+                text=text,
+                model=model,
+                provider=provider,
+                approval_mode="auto",
+                user_input=True,
+            )
+            if not result.get("turnId"):
+                raise CodexRuntimeError("未收到会话确认，请在会话中核对。")
+            receipt = dict(
+                threadId=thread_id,
+                turnId=result["turnId"],
+                sentAt=int(time.time() * 1000),
+            )
+            await asyncio.to_thread(board.delivered, selected, receipt)
+            return JSONResponse(receipt, headers={"Cache-Control": "no-store"})
+    except Timeout:
+        return _error(ValueError("已有一批批注正在发送，请稍后重试。"), 409)
+    except ProjectWorkspaceError as exc:
+        return _error(ValueError(exc.message), exc.status)
     except Exception as exc:
         return _error(exc)
 
@@ -510,7 +599,39 @@ async def post_codex_thread_delete(request: Request) -> JSONResponse:
         return _error(exc)
 
 
+async def subagents(request: Request) -> JSONResponse:
+    service = codex_runtime_service()
+    try:
+        if request.method == "POST":
+            if (
+                request.headers.get("content-type", "").split(";")[0].strip().lower()
+                != "application/json"
+            ):
+                return _error(ValueError("需要 JSON 格式的配置。"), 415)
+            body = await _json_body(request)
+            if isinstance(body, JSONResponse):
+                return body
+            result = await service.update_subagents(body)
+        else:
+            data = await asyncio.to_thread(
+                agent_settings.read_settings, service.state_dir
+            )
+            if request.url.path.endswith("/mentions"):
+                result = {"mentions": agent_settings.roster(data)}
+            else:
+                result = await asyncio.to_thread(agent_settings.catalog, data)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    except (agent_settings.Conflict, CodexRuntimeError) as exc:
+        return _error(exc, 409)
+    except ValueError as exc:
+        return _error(exc)
+    except (OSError, TimeoutError) as exc:
+        return _error(exc, 503)
+
+
 CODEX_ROUTES = [
+    Route("/api/codex/subagents/mentions", subagents, methods=["GET"]),
+    LocalChatRoute("/api/codex/subagents", subagents, methods=["GET", "POST"]),
     LocalChatRoute("/api/codex/chatgpt", post_chatgpt_account, methods=["POST"]),
     Route("/api/codex/status", get_codex_status, methods=["GET"]),
     Route("/api/codex/branches", get_codex_branches, methods=["GET"]),
@@ -537,6 +658,9 @@ CODEX_ROUTES = [
         methods=["POST"],
     ),
     LocalChatRoute("/api/codex/turns", post_codex_turn, methods=["POST"]),
+    LocalChatRoute(
+        "/api/codex/whiteboard/dispatch", post_whiteboard_dispatch, methods=["POST"]
+    ),
     LocalChatRoute("/api/codex/interrupt", post_codex_interrupt, methods=["POST"]),
     LocalChatRoute(
         "/api/codex/messages/withdraw", post_codex_message_withdraw, methods=["POST"]

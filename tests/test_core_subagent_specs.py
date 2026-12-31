@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import tomllib
 from pathlib import Path
 
 import yaml
 
-from jw.codex_runtime.jw_integrations import sync_jw_agents
+from jw.codex_runtime import agent_settings
+from jw.codex_runtime.jw_integrations import specialist_instructions, sync_jw_agents
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE = ROOT / "jw" / "subagents" / "core"
@@ -149,7 +149,8 @@ def test_sync_jw_agents_emits_updated_core_contracts(tmp_path: Path) -> None:
 
     result = sync_jw_agents(home)
 
-    assert set(CORE_FILES) <= set(result["agents"])
+    assert set(result["agents"]) == set(agent_settings.MODES)
+    specs = agent_settings.active_specs(agent_settings.read_settings(tmp_path))
     expected = {
         "planner-agent": "hypothesis tree",
         "research-agent": "kb_query",
@@ -159,10 +160,9 @@ def test_sync_jw_agents_emits_updated_core_contracts(tmp_path: Path) -> None:
         "writing-agent": "independently verified",
     }
     for name, token in expected.items():
-        role = tomllib.loads(
-            (home / "agents" / f"{name}.toml").read_text(encoding="utf-8")
-        )
-        instructions = role["developer_instructions"]
+        owner = agent_settings.OWNER[name]
+        assert name in result["roles"][owner]["profiles"]
+        instructions = specialist_instructions(specs[name])
         assert token in instructions.casefold(), (
             f"{name} generated role is missing {token!r}"
         )

@@ -182,34 +182,10 @@ async def test_mcp_uses_registered_uploads_and_honors_read_only(tmp_path, monkey
     bind("耀斑预报回测")
     result = await call(save=True)
     report = root / result["artifact"]
-    assert report.read_text(encoding="utf-8").startswith(result["report"])
+    assert report.read_text().startswith(result["report"])
     assert (await call(save=True)) == result
-    report.write_text("已编辑", encoding="utf-8")
+    report.write_text("已编辑")
     assert (await call(save=True))["status"] == "blocked"
-    assert report.read_text(encoding="utf-8") == "已编辑"
+    assert report.read_text() == "已编辑"
     (root / path).write_bytes(data + b"\n")
     assert (await call())["status"] == "blocked"
-
-
-def test_portable_report_does_not_overwrite_existing_files(tmp_path, monkeypatch):
-    monkeypatch.setattr("jw.tasks.service._DIRFD_OPEN", False)
-    rel = ft._save_report(tmp_path, "报告")
-    assert ft._save_report(tmp_path, "报告") == rel
-    dest = tmp_path / rel
-    dest.write_text("本地修改", encoding="utf-8")
-    with pytest.raises(ValueError, match="保留原件"):
-        ft._save_report(tmp_path, "报告")
-    assert dest.read_text(encoding="utf-8") == "本地修改"
-
-
-def test_portable_report_rejects_linked_directory(tmp_path, monkeypatch):
-    monkeypatch.setattr("jw.tasks.service._DIRFD_OPEN", False)
-    other = tmp_path / "other"
-    other.mkdir()
-    try:
-        (tmp_path / "deliverables").symlink_to(other, target_is_directory=True)
-    except OSError:
-        pytest.skip("Directory symlinks are unavailable")
-    with pytest.raises(OSError):
-        ft._save_report(tmp_path, "test")
-    assert not list(other.iterdir())

@@ -107,8 +107,20 @@ def swarm_context(scope: dict) -> str:
         )
     if action in {"run", "launch"}:
         parts.append(
-            "用 jw_bot_swarm_launch 派发获准分支到同项目的新会话，仅携带本轮附件。汇报集群编号和进度，等待收敛通知。"
+            "用 jw_bot_swarm_launch 派发获准分支到同项目的新会话，仅携带本轮附件。"
         )
+        if bot:
+            parts.append(
+                "派发前用一句话说明准备怎么拆分，尚未派发时用将来时。"
+                "工具成功后立即用自己的话回复，首句写出返回的 swarm.code（SWARM-数字），"
+                "说明拆成了哪几项、已分别派给哪些独立会话。"
+                "以返回的 branches 为准，每项用原 task_code（TASK-数字）和 title 简称对应会话，"
+                "说清它具体负责什么、要交付什么。不要只报集群编号或进度，不要展示 UUID。"
+                "只把实际派出的分支说成已派发，未派出或失败的另行说明。"
+                "告诉用户等各项结束后会回来汇总，然后结束本轮，不轮询。"
+            )
+        else:
+            parts.append("汇报集群编号和进度，等待收敛通知。")
     if action == "cancel":
         parts.append("用 jw_bot_swarm_cancel 取消集群。")
     return "\n".join(parts)
@@ -161,5 +173,5 @@ def authorize_swarm(service, thread_id, turn, operation, arguments, wake):
     ):
         raise TaskError("workspace_mismatch", "无法核对本次集群通知", 403)
     if arguments.get("parent_task_id"):
-        raise TaskError("workspace_mismatch", "普通对话仅可为本会话新建集群父任务", 403)
+        raise TaskError("workspace_mismatch", "只能为当前会话新建集群父任务", 403)
     return actor

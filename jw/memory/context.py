@@ -345,6 +345,7 @@ class MemoryContext:
             self.tools.append(
                 create_record_observation_tool(
                     memory_dir=self._memory_dir,
+                    workspace_dir=self._workspace_dir,
                     project_id=self._project_id,
                     bot_id=self._bot_id,
                     source_type=source_type,

@@ -556,6 +556,7 @@ def _follow_up(job: dict[str, Any]) -> None:
 async def run_pending() -> bool:
     from .agent_support import SubagentMemoryDecision, _write_subagent_summary
     from .codex_agent import execute_agent
+    from ..codex_runtime.research_control import current_scope, turn_scope
 
     job = _claim()
     if job is None:
@@ -564,7 +565,11 @@ async def run_pending() -> bool:
     cancelled = False
     try:
         controls = MemoryControls.from_config(get_effective_config())
-        if job["kind"] == "worker" and not controls.workers_enabled:
+        workspace = Path(job["workspace_dir"])
+        scope = current_scope(workspace) or turn_scope(workspace, "", "", {})
+        if scope.get("research") or scope.get("mode") in {"review", "clarify"}:
+            result = "disabled"
+        elif job["kind"] == "worker" and not controls.workers_enabled:
             result = "disabled"
         elif job["kind"] == "linker" and not controls.observations_enabled:
             result = "disabled"

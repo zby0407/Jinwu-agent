@@ -201,9 +201,44 @@ def run_bot_tool(
         if operation == "swarm_launch":
             from jw.bot.swarm import launch_swarm
 
-            return launch_swarm(
+            launched = launch_swarm(
                 service, arguments, actor=actor, wake=wake, bot_turn=turn
             )
+            if actor["kind"] != "bot":
+                return launched
+            # Keep every actual assignment in the model's tool result. The full
+            # survey and proposals can otherwise exhaust its output budget before
+            # the first task code. Full records remain available via swarm_status.
+            return {
+                "branches": [
+                    {
+                        key: branch[key]
+                        for key in (
+                            "task_code",
+                            "task_id",
+                            "title",
+                            "branch_key",
+                            "thread_id",
+                            "dispatch_id",
+                            "angle",
+                            "success_criteria",
+                        )
+                    }
+                    for branch in launched["branches"]
+                ],
+                "swarm": {
+                    key: launched["swarm"].get(key)
+                    for key in (
+                        "id",
+                        "code",
+                        "title",
+                        "status",
+                        "parent_task_id",
+                        "parent_task_code",
+                    )
+                },
+                "workspace_revision": launched["workspace_revision"],
+            }
         if operation == "swarm_synthesize":
             from jw.bot.swarm import synthesize_swarm
 

@@ -104,6 +104,7 @@ def _final_message(event: dict[str, Any]) -> str:
 
 
 async def _run(name: str, task: str, workspace: str) -> dict[str, Any]:
+    from jw.codex_runtime.agent_settings import OWNER
     from jw.codex_runtime.process import (
         CodexAppServerProcess,
         codex_config_overrides,
@@ -131,6 +132,7 @@ async def _run(name: str, task: str, workspace: str) -> dict[str, Any]:
         await runtime.ensure_started()
         env = codex_process_environment(runtime.codex_home)
         env["JW_WORKSPACE_DIR"] = workspace
+        env["JW_CODEX_RUNTIME_STATE_DIR"] = str(runtime.state_dir.resolve())
 
         job_thread_id = f"codex-specialist-{uuid.uuid4()}"
         specialist_message = (
@@ -138,7 +140,7 @@ async def _run(name: str, task: str, workspace: str) -> dict[str, Any]:
         )
         prompt = (
             "Dispatch this task to exactly one Codex-native custom sub-agent. "
-            f"Call `spawn_agent` with `agent_type` exactly `{name}` and use the "
+            f"Call `spawn_agent` with `agent_type` exactly `{OWNER.get(name, name)}` and use the "
             "following complete message for the child. Do not perform the task "
             "yourself, do not call other tools, and wait for that child to finish "
             "before returning its result. Preserve the child’s result faithfully.\n\n"

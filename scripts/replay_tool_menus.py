@@ -34,6 +34,15 @@ def recorded_menu(context: str, prompt: str):
         scope.update(mode="execute", dispatch_id="recorded")
     elif "本轮只有定时管理权限" in context:
         scope["mode"] = "schedule"
+    if any(
+        marker in context
+        for marker in (
+            "只用 jw_flare_replay",
+            "只允许 jw_flare_replay",
+            "仅允许 jw_flare_replay",
+        )
+    ):
+        scope["flare_investigate"] = True
     return turn_menu(
         scope,
         bot="<jinwu_bot_role>" in context,

@@ -60,6 +60,7 @@ class _Client:
                             "command": "/usr/bin/python3",
                             "args": ["-m", "jw.codex_runtime.mcp_bridge"],
                             "url": None,
+                            "tool_timeout_sec": None,
                         },
                         "user-tools": {
                             "url": "https://example.test/mcp",
@@ -136,7 +137,12 @@ async def test_execute_agent_isolates_thread_and_dispatches_only_scoped_tools(
 
     assert result == "done"
     methods = [method for method, _params in _Client.instance.requests]
-    assert methods == ["config/read", "thread/start", "turn/start", "thread/archive"]
+    assert methods == [
+        "config/read",
+        "thread/start",
+        "turn/start",
+        "thread/unsubscribe",
+    ]
     params = _Client.instance.requests[1][1]
     assert params["sandbox"] == "read-only"
     assert params["config"]["features"]["hooks"] is False

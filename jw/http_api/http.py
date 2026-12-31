@@ -257,6 +257,9 @@ async def lifespan(_app):
     try:
         await start_memory_maintenance()
         tasks.append(asyncio.create_task(run_task_dispatcher()))
+        from jw.codex_runtime.research_jobs import run_monitor
+
+        tasks.append(asyncio.create_task(run_monitor()))
         from jw.bot.followup import run_bot_followup
 
         tasks.append(asyncio.create_task(run_bot_followup()))

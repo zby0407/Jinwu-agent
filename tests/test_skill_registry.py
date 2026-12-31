@@ -45,16 +45,18 @@ def test_skill_registry_assigns_shared_and_role_specific_skills():
         "/skills/verification-before-completion",
         "/skills/scientific-writing",
         "/skills/scientific-visualization",
+        "/skills/excalidraw-whiteboard",
     ]
 
 
 def test_main_agent_gets_only_orchestration_skills():
     skills = skills_for_agent("JW")
-    assert skills[:4] == [
+    assert skills[:5] == [
         "/skills/genui",
         "/skills/verification-before-completion",
         "/skills/scientific-writing",
         "/skills/scientific-visualization",
+        "/skills/excalidraw-whiteboard",
     ]
     assert "/skills/jw-release-export-qa" in skills
     assert "/skills/solar-interaction-regime-testing" not in skills
@@ -166,6 +168,7 @@ def test_disabling_a_shared_skill_hides_it_from_every_solar_agent():
         "/skills/genui",
         "/skills/scientific-writing",
         "/skills/scientific-visualization",
+        "/skills/excalidraw-whiteboard",
     ]
 
 
@@ -223,6 +226,7 @@ def test_skills_for_agent_accepts_an_injected_disabled_set():
         "/skills/genui",
         "/skills/verification-before-completion",
         "/skills/scientific-visualization",
+        "/skills/excalidraw-whiteboard",
     ]
 
 

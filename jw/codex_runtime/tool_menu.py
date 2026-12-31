@@ -95,7 +95,11 @@ def thread_tools(
     return {**config, "mcp_servers.jw.disabled_tools": sorted(hidden.union(MANAGEMENT))}
 
 
+WHITEBOARD = ("jw_whiteboard_read", "jw_whiteboard_edit")
+WHITEBOARD_AGENT = "excalidraw-agent"
+
 RESEARCH_GROUPS = {
+    "whiteboard": WHITEBOARD,
     "memory": (
         "jw_memory_record",
         "jw_memory_update",
@@ -141,7 +145,18 @@ RESEARCH_GROUPS = {
         "jw_solarmonitor_build_bundle",
         "jw_solarmonitor_analyze_bundle",
     ),
-    "flare": ("jw_flare_forecast_24h", "jw_flare_table_audit"),
+    "flare": ("jw_flare_forecast_24h", "jw_flare_table_audit", "jw_flare_replay"),
+    "evidence": ("jw_evidence_review",),
+    "experiment": (
+        "jw_experiment_watch",
+        "jw_experiment_compare",
+        "jw_research_study",
+        "jw_research_revalidate",
+        "jw_research_history",
+        "jw_research_package",
+        "jw_prediction_watch",
+        "jw_research_results",
+    ),
     "release": ("jw_research_release_prepare", "jw_research_release_get_accepted"),
     "branches": (
         "exp_branch_start",
@@ -158,8 +173,15 @@ def turn_menu(
     scope: dict, *, bot: bool, subscription: bool, prompt: str = "", live: bool = False
 ) -> tuple[set[str], dict[str, tuple[str, ...]]]:
     preferred = preferred_tools(scope, bot=bot, prompt=prompt, live=live)
+    if scope.get("mode") == "followup":
+        return {"jw_load_tools", *preferred}, {}
     groups = {}
-    if scope.get("mode") not in {"review", "clarify", "notification", "schedule"}:
+    if scope.get("mode") not in {
+        "review",
+        "clarify",
+        "notification",
+        "schedule",
+    } and not scope.get("flare_investigate"):
         if bot:
             groups["dispatch"] = ("jw_bot_dispatch_models", "jw_bot_conversations")
             groups["swarm"] = ("jw_bot_swarms",)
@@ -173,6 +195,12 @@ def turn_menu(
             groups["worker"] = WORKER
         if not bot and not live:
             preferred = (*preferred, *RESEARCH)
+            if (
+                scope.get("flare_reuse")
+                or scope.get("flare_contrast")
+                or scope.get("flare_resume")
+            ):
+                preferred = (*preferred, "jw_flare_replay")
     if bot:
         preferred = tuple(name for name in preferred if name.startswith("jw_bot_"))
     visible = {"jw_load_tools", *preferred}
@@ -197,6 +225,14 @@ def preferred_tools(
     from jw.codex_runtime.research_control import forecast_table_request
 
     mode = scope.get("mode")
+    if mode == "followup":
+        if bot:
+            return ()
+        return (
+            "jw_research_results",
+            *(WORKER if scope.get("dispatch_id") else ()),
+            *(("jw_evidence_review",) if scope.get("allow_review") else ()),
+        )
     if mode == "schedule":
         return ("jw_bot_schedule",) if bot else ()
     if mode == "clarify":
@@ -208,8 +244,14 @@ def preferred_tools(
         if not scope.get("swarm_id") and not scope.get("swarm_action"):
             return followup
         return (*followup, "jw_bot_swarms", "jw_bot_swarm_synthesize")
-    if mode == "review" or forecast_table_request(scope):
+    if scope.get("flare_investigate"):
+        return ("jw_flare_replay",)
+    if forecast_table_request(scope):
         return ("jw_flare_table_audit",)
+    if mode == "review":
+        return ("jw_evidence_review", "jw_flare_replay", "jw_flare_table_audit")
+    if agent == WHITEBOARD_AGENT:
+        return ("jw_subagent_spec", *WHITEBOARD)
     if agent:
         return SPECIALIST
     if scope.get("swarm_action"):
@@ -224,6 +266,17 @@ def preferred_tools(
             choices.append("jw_bot_conversations")
         return tuple(choices)
     tools = WORKER if scope.get("dispatch_id") and not scope.get("retired") else ()
+    if re.search(r"白板|画板|exc[ae]lidraw|whiteboard", prompt, re.I):
+        tools = (*tools, *WHITEBOARD)
     if live:
         return (*tools, "jw_flare_forecast_24h")
+    if scope.get("research") and mode == "execute":
+        return (
+            *tools,
+            *RESEARCH,
+            "jw_experiment_watch",
+            "jw_experiment_compare",
+            "jw_evidence_review",
+            "jw_research_results",
+        )
     return (*tools, *RESEARCH)

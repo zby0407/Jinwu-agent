@@ -29,9 +29,13 @@ from .chatgpt import CHATGPT, ChatGPTSession, require_local_chat
 from .client import CodexAppServerClient, CodexRpcError
 from .hook import _bot_instructions, _update_research_question
 from .network import requested_network as _user_requested_network_access
+from . import agent_settings, expert_dispatch
+from .project_experts import collaboration, network_request
 from .tool_menu import progressive_enabled, thread_tools
 from .process import (
     MIN_CODEX_VERSION,
+    RUNTIME_SIGNATURE,
+    runtime_signature,
     CodexAppServerError,
     CodexAppServerProcess,
     default_runtime_state_dir,
@@ -319,6 +323,8 @@ class CodexRuntimeService:
 
     async def ensure_ready(self) -> bool:
         try:
+            if await asyncio.to_thread(runtime_signature) != RUNTIME_SIGNATURE:
+                return False
             await self._ensure_client()
             return True
         except Exception:
@@ -339,6 +345,30 @@ class CodexRuntimeService:
                 self.client = None
             self._unload_threads(subscription=False)
             await asyncio.to_thread(self.process.shutdown_owned_process)
+
+    async def update_subagents(self, body: dict) -> dict:
+        if self.configuring or self.has_active_turns():
+            raise CodexRuntimeError("请等运行中的会话或配置更新结束后再保存。")
+        self.configuring = True
+        try:
+            data = await asyncio.to_thread(
+                agent_settings.prepare_change, self.state_dir, body
+            )
+            result = await asyncio.to_thread(agent_settings.catalog, data)
+            if await self.process.healthy():
+                try:
+                    await self.process.confirm_idle()
+                except CodexAppServerError as exc:
+                    raise CodexRuntimeError("请等运行中的会话结束后再保存。") from exc
+            # Both clients read their native role definitions at startup.
+            await self.restart_for_configuration()
+            await self.chatgpt.close()
+            await asyncio.to_thread(
+                agent_settings.commit_change, self.state_dir, body["revision"], data
+            )
+            return result
+        finally:
+            self.configuring = False
 
     async def auto_compact_settings(self) -> dict[str, Any]:
         client = await self._ensure_client()
@@ -389,13 +419,16 @@ class CodexRuntimeService:
 
     async def status(self) -> dict[str, Any]:
         healthy = await self.process.healthy()
+        changed = await asyncio.to_thread(runtime_signature) != RUNTIME_SIGNATURE
+        info = self.process.runtime_info()
         initialize = self.client.initialize_result if self.client is not None else None
         return {
             "runtime": "codex",
             "appServer": {
                 "url": self.process.ws_url,
                 "healthy": healthy,
-                **self.process.runtime_info(),
+                **info,
+                "backendReloadRequired": changed,
             },
             "protocol": {
                 "minimumCodexVersion": ".".join(
@@ -403,7 +436,9 @@ class CodexRuntimeService:
                 ),
                 "initialize": initialize,
             },
-            "ready": healthy,
+            "ready": healthy
+            and not changed
+            and info.get("runtimeSignature") == RUNTIME_SIGNATURE,
             "activeTurns": dict(self._active_turns),
         }
 
@@ -497,6 +532,7 @@ class CodexRuntimeService:
                 "goal.updated",
                 "goal.cleared",
                 "approval.requested",
+                "research.settled",
             }:
                 record_event(
                     self._inbox,
@@ -742,6 +778,7 @@ class CodexRuntimeService:
         research_mode: str | None = None,
         *,
         user_input: bool = False,
+        research_followup: tuple[str, str, bool] | None = None,
     ) -> dict[str, Any]:
         if self.configuring:
             raise CodexRuntimeError("模型配置正在更新，请稍后重试。")
@@ -758,6 +795,7 @@ class CodexRuntimeService:
                 approval_mode,
                 research_mode,
                 user_input,
+                research_followup,
             )
         finally:
             self._starting_turns.discard(thread_id)
@@ -772,30 +810,73 @@ class CodexRuntimeService:
         approval_mode: str = "manual",
         research_mode: str | None = None,
         user_input: bool = False,
+        research_followup: tuple[str, str, bool] | None = None,
     ) -> dict[str, Any]:
         from jw.bot.research import swarm_command
 
         if not text.strip():
             raise CodexRuntimeError("Message text is required.")
+        if await asyncio.to_thread(runtime_signature) != RUNTIME_SIGNATURE:
+            raise CodexRuntimeError(
+                "金乌运行代码已更新，请先重启后端以加载最新研究指令。"
+            )
         workspace = Path(cwd).expanduser().resolve()
         previous = self._threads.get(thread_id, {}).get("researchScope", {})
         try:
             command = swarm_command(text) if user_input else None
-            scope = await asyncio.to_thread(
-                turn_scope,
-                workspace,
-                thread_id,
-                text,
-                previous,
-                command=command,
-                user_input=user_input,
-            )
+            if research_followup:
+                from .research_control import stale
+
+                scope_id, batch, allow_review = research_followup
+                if (
+                    previous.get("scope_id") != scope_id
+                    or previous.get("thread_id") != thread_id
+                    or not previous.get("research")
+                    or previous.get("mode") not in {"execute", "followup"}
+                    or previous.get("retired")
+                    or user_input
+                    or await asyncio.to_thread(stale, previous, workspace)
+                ):
+                    raise CodexRuntimeError("原研究授权已变化，取消自动跟进。")
+                scope = {
+                    **previous,
+                    "mode": "followup",
+                    "allow_review": allow_review,
+                    "wake_batch": batch,
+                }
+            else:
+                scope = await asyncio.to_thread(
+                    turn_scope,
+                    workspace,
+                    thread_id,
+                    text,
+                    previous,
+                    command=command,
+                    user_input=user_input,
+                )
+            if scope.get("flare_swarm"):
+                if not model or not provider:
+                    raise ValueError("并行研究需要显式选择模型")
+                scope["flare_planner"] = [provider, model]
+            if scope.get("flare_reuse"):
+                from .flare_replay import selected, selected_study
+
+                baseline = selected(self.state_dir, workspace.parent.parent)
+                scope["flare_baseline"] = baseline.name if baseline else None
+                if scope.get("flare_investigate") and baseline:
+                    study = selected_study(baseline)
+                    scope["flare_study"] = study.name if study else None
         except (ValueError, OSError, sqlite3.Error) as exc:
             raise CodexRuntimeError(f"无法确认当前任务授权：{exc}") from exc
         if thread_id in self._active_turns:
             raise CodexRuntimeError("This thread already has an active turn.")
         record = await self.ensure_thread(
-            thread_id, cwd, model, provider, approval_mode
+            thread_id,
+            cwd,
+            model,
+            provider,
+            approval_mode,
+            **({"resume_only": True} if research_followup else {}),
         )
         client = (
             await self.chatgpt.for_chat()
@@ -807,6 +888,13 @@ class CodexRuntimeService:
             raise CodexRuntimeError("researchMode must be explore or rigorous.")
         from jw.research_mode import write_review
 
+        settings = agent_settings.read_settings(self.state_dir)
+        if mode == "rigorous" and "critic-agent" not in agent_settings.enabled_ids(
+            settings
+        ):
+            raise CodexRuntimeError(
+                "严谨模式需要独审，请在设置的子 Agent 页启用独审，或切换为探索模式。"
+            )
         record["researchMode"] = mode
         if record.get("provider") == CHATGPT:
             provider, model = CHATGPT, record["model"]
@@ -836,7 +924,16 @@ class CodexRuntimeService:
             ),
         }
         write_review(cwd, review)
-        display_text, prompt_text, mention_warnings = resolve_file_mentions(text, cwd)
+        experts = (
+            collaboration(workspace, thread_id, text, scope, settings, review)
+            if user_input
+            else None
+        )
+        names = experts["names"] if experts else []
+        display_text, prompt_text, mention_warnings = resolve_file_mentions(
+            text, cwd, **({"experts": names} if names else {})
+        )
+        request = network_request(text, experts["roles"]) if names else command or text
         try:
             # UserPromptSubmit performs the full runtime/memory/Wiki context
             # injection inside Codex. This service-side metadata write is a
@@ -848,7 +945,7 @@ class CodexRuntimeService:
         online = (
             scope.get("mode", "execute") == "execute"
             and not scope.get("retired")
-            and _user_requested_network_access(command or text)
+            and _user_requested_network_access(request)
         )
         # Codex retains effort across turns. Explicitly restore the configured
         # default when a conversation stops overriding it.
@@ -864,7 +961,12 @@ class CodexRuntimeService:
             "effort": effort,
             "approvalPolicy": approval_policy,
         }
-        if scope.get("mode") in {"review", "clarify", "schedule"}:
+        if scope.get("mode") in {
+            "review",
+            "clarify",
+            "schedule",
+            "followup",
+        } or scope.get("flare_investigate"):
             params["sandboxPolicy"] = {"type": "readOnly", "networkAccess": False}
         elif "config" in _workspace_permissions(cwd):
             params["permissions"] = "jw-online" if online else "jw-local"
@@ -893,6 +995,7 @@ class CodexRuntimeService:
                 question=scope.get("goal") or text,
                 request=command or text,
                 uploads=scope.get("inputs") or uploaded_paths(text),
+                experts=experts,
             )
 
         async def start_bound_turn():
@@ -909,12 +1012,15 @@ class CodexRuntimeService:
             scope.get("swarm_action") and scope.get("mode") == "notification"
         ):
             record["researchScope"] = scope
+            if not research_followup:
+                record.pop("evidenceReview", None)
+                record.pop("researchWake", None)
         record["pendingTurnInput"] = display_text
         try:
             try:
                 response = await start_bound_turn()
             except CodexRpcError as exc:
-                if not _is_missing_codex_thread_error(exc):
+                if research_followup or not _is_missing_codex_thread_error(exc):
                     raise
                 self._loaded_codex_threads.discard(str(record["codexThreadId"]))
                 record = await self.ensure_thread(
@@ -945,6 +1051,8 @@ class CodexRuntimeService:
         turn_id = turn.get("id") if isinstance(turn, dict) else None
         if not isinstance(turn_id, str) or not turn_id:
             raise CodexRuntimeError("Codex turn/start did not return a turn id.")
+        if research_followup:
+            record["researchWake"] = scope["wake_batch"]
         self._active_turns[thread_id] = turn_id
         # turn/completed may already have been processed while the turn/start
         # RPC was still in flight (fast-failing turns). The completion handler
@@ -2468,6 +2576,25 @@ class CodexRuntimeService:
             if record and record.get("cwd")
             else {}
         )
+        if record and (record.get("evidenceReview") or {}).get("pending"):
+            from .evidence import review_status
+
+            record["evidenceReview"] = review_status(
+                self.state_dir, Path(record["cwd"]), record["researchScope"]
+            )
+        jobs = []
+        scope = (record or {}).get("researchScope") or {}
+        if scope.get("research") and scope.get("scope_id") and record.get("cwd"):
+            from .research_jobs import results
+
+            from .research_history import summaries
+
+            jobs = results(self.state_dir, Path(record["cwd"]), scope)
+            jobs.extend(
+                i
+                for i in summaries(self.state_dir, Path(record["cwd"]), thread_id)
+                if i["status"] != "indexed"
+            )
         # Hydrate persisted native collab items after a backend restart as well as
         # newly completed ones. Scheduling is keyed per child thread, so repeated
         # snapshot reads do not duplicate in-flight hydration work.
@@ -2492,6 +2619,7 @@ class CodexRuntimeService:
             "threadId": thread_id,
             "codexThreadId": record.get("codexThreadId") if record else None,
             "thread": dict(record) if record else None,
+            "researchJobs": jobs,
             "researchReview": review
             if review.get("mode") == "rigorous" and review.get("thread_id") == thread_id
             else None,
@@ -2574,15 +2702,25 @@ class CodexRuntimeService:
             return ""
         return first.removeprefix("JINWU_SPECIALIST:").split(None, 1)[0].strip()
 
-    def _jw_agent_model_call_limit(self, agent_name: str) -> int | None:
+    def _jw_agent_model_call_limit(
+        self, agent_name: str, *, subscription: bool = False
+    ) -> int | None:
         if not agent_name:
             return None
         try:
-            payload = json.loads(
-                (self.process.codex_home / "jw-agents.json").read_text(encoding="utf-8")
+            home = (
+                self.state_dir / "chatgpt-home"
+                if subscription
+                else self.process.codex_home
             )
-            role = payload.get("roles", {}).get(agent_name, {})
-            value = role.get("modelCallLimit")
+            payload = json.loads((home / "jw-agents.json").read_text(encoding="utf-8"))
+            owner = agent_settings.OWNER.get(agent_name, agent_name)
+            roles = payload.get("roles", {})
+            role = roles.get(owner, {})
+            profile = role.get("profiles", {}).get(
+                agent_name, roles.get(agent_name, role)
+            )
+            value = profile.get("modelCallLimit")
             return value if isinstance(value, int) and value > 0 else None
         except Exception:
             return None
@@ -2776,13 +2914,30 @@ class CodexRuntimeService:
                                 role = str(spawn.get("agent_role") or "")
             except CodexRpcError:
                 pass
-            model_call_limit = self._jw_agent_model_call_limit(role)
+            record = self._threads.get(jw_thread_id, {})
+            assignment = expert_dispatch.bound_profile(
+                self.state_dir, record, child_thread_id
+            )
+            model_call_limit = self._jw_agent_model_call_limit(
+                assignment or role,
+                subscription=self._threads.get(jw_thread_id, {}).get("provider")
+                == CHATGPT,
+            )
             limit_grace_observed = False
             limit_interrupt_attempted = False
             for _attempt in range(150):
                 child_items, terminal = await self._read_collab_child_items(
                     client, child_thread_id
                 )
+                # The collab item may arrive before PostToolUse stores its receipt.
+                if not assignment and _attempt < 5 and not terminal:
+                    assignment = expert_dispatch.bound_profile(
+                        self.state_dir, record, child_thread_id
+                    )
+                    if assignment and assignment != role:
+                        model_call_limit = self._jw_agent_model_call_limit(
+                            assignment, subscription=record.get("provider") == CHATGPT
+                        )
                 if not self._publish_collab_child_items(
                     jw_thread_id, parent_item_id, child_thread_id, child_items
                 ):
@@ -3021,6 +3176,36 @@ class CodexRuntimeService:
                         display_text, str
                     ):
                         stored["content"] = [{"type": "text", "text": display_text}]
+                if (
+                    turn_id
+                    and stored.get("type") == "commandExecution"
+                    and record.get("researchScope")
+                ):
+                    from .research_execution import observe
+                    import time as clock
+
+                    if method == "item/started":
+                        stored.update(
+                            observedScope=record["researchScope"].get("scope_id"),
+                            observedAtMs=int(clock.time() * 1000),
+                        )
+                    else:
+                        old = next(
+                            (
+                                i
+                                for i in reversed(self._items.get(jw_thread_id, []))
+                                if i.get("id") == stored.get("id")
+                                and i.get("turnId") == turn_id
+                            ),
+                            {},
+                        )
+                        stored.update(
+                            observedScope=old.get("observedScope"),
+                            observedAtMs=old.get("observedAtMs"),
+                        )
+                        await asyncio.to_thread(
+                            observe, self.state_dir, record, stored, True
+                        )
                 self._upsert_item(jw_thread_id, stored)
                 message = _item_message(stored)
                 if message is not None and method == "item/completed":
@@ -3281,9 +3466,50 @@ class CodexRuntimeService:
                     statuses[completed_turn] = str(turn.get("status") or "unknown")
                     while len(statuses) > 300:
                         statuses.pop(next(iter(statuses)))
+            scope = (record or {}).get("researchScope") or {}
+            waiting = False
+            if scope.get("research") and turn.get("status") == "completed":
+                from .research_jobs import outstanding, record_response, INPUT_ERRORS
+
+                try:
+                    if (
+                        scope.get("mode") in {"followup", "execute"}
+                        and scope.get("scope_id")
+                        and record.get("cwd")
+                    ):
+                        reply = next(
+                            (
+                                i.get("text", "")
+                                for i in reversed(self._items.get(jw_thread_id, []))
+                                if i.get("type") == "agentMessage"
+                                and i.get("turnId") == completed_turn
+                                and i.get("phase") in (None, "final_answer")
+                            ),
+                            "",
+                        )
+                        await asyncio.to_thread(
+                            record_response,
+                            self.state_dir,
+                            Path(record["cwd"]),
+                            scope,
+                            reply,
+                        )
+                except (*INPUT_ERRORS, sqlite3.Error):
+                    import logging
+
+                    logging.getLogger(__name__).exception(
+                        "Could not bind author response to review"
+                    )
+                try:
+                    waiting = await asyncio.to_thread(
+                        outstanding, self.state_dir, scope
+                    )
+                except sqlite3.Error:
+                    waiting = True
             self._append_event(
                 jw_thread_id,
                 {
+                    **({"researchPending": True} if waiting else {}),
                     "type": "turn.completed",
                     "turnId": completed_turn or None,
                     "status": turn.get("status"),
@@ -3296,6 +3522,13 @@ class CodexRuntimeService:
             if completion_waiter is not None:
                 completion_waiter.set()
             scope = (record or {}).get("researchScope") or {}
+            if record and scope.get("research") and scope.get("mode") != "clarify":
+                from .evidence import review_status
+
+                record["evidenceReview"] = await asyncio.to_thread(
+                    review_status, self.state_dir, Path(record["cwd"]), scope
+                )
+                self._save_state()
             if scope.get("mode") in {"clarify", "review"}:
                 return
             self._schedule_workspace_git_checkpoint(
@@ -3357,7 +3590,11 @@ class CodexRuntimeService:
                 jw_thread_id, {"type": "approval.requested", "approval": approval}
             )
             try:
-                result = await asyncio.wait_for(waiter, timeout=15 * 60)
+                try:
+                    result = await asyncio.wait_for(waiter, timeout=15 * 60)
+                except TimeoutError:
+                    approval["reason"] = "timeout"
+                    result = {"decision": "decline"}
                 decision = str(result.get("decision") or "decline")
                 approval["decision"] = decision
                 self._append_event(

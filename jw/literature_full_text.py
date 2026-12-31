@@ -321,7 +321,9 @@ def _extract_article(raw: bytes, content_type: str, source: dict) -> dict:
     # Be conservative: an abstract or landing page cannot pass on length alone.
     sections = set(
         re.findall(
-            r"(?im)^\s*(?:\d+(?:\.\d+)*[.)]?\s+)?(introduction|methods?|materials and methods|results?|discussion|conclusions?|references|bibliography)\s*[:.]?\s*$",
+            r"(?im)^\s*(?:\d+(?:\.\d+)*[.)]?\s+)?(?:[A-Z]{2,8} (?=data sets?\b))?"
+            r"(introduction|methods?|methodology|materials and methods|data analysis|data sets?|"
+            r"results?(?: and discussion)?|discussion(?: and conclusions?)?|conclusions?|references|bibliography)\s*[:.]?\s*$",
             text,
         )
     )

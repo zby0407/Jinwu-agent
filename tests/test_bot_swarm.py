@@ -614,11 +614,20 @@ def test_end_to_end_jwfd_swarm_barrier_synthesis_and_http(
     assert wake_msg.startswith(WAKE_MARKER)
     wake_payload = json.loads(wake_msg.split("\n", 1)[1])
     assert wake_payload["kind"] == "swarm_settled"
+    assert wake_payload["parent_task_id"] == parent_task["id"]
+    assert wake_payload["parent_task_code"] == parent_task["code"]
+    assert "task_code" in wake_payload["instruction"]
+    assert "SWARM-数字" in wake_payload["instruction"]
+    assert {b["task_id"]: b["task_code"] for b in wake_payload["branches"]} == {
+        b["task_id"]: b["task_code"] for b in launched["branches"]
+    }
     assert wake_payload["progress"]["all_settled"] is True
     assert wake_payload["progress"]["done"] == 1
     assert wake_payload["progress"]["failed"] == 1
 
-    # No duplicate wake on next pass (all branch cursors advanced!)
+    # The worker submitted its task before the runtime finished the turn.
+    # Its trailing state update must not produce another individual report.
+    service.dispatch_update(d0["id"], "finished", run_id="r0")
     asyncio.run(followup.deliver_pending_wake())
     assert len(codex.turns) == 2
 
@@ -944,6 +953,33 @@ def test_bind_existing_task_and_bidirectional_lifecycle_sync(service, kb_store):
     )
     assert bot_swarm.swarm_status(service, swarm["id"])["swarm"]["status"] == "running"
     assert service.get(parent["id"])["task"]["status"] == "in_progress"
+    assert not bot_swarm.is_swarm_settled(service, swarm["id"])[0]
+
+    # An old completion must not be reported after a user reopens the task
+    # while the summary is waiting for the bot's current turn to end.
+    bot_service.init_task_cursors(service)
+    codex = FakeBotCodex(service.base)
+    bot_id = bot_thread_id(service.base)
+    service.mutate(
+        child1_id,
+        "complete",
+        {
+            "expected_revision": service.get(child1_id)["task"]["revision"],
+            "conclusion": "done",
+        },
+        _key(),
+    )
+    queued = followup._plan_pass(service, codex, bot_id)
+    assert queued["task_id"] == f"swarm:{swarm['id']}"
+    service.mutate(
+        child1_id,
+        "reopen",
+        {"expected_revision": service.get(child1_id)["task"]["revision"]},
+        _key(),
+    )
+    assert followup._plan_pass(service, codex, bot_id) is None
+    assert not bot_service.queued_wake(service)
+    assert not bot_swarm.is_swarm_settled(service, swarm["id"])[0]
 
 
 @pytest.mark.parametrize(
@@ -963,6 +999,8 @@ def test_bind_existing_task_and_bidirectional_lifecycle_sync(service, kb_store):
         ("/\nswarm 任务", ""),
         ("> /swarm 验证", ""),
         ("正文\n/swarm 验证", ""),
+        ("--swarm 验证", ""),
+        ("--swarm 确认启动", ""),
         ("“/swarm 验证”", ""),
         ("```\n/swarm 验证\n```", ""),
         (
@@ -1000,11 +1038,12 @@ def test_research_swarm_opt_in(message, action):
         "\n\nWorkspace files uploaded for this request:\n- /inputs/swarm.txt",
     ],
 )
-def test_empty_command(suffix):
+@pytest.mark.parametrize("prefix", ["/ swarm ", "/swarm "])
+def test_empty_command(suffix, prefix):
     from jw.bot.research import swarm_command
 
     with pytest.raises(ValueError, match="填写研究任务"):
-        swarm_command("/ swarm " + suffix)
+        swarm_command(prefix + suffix)
 
 
 def test_swarm_followup_without_launch_authority():
@@ -1240,15 +1279,56 @@ async def test_research_swarm_from_chat_to_report(
                 )
                 await send(owner, "确认启动并行验证")
                 await denied(sid)
-                await send(owner, "/swarm 确认启动")
+                context = await send(owner, "/swarm 确认启动")
                 assert "error" in await call(
                     owner, "jw_bot_swarm_survey", goal="未授权"
                 )
+            assert "独立会话" in context and "task_code" in context
+            assert "swarm.code" in context
             launch = await call(
                 owner, "jw_bot_swarm_launch", swarm_id=sid, mutation_id=_key()
             )
             assert len(launch["branches"]) == len(service.dispatches()) == 2, launch
             assert (await call(owner, "jw_bot_swarms"))["items"][0]["id"] == sid
+            assert "survey" not in launch["swarm"]
+            # All assignments must survive the tool output budget and point
+            # to the actual workers. Settle while the dispatch turn is busy.
+            for branch in launch["branches"]:
+                task = service.get(branch["task_id"])["task"]
+                assert task["assigned_thread_id"] == branch["thread_id"]
+                assert task["code"] == branch["task_code"]
+                assert branch["title"] in task["title"]
+                service.mutate(
+                    task["id"],
+                    "complete",
+                    {"expected_revision": task["revision"], "conclusion": "已复核"},
+                    _key(),
+                    actor=bot_actor(base),
+                )
+            assert not bot_service.pending_activity(service)
+            await followup.deliver_pending_wake()
+            queued = bot_service.queued_wake(service)
+            assert queued and queued["task_id"] == f"swarm:{sid}"
+            runtime._active_turns.pop(owner)
+            await followup.deliver_pending_wake()
+            turn = runtime._active_turns[owner]
+            assert runtime._threads[owner]["turnInputs"][turn] == queued["message"]
+            assert (
+                bot_service.wake_context_for_turn(service, owner, turn)["swarm_id"]
+                == sid
+            )
+            assert not bot_service.queued_wake(service)
+            report = await call(
+                owner,
+                "jw_bot_swarm_synthesize",
+                swarm_id=sid,
+                mutation_id=_key(),
+                summary="两组均已复核",
+            )
+            assert report["parent_task"]["code"] == launch["swarm"]["parent_task_code"]
+            assert report["parent_task"]["status"] == "done"
+            await followup.deliver_pending_wake()
+            assert not bot_service.queued_wake(service)
             return
         assert "jw_bot_swarm_propose" in context and "jinwu_bot_role" not in context
         assert "error" in await call(owner, "jw_bot_tasks")

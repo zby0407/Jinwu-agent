@@ -915,6 +915,27 @@ class TaskService:
                     name = "body" if operation == "comments" else "conclusion"
                     content = text(body.get(name, ""), name)
                     inputs = body.get("artifacts", [])
+                    required = {}
+                    if operation == "complete" and actor["kind"] in {"agent", "bot"}:
+                        from jw.codex_runtime.research_jobs import completion_files
+
+                        try:
+                            required = completion_files(task.get("active_dispatch_id"))
+                        except ValueError as exc:
+                            raise TaskError("research_pending", str(exc), 409) from exc
+                        if required and isinstance(inputs, list):
+                            inputs = list(inputs)
+                            for path, (_, owner) in required.items():
+                                if not any(
+                                    isinstance(a, dict)
+                                    and a.get("path") == path
+                                    and a.get("thread_id", owner) == owner
+                                    for a in inputs
+                                ):
+                                    item = {"path": path}
+                                    if actor["kind"] == "bot":
+                                        item["thread_id"] = owner
+                                    inputs.append(item)
                     if not isinstance(inputs, list) or len(inputs) > 50:
                         raise TaskError(
                             "validation_error", "artifacts 必须为最多 50 项的数组"
@@ -936,6 +957,18 @@ class TaskService:
                         self._artifact(conn, task_id, item, actor, artifact_dirs)
                         for item in inputs
                     ]
+                    if required and any(
+                        not any(
+                            a["thread_id"] == owner
+                            and a["path"] == path
+                            and a["sha256"] == sha
+                            for a in artifacts
+                        )
+                        for path, (sha, owner) in required.items()
+                    ):
+                        raise TaskError(
+                            "research_changed", "对照原件发生变化，需重新核对", 409
+                        )
                     record = {
                         "id": new_id(),
                         name: content,
@@ -1250,6 +1283,7 @@ def dispatch_prompt(task, dispatch, instructions):
         "请处理以下任务，并把进度和最终结果写回任务卡片。\n\n任务上下文 JSON\n"
         + json.dumps(context, ensure_ascii=False, indent=2)
         + "\n\n请先调用 jw_task_get 读取最新任务。需要汇报进度时调用 jw_task_comment。\n"
+        "若后台实验或独立复核仍待处理，先用评论汇报进度，等待后台跟进；收到结果后用 jw_research_results 核对结果与限制。\n"
         "完成后必须调用 jw_task_complete，提交非空 conclusion 或至少一个工作目录中的文件产物。\n"
         "文件使用相对工作目录的路径。工具成功后，再在会话中回复结论和产物。\n"
         "若受阻且需要用户处理，请调用 jw_task_comment，设置 blocked=true，在 body 中说明原因和需要用户做什么；普通进度不要标记阻塞。每次写入使用新的 mutation_id，重试同一次写入复用该 ID。\n"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -15,7 +16,9 @@ import time
 from pathlib import Path
 
 import httpx
+from filelock import AsyncFileLock
 
+from jw.codex_runtime.agent_settings import read_settings
 from jw.codex_runtime.jw_integrations import (
     jw_custom_agent_config_overrides,
     jw_developer_instruction_overrides,
@@ -147,7 +150,7 @@ def ensure_isolated_codex_home(codex_home: Path) -> None:
     config = get_effective_config()
     lines = [
         "# Managed by JW. This file is created once; later edits are preserved.",
-        f"model_reasoning_effort = {json.dumps(config.reasoning_effort or 'high')}",
+        f"model_reasoning_effort = {json.dumps(getattr(config, 'reasoning_effort', None) or 'high')}",
         "",
     ]
     if config.custom_openai_base_url and config.custom_openai_api_key:
@@ -320,12 +323,46 @@ def codex_process_environment(codex_home: Path, config=None) -> dict[str, str]:
     return env
 
 
+def runtime_signature(root: Path | None = None) -> str:
+    root = root or Path(__file__).resolve().parents[1]
+    digest = hashlib.sha256()
+    digest.update(os.getenv("JW_MCP_COMPAT_TOOLS", "").encode())
+    digest.update(os.getenv("JW_MCP_STATIC_TOOLS", "").encode())
+    for pattern in (
+        "prompts.py",
+        "codex_runtime/*.py",
+        "flare_forecast/observations.py",
+        "scientific_data/policy.py",
+        "scientific_data/acquisition.py",
+        "tools/scientific_data.py",
+        "tools/knowledge_base.py",
+        "tools/solar_acquisition.py",
+        "memory/observations/*.py",
+        "memory/codex_agent.py",
+        "memory/runtime.py",
+        "memory/context.py",
+        "tasks/*.py",
+        "bot/*.py",
+        "subagents/*/*.yaml",
+        "subagents/*/skills/*/SKILL.md",
+        "subagents/core/skills/experiment-tracking/scripts/*.py",
+    ):
+        for path in sorted(root.glob(pattern)):
+            digest.update(str(path.relative_to(root)).encode())
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+RUNTIME_SIGNATURE = runtime_signature()
+
+
 class CodexAppServerProcess:
     """Start or reuse a localhost capability-token authenticated app-server."""
 
     def __init__(self, port: int | None = None, state_dir: Path | None = None):
         self.port = port or int(os.environ.get("JW_CODEX_APPSERVER_PORT", "4721"))
         self.state_dir = state_dir or default_runtime_state_dir()
+        self.subagent_revision = ""
         self.binary = bootstrap_managed_codex_binary()
         self.codex_home = isolated_codex_home(self.state_dir)
         self.token_path = self.state_dir / "capability-token"
@@ -396,7 +433,7 @@ class CodexAppServerProcess:
 
     def _stop_legacy_processes(self) -> bool:
         pids = self._legacy_process_pids()
-        if not pids:
+        if len(pids) != 1:
             return False
         for pid in pids:
             try:
@@ -407,6 +444,12 @@ class CodexAppServerProcess:
         while time.monotonic() < deadline:
             remaining = []
             for pid in pids:
+                if (
+                    self._process is not None
+                    and self._process.pid == pid
+                    and self._process.poll() is not None
+                ):
+                    continue
                 try:
                     os.kill(pid, 0)
                     remaining.append(pid)
@@ -443,7 +486,7 @@ class CodexAppServerProcess:
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline:
             if await self.healthy():
-                return True
+                return self._process is not None and self._process.poll() is None
             if self._process is not None and self._process.poll() is not None:
                 return False
             await asyncio.sleep(0.2)
@@ -458,7 +501,6 @@ class CodexAppServerProcess:
             start_new_session=True,
             env=env,
         )
-        self._write_process_metadata()
 
     async def confirm_idle(self) -> None:
         from .client import CodexAppServerClient
@@ -466,36 +508,45 @@ class CodexAppServerProcess:
         client = CodexAppServerClient(self.ws_url, self.token())
         try:
             await client.connect()
-            cursor = None
-            while True:
-                page = await client.request(
-                    "thread/loaded/list", {"cursor": cursor, "limit": 100}, timeout=5
-                )
-                for thread_id in page["data"]:
-                    record = await client.request(
-                        "thread/read",
-                        {"threadId": thread_id, "includeTurns": False},
-                        timeout=5,
-                    )
-                    if record["thread"]["status"]["type"] not in {
-                        "idle",
-                        "notLoaded",
-                        "systemError",
-                    }:
-                        raise CodexAppServerError(
-                            "金乌运行时待更新，请等运行中的会话结束后重试。"
-                        )
-                cursor = page.get("nextCursor")
-                if not cursor:
-                    break
+            await self._confirm_idle(client)
         finally:
             await client.close()
+
+    async def _confirm_idle(self, client) -> None:
+        cursor = None
+        while True:
+            page = await client.request(
+                "thread/loaded/list", {"cursor": cursor, "limit": 100}, timeout=5
+            )
+            for thread_id in page["data"]:
+                record = await client.request(
+                    "thread/read",
+                    {"threadId": thread_id, "includeTurns": False},
+                    timeout=5,
+                )
+                if record["thread"]["status"]["type"] not in {
+                    "idle",
+                    "notLoaded",
+                    "systemError",
+                }:
+                    raise CodexAppServerError(
+                        "金乌运行时待更新，请等运行中的会话结束后重试。"
+                    )
+            cursor = page.get("nextCursor")
+            if not cursor:
+                break
 
     async def ensure_started(self) -> tuple[str, str, bool]:
         from jw.config import get_effective_config
 
-        token = self.token()
-        async with self._start_lock:
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        async with (
+            self._start_lock,
+            AsyncFileLock(str(self.state_dir / "startup.lock"), timeout=45),
+        ):
+            token = self.token()
+            if await asyncio.to_thread(runtime_signature) != RUNTIME_SIGNATURE:
+                raise CodexAppServerError("金乌后端版本过期，请重启后端。")
             if await self.healthy():
                 metadata = self._read_process_metadata()
                 if (
@@ -503,7 +554,11 @@ class CodexAppServerProcess:
                     and metadata.get("codexHome") == str(self.codex_home)
                     and metadata.get("binarySignature")
                     == codex_binary_signature(self.binary)
+                    and metadata.get("runtimeSignature") == RUNTIME_SIGNATURE
+                    and metadata.get("wsUrl") == self.ws_url
                     and metadata.get("toolMenuMode") == menu_mode()
+                    and metadata.get("subagentRevision", "")
+                    == read_settings(self.state_dir)["revision"]
                 ):
                     self.account_revision = str(metadata.get("accountRevision") or "")
                     return self.ws_url, token, False
@@ -522,7 +577,10 @@ class CodexAppServerProcess:
             await asyncio.to_thread(ensure_isolated_codex_home, self.codex_home)
             await asyncio.to_thread(sync_jw_skills, self.codex_home)
             await asyncio.to_thread(sync_jw_agent_instructions, self.codex_home)
-            await asyncio.to_thread(sync_jw_agents, self.codex_home)
+            agents = await asyncio.to_thread(
+                sync_jw_agents, self.codex_home, state_dir=self.state_dir
+            )
+            self.subagent_revision = agents.get("revision", "")
             await asyncio.to_thread(sync_jw_hooks, self.codex_home)
             await asyncio.to_thread(sync_user_mcp_servers, self.codex_home)
             config = await asyncio.to_thread(get_effective_config)
@@ -576,6 +634,7 @@ class CodexAppServerProcess:
                     raise CodexAppServerError(
                         "Codex app-server did not restart after hook trust synchronization."
                     )
+            self._write_process_metadata()
             return self.ws_url, token, True
 
     def _write_process_metadata(self) -> None:
@@ -585,7 +644,9 @@ class CodexAppServerProcess:
             "pid": self._process.pid,
             "binary": self.binary,
             "binarySignature": codex_binary_signature(self.binary),
+            "runtimeSignature": RUNTIME_SIGNATURE,
             "toolMenuMode": menu_mode(),
+            "subagentRevision": self.subagent_revision,
             "codexHome": str(self.codex_home),
             "wsUrl": self.ws_url,
             "version": self.version_output,
@@ -607,6 +668,8 @@ class CodexAppServerProcess:
         return {
             "binary": self.binary,
             "binarySource": codex_binary_source(),
+            "runtimeSignature": metadata.get("runtimeSignature"),
+            "expectedRuntimeSignature": RUNTIME_SIGNATURE,
             "version": self.version_output or str(metadata.get("version") or ""),
             "codexHome": str(self.codex_home),
             "isolated": self.codex_home != Path.home() / ".codex",
@@ -636,7 +699,11 @@ class CodexAppServerProcess:
                     ).stdout
                 except Exception:
                     command = ""
-                if self.binary in command and "app-server" in command:
+                if (
+                    self.binary in command
+                    and "app-server" in command
+                    and str(self.token_path) in command
+                ):
                     try:
                         os.kill(pid, signal.SIGTERM)
                         deadline = time.monotonic() + 5

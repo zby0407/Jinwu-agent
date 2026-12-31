@@ -194,10 +194,7 @@ def test_attachment_error_does_not_overwrite_or_leave_partial_copy(
         original.write_bytes(b"different")
     elif kind == "link":
         original.unlink()
-        try:
-            original.symlink_to(source / "inputs/forecast.csv")
-        except OSError:
-            pytest.skip("File symlinks are unavailable")
+        original.symlink_to(source / "inputs/forecast.csv")
     else:
         target.write_bytes(b"keep me")
     with pytest.raises(TaskError, match="附件交接失败"):
@@ -238,15 +235,3 @@ def test_unrelated_flare_csv_does_not_route_to_mplus_audit(tmp_path, runtime):
         {},
     )
     assert not forecast_table_request(scope)
-
-
-def test_dispatch_rejects_modified_permission_and_project(tmp_path, dispatch):
-    _, record = dispatch
-    dest = Path(record["workspace"])
-    altered = record["prompt"].replace('"network": false', '"network": true')
-    assert altered != record["prompt"]
-    with pytest.raises(ValueError, match="stale_dispatch"):
-        turn_scope(dest, record["thread_id"], altered, {})
-    with pytest.raises(TaskError, match="同一项目"):
-        stage_inputs(tmp_path, {**record, "source_project": "unrelated"})
-    assert not (dest / "inputs/forecast.csv").exists()

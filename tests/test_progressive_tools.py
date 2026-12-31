@@ -70,7 +70,11 @@ def test_constrained_scopes_cannot_expand_into_general_tools():
     for scope, allowed in (
         ({"mode": "clarify"}, set()),
         ({"mode": "schedule"}, set()),
-        ({"mode": "review"}, {"jw_flare_table_audit"}),
+        ({"mode": "execute", "flare_investigate": True}, {"jw_flare_replay"}),
+        (
+            {"mode": "review"},
+            {"jw_flare_table_audit", "jw_evidence_review", "jw_flare_replay"},
+        ),
     ):
         initial, groups = menu.turn_menu(scope, bot=False, subscription=False)
         assert initial == {"jw_load_tools", *allowed} and not groups
@@ -147,7 +151,7 @@ async def test_discovery_never_runs_a_target_and_resets_on_turn(tmp_path, monkey
         assert "jw_specialist_tool_call" not in server.visible
 
 
-@pytest.mark.parametrize("agent", bridge._SUBAGENT_NAMES)
+@pytest.mark.parametrize("agent", tuple(bridge.agent_settings.PROFILES))
 def test_specialist_partitions_cover_exactly_the_public_contract(agent):
     def get(group):
         return json.loads(bridge.jw_subagent_spec(agent, group))

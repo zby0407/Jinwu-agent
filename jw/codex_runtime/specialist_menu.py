@@ -154,6 +154,10 @@ def _arguments(tool: Any) -> dict:
     }
 
 
+def native_tool_name(name: str) -> str:
+    return _LEGACY[name][0] if name in _LEGACY else name
+
+
 def native_tools(
     spec: dict, *, schemas: bool = True, selected: list[str] | None = None
 ) -> list[dict]:
@@ -162,7 +166,7 @@ def native_tools(
     result = []
     emitted = set()
     for tool in tools:
-        name = _LEGACY[tool.name][0] if tool.name in _LEGACY else tool.name
+        name = native_tool_name(tool.name)
         if selected is not None and name not in selected:
             continue
         if name == "think_tool" and not spec.get("_restrict_tools"):

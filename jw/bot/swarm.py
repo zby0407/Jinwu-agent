@@ -1758,6 +1758,10 @@ def branch_settlement(task: dict[str, Any]) -> tuple[bool, str]:
         return True, "canceled"
     latest = task.get("latest_dispatch") or {}
     d_state = latest.get("state")
+    # Reopening a terminal task leaves its previous dispatch in the history.
+    # It cannot count as the delivery for a new, still unassigned run.
+    if status in ("todo", "backlog") and d_state in ("finished", "superseded"):
+        return False, "pending"
     if d_state == "finished":
         return True, "finished_open"
     if d_state in ("failed", "interrupted", "superseded"):
@@ -1919,38 +1923,6 @@ def list_swarms(
     return {"items": items, "total": len(items), "workspace_revision": revision}
 
 
-def running_swarms_by_task(
-    service: TaskService, task_ids: list[str]
-) -> dict[str, dict[str, Any]]:
-    """Map branch task_ids belonging to currently running swarms to swarm metadata."""
-    clean_ids = [
-        t
-        for t in set(task_ids)
-        if isinstance(t, str) and not t.startswith(SWARM_WAKE_PREFIX)
-    ]
-    if not clean_ids:
-        return {}
-    placeholders = ",".join("?" for _ in clean_ids)
-    with service.store.transaction(write=False) as conn:
-        rows = conn.execute(
-            f"SELECT b.task_id, s.id, s.code, s.status, s.document "
-            f"FROM bot_swarm_branches b JOIN bot_swarms s ON s.id = b.swarm_id "
-            f"WHERE s.status='running' AND b.task_id IN ({placeholders})",
-            tuple(clean_ids),
-        ).fetchall()
-    mapping: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        doc = json.loads(row["document"])
-        mapping[row["task_id"]] = {
-            "swarm_id": row["id"],
-            "code": row["code"],
-            "title": doc.get("title", ""),
-            "status": row["status"],
-            "branch_task_ids": list(doc.get("branch_task_ids") or []),
-        }
-    return mapping
-
-
 def is_swarm_settled(
     service: TaskService, swarm_id: str
 ) -> tuple[bool, dict[str, Any]]:
@@ -1965,6 +1937,8 @@ def is_swarm_settled(
         "swarm_id": view["id"],
         "code": view["code"],
         "title": view["title"],
+        "parent_task_id": view.get("parent_task_id"),
+        "parent_task_code": view.get("parent_task_code"),
         "goal": view["goal"][:400],
         "progress": progress,
         "branches": [
