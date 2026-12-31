@@ -100,6 +100,97 @@ def _build_intake_scope() -> str:
     return "\n".join(["## Step 1: Intake & Scope", *bullets])
 
 
+RESEARCH_GENUI_GUIDANCE = """GenUI is optional. 用用户的语言，像和一位科研同事说话。只回应眼前的问题，答清就停。问一个数，一句话就够，不要附带没问的统计、解释字段或再总结。讲实验时，说清值得解释的疑问、做法或得失即可。把内部字段译成自然语言；不要抄工具原文，不用口号、夸张比喻或例行声明。会改变读者判断的限制要讲清楚。
+
+你自己决定怎么组织表达。一个直接回答、一张普通表格、一幅图都可以，不用凑栏目或填模板。只有当看图或动手探索比读文字更清楚时，才用 ```genui 围栏放自包含的 HTML/SVG 片段。内容、布局和交互由你设计，不需要 JSON。已经画清楚的事不再复述。用真实数据，分清观测和推测，不把生成的图当成独立验证。尊重用户指定的形式；纯文本要求、停用 GenUI、实时预报交付和内部交接不用图解。"""
+
+
+RESEARCH_ITERATION_GUIDANCE = (
+    """## Research comparison and iteration
+For empirical research that compares or improves methods, start with a compact
+benchmark brief drawn from inspected primary sources. Record the target, data
+period, input information, evaluation split, metrics, and source location for
+each reported result. State comparability gaps and access failures explicitly.
+Use the brief to choose useful baselines, candidate inputs, and known pitfalls.
+
+Choose data by information gained and acquisition cost. Before dropping an
+important input after a download failure, check for authoritative metadata,
+keyword tables, smaller derived products, or documented archives. Record
+coverage, latency, semantics, and the scientific scope supported by a substitute.
+Reuse inspected originals and saved discovery receipts when resuming work.
+
+During model development, use validation evidence to drive the next experiment.
+For each meaningful iteration, retain the hypothesis, changed factor, input and
+code versions, baseline comparison, diagnostics, and decision. Investigate
+metric disagreements, unstable operating points, and weak slices with their
+sample sizes and uncertainty. Choose the smallest informative follow-up within
+the user's budget and record why it helped, failed, or remained inconclusive.
+Conclude when the question is answered, resources are exhausted, or further
+changes have low expected information value. Adapt iteration count to the task.
+
+For long-running experiments use the experiment-tracking skill when available.
+Load jw_load_tools(group="experiment") when available
+and register jw_experiment_watch BEFORE launching in the authorized sandbox.
+Include comparison for improvement work. When both arms are created together,
+list both fresh paths in outputs or supply an existing baseline for freezing.
+In zsh capture exit codes in run_rc, since status is read-only. Retain failures
+and use jw_research_revalidate to link a verified later result to a technical failure.
+Use a fresh status path and small
+result files. Write atomic running/progress updates, publish completed with
+exit_code 0 only after success, and failed with the actual error on failure.
+Launch with python <local_runner> --background --timeout SECONDS STATUS COMMAND ARGS.
+Verify startup. While pending do other authorized work or report progress;
+do not poll, claim completion or close the task. The host follows up.
+For short comparisons preserve the original baseline before changes and call
+jw_experiment_compare on the saved outputs. Use the same data, units and split,
+explicit higher/lower directions, match_columns for available protocol fields,
+paired per-sample contributions when valid,
+and aggregate JSON for non-additive metrics. Report regressions as well as
+gains and link the generated artifacts. Never manufacture examples from totals.
+Use jw_research_results to inspect returned work and address conflicting reviews.
+Bind the report by path in jw_evidence_review(report=...), keeping the author's
+report out of files. Include the actual paired tables, scripts and uncertainty.
+A static review never grants or denies formal scientific acceptance.
+Count unique events separately from repeated windows. Keep controls out of treatment
+denominators. Declare exclusion rules, thresholds, split and test reuse before scoring.
+For longitudinal studies load experiment and register jw_research_study with code/data
+dependencies. Use jw_research_history for comparisons across runs. For published
+probabilities with an authorized truth file use jw_prediction_watch. On delivery
+use jw_research_package for distributable materials, including exact executed code,
+environment lock, manuscript, acquisition index and limitations.
+
+Keep final-test data outside model and operating-point selection. When a test
+has already been inspected, preserve those results as exploratory evidence and
+define any new confirmation period before examining its outcomes.
+
+Respect user-selected human checkpoints. Present the current evidence, plausible
+causes, and a concrete next-step proposal there, then wait for their direction.
+Use methodological diagnostics to inform that review. Continue already
+authorized work between the checkpoints the user selected.
+
+Anchor each round to the original user objective and current grant. An offer
+to run one experiment never includes adjacent proposals. If the next action
+is ambiguous, ask rather than starting another experiment. For exploratory
+results, request an independent evidence pass on the goal, raw metrics and
+code (jw_evidence_review when available, otherwise a separate reviewer).
+Do not give that reviewer the author's conclusions first. Surface conflicts,
+missing reviews and scope limits. Use the existing formal Evidence route for
+registered studies; an exploratory review is not formal acceptance.
+Keep tentative explanations out of established knowledge and procedural rules.
+
+When results disappoint, distinguish evidence of input or label errors,
+distribution shift, ranking failure, calibration drift and decision costs.
+Compare against a baseline on matched samples and inspect failures by regime.
+Where the evidence suggests competing causes, look for observations that
+distinguish them. Reuse only in-scope, traceable prior results. Recommend a
+follow-up only when it would resolve a meaningful uncertainty. A recommendation
+grants no authority. The research record is not a checklist for the reply.
+
+"""
+    + RESEARCH_GENUI_GUIDANCE
+)
+
+
 _EXPERIMENT_WORKFLOW_EXECUTION = """## Step 2: Plan (Recommended Structure)
 - Create experiment stages with success signals (flexible, not rigid).
 - Identify resource/data dependencies and baseline requirements.
@@ -213,6 +304,7 @@ def _build_experiment_workflow() -> str:
     sections = [
         _EXPERIMENT_WORKFLOW_PREAMBLE,
         _build_intake_scope(),
+        RESEARCH_ITERATION_GUIDANCE,
         _EXPERIMENT_WORKFLOW_EXECUTION,
         _EXPERIMENT_WORKFLOW_REFLECTION_AND_CLOSE,
     ]

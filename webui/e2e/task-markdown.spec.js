@@ -58,10 +58,7 @@ for (const viewport of [
     }
     await page.goto("/?view=bot");
     if (viewport.width < 768) {
-      await page.getByRole("button", { name: "更多金乌 bot 操作" }).click();
-      await page
-        .getByRole("menuitem", { name: "交付与任务", exact: true })
-        .click();
+      await page.getByRole("button", { name: "展开右侧栏" }).click();
     }
     await page.getByTestId("bot-task-TASK-1").click();
     const detail = page.getByRole("complementary", { name: "任务详情" });

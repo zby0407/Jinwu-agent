@@ -17,6 +17,7 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { CodeBlock } from "@/app/components/CodeBlock";
 import { useGenuiAction } from "@/app/components/GenuiProvider";
+import { ResearchGenui } from "./ResearchGenui";
 
 function IconSparkles({ className }: { className?: string }) {
   return (
@@ -76,12 +77,6 @@ function IconMinimize({ className }: { className?: string }) {
   );
 }
 
-const GENUI_TAG_RE = /^[ \t]*(?:genui|visual|interactive)[ \t]*$/i;
-
-export function isGenuiLanguageTag(tag: string): boolean {
-  return GENUI_TAG_RE.test(tag);
-}
-
 interface GenuiFenceProps {
   raw: string;
   isStreaming?: boolean;
@@ -93,11 +88,13 @@ interface GenuiFenceProps {
 function extractTitle(raw: string): string {
   const commentMatch = raw.match(/<!--\s*title\s*:\s*([^\n]+?)\s*-->/i);
   if (commentMatch?.[1]) return commentMatch[1].trim();
-  const titleMatch = raw.match(/<title[^>]*>([^<]+)<\/title>/i);
-  if (titleMatch?.[1]) return titleMatch[1].trim();
-  const dataTitleMatch = raw.match(/data-title=["']([^"']+)["']/i);
+  const dataTitleMatch = raw.match(/\bdata-title=["']([^"']+)["']/i);
   if (dataTitleMatch?.[1]) return dataTitleMatch[1].trim();
-  return "交互式图解";
+  const head = raw.match(/<head\b[^>]*>([\s\S]*?)<\/head>/i);
+  const titleMatch = head?.[1].match(/<title\b[^>]*>([^<]+)<\/title>/i)
+    ?? raw.match(/^\s*<title\b[^>]*>([^<]+)<\/title>/i);
+  if (titleMatch?.[1]) return titleMatch[1].trim();
+  return "图解";
 }
 
 function detectHostTheme(): "dark" | "light" {
@@ -187,6 +184,33 @@ ${headStyles.join("\n")}
 (function() {
   var FRAME_ID = ${safeFrameId};
 
+  function luminance(color) {
+    var match = /^rgb\\((\\d+), (\\d+), (\\d+)\\)$/.exec(color);
+    if (!match) return null;
+    var rgb = match.slice(1).map(function(channel) {
+      var value = Number(channel) / 255;
+      return value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+  }
+
+  var adjusted = new Map();
+  function checkTextContrast() {
+    adjusted.forEach(function(colors, node) { node.style.color = colors.original; });
+    adjusted.clear();
+    document.querySelectorAll('#genui-root *').forEach(function(node) {
+      if (!(node instanceof HTMLElement) || node.childElementCount || !node.textContent.trim()) return;
+      var style = getComputedStyle(node);
+      if (style.backgroundImage !== 'none') return;
+      var bg = luminance(style.backgroundColor);
+      var fg = luminance(style.color);
+      if (bg === null || fg === null) return;
+      var contrast = (Math.max(bg, fg) + 0.05) / (Math.min(bg, fg) + 0.05);
+      if (contrast < 3) adjusted.set(node, { original: node.style.color, readable: bg > 0.179 ? '#000' : '#fff' });
+    });
+    adjusted.forEach(function(colors, node) { node.style.color = colors.readable; });
+  }
+
   function postHeight() {
     var root = document.getElementById("genui-root");
     var h = root ? Math.ceil(root.getBoundingClientRect().height) : document.body.scrollHeight;
@@ -214,6 +238,7 @@ ${headStyles.join("\n")}
     if (!data || typeof data !== "object") return;
     if (data.type === "genui:theme" && (data.theme === "dark" || data.theme === "light")) {
       document.documentElement.setAttribute("data-theme", data.theme);
+      checkTextContrast();
     }
   });
 
@@ -222,7 +247,10 @@ ${headStyles.join("\n")}
     var root = document.getElementById("genui-root");
     if (root) ro.observe(root);
   }
-  window.addEventListener("load", postHeight);
+  window.addEventListener("load", function() {
+    checkTextContrast();
+    postHeight();
+  });
   setTimeout(postHeight, 60);
   setTimeout(postHeight, 300);
 })();
@@ -232,6 +260,14 @@ ${headStyles.join("\n")}
 }
 
 export const GenuiFence = React.memo<GenuiFenceProps>(({ raw, isStreaming = false, embedded = false }) => {
+  if (!raw.trim()) return null;
+  if (raw.trimStart().startsWith("{")) {
+    return <ResearchGenui raw={raw} isStreaming={isStreaming} />;
+  }
+  return <VisualFence raw={raw} embedded={embedded} isStreaming={isStreaming} />;
+});
+
+function VisualFence({ raw, isStreaming = false, embedded = false }: GenuiFenceProps) {
   const reactId = useId();
   const frameId = useMemo(() => `genui-${reactId.replace(/[^a-zA-Z0-9_-]/g, "")}`, [reactId]);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -244,7 +280,6 @@ export const GenuiFence = React.memo<GenuiFenceProps>(({ raw, isStreaming = fals
   const [theme, setTheme] = useState<"dark" | "light">(() => detectHostTheme());
 
   const title = useMemo(() => extractTitle(raw), [raw]);
-  const lineCount = useMemo(() => raw.split("\n").length, [raw]);
 
   // Sync host dark/light theme changes into the iframe.
   useEffect(() => {
@@ -305,7 +340,7 @@ export const GenuiFence = React.memo<GenuiFenceProps>(({ raw, isStreaming = fals
             <IconSparkles className="h-3.5 w-3.5 animate-pulse text-primary" />
             {title}
           </span>
-          <span className="tabular-nums">正在生成交互式图解… ({lineCount} 行)</span>
+          <span>正在绘制…</span>
         </div>
         <div className="flex h-40 items-center justify-center px-6">
           <div className="flex w-full max-w-md flex-col gap-2.5">
@@ -415,6 +450,6 @@ export const GenuiFence = React.memo<GenuiFenceProps>(({ raw, isStreaming = fals
       {body}
     </div>
   );
-});
+}
 
 GenuiFence.displayName = "GenuiFence";

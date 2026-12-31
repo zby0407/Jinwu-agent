@@ -457,6 +457,7 @@ def create_read_memory_tool(
 def create_record_observation_tool(
     *,
     memory_dir: str | Path,
+    workspace_dir: Path | None = None,
     project_id: str,
     source_type: MemorySourceType,
     source_agent: str,
@@ -496,9 +497,13 @@ def create_record_observation_tool(
                 ensure_ascii=False,
                 sort_keys=True,
             )
+        from jw.codex_runtime.research_control import memory_policy
+
+        candidate = memory_policy(workspace_dir, memory_type.value)
         effective_bot_id = extra.get("bot_id") or bot_id_arg or context.bot_id
         result = record_observation_file(
             memory_dir=memory_dir,
+            candidate=candidate,
             project_id=context.project_id,
             bot_id=effective_bot_id,
             memory_type=memory_type,
@@ -517,7 +522,7 @@ def create_record_observation_tool(
             reinforce_id=reinforce_id,
             source_bot_id=source_bot_id,
         )
-        if result["created"] and on_observation_recorded is not None:
+        if result["created"] and not candidate and on_observation_recorded is not None:
             try:
                 on_observation_recorded(result)
             except Exception:

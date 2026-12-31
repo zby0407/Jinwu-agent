@@ -387,6 +387,9 @@ async def test_same_model_real_responses_routing_after_restart(
     # Keep the real app-server and provider transport, without workspace hooks or tools.
     monkeypatch.setattr(process, "sync_jw_hooks", lambda *_: None)
     monkeypatch.setattr(process, "jw_mcp_config_overrides", lambda **_: [])
+    # The per-thread menu and its refresh require the disabled MCP transport.
+    monkeypatch.setattr("jw.codex_runtime.service.thread_tools", lambda **_: {})
+    monkeypatch.setattr("jw.codex_runtime.service.progressive_enabled", lambda: False)
     monkeypatch.setattr(process, "sync_user_mcp_servers", lambda *_: None)
     monkeypatch.setattr(
         "jw.codex_runtime.service.ensure_workspace_git", lambda *_: None

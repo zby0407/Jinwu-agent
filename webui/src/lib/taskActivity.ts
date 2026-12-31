@@ -34,6 +34,8 @@ export interface SwarmActivityBranch {
 export interface SwarmSettledActivity {
   kind: "swarm_settled";
   swarmId: string | null;
+  parentTaskId: string | null;
+  parentTaskCode: string | null;
   code: string;
   title: string;
   goal: string;
@@ -255,6 +257,8 @@ export function parseTaskActivity(text: string): ParsedTaskActivity {
       return {
         kind: "swarm_settled",
         swarmId: typeof parsed.swarm_id === "string" ? parsed.swarm_id : null,
+        parentTaskId: asString(parsed.parent_task_id) || null,
+        parentTaskCode: asString(parsed.parent_task_code) || null,
         code: asString(parsed.code) || "SWARM",
         title: asString(parsed.title),
         goal: asString(parsed.goal),

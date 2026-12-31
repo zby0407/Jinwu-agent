@@ -130,9 +130,19 @@ def _swarm_wake_message(summary: dict[str, Any], *, research: bool = False) -> s
         **summary,
         "instruction": (
             "全部并行分支已收敛。请调用 jw_bot_swarms（传 swarm_id）读取完整结论、指标与产物，"
-            + ("" if research else "按需用 jw_bot_task_close 关闭有效交付的分支，")
+            + (
+                ""
+                if research
+                else "仅对尚未关闭且交付有效的分支按需调用 jw_bot_task_close，"
+            )
             + "调用 jw_bot_swarm_synthesize 存档对比报告，"
-            "并向用户输出一份统一的综合实验报告。"
+            + (
+                "并向用户输出一份统一的综合实验报告。"
+                if research
+                else "回到原对话，首句带上本次通知的 code（SWARM-数字）直接说结论，"
+                "每个分支的结果旁写出派发时的 task_code（TASK-数字，自动链接）。"
+                "明确区分有效交付、失败、中断和取消，说明报告路径与局限。"
+            )
         ),
     }
     return f"{WAKE_MARKER}\n" + json.dumps(payload, ensure_ascii=False)
@@ -316,45 +326,46 @@ def _plan_pass(service: TaskService, codex, bot_id: str) -> dict[str, Any] | Non
             # same batch (at-least-once delivery stops at exactly-once turns).
             settle_wake(service, row["batch"], turn_id=None)
             return None
-        return row
-    rows = pending_activity(service)
-    if not rows:
-        return None
-    from jw.bot.swarm import running_swarms_by_task
+        from jw.bot.swarm import (
+            mark_swarm_awaiting_synthesis,
+            swarm_branch_activity_bounds,
+            swarm_id_from_batch_target,
+        )
 
-    order: list[str] = []
-    for row in rows:
-        if row["task_id"] not in order:
-            order.append(row["task_id"])
-    swarm_map = running_swarms_by_task(service, order)
-    settled_checked: set[str] = set()
-    for task_id in order:
-        swarm_meta = swarm_map.get(task_id)
-        if swarm_meta is not None:
-            swarm_id = swarm_meta["swarm_id"]
-            if swarm_id not in settled_checked:
-                settled_checked.add(swarm_id)
-                if _queue_settled(service, swarm_id):
-                    return queued_wake(service)
-            # Swarm is still running: never suppress direct user activity on a
-            # branch task, but hold agent/system progress until all branches settle.
-            user_group = [
-                row
-                for row in rows
-                if row["task_id"] == task_id
-                and (row.get("actor") or {}).get("kind") == "user"
-            ]
-            if not user_group:
-                continue
-            if _task_in_cooldown(service, task_id):
-                continue
-            task = service.get(task_id)["task"]
-            cursor_to = user_group[-1]["rowid"]
-            message = _wake_message(task, user_group)
-            enqueue_wake(
-                service, task_id, user_group[0]["rowid"], cursor_to, message, now=now()
-            )
+        swarm_id = swarm_id_from_batch_target(row["task_id"])
+        if swarm_id:
+            # The user may have reopened a branch, canceled the group or
+            # requested a manual report while the bot was busy.
+            with service.store.transaction(write=False) as conn:
+                swarm = conn.execute(
+                    "SELECT status FROM bot_swarms WHERE id=?", (swarm_id,)
+                ).fetchone()
+            if (
+                swarm
+                and swarm["status"] == "running"
+                and swarm_branch_activity_bounds(service, swarm_id)[1]
+                == row["cursor_to"]
+            ):
+                # Recover a crash between enqueue_wake and the status update.
+                mark_swarm_awaiting_synthesis(service, swarm_id)
+            elif not swarm or swarm["status"] != "awaiting_synthesis":
+                settle_wake(service, row["batch"], turn_id=None, failed=True)
+                return None
+        return row
+    # Check the task board independently of the activity cursor. A fast
+    # branch can finish before launch registers the whole group, or while
+    # the bot is busy and its event window contains only older activity.
+    with service.store.transaction(write=False) as conn:
+        running = conn.execute(
+            "SELECT id FROM bot_swarms WHERE status='running' "
+            "AND json_extract(document,'$.created_by.kind')='bot' ORDER BY created_at"
+        ).fetchall()
+    for (swarm_id,) in running:
+        if _queue_settled(service, swarm_id):
             return queued_wake(service)
+
+    rows = pending_activity(service)
+    for task_id in dict.fromkeys(row["task_id"] for row in rows):
         if _task_in_cooldown(service, task_id):
             continue
         group = [row for row in rows if row["task_id"] == task_id]

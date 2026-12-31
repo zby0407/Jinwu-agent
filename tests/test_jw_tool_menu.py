@@ -65,6 +65,7 @@ def test_turn_menu_is_not_a_grant():
     assert menu.preferred_tools({}, live=True) == ("jw_flare_forecast_24h",)
     assert menu.preferred_tools({"mode": "schedule"}, bot=True) == ("jw_bot_schedule",)
     assert not menu.preferred_tools({"mode": "schedule"})
+    assert menu.preferred_tools({"flare_investigate": True}) == ("jw_flare_replay",)
     for bot in (True, False):
         scope = {"mode": "execute", "swarm_action": "plan", "swarm_command": True}
         plan = menu.preferred_tools(scope, bot=bot)

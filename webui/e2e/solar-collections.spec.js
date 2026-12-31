@@ -824,6 +824,111 @@ test("Solar collections: bookmarking across views, structured annotations, datas
   expect(draftText).toContain("请重点分析 δ 型黑子中性线剪切与 X4.0 耀斑峰值的因果时序。");
 });
 
+test("Telemetry brush keeps a valid interval through release jitter, clicks and lost capture", async ({ page }) => {
+  await page.getByRole("button", { name: /软 X 射线通量/ }).click();
+  const chart = page.getByRole("img", { name: "空间天气交互式实时监测曲线" });
+  const range = page.getByRole("group", { name: "已选时段" });
+  await expect(chart).toBeVisible();
+  const box = await chart.boundingBox();
+  const x = Math.round(box.x + box.width * 0.5);
+  const y = Math.round(box.y + box.height / 2);
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 190, y);
+  await expect(range).toContainText("00:00 – 01:00");
+  await page.mouse.move(x + 1, y);
+  await page.mouse.up();
+  await expect(range).toContainText("00:00 – 01:00", { timeout: 1500 });
+  await page.mouse.click(x, y);
+  await expect(range).toContainText("00:00 – 01:00");
+
+  // Release capture before pointerup, as can happen when the browser takes over a gesture.
+  await chart.evaluate(svg => {
+    svg.addEventListener("gotpointercapture", event => {
+      event.target.releasePointerCapture(event.pointerId);
+    }, { once: true });
+  });
+  await page.mouse.down();
+  await page.mouse.move(x - 190, y);
+  await page.mouse.move(x - 195, y);
+  await page.mouse.up();
+  await expect(range).toContainText("23:00 – 2026/12/08 00:00");
+  await page.keyboard.press("Escape");
+  await expect(range).toBeHidden();
+  await expect(chart).toBeVisible();
+});
+
+test("Telemetry brush starts on the time axis and snaps short drags to adjacent samples", async ({ page }) => {
+  await page.getByRole("button", { name: /软 X 射线通量/ }).click();
+  const chart = page.getByRole("img", { name: "空间天气交互式实时监测曲线" });
+  const range = page.getByRole("group", { name: "已选时段" });
+  await expect(chart).toBeVisible();
+  const box = await chart.boundingBox();
+  const x = box.x + box.width / 2 + 10;
+  const y = box.y + box.height - 22;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 160, y);
+  await page.mouse.up();
+  await expect(range).toContainText("00:00 – 01:00", { timeout: 1500 });
+  await range.getByRole("button", { name: "取消选择" }).click();
+  await page.mouse.move(x, y - 80);
+  await page.mouse.down();
+  await page.mouse.move(x - 12, y - 80);
+  await page.mouse.up();
+  await expect(range).toContainText("23:00 – 2026/12/08 00:00");
+  // Moving back toward the same sample should select the same interval.
+  await range.getByRole("button", { name: "取消选择" }).click();
+  await page.mouse.move(x - 45, y - 80);
+  await page.mouse.down();
+  await page.mouse.move(x - 15, y - 80);
+  await page.mouse.up();
+  await expect(range).toContainText("23:00 – 2026/12/08 00:00", { timeout: 1500 });
+});
+
+test("Telemetry brush handles minute data, touch cancellation and a new drag on a narrow chart", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "Uses Chrome touch input");
+  await page.setViewportSize({ width: 390, height: 844 });
+  const start = Date.parse("2026-12-07T00:00:00Z");
+  const points = Array.from({ length: 1441 }, (_, i) => [start + i * 60_000, 1e-6 + (i % 30) * 1e-7]);
+  await page.route("**/telemetry/goes-xray?*", route => route.fulfill({ json: {
+    label: "GOES 软 X 射线通量",
+    live: { scale: "log", unit: "W/m²", series: [{ id: "long", label: "长波", color: "#dc2626", points }] },
+  } }));
+  await page.getByRole("button", { name: /软 X 射线通量/ }).click();
+  const chart = page.getByRole("img", { name: "空间天气交互式实时监测曲线" });
+  const range = page.getByRole("group", { name: "已选时段" });
+  await expect(chart).toBeVisible();
+  const box = await chart.boundingBox();
+  const x = Math.round(box.x + box.width / 2);
+  const y = Math.round(box.y + box.height / 2);
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 3, y);
+  await page.mouse.up();
+  await expect(range).toBeVisible();
+  expect(Math.abs((await chart.boundingBox()).y - box.y)).toBeLessThan(1);
+  const interval = range.locator("span").first();
+  const previous = await interval.innerText();
+
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type, dx) => cdp.send("Input.dispatchTouchEvent", {
+    type, touchPoints: dx === undefined ? [] : [{ x: x + dx, y }],
+  });
+  await touch("touchStart", 0);
+  await touch("touchMove", 70);
+  await expect(interval).not.toHaveText(previous);
+  const preview = await interval.innerText();
+  await touch("touchCancel");
+  await expect(interval).toHaveText(preview);
+  await touch("touchStart", 0);
+  await touch("touchMove", -70);
+  await touch("touchEnd");
+  await expect(interval).not.toHaveText(preview);
+  await expect(range).toBeVisible();
+  await captureScreenshot(page, "telemetry-touch.png");
+});
+
 test("Telemetry selections survive reload, keep annotations separate and open an editable research draft", async ({ page }) => {
   await page.getByRole("button", { name: /软 X 射线通量/ }).click();
   const modal = page.getByRole("dialog", { name: "空间天气光变曲线监测" });

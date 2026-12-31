@@ -194,7 +194,8 @@ class ObservationFrontmatter(BaseModel):
     summary: str = Field(min_length=1, strict=True)
     memory_type: MemoryType
     scope: MemoryScope
-    status: Literal["active", "invalidated"] = "active"
+    status: Literal["active", "candidate", "invalidated"] = "active"
+    review_note: str | None = None
     project_id: str | None = Field(default=None, min_length=1, strict=True)
     bot_id: str | None = Field(default=None, min_length=1, strict=True)
     kind: MemoryKind = MemoryKind.OBSERVATION
@@ -260,6 +261,8 @@ class ObservationFrontmatter(BaseModel):
         payload["scope"] = self.scope.value
         if self.status != "active":
             payload["status"] = self.status
+        if self.review_note:
+            payload["review_note"] = self.review_note
         if self.project_id is not None:
             payload["project_id"] = self.project_id
         if self.bot_id is not None:
@@ -1069,6 +1072,7 @@ def record_observation_file(
     source_session_id: str,
     source_agent: str,
     evidence: str | None = None,
+    candidate: bool = False,
     bot_id: str | None = None,
     kind: MemoryKind = MemoryKind.OBSERVATION,
     confidence: float = 0.7,
@@ -1128,7 +1132,7 @@ def record_observation_file(
 
     with memory_file_lock(root):
         # Stage 0: explicit reinforce_id
-        if reinforce_id and reinforce_id.strip():
+        if not candidate and reinforce_id and reinforce_id.strip():
             target = observation_document_by_id(
                 memory_dir=root,
                 project_id=project_id,
@@ -1199,10 +1203,32 @@ def record_observation_file(
         existing_match: tuple[Path, ObservationFrontmatter, str] | None = None
         if path.exists():
             parsed_existing = read_observation_document(path)
+            if parsed_existing and (
+                candidate
+                or parsed_existing[0].status == "candidate"
+                or (
+                    parsed_existing[0].status == "invalidated"
+                    and parsed_existing[0].review_note
+                )
+            ):
+                existing = parsed_existing[0]
+                prior: ObservationRecordResult = {
+                    "observation_id": existing.id,
+                    "path": _agent_path(memory_path),
+                    "created": False,
+                    "memory_type": existing.memory_type,
+                    "scope": existing.scope,
+                    "status": existing.status,
+                }
+                if existing.project_id:
+                    prior["project_id"] = existing.project_id
+                if existing.bot_id:
+                    prior["bot_id"] = existing.bot_id
+                return prior
             if parsed_existing is not None and _is_active_metadata(parsed_existing[0]):
                 existing_match = (path, parsed_existing[0], parsed_existing[1])
 
-        if existing_match is None:
+        if not candidate and existing_match is None:
             existing_match = _find_similar_active_observation(
                 memory_dir=root,
                 scope=scope_enum,
@@ -1262,7 +1288,7 @@ def record_observation_file(
             summary=summary_text,
             memory_type=memory_type_enum,
             scope=scope_enum,
-            status="active",
+            status="candidate" if candidate else "active",
             project_id=project_id if scope_enum == MemoryScope.PROJECT else None,
             bot_id=resolved_bot_id if scope_enum == MemoryScope.BOT else None,
             kind=kind_enum,
@@ -1302,7 +1328,12 @@ def record_observation_file(
         db.increment_partition_counter(scope_enum, scope_id, delta=1)
 
         superseded_target_id: str | None = None
-        if supersedes_id and supersedes_id.strip() and supersedes_id.strip() != observation_id:
+        if (
+            not candidate
+            and supersedes_id
+            and supersedes_id.strip()
+            and supersedes_id.strip() != observation_id
+        ):
             from .relations import link_observation_files
 
             link_res = link_observation_files(
@@ -1332,6 +1363,8 @@ def record_observation_file(
             result["bot_id"] = resolved_bot_id
         if kind_enum != MemoryKind.OBSERVATION:
             result["kind"] = kind_enum
+        if candidate:
+            result["status"] = "candidate"
         if superseded_target_id:
             result["superseded_id"] = superseded_target_id
         if pinned:

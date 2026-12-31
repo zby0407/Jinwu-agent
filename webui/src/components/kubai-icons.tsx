@@ -1,4 +1,14 @@
-import { forwardRef, type ComponentPropsWithoutRef, type ComponentRef } from "react";
+"use client";
+
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type ComponentPropsWithoutRef,
+  type ComponentRef,
+} from "react";
 import {
   Activity as ActivityRaw,
   Archive as ArchiveRaw,
@@ -163,15 +173,46 @@ type IconProps = ComponentPropsWithoutRef<typeof ChevronDownRaw>;
 type IconRef = ComponentRef<typeof ChevronDownRaw>;
 type LineIcon = typeof ChevronDownRaw;
 
-/** Line icon with the app's defaults: solid fill style and motion triggered by the parent control. */
+const controlSelector = [
+  "button", "a[href]", "summary", "[data-kubai-trigger]",
+  '[role="button"]', '[role="link"]', '[role="tab"]', '[role="menuitem"]', '[role="switch"]',
+].join(",");
+
+/** Play Kubai's native motion once when the owning control is activated. */
 function wrap(Icon: LineIcon, displayName: string) {
   const C = forwardRef<IconRef, IconProps>(function WrappedIcon({ variant, trigger, ...props }, ref) {
+    const svgRef = useRef<IconRef>(null);
+    useImperativeHandle(ref, () => svgRef.current!, []);
+    const [playing, setPlaying] = useState(false);
+
+    useEffect(() => {
+      const svg = svgRef.current;
+      if (!svg || trigger === "none") return;
+      const control = svg.closest(controlSelector) ?? svg;
+      let frame = 0;
+      function play(event: Event) {
+        if (control.closest(':disabled, [aria-disabled="true"], [data-disabled=""]')) return;
+        if (event.target instanceof Element && event.target.closest(controlSelector) !== control && control !== svg) return;
+        // A rising edge starts Kubai's animation. Release it next frame so
+        // looping icons stop after one cycle and the next click can replay.
+        setPlaying(true);
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(() => setPlaying(false));
+      }
+      control.addEventListener("click", play);
+      return () => {
+        control.removeEventListener("click", play);
+        cancelAnimationFrame(frame);
+      };
+    }, [trigger]);
+
     return (
       <Icon
-        ref={ref}
-        variant={variant ?? "fill"}
-        trigger={trigger ?? "parent"}
         {...props}
+        ref={svgRef}
+        variant={variant ?? "fill"}
+        trigger="none"
+        hover={playing}
       />
     );
   });

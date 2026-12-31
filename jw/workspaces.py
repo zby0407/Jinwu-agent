@@ -298,7 +298,8 @@ def _project_run_id(project_id: str) -> str:
 
 def _atomic_write_json(
     path: Path, payload: Mapping[str, Any], *, create_only: bool = False
-) -> None:
+) -> bool:
+    """Return False only when create_only found a file already published."""
     path.parent.mkdir(parents=True, exist_ok=True)
     # Checkpoint reads and running tools can refresh this metadata concurrently
     # within one process. A PID alone is not a unique temporary filename.
@@ -316,8 +317,8 @@ def _atomic_write_json(
             try:
                 os.link(temp, path)
             except FileExistsError:
-                pass
-            return
+                return False
+            return True
         for attempt in range(5):
             try:
                 os.replace(temp, path)
@@ -327,6 +328,7 @@ def _atomic_write_json(
                 if attempt == 4:
                     raise
                 time.sleep(0.01 * (attempt + 1))
+        return True
     finally:
         temp.unlink(missing_ok=True)
 

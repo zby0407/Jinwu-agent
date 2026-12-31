@@ -15,13 +15,12 @@ const scrollAreaSource = await readFile(
   "utf8"
 );
 
-test("artifact preview exposes a wide horizontal text viewport", () => {
+test("source files scroll across the viewport and Markdown tables scroll locally", () => {
   assert.match(dialogSource, /w-\[calc\(100vw-1rem\)\] max-w-\[calc\(100vw-1rem\)\]/);
   assert.match(dialogSource, /sm:w-\[98vw\] sm:max-w-\[98vw\]/);
-  assert.match(dialogSource, /<ScrollArea\s+horizontal/);
-  assert.match(dialogSource, /allowHorizontalOverflow/);
+  assert.match(dialogSource, /<ScrollArea\s+horizontal=\{!isMarkdown\}/);
   assert.match(dialogSource, /width: "max-content"/);
-  assert.match(markdownSource, /allowHorizontalOverflow && "min-w-max"/);
+  assert.match(markdownSource, /<div className="[^"]*overflow-x-auto">\s*<table/);
   assert.match(scrollAreaSource, /<ScrollBar orientation="horizontal"/);
 });
 

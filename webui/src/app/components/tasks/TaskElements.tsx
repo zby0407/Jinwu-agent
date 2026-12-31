@@ -105,8 +105,8 @@ const branchStates: Record<string, string> = {
   failed: "失败", interrupted: "已中断", canceled: "已取消", superseded: "已失效", unknown: "状态未知",
 };
 
-export function SwarmBranches({ branches = [], comparisons = [], onSelectTask }: {
-  branches?: TaskSwarmBranch[]; comparisons?: TaskSwarmComparisonRow[]; onSelectTask?: (id: string) => void;
+export function SwarmBranches({ branches = [], comparisons = [], onSelectTask, hideKeys }: {
+  branches?: TaskSwarmBranch[]; comparisons?: TaskSwarmComparisonRow[]; onSelectTask?: (id: string) => void; hideKeys?: boolean;
 }) {
   // The report can order branches differently or cover only part of the task list.
   const rows = [
@@ -117,7 +117,7 @@ export function SwarmBranches({ branches = [], comparisons = [], onSelectTask }:
   return <ul className="task-swarm-branches" aria-label="验证分支">
     {rows.map(({ branch, result }, index) => <li key={`${result?.branch_key ?? branch?.branch_key}-${index}`}>
       {branch ? <button type="button" disabled={!branch.task_id || !onSelectTask} onClick={() => branch.task_id && onSelectTask?.(branch.task_id)}>
-        <span className="task-code" title={branch.branch_key}>{branch.branch_key}</span>
+        {!hideKeys && <span className="task-code" title={branch.branch_key}>{branch.branch_key}</span>}
         <span>{branch.task_code && <span className="task-code">{branch.task_code} · </span>}{branch.title}</span>
         <span data-state={branch.branch_state}>{branchStates[branch.branch_state] ?? branch.branch_state}</span>
       </button> : <code>{result?.branch_key}</code>}

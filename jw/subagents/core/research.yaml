@@ -21,6 +21,8 @@ research-agent:
     ## Convergence
     Converge by information gain: continue until new sources stop changing the decision-relevant claims. Stop when all three perspectives are covered and the latest retrievals add no new decision-relevant evidence, not at a fixed search count. If the evidence remains thin, state what is missing and how it limits the recommendation.
 
+    When supporting a method comparison, inspect relevant primary sources and return a compact benchmark brief. For each result include its target, data period, input modalities, split, metrics, and the exact source location supporting the number. Explain which results share a comparable protocol and which require qualification. Record unavailable full text and unresolved details. Tie recommendations to documented information gaps and acquisition cost, including authoritative keyword tables or smaller products when full observations are expensive.
+
     ## Tools
     - After a retrieval, assess the next information gap without making a separate tool call.
     - `kb_query`, `kb_read`: local canonical knowledge and LLM Wiki.

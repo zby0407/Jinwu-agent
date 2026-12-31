@@ -8,6 +8,14 @@ export const TASK_LINK_HREF_PREFIX = "#jw-task:";
 
 export interface TaskLinkDetail {
   code: string;
+  taskId?: string;
+}
+
+export type TaskReference = TaskLinkDetail & { title: string };
+
+// Generated conversation titles also include the assigned task code.
+export function stripSwarmPrefix(title: string): string {
+  return title.replace(/^(TASK-\d+\s+)?\[SWARM-\d+(?:[·•.\s][^\]\s]+)?\]\s*(?=\S)/i, "$1");
 }
 
 const WHOLE_TASK_CODE_RE = /^\s*task(?:\s*-\s*|\s+)(\d+)\s*$/i;
@@ -54,12 +62,12 @@ export function parseTaskLinkHref(href: string | undefined): string | null {
   return normalizeTaskCode(decoded);
 }
 
-export function dispatchTaskLink(code: string): void {
+export function dispatchTaskLink(code: string, taskId?: string): void {
   const normalized = normalizeTaskCode(code);
   if (!normalized || typeof window === "undefined") return;
   window.dispatchEvent(
     new CustomEvent<TaskLinkDetail>(TASK_LINK_EVENT, {
-      detail: { code: normalized },
+      detail: { code: normalized, taskId },
     })
   );
 }

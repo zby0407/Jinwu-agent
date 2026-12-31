@@ -1,8 +1,9 @@
 import type { ReactNode } from "react";
-import { Blocks, Brain, CalendarClock, ChartBar, FolderOpen, Orbit, Wrench } from "@/components/kubai-icons";
+import { Blocks, Bot, Brain, CalendarClock, ChartBar, FolderOpen, Orbit, Wrench } from "@/components/kubai-icons";
 
 const sections = [
   { id: "models", label: "模型管理", icon: Orbit },
+  { id: "subagents", label: "子 Agent", icon: Bot },
   { id: "projects", label: "项目管理", icon: FolderOpen },
   { id: "tools", label: "连接", icon: Wrench },
   { id: "skills", label: "技能", icon: Blocks },

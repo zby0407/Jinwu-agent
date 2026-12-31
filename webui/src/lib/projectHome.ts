@@ -232,6 +232,24 @@ export interface KbPaperCandidate {
   abstract: string;
 }
 
+export function paperReferenceFields(paper: KbPaperCandidate) {
+  return {
+    kind: "anchor_paper" as const,
+    title: paper.title,
+    summary: [paper.authors, paper.year, paper.doi].filter(Boolean).join(" · ").slice(0, 600),
+    content: paper.abstract,
+    source_path: paper.url,
+    source_id: paper.source_id,
+    on_demand_meta: {
+      pool: "literature",
+      doi: paper.doi || undefined,
+      url: paper.url || undefined,
+      year: paper.year || undefined,
+      authors: paper.authors || undefined,
+    },
+  };
+}
+
 export interface KbWikiCandidate {
   id: string;
   type: string;
@@ -321,6 +339,15 @@ async function requestJson<T>(
     throw new Error(message);
   }
   return payload as T;
+}
+
+export async function fetchProjectsWithReferences(): Promise<ProjectHomeProject[]> {
+  const result = await requestJson<{ projects: ProjectHomeProject[] }>(
+    "/api/projects",
+    undefined,
+    "加载项目列表失败。"
+  );
+  return result.projects;
 }
 
 export async function fetchProjectHome(

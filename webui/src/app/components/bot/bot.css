@@ -1,5 +1,7 @@
 /* Bot header & progressive frosted blur over scrolled messages */
 .bot-head {
+  --chat-fade-direction: to bottom;
+  --chat-fade-inset: 0 0 -1.25rem;
   position: absolute;
   inset: 0 0 auto;
   z-index: 15;
@@ -10,13 +12,11 @@
   pointer-events: none;
 }
 .chat-content:has(> .bot-head) {
-  --bot-blue: light-dark(#0072eb, #0072e5);
   --bot-head-space: max(4.5rem, calc(var(--bot-head-height, 0px) + 0.5rem));
 
   .bot-composer-dock {
     position: absolute;
     inset: auto 0 0;
-    z-index: 10;
     display: flex;
     flex-direction: column;
     justify-content: flex-end;
@@ -24,7 +24,6 @@
     max-height: calc(100% - var(--bot-head-space) - min(6rem, 12vh));
     /* Let the scrollbar receive pointer input in the dock's outer gutters. */
     pointer-events: none;
-    --bot-fade-direction: to top;
 
     > :is(.chat-composer-surface, .chat-composer-panel) { pointer-events: auto; }
     > .chat-composer-panel {
@@ -34,31 +33,6 @@
       &:has(details[open]) { z-index: 20; }
     }
   }
-  :is(.bot-head, .bot-composer-dock) {
-    &::before, &::after {
-      content: "";
-      position: absolute;
-      inset: 0 0 -1.25rem;
-      z-index: -1;
-      pointer-events: none;
-    }
-    &::before {
-      background: linear-gradient(
-        var(--bot-fade-direction, to bottom),
-        var(--canvas-bg),
-        color-mix(in srgb, var(--canvas-bg) 80%, transparent) calc(100% - 3rem),
-        transparent
-      );
-      backdrop-filter: blur(12px) saturate(135%);
-      mask-image: linear-gradient(var(--bot-fade-direction, to bottom), black calc(100% - 2.75rem), transparent);
-    }
-    /* A single masked blur leaves a sharp copy of the text in the transition. */
-    &::after {
-      backdrop-filter: blur(3px);
-      mask-image: linear-gradient(var(--bot-fade-direction, to bottom), black calc(100% - 2rem), transparent);
-    }
-  }
-  .bot-composer-dock::before, .bot-composer-dock::after { inset: 0; }
   [data-jw-chat-scroll-root] {
     /* useStickToBottom detects a wheel escape via the overflow shorthand.
        "hidden auto" lets a pending scroll animation pull the reader back. */
@@ -74,70 +48,6 @@
       height: var(--bot-dock-height, 0px);
     }
   }
-  :is(.chat-user-message, .bot-incoming) {
-    --bubble-fill: light-dark(#e9e9eb, #2c2c2e);
-    background-color: var(--bubble-fill);
-    position: relative;
-    max-width: 82%;
-    border-radius: 20px;
-    padding: 8px 15px;
-    font-size: 16px;
-    line-height: 1.45;
-    box-shadow: none;
-    transform-origin: bottom left;
-
-    > p, .prose { font-size: inherit; line-height: inherit; }
-
-    /* Paint the tip outside the bubble without widening its scrollable area. */
-    &::after {
-      content: "";
-      position: absolute;
-      bottom: 0;
-      left: 0;
-      width: 16px;
-      height: 18px;
-      background-color: inherit;
-      box-shadow: -5px 0 var(--bubble-fill);
-      clip-path: path("M0 0 C0 9 0 14 -5 17.6 Q5 18 11 12 L15 0 Z");
-    }
-  }
-  .bot-updates .bot-incoming:not(:last-child)::after { content: none; }
-  .chat-user-message {
-    --bubble-fill: var(--bot-blue);
-    --color-user-message: white;
-    transform-origin: bottom right;
-
-    &::after { left: auto; right: 0; transform: scaleX(-1); }
-
-    :is(blockquote, li > span) {
-      background: rgb(0 0 0 / 12%);
-      color: inherit;
-      svg { color: inherit; }
-    }
-  }
-}
-
-.bot-message { margin-bottom: 4px; }
-.bot-message-actions {
-  width: fit-content;
-  max-width: 100%;
-  flex-wrap: wrap;
-  padding-top: 2px;
-  opacity: 0;
-  pointer-events: none;
-}
-.bot-message :is(.chat-user-message, .bot-incoming):hover + .bot-message-actions,
-.bot-message-actions:is(:hover, :has(:focus-visible)) {
-  opacity: 1;
-  pointer-events: auto;
-}
-@media (hover: none) {
-  .bot-message:focus-within .bot-message-actions { opacity: 1; pointer-events: auto; }
-}
-@media (prefers-reduced-motion: no-preference) {
-  .bot-message-actions { transition: opacity 130ms ease; }
-  /* Avoid flashing a detached receipt while its bubble is still flying in. */
-  .bot-message [data-sending] + [role=status] { animation: fadeIn 120ms 300ms backwards; }
 }
 
 .bot-head h1 { grid-column: 2; }
@@ -404,6 +314,83 @@
 .bot-task-activity a:focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 2px;
+}
+
+.bot-trace-compact { position: relative; }
+.bot-trace-compact .bot-updates:not(:empty) { padding-bottom: 4px; }
+.bot-trace-compact > button {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  right: 0;
+  width: 36px;
+  justify-content: center;
+  border-radius: 50%;
+}
+.bot-trace-compact > button:hover { background: var(--surface-hover); }
+@media (hover: hover) {
+  .bot-trace-compact:not(:hover, :focus-within, :has(+ .bot-message:hover)) > button {
+    opacity: 0;
+  }
+}
+
+/* Keep the original task just above the incoming reply, with a short
+   connector like an inline reply in Messages. */
+.bot-reply-quote {
+  position: relative;
+  width: fit-content;
+  max-width: min(78%, 30rem);
+  margin: 6px 0 7px 18px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+.bot-reply-quote::before {
+  content: "";
+  position: absolute;
+  inset: 50% 100% -10px -12px;
+  border-top: 2px solid var(--color-border);
+  border-left: 2px solid var(--color-border);
+  border-top-left-radius: 12px;
+  pointer-events: none;
+}
+.bot-reply-quote a, .bot-reply-links a {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 30px;
+  max-width: 100%;
+}
+.bot-reply-quote a {
+  padding: 5px 9px 5px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 17px;
+  background: var(--color-surface);
+}
+.bot-reply-quote a:hover { background: var(--surface-hover); }
+.bot-reply-quote a span:first-child, .bot-reply-links a span:first-child {
+  flex: none;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  color: light-dark(#005abf, #80bcff);
+}
+.bot-reply-links {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  margin-top: 6px;
+  color: var(--text-secondary);
+  font-size: 14px;
+}
+.bot-incoming a[data-task-code] {
+  color: light-dark(#005abf, #80bcff);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: currentColor;
+}
+.bot-reply-quote a:focus-visible, .bot-incoming a[data-task-code]:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -1px;
 }
 
 /* ===================================================================== */
@@ -1360,11 +1347,10 @@
 .bot-muse-heart {
   flex-shrink: 0;
   color: rgba(255, 255, 255, 0.56);
-  transition: transform 180ms ease, color 180ms ease;
+  transition: color 180ms ease;
 }
 .bot-muse-card:hover .bot-muse-heart {
   color: rgba(255, 255, 255, 0.78);
-  transform: scale(1.06);
 }
 
 /* In-Sidebar Detail Views (人设 / Bot 记忆) */

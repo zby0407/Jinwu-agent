@@ -104,6 +104,7 @@ class ObservationRecordResult(TypedDict):
     memory_type: MemoryType
     scope: MemoryScope
     project_id: NotRequired[str]
+    status: NotRequired[str]
     bot_id: NotRequired[str]
     kind: NotRequired[MemoryKind]
     reinforced: NotRequired[bool]

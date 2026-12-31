@@ -63,6 +63,7 @@ REGISTRY_ONLY = [
     "/skills/verification-before-completion",
     "/skills/scientific-writing",
     "/skills/scientific-visualization",
+    "/skills/excalidraw-whiteboard",
 ]
 
 

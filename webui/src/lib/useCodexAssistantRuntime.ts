@@ -7,6 +7,7 @@ import {
 } from "@assistant-ui/react";
 import type { ChatMessage as Message } from "@/lib/chatMessage";
 import { codexItemsToThreadMessages, type BotTraceState } from "@/lib/codexAssistantMessages";
+import { linkBotTaskReplies } from "@/lib/botTaskReplies";
 
 const convertMessage = (message: ThreadMessageLike) => message;
 
@@ -41,7 +42,10 @@ export function useCodexAssistantRuntime({
   queue?: ExternalThreadQueueAdapter;
 }) {
   const history = useMemo(
-    () => codexItemsToThreadMessages(items, backendMessages, activeRunId, botTrace),
+    () => {
+      const messages = codexItemsToThreadMessages(items, backendMessages, activeRunId, botTrace);
+      return botTrace ? linkBotTaskReplies(messages, activeRunId) : messages;
+    },
     [activeRunId, backendMessages, items, botTrace]
   );
   const threadMessages = useMemo<ThreadMessageLike[]>(() => outgoing ? [

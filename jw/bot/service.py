@@ -267,22 +267,35 @@ def wake_context_for_turn(
 
 
 def pending_activity(service, limit: int = 500) -> list[dict[str, Any]]:
-    """Activity rows beyond each task's delivery cursor, bot writes excluded."""
+    """Individual wakes only. Branch progress is handled by swarm settlement.
+
+    Filter before LIMIT so held progress cannot hide a user's comment. After
+    a worker submits its result, the runtime can still report a final state
+    change for the same run. That is not another delivery.
+    """
 
     with service.store.transaction(write=False) as conn:
         rows = conn.execute(
-            "SELECT r.rowid AS rid, r.task_id, r.document FROM records r JOIN tasks t ON t.id=r.task_id "
-            "WHERE r.kind='activity' AND json_extract(t.document,'$.created_by.kind') IS NOT 'research' "
-            "AND r.rowid > COALESCE("
-            "(SELECT c.cursor FROM bot_task_cursor c WHERE c.task_id=r.task_id), 0) "
-            "ORDER BY r.rowid LIMIT ?",
-            (limit,),
+            """
+            SELECT r.rowid AS rid, r.task_id, r.document
+            FROM records r JOIN tasks t ON t.id=r.task_id
+            LEFT JOIN bot_task_cursor c ON c.task_id=r.task_id
+            LEFT JOIN bot_swarms s ON s.id=json_extract(t.document,'$.swarm_id')
+            WHERE r.kind='activity' AND r.rowid > COALESCE(c.cursor, 0)
+              AND json_extract(t.document,'$.created_by.kind') IS NOT 'research'
+              AND json_extract(r.document,'$.actor.kind') IS NOT ?
+              AND (json_extract(r.document,'$.actor.kind')='user'
+                OR json_extract(t.document,'$.swarm_role') IS NOT 'branch'
+                OR (COALESCE(s.status, '') NOT IN ('proposed', 'running')
+                    AND NOT (json_extract(r.document,'$.type')='dispatch_updated'
+                             AND json_extract(t.document,'$.status') IN ('done','canceled'))))
+            ORDER BY r.rowid LIMIT ?
+            """,
+            (BOT_KIND, limit),
         ).fetchall()
     result = []
     for row in rows:
         document = json.loads(row["document"])
-        if (document.get("actor") or {}).get("kind") == BOT_KIND:
-            continue
         result.append(
             {
                 "rowid": row["rid"],

@@ -17,6 +17,7 @@
     "debug-agent",
     "data-analysis-agent",
     "writing-agent",
+    "excalidraw-agent",
     "scheduler"
   ],
   "agent_profiles": {
@@ -76,6 +77,10 @@
       "title": "写作与发布支持",
       "description": "整理读者可见文本、排版、导出与发布前质检。"
     },
+    "excalidraw-agent": {
+      "title": "Excelidraw 白板绘制",
+      "description": "与用户共绘项目白板，沿已有路径增补改动、进度与证据。"
+    },
     "scheduler": {
       "title": "调度支持",
       "description": "管理主流程中的定时、延迟与恢复任务。"
@@ -89,7 +94,8 @@
     "genui",
     "verification-before-completion",
     "scientific-writing",
-    "scientific-visualization"
+    "scientific-visualization",
+    "excalidraw-whiteboard"
   ],
   "main": [
     "solar-cycle",
@@ -120,6 +126,7 @@
       "jw-release-export-qa",
       "jw-scientific-claim-consistency"
     ],
+    "excalidraw-agent": [],
     "scheduler": [],
     "solar-planner": [
       "solar-cycle",

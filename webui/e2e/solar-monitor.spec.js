@@ -227,7 +227,7 @@ test("telemetry aligns cross-day ticks and reads both channels at the same sampl
   await expect(tip).toContainText("12/26 00:00");
 });
 
-test("hourly ACE telemetry keeps a month of dates legible at narrow and desktop widths", async ({ page }) => {
+test("hourly ACE telemetry keeps dates legible and the chart steady while selecting at narrow and desktop widths", async ({ page }) => {
   const start = Date.parse("2026-11-26T04:00:00Z");
   const times = Array.from({ length: 718 }, (_, i) => start + i * 3_600_000);
   const live = {
@@ -248,6 +248,7 @@ test("hourly ACE telemetry keeps a month of dates legible at narrow and desktop 
   await page.getByRole("button", { name: /太阳风等离子体/ }).click();
   const chart = page.getByRole("img", { name: "空间天气交互式实时监测曲线" });
   const dates = chart.getByText(/^\d{2}\/\d{2}$/);
+  const range = page.getByRole("group", { name: "已选时段" });
   for (const width of [1280, 430, 320]) {
     await page.setViewportSize({ width, height: 900 });
     await expect.poll(() => dates.evaluateAll((labels) => {
@@ -255,6 +256,17 @@ test("hourly ACE telemetry keeps a month of dates legible at narrow and desktop 
       return boxes.length >= 2 && boxes.every((box, i) => i === 0 || box.left >= boxes[i - 1].right + 8);
     })).toBe(true);
     await expect(chart.getByText("00:00", { exact: true })).toHaveCount(0);
+    // Releasing outside the second axis must keep the last available sample.
+    const box = await chart.boundingBox();
+    const y = box.y + box.height / 2;
+    await page.mouse.move(box.x + box.width / 2, y);
+    await page.mouse.down();
+    await page.mouse.move(width - 2, y, { steps: 4 });
+    await page.mouse.up();
+    await expect(range).toContainText("2026/12/26 01:00 UTC");
+    expect(Math.abs((await chart.boundingBox()).y - box.y)).toBeLessThan(1);
+    await page.keyboard.press("Escape");
+    await expect(range).toBeHidden();
   }
   await chart.hover();
   await expect(page.getByRole("tooltip")).toContainText(/\d{2}\/\d{2} \d{2}:\d{2}UTC/);

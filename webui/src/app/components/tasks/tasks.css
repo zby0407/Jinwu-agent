@@ -90,6 +90,8 @@
 .task-form-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .task-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .task-description { min-height: 38px; flex-shrink: 0; }
+.task-branch-brief summary { cursor: pointer; color: var(--text-secondary); font-size: 13px; padding-block: 6px; }
+.task-branch-brief summary:hover { color: var(--text-primary); }
 .task-collapsible { display: flex; flex-direction: column; gap: 6px; }
 .task-collapsible-body { position: relative; }
 .task-collapsible-body[data-collapsed=true] { overflow: hidden; }
@@ -97,7 +99,8 @@
 .task-result-card .task-collapsible-fade { background: linear-gradient(to bottom, transparent, color-mix(in srgb, #6b9f84 5%, var(--canvas-bg)) 90%); }
 .task-collapsible-toggle { display: inline-flex; align-self: flex-start; align-items: center; gap: 4px; padding: 3px 9px; border: 1px solid var(--canvas-border); border-radius: 999px; background: var(--surface-subtle); color: var(--text-secondary); font-size: 11.5px; font-weight: 500; transition: border-color .12s, background .12s, color .12s; }
 .task-collapsible-toggle:hover { border-color: var(--text-tertiary); background: var(--canvas-bg); color: var(--text-primary); }
-.task-markdown { font-size: 13px !important; line-height: 1.85 !important; }
+.task-markdown { font-size: 13px; line-height: 1.85; }
+.task-markdown .katex, .task-markdown .katex * { font-size: inherit; }
 .task-markdown blockquote { border: 0; border-radius: 5px; background: var(--surface-subtle); padding: 6px 10px; font-style: normal; }
 .task-detail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .task-dispatch-state { padding: 12px 14px; border: 1px solid var(--canvas-border); border-radius: 10px; background: var(--surface-subtle); font-size: 12px; }
@@ -284,6 +287,7 @@
 .task-detail-drawer .task-dispatch-state { padding: 0; border: 0; border-radius: 0; background: transparent; }
 .task-detail-drawer .task-dispatch-state p { margin-top: 4px; padding-left: 14px; }
 .task-detail-drawer .task-result-card { padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
+.task-detail-drawer .task-timeline > .task-result-card { margin-top: 6px; padding-top: 16px; border-top: 1px solid var(--canvas-border); }
 .task-detail-drawer .task-result-heading { margin-bottom: 8px; }
 .task-detail-drawer .task-result-heading > span:last-child { font-size: 12px; }
 .task-detail-drawer .task-history .task-result-card { margin-top: 14px; }

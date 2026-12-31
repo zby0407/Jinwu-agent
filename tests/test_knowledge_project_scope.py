@@ -167,6 +167,92 @@ async def test_mcp_uses_host_binding_for_topic_id_and_write_access(bind):
         ).fetchall()
 
 
+@pytest.mark.parametrize("prefix", ["", "@文献 "], ids=["automatic", "manual"])
+async def test_invited_expert_reads_only_its_active_project_and_profile(
+    bind, tmp_path, prefix
+):
+    from jw.codex_runtime import project_experts
+    from jw.codex_runtime.research_control import session_state
+
+    parent = bind("A", "first")
+    other = bind("B", "second")
+    work = Path(parent["cwd"])
+    with project_scope(work):
+        key = _record(tools._get_store())
+    question = prefix + "现在太阳耀斑的预测最好效果是多少？"
+    scope = session_state(work, parent["session_id"])["scope"]
+    spec = project_experts.collaboration(
+        work,
+        "first",
+        question,
+        scope,
+        {"agents": {}},
+        {"mode": "explore", "review_id": "round"},
+    )
+    save_scope(tmp_path, work, scope, session_id=parent["session_id"], experts=spec)
+    event = {
+        **parent,
+        "turn_id": "turn-first",
+        "tool_use_id": "invite",
+        "tool_name": "spawn_agent",
+        "tool_input": {"agent_type": "research-agent", "message": question},
+    }
+    project_experts.start_context(
+        work, session_state(work, parent["session_id"]), event
+    )
+    pre = hook._handle({**event, "hook_event_name": "PreToolUse"})
+    task = pre["hookSpecificOutput"]["updatedInput"]
+    async with create_connected_server_and_client_session(mcp_bridge.mcp) as client:
+
+        async def call(name, **args):
+            reply = await client.call_tool(name, args, meta={"threadId": "child"})
+            assert not reply.isError, reply.content
+            return reply.content[0].text
+
+        assert "blocked" in await call("jw_kb_read", entry_id=key)
+        hook._handle(
+            {
+                **event,
+                "hook_event_name": "PostToolUse",
+                "tool_input": task,
+                "tool_response": {"agent_id": "child"},
+            }
+        )
+        assert PRIVATE in await call("jw_kb_read", entry_id=key)
+        assert "blocked" in await call(
+            "jw_kb_read", entry_id=key, workspace=other["cwd"]
+        )
+        read = {"tool_name": "kb_read", "arguments": {"entry_id": key}}
+        assert PRIVATE in await call(
+            "jw_specialist_tool_call", agent="research-agent", **read
+        )
+        assert "blocked" in await call(
+            "jw_specialist_tool_call", agent="solar-knowledge", **read
+        )
+        assert "blocked" in await call(
+            "jw_agent_context", agent_type="planner-agent", workspace=str(work)
+        )
+        assert "blocked" in await call("jw_lit_search", query="flare forecasting")
+
+        path = tmp_path / "runtime-state.json"
+        original = path.read_text()
+        changed = json.loads(original)
+        changed["active_turns"]["first"] = "different-turn"
+        path.write_text(json.dumps(changed))
+        assert "blocked" in await call("jw_kb_read", entry_id=key)
+        path.write_text(original)
+        hook._handle(
+            {
+                **parent,
+                "turn_id": "turn-first",
+                "hook_event_name": "PostToolUse",
+                "tool_name": "multi_agent_v1wait_agent",
+                "tool_response": {"status": {"child": {"completed": "ok"}}},
+            }
+        )
+        assert "blocked" in await call("jw_kb_read", entry_id=key)
+
+
 async def test_loaded_literature_tools_stay_bound_to_the_offline_session(bind):
     a, other = bind("A", "first"), bind("B", "second")
     server = mcp_bridge.SessionBridge("test")

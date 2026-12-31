@@ -10,7 +10,7 @@ import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import { cn } from "@/lib/utils";
 import { CodeBlock } from "./CodeBlock";
 import { MermaidDiagram } from "./MermaidDiagram";
-import { GenuiFence, isGenuiLanguageTag } from "./GenuiFence";
+import { GenuiFence } from "./GenuiFence";
 import {
   detectFileLink,
   resolveWorkspaceLink,
@@ -22,10 +22,10 @@ import {
 } from "@/lib/fileLink";
 import {
   detectTaskLink,
-  dispatchTaskLink,
   parseTaskLinkHref,
   rehypeTaskLinks,
 } from "@/lib/taskLink";
+import { TaskLink } from "./tasks/TaskLink";
 import { resolveWorkspaceImage } from "@/lib/workspaceImage";
 import { FileOriginContext } from "@/app/hooks/useMarkdownSidebar";
 import {
@@ -41,8 +41,6 @@ interface MarkdownContentProps {
   className?: string;
   /** When true, defer expensive renders (e.g. mermaid) until streaming ends. */
   isStreaming?: boolean;
-  /** Let wide tables participate in an ancestor's horizontal scrolling. */
-  allowHorizontalOverflow?: boolean;
   /** Owning session for durable GenUI interaction state (threadId). */
   genuiSessionId?: string;
   /** Stable fence slot identity for GenUI state keys (message id + index). */
@@ -50,6 +48,7 @@ interface MarkdownContentProps {
 }
 
 const FileLinkLabelContext = React.createContext(false);
+const GENUI_TAG = /^(?:genui|visual|interactive)$/i;
 
 const sanitizeSchema = {
   ...defaultSchema,
@@ -158,7 +157,6 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
     projectFileUrl,
     className = "",
     isStreaming = false,
-    allowHorizontalOverflow = false,
     genuiSessionId,
     genuiFenceKey,
   }) => {
@@ -168,7 +166,6 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
       <div
         className={cn(
           "prose min-w-0 max-w-full overflow-hidden break-words text-[15px] leading-[1.78] tracking-[0.005em] text-inherit [&_h1:first-child]:mt-0 [&_h1]:mb-3.5 [&_h1]:mt-6 [&_h1]:text-[1.25em] [&_h1]:font-semibold [&_h1]:leading-snug [&_h2:first-child]:mt-0 [&_h2]:mb-3 [&_h2]:mt-5 [&_h2]:text-[1.125em] [&_h2]:font-semibold [&_h2]:leading-snug [&_h3:first-child]:mt-0 [&_h3]:mb-2.5 [&_h3]:mt-4 [&_h3]:text-[1.03em] [&_h3]:font-semibold [&_h3]:leading-snug [&_h4:first-child]:mt-0 [&_h4]:mb-2 [&_h4]:mt-4 [&_h4]:font-semibold [&_h5:first-child]:mt-0 [&_h5]:mb-2 [&_h5]:mt-3.5 [&_h5]:font-semibold [&_h6:first-child]:mt-0 [&_h6]:mb-2 [&_h6]:mt-3.5 [&_h6]:font-semibold [&_p:last-child]:mb-0 [&_p]:mb-3.5 [&_hr]:my-5 [&_hr]:border-border/70",
-          allowHorizontalOverflow && "overflow-visible",
           className
         )}
       >
@@ -192,7 +189,7 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
             }) {
               const isLinkLabel = React.useContext(FileLinkLabelContext);
               const match = /language-([\w-]+)/.exec(className || "");
-              const raw = String(children);
+              const raw = String(children ?? "");
               // Fenced blocks always end with \n; inline code does not. Use
               // this to distinguish unlanguaged fenced blocks from inline code
               // so detectFileLink is only called for true inline code.
@@ -201,7 +198,7 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
               // react-markdown v9 dropped the `inline` prop. Block code carries
               // a `language-*` className from the fenced ```lang form; inline
               // code does not. Treat absence of a language match as inline.
-              if (isBlock && match && isGenuiLanguageTag(match[1])) {
+              if (match && GENUI_TAG.test(match[1])) {
                 return (
                   <GenuiFence
                     raw={code}
@@ -243,14 +240,12 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
               const taskCode = !projectFileUrl && !isBlock && !isLinkLabel ? detectTaskLink(code) : null;
               if (taskCode) {
                 return (
-                  <button
-                    type="button"
-                    onClick={() => dispatchTaskLink(taskCode)}
-                    title={`打开任务 ${taskCode}`}
+                  <TaskLink
+                    code={taskCode}
                     className="mx-[0.08em] inline-flex items-baseline whitespace-nowrap rounded-[5px] border border-primary/30 bg-primary/[0.08] px-1.5 py-[0.08em] font-mono text-[0.86em] font-medium text-primary transition-colors hover:border-primary/60 hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     {code}
-                  </button>
+                  </TaskLink>
                 );
               }
               return (
@@ -324,14 +319,12 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
               const taskCode = parseTaskLinkHref(href);
               if (taskCode && !projectFileUrl) {
                 return (
-                  <button
-                    type="button"
-                    onClick={() => dispatchTaskLink(taskCode)}
-                    title={`打开任务 ${taskCode}`}
+                  <TaskLink
+                    code={taskCode}
                     className="-mx-0.5 inline-flex items-baseline whitespace-nowrap rounded px-1 font-medium text-primary underline decoration-primary/45 underline-offset-2 transition-colors hover:bg-primary/10 hover:decoration-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <FileLinkLabelContext.Provider value={true}>{children}</FileLinkLabelContext.Provider>
-                  </button>
+                  </TaskLink>
                 );
               }
               const relativeFile = href ? resolveWorkspaceLink(href, workspaceDocumentPath ?? "") : null;
@@ -404,18 +397,8 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
             },
             table({ children }: { children?: React.ReactNode }) {
               return (
-                <div
-                  className={cn(
-                    "my-4 overflow-x-auto",
-                    allowHorizontalOverflow && "overflow-visible"
-                  )}
-                >
-                  <table
-                    className={cn(
-                      "w-full border-collapse text-[13.5px] leading-6 [&_td]:border [&_td]:border-border/75 [&_td]:px-3 [&_td]:py-2 [&_th]:border [&_th]:border-border/75 [&_th]:bg-muted/50 [&_th]:px-3 [&_th]:py-2 [&_th]:text-left [&_th]:font-semibold",
-                      allowHorizontalOverflow && "min-w-max"
-                    )}
-                  >
+                <div className="my-4 overflow-x-auto">
+                  <table className="w-full border-collapse text-[13.5px] leading-6 [&_td]:border [&_td]:border-border/75 [&_td]:px-3 [&_td]:py-2 [&_th]:border [&_th]:border-border/75 [&_th]:bg-muted/50 [&_th]:px-3 [&_th]:py-2 [&_th]:text-left [&_th]:font-semibold">
                     {children}
                   </table>
                 </div>

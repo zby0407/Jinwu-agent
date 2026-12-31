@@ -1,5 +1,6 @@
 "use client";
 
+import { stripSwarmPrefix } from "@/lib/taskLink";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQueryState } from "nuqs";
@@ -100,7 +101,7 @@ export function TaskWorkspace({ config, panelSize, onOpenThread, onBack }: { con
     } finally { setBusyTask(null); }
   }
 
-  const conversationNames = new Map(workspace.conversations.map(thread => [thread.thread_id, thread.title]));
+  const conversationNames = new Map(workspace.conversations.map(thread => [thread.thread_id, stripSwarmPrefix(thread.title)]));
   const tasksById = new Map(workspace.tasks.map(task => [task.id, task]));
   const childrenByParent = new Map<string, WorkspaceTask[]>();
   for (const task of workspace.tasks) {
@@ -158,9 +159,9 @@ export function TaskWorkspace({ config, panelSize, onOpenThread, onBack }: { con
         ) : !nested ? (
           <span className="task-swarm-chevron-spacer" aria-hidden="true" />
         ) : null}
-        <button type="button" className="task-row-open" data-task-open={task.id} aria-current={selectedId === task.id ? "true" : undefined} onClick={() => openTask(task.id)} aria-label={`${task.code} ${task.title}`}>
-          <PriorityMark priority={task.priority} /><span className="task-code">{task.code}</span><StatusMark status={task.status} /><span className="task-row-title">{task.title}</span>
-          {swarmMeta?.role === "branch" && swarmMeta.branch_key && <span className="task-branch-tag" title={swarmMeta.branch_key}>{swarmMeta.branch_key}</span>}
+        <button type="button" className="task-row-open" data-task-open={task.id} aria-current={selectedId === task.id ? "true" : undefined} onClick={() => openTask(task.id)} aria-label={`${task.code} ${stripSwarmPrefix(task.title)}`}>
+          <PriorityMark priority={task.priority} /><span className="task-code">{task.code}</span><StatusMark status={task.status} /><span className="task-row-title">{stripSwarmPrefix(task.title)}</span>
+          {swarmMeta?.role === "branch" && !nested && <span className="task-branch-tag">{swarmMeta.code}</span>}
           <span className="task-row-assignee">{task.assigned_thread_id && <><MessageSquare size={13} /><span>{conversationNames.get(task.assigned_thread_id) ?? "研究会话"}</span></>}</span>
           {task.comment_count > 0 && <span className="task-row-comments"><MessageSquare size={12} />{task.comment_count}</span>}<TaskTime value={task.updated_at} />
         </button>
@@ -196,7 +197,7 @@ export function TaskWorkspace({ config, panelSize, onOpenThread, onBack }: { con
       <label className="task-search"><Search size={15} /><input type="search" aria-label="搜索任务" placeholder="搜索任务…" maxLength={240} value={search} onChange={event => setSearch(event.target.value)} /></label>
       <select aria-label="筛选状态" value={filters.status ?? ""} onChange={event => setFilters({ ...filters, status: event.target.value })}><option value="">全部状态</option>{taskStatuses.map(status => <option key={status} value={status}>{statusNames[status]}</option>)}</select>
       <select aria-label="筛选优先级" value={filters.priority ?? ""} onChange={event => setFilters({ ...filters, priority: event.target.value })}><option value="">全部优先级</option>{taskPriorities.map(priority => <option key={priority} value={priority}>{priorityNames[priority]}</option>)}</select>
-      <select aria-label="筛选指派会话" value={filters.assignee_thread_id ?? ""} onChange={event => setFilters({ ...filters, assignee_thread_id: event.target.value })}><option value="">全部会话</option><option value="none">未指派</option>{workspace.conversations.map(thread => <option key={thread.thread_id} value={thread.thread_id}>{thread.title}</option>)}</select>
+      <select aria-label="筛选指派会话" value={filters.assignee_thread_id ?? ""} onChange={event => setFilters({ ...filters, assignee_thread_id: event.target.value })}><option value="">全部会话</option><option value="none">未指派</option>{workspace.conversations.map(thread => <option key={thread.thread_id} value={thread.thread_id}>{stripSwarmPrefix(thread.title)}</option>)}</select>
       {anyFilter && <button className="task-text-button" type="button" onClick={() => { setFilters({}); setSearch(""); }}>清除筛选</button>}
       <button type="button" className="task-icon-button task-refresh" aria-label="刷新任务" onClick={workspace.refresh}><RefreshCw size={15} /></button>
     </div>
@@ -218,7 +219,7 @@ export function TaskWorkspace({ config, panelSize, onOpenThread, onBack }: { con
           }}>
             <h2><StatusMark status={status} />{statusNames[status]}<span>{tasks.length}</span></h2>
             <div className="task-board-stack">{tasks.map(task => <article key={task.id} className="task-board-card" draggable={!busyTask} data-testid={`task-card-${task.code}`} onDragStart={event => { event.dataTransfer.setData("text/plain", task.id); event.dataTransfer.effectAllowed = "move"; }} onDragEnd={() => setDropTarget(null)}>
-              <button type="button" className="task-card-open" data-task-open={task.id} aria-current={selectedId === task.id ? "true" : undefined} onClick={() => openTask(task.id)} aria-label={`${task.code} ${task.title}`}><span className="task-code">{task.code}{task.swarm ? ` · ${task.swarm.code}${task.swarm.role === "parent" && task.swarm.progress.total > 0 ? ` (${task.swarm.progress.settled}/${task.swarm.progress.total})` : task.swarm.branch_key ? ` · ${task.swarm.branch_key}` : ""}` : ""}</span><h3>{task.title}</h3>{task.result && <p className="task-card-result">{task.result.conclusion || `${task.result.artifacts.length} 个交付产物`}</p>}{task.latest_dispatch && !isTaskClosed(task.status) && <span className="task-card-dispatch" data-state={task.latest_dispatch.state}>{task.latest_dispatch.state === "finished" ? "等待提交结果" : dispatchNames[task.latest_dispatch.state]}</span>}</button>
+              <button type="button" className="task-card-open" data-task-open={task.id} aria-current={selectedId === task.id ? "true" : undefined} onClick={() => openTask(task.id)} aria-label={`${task.code} ${stripSwarmPrefix(task.title)}`}><span className="task-code">{task.code}{task.swarm ? ` · ${task.swarm.code}${task.swarm.role === "parent" && task.swarm.progress.total > 0 ? ` (${task.swarm.progress.settled}/${task.swarm.progress.total})` : ""}` : ""}</span><h3>{stripSwarmPrefix(task.title)}</h3>{task.result && <p className="task-card-result">{task.result.conclusion || `${task.result.artifacts.length} 个交付产物`}</p>}{task.latest_dispatch && !isTaskClosed(task.status) && <span className="task-card-dispatch" data-state={task.latest_dispatch.state}>{task.latest_dispatch.state === "finished" ? "等待提交结果" : dispatchNames[task.latest_dispatch.state]}</span>}</button>
               <div className="task-card-footer"><PriorityMark priority={task.priority} /><span className="task-card-assignee" title={task.assigned_thread_id ? conversationNames.get(task.assigned_thread_id) ?? task.assigned_thread_id : "未指派"}>{task.assigned_thread_id ? <><MessageSquare size={12} />{conversationNames.get(task.assigned_thread_id) ?? "研究会话"}</> : "未指派"}</span><select aria-label={`移动 ${task.code}`} value={task.status} disabled={Boolean(busyTask)} onChange={event => void changeStatus(task, event.target.value as TaskStatus)}>{taskStatuses.map(next => <option key={next} value={next}>{statusNames[next]}</option>)}</select></div>
             </article>)}{!tasks.length && <div className="task-column-empty">暂无任务</div>}</div>
           </section>;

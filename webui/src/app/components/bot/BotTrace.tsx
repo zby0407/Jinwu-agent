@@ -1,11 +1,11 @@
 "use client";
 
-import { useContext, useId, useState, type ComponentType, type ReactNode } from "react";
+import { useId, useState, type ComponentType, type ReactNode } from "react";
 import { MessagePrimitive, type ThreadMessage, type ToolCallMessagePart } from "@assistant-ui/react";
-import { ChevronDown, ChevronRight } from "@/components/kubai-icons";
+import { ChevronDown, ChevronRight, MoreHorizontal } from "@/components/kubai-icons";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
-import { BotBubbleRef, useBotBubbleMotion } from "./useBotBubbleMotion";
+import { ChatBubble, TypingDots } from "../ChatBubble";
 
 const actions: Record<string, string> = {
   jw_bot_tasks: "查看任务进度",
@@ -44,35 +44,10 @@ const states: Record<string, string> = {
 
 const clock = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
 
-export function BotBubbleMotion({ children }: { children: ReactNode }) {
-  const enter = useBotBubbleMotion();
-  return <BotBubbleRef.Provider value={enter}>{children}</BotBubbleRef.Provider>;
-}
-
-export function BotBubble({ id, children, live, actionable }: {
-  id: string;
-  children: ReactNode;
-  live?: boolean;
-  actionable?: boolean;
-}) {
-  const bubbleRef = useContext(BotBubbleRef);
-  return (
-    <div
-      ref={bubbleRef}
-      data-bubble-id={id}
-      tabIndex={actionable ? -1 : undefined}
-      data-testid="bot-agent-bubble"
-      role={live ? "status" : undefined}
-      className="bot-incoming w-fit min-w-0 text-foreground [overflow-wrap:anywhere]"
-    >
-      {children}
-    </div>
-  );
-}
-
-export function BotTrace({ message, status, isFailed, Text, children }: {
+export function BotTrace({ message, status, hasAnswer, isFailed, Text, children }: {
   message: ThreadMessage;
   status: string;
+  hasAnswer: boolean;
   isFailed: (part: ToolCallMessagePart) => boolean;
   Text: ComponentType<{ text: string }>;
   children: ReactNode;
@@ -83,7 +58,6 @@ export function BotTrace({ message, status, isFailed, Text, children }: {
   const steps: { id: string; label: string; failed: boolean }[] = [];
   const bubbles: { id: string; text: string }[] = [];
   let current: { id: string; text: string } | undefined;
-  let progress = "正在分析问题";
   let failure = "";
 
   // A tool ends the current utterance, not the turn. Keep the full ordered
@@ -105,11 +79,9 @@ export function BotTrace({ message, status, isFailed, Text, children }: {
       const item = part.artifact as { tool?: string } | undefined;
       const name = part.toolName === "mcpToolCall" ? item?.tool : part.toolName;
       const action = actions[name ?? ""] || (name === "commandExecution" ? "运行命令" : "处理任务");
-      const pending = part.isPreliminary || part.result === undefined;
       const failed = isFailed(part);
       const label = failed ? `${action}失败` : action;
       if (failed) failure = label;
-      progress = pending ? `正在${action}` : "正在整理结果";
       if (steps.at(-1)?.label !== label) steps.push({ id: part.toolCallId, label, failed });
     }
   }
@@ -117,34 +89,45 @@ export function BotTrace({ message, status, isFailed, Text, children }: {
   const running = status === "running";
   const failed = status === "failed" || status === "error";
   const state = (failed && failure) || states[status] || "已结束";
+  const compact = !open && !failure && (running || (status === "completed" && hasAnswer));
 
   return (
-    <MessagePrimitive.Root className="mb-2 min-w-0">
+    <MessagePrimitive.Root className={cn("min-w-0", compact ? "bot-trace-compact" : "mb-2")}>
       <div className="bot-updates space-y-1">
         {bubbles.map((bubble, index) => (
-          <BotBubble key={bubble.id} id={bubble.id} live={running && index === bubbles.length - 1}>
+          <ChatBubble key={bubble.id} id={bubble.id} live={running && index === bubbles.length - 1}>
             <Text text={bubble.text} />
-          </BotBubble>
+          </ChatBubble>
         ))}
         {running && !bubbles.length && message.role === "assistant" && (
-          <BotBubble id={`progress:${message.metadata.runId}`} live>{progress}</BotBubble>
+          <ChatBubble id={`progress:${message.metadata.runId}`} live>
+            <span className="sr-only">金乌正在输入</span>
+            <span className="flex h-5 items-center text-muted-foreground"><TypingDots /></span>
+          </ChatBubble>
         )}
       </div>
       <button
         type="button"
         aria-expanded={open}
+        title={open ? "收起过程" : "展开过程"}
         aria-controls={open ? stepsId : undefined}
         onClick={() => setOpen(value => !value)}
         className="inline-flex min-h-10 items-center gap-1.5 rounded-md text-[13px] font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-9"
       >
-        {running && <span aria-hidden="true" className="mr-0.5 flex gap-[3px]">
-          {[0, 1, 2].map(i => <span key={i} className="size-[5px] rounded-full bg-current motion-safe:animate-pulse" style={{ animationDelay: `${i * 150}ms` }} />)}
-        </span>}
-        <span className={cn((failed || status === "interrupted") && "text-destructive")}>{state}</span>
-        {failure && !failed && <span className="text-[var(--text-warning)]">· 含失败步骤</span>}
-        <span aria-hidden="true">·</span>
-        {open ? "收起过程" : "展开过程"}
-        <ChevronDown aria-hidden="true" className={cn("size-3.5", open && "rotate-180")} />
+        {compact ? (
+          <>
+            <span className="sr-only">展开过程</span>
+            {running && bubbles.length ? <TypingDots /> : <MoreHorizontal className="size-4" aria-hidden="true" />}
+          </>
+        ) : (
+          <>
+            <span className={cn((failed || status === "interrupted") && "text-destructive")}>{state}</span>
+            {failure && !failed && <span className="text-[var(--text-warning)]">· 含失败步骤</span>}
+            <span aria-hidden="true">·</span>
+            {open ? "收起过程" : "展开过程"}
+            <ChevronDown aria-hidden="true" className={cn("size-3.5", open && "rotate-180")} />
+          </>
+        )}
       </button>
       {open && (
         <div id={stepsId} className="my-1 ml-1 border-l-2 border-border pl-3.5 text-sm leading-5">

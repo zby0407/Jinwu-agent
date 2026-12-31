@@ -497,12 +497,13 @@ def test_runtime_avoids_duplicate_linker_when_scheduler_owns_hook(
 # ---------------------------------------------------------------------------
 
 
-def test_sync_jw_hooks_sets_24000_context_limit(tmp_path):
+def test_sync_jw_hooks_reserves_space_for_expert_contract(tmp_path):
     hooks_path = sync_jw_hooks(tmp_path)
     data = json.loads(hooks_path.read_text(encoding="utf-8"))
     for event_name in ("SessionStart", "UserPromptSubmit", "SubagentStart"):
         entries = data["hooks"][event_name]
-        assert entries[0]["hooks"][0]["additionalContextLimit"] == 24000
+        expected = 100000 if event_name == "SubagentStart" else 24000
+        assert entries[0]["hooks"][0]["additionalContextLimit"] == expected
 
 
 def test_bot_hooks_allow_memory_injection_tools_notification_and_stop(

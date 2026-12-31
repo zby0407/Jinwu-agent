@@ -39,6 +39,7 @@ async function installProjectHomeBackend(page, { configured = false, empty = fal
   ];
 
   const homeState = {
+    extraThreads: [],
     instructions:
       "## pinned\n- 数据切分严格按 NOAA AR 编号，禁止跨窗口泄漏。\n- 报告 TSS/HSS 及 95% 置信区间。",
     context_budget_tokens: 8000,
@@ -158,6 +159,7 @@ async function installProjectHomeBackend(page, { configured = false, empty = fal
           updated_at: "2026-03-01T10:00:00Z",
           cwd: "/workspace/projects/flare-lab/runs/run_flare-lab_1234",
         },
+        ...homeState.extraThreads,
       ],
       tasks: {
         counts: {
@@ -391,6 +393,53 @@ async function openProject(page) {
   await expect(home.getByLabel("课题新会话")).toBeVisible();
   return home;
 }
+
+test("右侧课题资源保持原位，左栏输入框上滑吸顶后仍能滚动最近会话", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 700 });
+  const { homeState } = await installProjectHomeBackend(page);
+  homeState.extraThreads = Array.from({ length: 7 }, (_, i) => ({
+    id: `00000000-0000-4000-8000-00000000011${i}`,
+    title: `预报实验 ${i + 1}`,
+    status: "idle",
+    updated_at: "2026-02-28T10:00:00Z",
+  }));
+  const home = await openProject(page);
+  const form = home.locator("form").filter({ has: page.getByLabel("课题新会话") });
+  const tools = home.getByRole("complementary", { name: "课题资源" });
+  const recent = home.getByRole("heading", { name: "最近会话" });
+  const top = async (locator) => (await locator.boundingBox()).y;
+  const toolbar = await home.locator("header").boundingBox();
+  const start = await form.boundingBox();
+  const initialTools = await top(tools);
+  expect(Math.abs(initialTools - start.y)).toBeLessThan(1);
+
+  await tools.getByRole("button", { name: /课题文件/ }).hover();
+  await page.mouse.wheel(0, 300);
+  await page.mouse.move(start.x + 50, start.y + start.height + 40);
+  await page.mouse.wheel(0, 60);
+  await expect.poll(() => top(form)).toBeCloseTo(start.y - 60, 0);
+  expect(await top(tools)).toBe(initialTools);
+
+  await page.mouse.wheel(0, 130);
+  const toolbarBottom = toolbar.y + toolbar.height;
+  await expect.poll(() => top(form)).toBeLessThanOrEqual(toolbarBottom + 16);
+  const pinned = await top(form);
+  expect(pinned).toBeGreaterThanOrEqual(toolbarBottom);
+  const previousRecent = await top(recent);
+  await page.mouse.wheel(0, 500);
+  await expect.poll(() => top(recent)).toBeLessThan(previousRecent);
+  await expect(home.getByText("预报实验 7")).toBeInViewport();
+  expect(await top(form)).toBe(pinned);
+  expect(await top(tools)).toBe(initialTools);
+
+  await page.mouse.wheel(0, -800);
+  await expect.poll(() => top(form)).toBe(start.y);
+  expect(await top(tools)).toBe(initialTools);
+
+  await page.setViewportSize({ width: 1280, height: 540 });
+  const lastTool = tools.getByRole("button", { name: /并行研究/ });
+  await expect(lastTool).toBeInViewport({ ratio: 1 });
+});
 
 test("课题主页突出新会话、成果和最近会话，指令与高级设置按需打开", async ({ page }) => {
   const { homeState } = await installProjectHomeBackend(page);
@@ -632,4 +681,114 @@ test("窄屏侧边栏可以返回列表，引用后回到原来草稿", async ({
   await expect(input).toHaveValue("检查表头");
   await expect(input).toBeFocused();
   await expect(home.getByRole("list", { name: "已引用的上下文" })).toContainText("sharp_dictionary.md");
+});
+
+test("课题首条消息可以按顺序点名多位专家，直接在当前会话协作", async ({ page }) => {
+  const { bindings, turns } = await installProjectHomeBackend(page, { configured: true });
+  const home = await openProject(page);
+  await expect(home.getByText(/作战室/)).toHaveCount(0);
+  const input = home.getByLabel("课题新会话");
+  await input.fill("@");
+  await expect(home.getByRole("option")).toHaveCount(7);
+  await expect(home.getByRole("option", { name: /@Excelidraw/ })).toBeVisible();
+  await input.press("Escape");
+  await expect(home.getByRole("listbox")).toBeHidden({ timeout: 1500 });
+  await expect(input).toHaveValue("@");
+  await input.fill("");
+  await input.fill("@");
+  await input.press("ArrowDown");
+  await expect(home.getByRole("option", { name: /@文献/ })).toHaveAttribute("aria-selected", "true");
+  await input.press("Enter");
+  await expect(input).toHaveValue("@文献 ");
+  await input.pressSequentially("@");
+  await home.getByRole("option", { name: /@数据/ }).click();
+  await expect(input).toHaveValue("@文献 @数据 ");
+  expect(turns).toHaveLength(0);
+  await input.fill("@文献 @数据 对照样本");
+  await input.press("Enter");
+  await expect.poll(() => turns.length).toBe(1);
+  expect(turns[0].text).toBe("@文献 @数据 对照样本");
+  expect(bindings[0].projectId).toBe("flare-lab");
+  expect(turns[0].threadId).toBe(bindings[0].threadId);
+  await expect(page).toHaveURL(/threadId=/);
+});
+
+test("未绑定课题的历史对话默认支持点名，直接在原对话发送", async ({ page }) => {
+  const { turns } = await installProjectHomeBackend(page, { configured: true });
+  const threadId = "00000000-0000-4000-8000-000000000101";
+  await page.route("**/be/api/codex/threads/list", route => route.fulfill({ json: {
+    threads: [{ id: threadId, title: "历史对话", status: "idle", cwd: "/workspace/legacy" }],
+  } }));
+  await page.route("**/be/api/codex/threads/" + threadId, route => route.fulfill({ json: {
+    threadId, thread: { cwd: "/workspace/legacy" }, messages: [],
+    items: [{ id: "m1", type: "userMessage", content: [{ type: "text", text: "之前的研究问题" }] }],
+  } }));
+  await page.route("**/api/workspace?*", route => route.fulfill({ json: {
+    dir: "/workspace/legacy", entries: [], truncated: false,
+  } }));
+  await page.route("**/api/workspace/bind", route => route.fulfill({ json: {
+    binding: { threadId, workspace: "/workspace/legacy", legacy: true },
+  } }));
+  await page.route("**/be/api/codex/subagents/mentions", route => route.fulfill({ json: {
+    mentions: [{ name: "统计顾问", alias: "custom-1", description: "核对样本统计" }],
+  } }));
+  await page.goto("/?threadId=" + threadId);
+  const input = page.getByRole("textbox", { name: "消息", exact: true });
+  await expect(input).toHaveAttribute("placeholder", /邀请专家/);
+  await input.fill("@");
+  await page.getByRole("option", { name: /@统计顾问/ }).click();
+  await expect(input).toHaveValue("@统计顾问 ");
+  await input.fill("@统计顾问 复核上条消息的样本");
+  await input.press("Enter");
+  await expect.poll(() => turns.length).toBe(1);
+  expect(turns[0]).toMatchObject({ threadId, cwd: "/workspace/legacy", text: "@统计顾问 复核上条消息的样本" });
+  await expect(page).toHaveURL(new RegExp("threadId=" + threadId));
+});
+
+test("已有课题会话中专家和文件共用 @ 菜单，中文文件仍按路径引用", async ({ page }) => {
+  const { turns } = await installProjectHomeBackend(page, { configured: true });
+  await page.route("**/api/workspace?*", (route) => route.fulfill({ json: {
+    dir: "/workspace/projects/flare-lab/runs/test",
+    entries: [{ name: "数据.csv", path: "数据.csv", type: "file", size: 512, ext: "csv" }],
+    truncated: false,
+  } }));
+  const home = await openProject(page);
+  await home.getByRole("button", { name: /AR 13842 统计分析/ }).first().click();
+  const input = page.getByRole("textbox", { name: "消息", exact: true });
+  await expect(input).toHaveAttribute("placeholder", /邀请专家/);
+  await input.fill("@数据");
+  await expect(page.getByRole("option", { name: /@数据 / })).toBeVisible();
+  await expect(page.getByRole("option", { name: /数据\.csv/ })).toBeVisible();
+  await input.press("Tab");
+  await expect(input).toHaveValue("@数据 ");
+  await input.fill("@数据 核对 @数据.csv");
+  await page.getByRole("option", { name: /数据\.csv/ }).click();
+  await expect(input).toHaveValue('@数据 核对 @"数据.csv" ');
+  await input.press("Enter");
+  await expect.poll(() => turns.length).toBe(1);
+  expect(turns[0].text).toBe('@数据 核对 @"数据.csv"');
+  expect(turns[0].threadId).toBe("00000000-0000-4000-8000-000000000101");
+});
+
+test("课题首条消息按设置中启用的名单点名", async ({ page }) => {
+  await installProjectHomeBackend(page, { configured: true });
+  await page.route("**/be/api/codex/subagents/mentions", route => route.fulfill({
+    json: { mentions: [{ name: "统计顾问", alias: "custom-1", description: "核对样本统计" }] },
+  }));
+  const home = await openProject(page);
+  const input = home.getByLabel("课题新会话");
+  await input.fill("@");
+  await expect(home.getByRole("option")).toHaveCount(1);
+  await home.getByRole("option", { name: /@统计顾问/ }).click();
+  await expect(input).toHaveValue("@统计顾问 ");
+});
+
+test("课题白板入口与选区草稿都跟随当前课题，草稿不会自动发送", async ({page}) => {
+  const { turns } = await installProjectHomeBackend(page, { configured: true });
+  await page.goto("/?view=project&projectId=flare-lab&board=peak%2Cstroke-1");
+  const home = page.getByRole("main", { name: "课题主页" });
+  await expect(home.getByRole("link", { name: "白板" })).toHaveAttribute("href", "/projects/flare-lab/whiteboard");
+  await expect(home.getByLabel("课题新会话")).toHaveValue(/白板.*peak,stroke-1/);
+  await expect(page).not.toHaveURL(/board=/);
+  expect(turns).toHaveLength(0);
 });

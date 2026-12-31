@@ -43,3 +43,9 @@ test("quotes mentions for paths containing spaces", async () => {
   assert.equal(formatWorkspaceFileMention("README.md"), "@README.md");
   assert.equal(formatWorkspaceFileMention("results/final report.csv"), '@"results/final report.csv"');
 });
+
+test("quotes file paths that can collide with expert mentions", async () => {
+  const { formatWorkspaceFileMention } = await loadMentions();
+  assert.equal(formatWorkspaceFileMention("数据"), '@"数据"');
+  assert.equal(formatWorkspaceFileMention("实验.csv"), '@"实验.csv"');
+});

@@ -284,6 +284,8 @@ def _greedy_extend(
 def parse_file_mentions(
     text: str,
     cwd: Path | None = None,
+    *,
+    experts: list[str] | None = None,
 ) -> tuple[list[Path], list[str]]:
     """Extract resolved ``@file`` paths from *text*.
 
@@ -321,6 +323,17 @@ def parse_file_mentions(
         dquoted = match.group("dquoted")
         squoted = match.group("squoted")
         bare = match.group("bare")
+        # Explicit project addressees take precedence over unquoted file names.
+        if (
+            bare
+            and experts
+            and any(
+                text.startswith(name, match.start() + 1)
+                and (len(bare) <= len(name) or bare == name + ":")
+                for name in experts
+            )
+        ):
+            continue
         quoted_raw = dquoted if dquoted is not None else squoted
         raw = quoted_raw if quoted_raw is not None else bare
         is_quoted = quoted_raw is not None
@@ -361,6 +374,8 @@ def parse_file_mentions(
 def resolve_file_mentions(
     text: str,
     workspace_dir: str | None = None,
+    *,
+    experts: list[str] | None = None,
 ) -> tuple[str, str, list[str]]:
     """Parse ``@file`` mentions and return *(original_text, final_prompt, warnings)*.
 
@@ -378,7 +393,7 @@ def resolve_file_mentions(
         agent; the third is a list of warning strings to display to the user.
     """
     cwd = Path(workspace_dir) if workspace_dir else None
-    files, warnings = parse_file_mentions(text, cwd=cwd)
+    files, warnings = parse_file_mentions(text, cwd=cwd, experts=experts)
 
     if not files:
         return text, text, warnings

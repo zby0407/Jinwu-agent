@@ -695,21 +695,23 @@ export const WorkspaceFileDialog = React.memo<{
               </div>
             ) : (
               <ScrollArea
-                horizontal
+                horizontal={!isMarkdown}
                 className="h-full rounded-md bg-[var(--color-surface)]"
               >
-                <div className="min-w-full p-4">
+                {/* Radix measures its children in a display:table wrapper.
+                    Keep a wide table or code block from sizing the whole document. */}
+                <div className={isMarkdown ? "w-full [contain:inline-size] p-1" : "min-w-full p-4"}>
                   {content && content.length > 0 ? (
                     isMarkdown ? (
-                      <div data-jw-file-selectable="true" className="rounded-md p-2 sm:p-4">
+                      <div data-jw-file-selectable="true" className="rounded-md px-2 py-3">
                         <FileOriginContext.Provider value={{ threadId, sourceRun, sourceLabel, readOnly: immutable }}>
                           <MarkdownContent
                             content={content}
                             workspaceDocumentPath={path}
+                            className="[overflow-wrap:anywhere] [&_table]:min-w-max [&_td]:max-w-72 [&_th]:max-w-72"
                             projectFileUrl={sourceRun && immutable
                               ? (relative) => workspaceFileUrl(relative, false, threadId, sourceRun)
                               : undefined}
-                            allowHorizontalOverflow
                           />
                         </FileOriginContext.Provider>
                       </div>

@@ -24,6 +24,36 @@ async function setup(page, bot) {
 
 for (const bot of [false, true]) {
   const view = bot ? "bot" : "research";
+  test(`${view} highlights /swarm in place and sends it only with a task`, async ({ page }) => {
+    const turns = await setup(page, bot);
+    const input = composer(page);
+    await page.setViewportSize({ width: 477, height: 665 });
+    for (const text of ["--swarm 任务", "解释 /swarm", "/swarmX", "> /swarm 任务"]) {
+      await input.fill(text);
+      await expect(highlight(page)).toHaveCount(0);
+    }
+    await input.fill("/swarm");
+    await expect(highlight(page)).toHaveText("/swarm");
+    await expect(page.getByText("已识别 /swarm，请在空格后输入任务。")).toBeVisible();
+    await expect(page.getByRole("option", { name: /^\/swarm / })).toHaveCount(0);
+    await input.press("Enter");
+    await expect(input).toHaveValue("/swarm ");
+    expect(turns()).toEqual([]);
+    const text = "/swarm 对比两种方法，先出方案";
+    await input.fill(text);
+    await expect(page.getByText(/已识别 \/swarm/)).toHaveCount(0);
+    const mark = highlight(page);
+    await expect(mark).toHaveText("/swarm");
+    await expect(mark).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    const box = await input.boundingBox();
+    const token = await mark.boundingBox();
+    expect(Math.abs(token.x - box.x - 16)).toBeLessThan(4);
+    expect(token.y).toBeGreaterThanOrEqual(box.y);
+    await input.press("Enter");
+    await expect.poll(turns).toEqual([expect.objectContaining({ threadId: bot ? botThreadId : normalThreadId, text })]);
+    await expect(mark).toHaveCount(0);
+  });
+
   test(`${view} offers /swarm and completes without submitting until a task is entered`, async ({ page }) => {
     const turns = await setup(page, bot);
     const input = composer(page);
@@ -41,13 +71,13 @@ for (const bot of [false, true]) {
     await expect(input).toHaveValue("/swarm ");
     await expect(highlight(page)).toHaveText("/swarm");
     await expect(input).toBeFocused();
-    await expect(page.getByText(/请填写研究任务，例如/)).toBeVisible();
+    await expect(page.getByText(/已识别 \/swarm/)).toBeVisible();
     if (renders) await page.screenshot({ path: `${renders}/${view}-completion.png`, animations: "disabled" });
     await input.press("Enter");
     await expect(page.getByText("请在 /swarm 后填写研究任务。").first()).toBeVisible();
     await input.fill("/swarm");
     await input.press("Enter");
-    await expect(page.getByText(/请填写研究任务，例如/)).toBeVisible();
+    await expect(page.getByText(/已识别 \/swarm/)).toBeVisible();
     await input.fill("/ swarm");
     await send(page).click();
     await expect(input).toHaveValue("/ swarm");

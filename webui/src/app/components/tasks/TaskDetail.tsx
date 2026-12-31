@@ -10,6 +10,7 @@ import { ArrowUp, Check, ChevronRight, Ellipsis, ExternalLink, MessageSquare, Pa
 import { SidebarResizeHandle, type SidebarSize } from "@/app/components/SidebarResizeHandle";
 import { dispatchNames, isTaskClosed, TaskApiError, taskPriorities, taskStatuses, type TaskArtifactInput, type TaskClient, type TaskConversation, type TaskResponse, type TaskStatus, type TaskUpdate, type WorkspaceTask } from "@/lib/tasks";
 import type { TaskDetailData } from "@/app/hooks/useWorkspaceTasks";
+import { stripSwarmPrefix } from "@/lib/taskLink";
 import { actorName, ArtifactFields, ArtifactList, CollapsibleTaskMarkdown, PriorityMark, priorityNames, relativeTime, ResultCard, StatusMark, statusNames, SwarmBranches, TaskMarkdown } from "./TaskElements";
 import type { TaskAction } from "./TaskDialogs";
 
@@ -22,6 +23,23 @@ const editFields: EditField[] = ["title", "description"];
 
 function editorFor(task: WorkspaceTask): TaskEditor {
   return { title: task.title, description: task.description, revision: task.revision, base: { title: task.title, description: task.description }, remote: {} };
+}
+
+function TaskDescription({ task }: { task: WorkspaceTask }) {
+  const { swarm, description } = task;
+  // Keep the generated agent brief accessible without repeating its internal
+  // heading and project instructions. Custom descriptions render unchanged.
+  if (swarm?.role === "branch" && description.startsWith(`# 并行研究集群 ${swarm.code} — 分支 `)) {
+    const focus = /^\*\*探索角度\*\*：(.+)$/m.exec(description)?.[1];
+    return <>
+      {focus && <CollapsibleTaskMarkdown content={focus} maxHeight={96} />}
+      <details className="task-branch-brief">
+        <summary>完整任务说明</summary>
+        <TaskMarkdown content={description} />
+      </details>
+    </>;
+  }
+  return <CollapsibleTaskMarkdown content={description} maxHeight={220} />;
 }
 
 function rebaseEditor(editor: TaskEditor, fresh: WorkspaceTask): TaskEditor {
@@ -160,21 +178,31 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
 
   if (!task) return <div className="task-panel-body"><div className="task-panel-scroll"><div className="task-empty" role="status">{loading ? <><div className="task-loading-mark" />正在加载任务…</> : <>{error || "无法加载任务"}<button type="button" className="task-button" onClick={onRefresh}>重新加载</button></>}</div></div></div>;
 
-  const allItems = [
-    ...data.comments.map(item => ({ id: item.id, date: item.created_at, author: item.author, comment: item, activity: null })),
-    ...data.activity.filter(item => item.type !== "commented").map(item => ({ id: `activity-${item.seq}`, date: item.created_at, author: item.actor, comment: null, activity: item })),
-  ].sort((left, right) => left.date.localeCompare(right.date));
-  const timeline = allItems.filter(item => filter === "all" || (filter === "comments" ? item.comment : ["agent", "bot", "research"].includes(item.author.kind)));
   const conversation = conversations.find(item => item.thread_id === task.assigned_thread_id);
+  const conversationTitle = stripSwarmPrefix(conversation?.title ?? "研究会话");
   const dispatch = task.latest_dispatch;
   const dispatchBlocked = dispatch && ["pending", "starting", "running", "unknown"].includes(dispatch.state);
   const closed = isTaskClosed(task.status);
+  const finishedAssignment = closed && dispatch?.state === "finished" && !dispatch.error
+    && dispatch.thread_id === task.assigned_thread_id;
+  const activity = data.activity.filter(item => {
+    if (item.type === "commented") return false;
+    if (!finishedAssignment || item.type !== "dispatch_updated" || item.actor.kind !== "system") return true;
+    // Keep earlier attempts and failures visible even after a successful retry.
+    if (item.data.dispatch_id && item.data.dispatch_id !== dispatch.id) return true;
+    return !["pending", "starting", "running", "finished"].includes(String(item.data.state));
+  });
+  const allItems = [
+    ...data.comments.map(item => ({ id: item.id, date: item.created_at, author: item.author, comment: item, activity: null })),
+    ...activity.map(item => ({ id: `activity-${item.seq}`, date: item.created_at, author: item.actor, comment: null, activity: item })),
+  ].sort((left, right) => left.date.localeCompare(right.date));
+  const timeline = allItems.filter(item => filter === "all" || (filter === "comments" ? item.comment : ["agent", "bot", "research"].includes(item.author.kind)));
   const history = data.results.filter(result => result.id !== task.result?.id);
 
   return <FileOriginContext.Provider value={{ threadId: task.assigned_thread_id, readOnly: true }}>
   <div className="task-panel-body">
     <div className="task-panel-scroll">
-      {!editor && <h2 ref={titleRef} tabIndex={-1} className="task-detail-title">{task.title}</h2>}
+      {!editor && <h2 ref={titleRef} tabIndex={-1} className="task-detail-title">{stripSwarmPrefix(task.title)}</h2>}
       <div className="task-panel-toolbar">
         {!editor && <p><span>{task.code}</span><time dateTime={task.created_at} title={new Date(task.created_at).toLocaleString("zh-CN")}>{relativeTime(task.created_at)}</time></p>}
         {closed ? <button className="task-pill" disabled={busy} type="button" onClick={() => void mutate(() => client.reopen(task.id, { expected_revision: task.revision }))}><RotateCcw size={14} />重开任务</button> : <>
@@ -208,11 +236,17 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
           <select aria-label="任务优先级" value={task.priority} disabled={busy} onChange={event => updateProperty({ priority: event.target.value as WorkspaceTask["priority"] })}>{taskPriorities.map(priority => <option key={priority} value={priority}>{priorityNames[priority]}</option>)}</select>
         </label>
         {task.assigned_thread_id
-          ? <button type="button" className="task-pill" aria-label={`指派会话 ${conversation?.title ?? "研究会话"}`} title="打开研究会话" onClick={() => onOpenThread(task.assigned_thread_id!)}><MessageSquare size={14} /><span>{conversation?.title ?? "研究会话"}</span><ExternalLink size={12} /></button>
+          ? <button
+              type="button"
+              className="task-pill"
+              aria-label={`指派会话 ${conversationTitle}`}
+              title={finishedAssignment && dispatch.model ? `打开研究会话 · 指定模型：${dispatch.model}` : "打开研究会话"}
+              onClick={() => onOpenThread(task.assigned_thread_id!)}
+            ><MessageSquare size={14} /><span>{conversationTitle}</span><ExternalLink size={12} /></button>
           : <button type="button" className="task-pill task-pill-muted" disabled={closed || busy} onClick={() => onAction("dispatch", task)}><MessageSquare size={14} /><span>未指派</span></button>}
       </div>
 
-      {!editor && <div className="task-description">{task.description ? <CollapsibleTaskMarkdown content={task.description} maxHeight={220} /> : <button type="button" className="task-text-button" onClick={() => setEditor(editorFor(task))}>添加描述…</button>}</div>}
+      {!editor && <div className="task-description">{task.description ? <TaskDescription task={task} /> : <button type="button" className="task-text-button" onClick={() => setEditor(editorFor(task))}>添加描述…</button>}</div>}
 
       {task.swarm?.role === "parent" && <section className="task-swarm-section" aria-label="并行研究集群">
         <header>
@@ -235,13 +269,13 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
 
       {task.swarm?.role === "branch" && <section className="task-swarm-section" aria-label="所属研究集群">
         <header>
-          <h3>{task.swarm.code} · 分支 {task.swarm.branch_key}</h3>
+          <h3>{task.swarm.code}</h3>
           {task.swarm.parent_task_id && onSelectTask && <button type="button" className="task-text-button" onClick={() => onSelectTask(task.swarm!.parent_task_id!)}>← 返回父任务 {task.swarm.parent_task_code ?? ""}</button>}
         </header>
-        {task.swarm.siblings?.length ? <><p>同组分支</p><SwarmBranches branches={task.swarm.siblings} onSelectTask={onSelectTask} /></> : null}
+        {task.swarm.siblings?.length ? <><p>同组分支</p><SwarmBranches branches={task.swarm.siblings} onSelectTask={onSelectTask} hideKeys /></> : null}
       </section>}
 
-      {dispatch && <section className="task-dispatch-state" data-state={dispatch.state} aria-label="派发状态"><div><span className="task-dispatch-dot" /><strong>{dispatchNames[dispatch.state]}</strong><button type="button" className="task-text-button" onClick={() => onOpenThread(dispatch.thread_id)}>查看会话<ExternalLink size={12} /></button></div>
+      {dispatch && !finishedAssignment && <section className="task-dispatch-state" data-state={dispatch.state} aria-label="派发状态"><div><span className="task-dispatch-dot" /><strong>{dispatchNames[dispatch.state]}</strong><button type="button" className="task-text-button" onClick={() => onOpenThread(dispatch.thread_id)}>查看会话<ExternalLink size={12} /></button></div>
         {dispatch.model && <p className="[overflow-wrap:anywhere]">指定模型：{dispatch.model}</p>}
         {dispatch.error && <p role="alert">{dispatch.error.message}</p>}
         {dispatch.state === "unknown" && <p>请先检查会话。确认后可取消并重开任务，再决定是否派发。</p>}
@@ -249,9 +283,7 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
         {dispatch.state === "interrupted" && !closed && <p>任务未取消。确认原会话已停止后，可重新派发到原会话或新会话。</p>}
         {closed && !task.active_dispatch_id && ["pending", "starting", "running"].includes(dispatch.state) && <p>任务已结束，本次派发不再写入任务；会话仍可继续运行。</p>}
       </section>}
-      {task.result && <ResultCard result={task.result} client={client} />}
       {task.cancellation_reason && <section className="task-cancellation"><h3>取消原因</h3><TaskMarkdown content={task.cancellation_reason} /></section>}
-      {history.length > 0 && <details className="task-history"><summary>历史交付结果 · {history.length}</summary>{history.map(result => <ResultCard key={result.id} result={result} client={client} historical />)}</details>}
 
       <section className="task-timeline" aria-label="评论与活动">
         <div className="task-timeline-header"><h3>活动</h3>
@@ -271,6 +303,8 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
           <time dateTime={item.date} title={new Date(item.date).toLocaleString("zh-CN")}>{relativeTime(item.date)}</time>
         </div>)}
         {!timeline.length && <p className="task-hint">暂无{filter === "comments" ? "评论" : filter === "agents" ? " Agent 活动" : "活动"}。</p>}
+        {history.length > 0 && <details className="task-history"><summary>历史交付结果 · {history.length}</summary>{history.map(result => <ResultCard key={result.id} result={result} client={client} historical />)}</details>}
+        {task.result && <ResultCard result={task.result} client={client} />}
       </section>
     </div>
 

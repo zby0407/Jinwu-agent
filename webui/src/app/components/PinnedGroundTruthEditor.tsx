@@ -18,6 +18,7 @@ import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import {
   formatBytes,
+  paperReferenceFields,
   PINNED_KIND_LABELS,
   searchProjectKbCandidates,
   type KbPaperCandidate,
@@ -146,25 +147,15 @@ export function PinnedGroundTruthEditor({
   }, [kbQuery, projectId, sourceTab]);
 
   const pickPaper = (paper: KbPaperCandidate) => {
-    setKind("anchor_paper");
+    const fields = paperReferenceFields(paper);
+    setKind(fields.kind);
     setRefCode(refCode || nextRefCode || "R1");
-    setTitle(paper.title);
-    setSummary(
-      [paper.authors, paper.year ? String(paper.year) : "", paper.doi]
-        .filter(Boolean)
-        .join(" · ")
-        .slice(0, 600)
-    );
-    setContent(paper.abstract);
-    setSourcePath(paper.url);
-    setSourceId(paper.source_id);
-    setOnDemandMeta({
-      pool: "literature",
-      doi: paper.doi || undefined,
-      url: paper.url || undefined,
-      year: paper.year || undefined,
-      authors: paper.authors || undefined,
-    });
+    setTitle(fields.title);
+    setSummary(fields.summary);
+    setContent(fields.content);
+    setSourcePath(fields.source_path);
+    setSourceId(fields.source_id);
+    setOnDemandMeta(fields.on_demand_meta);
     setSourceTab("manual");
   };
 

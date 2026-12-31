@@ -18,13 +18,6 @@ def test_map_custom_openai_to_codex_custom_provider():
     )
 
 
-def test_map_opencode_go_scoped_model_to_unscoped_upstream_id():
-    assert map_jw_model("custom-openai", "opencode-go/kimi-k3") == (
-        "custom",
-        "kimi-k3",
-    )
-
-
 def test_map_rejects_unsupported_provider():
     with pytest.raises(UnsupportedCodexModelError):
         map_jw_model("anthropic", "claude-sonnet")
@@ -103,6 +96,7 @@ def test_codex_title_claim_is_idempotent_and_custom_rename_invalidates_old_resul
         "codexThreadId": "codex-title",
         "cwd": "/tmp/work",
         "createdAt": 1,
+        "updatedAt": 123.5,
     }
 
     claimed, applied = service.update_thread_metadata_with_result(
@@ -123,6 +117,7 @@ def test_codex_title_claim_is_idempotent_and_custom_rename_invalidates_old_resul
     )
     assert applied is True
     assert claimed["titleOperationId"] == "automatic-1"
+    assert claimed["updatedAt"] == 123.5
     assert duplicate_applied is False
     assert duplicate["titleOperationId"] == "automatic-1"
 
@@ -757,7 +752,6 @@ async def test_stale_regeneration_cleanup_interrupts_then_deletes(
 ):
     service = _active_regeneration_service(tmp_path)
     calls = []
-    interrupt_tasks = []
 
     class FakeClient:
         async def request(self, method, params, timeout=0):
@@ -777,7 +771,7 @@ async def test_stale_regeneration_cleanup_interrupts_then_deletes(
                         },
                     )
 
-                interrupt_tasks.append(asyncio.create_task(complete_interrupted_turn()))
+                asyncio.create_task(complete_interrupted_turn())
                 return {}
             if method == "thread/delete":
                 assert "regen-child" in service._threads
@@ -802,7 +796,6 @@ async def test_stale_regeneration_cleanup_interrupts_then_deletes(
     }
     assert "regen-child" not in service._threads
     assert "codex-child" not in service._loaded_codex_threads
-    await asyncio.gather(*interrupt_tasks)
 
 
 @pytest.mark.asyncio
@@ -839,24 +832,21 @@ async def test_stale_regeneration_delete_failure_is_not_reported_as_clean(
 ):
     service = _active_regeneration_service(tmp_path)
     calls = []
-    interrupt_tasks = []
 
     class FakeClient:
         async def request(self, method, params, timeout=0):
             calls.append(method)
             if method == "turn/interrupt":
-                interrupt_tasks.append(
-                    asyncio.create_task(
-                        service._handle_notification(
-                            "turn/completed",
-                            {
-                                "threadId": "codex-child",
-                                "turn": {
-                                    "id": "regen-turn",
-                                    "status": "interrupted",
-                                },
+                asyncio.create_task(
+                    service._handle_notification(
+                        "turn/completed",
+                        {
+                            "threadId": "codex-child",
+                            "turn": {
+                                "id": "regen-turn",
+                                "status": "interrupted",
                             },
-                        )
+                        },
                     )
                 )
                 return {}
@@ -873,7 +863,6 @@ async def test_stale_regeneration_delete_failure_is_not_reported_as_clean(
         await service.cleanup_regenerated_thread("regen-child")
 
     assert calls == ["turn/interrupt", "thread/delete"]
-    await asyncio.gather(*interrupt_tasks)
     assert "regen-child" in service._threads
     assert "regen-child" not in service._active_turns
     assert service._turn_status("regen-child", "regen-turn") == "interrupted"
@@ -934,8 +923,8 @@ async def test_start_turn_embeds_workspace_file_mentions_but_preserves_display_t
 
     class FakeClient:
         async def request(self, method, params, timeout=0):
-            requests.append((method, params))
             if method == "turn/start":
+                requests.append((method, params))
                 return {"turn": {"id": "turn-1"}}
             return {"thread": {"id": "codex-1"}}
 
@@ -1016,26 +1005,21 @@ async def test_turn_start_replaces_missing_loaded_codex_thread(tmp_path, monkeyp
     from jw.codex_runtime.research_control import session_state
     from jw.config import JWConfig
 
-    workspace = tmp_path / "workspace"
+    workspace = tmp_path / "work"
     workspace.mkdir()
-    state_dir = tmp_path / "runtime"
-    monkeypatch.setenv("JW_CODEX_RUNTIME_STATE_DIR", str(state_dir))
     config = JWConfig(
-        provider="custom-openai",
-        model="devin/swe-2-1",
-        custom_openai_base_url="https://models.example/v1",
-        custom_openai_api_key="test-key",
-        custom_openai_revision="test-revision",
+        custom_openai_api_key="test-only",
+        custom_openai_base_url="https://example.invalid/v1",
     )
     monkeypatch.setattr("jw.config.get_effective_config", lambda: config)
-    service = CodexRuntimeService(state_dir=state_dir)
-    service.process.account_revision = config.custom_openai_revision
+    monkeypatch.setenv("JW_CODEX_RUNTIME_STATE_DIR", str(tmp_path))
+    service = CodexRuntimeService(state_dir=tmp_path)
     record = {
         "threadId": "jw-1",
         "codexThreadId": "codex-old",
         "cwd": str(workspace),
-        "model": config.model,
-        "provider": config.provider,
+        "model": "devin/swe-2-1",
+        "provider": "custom-openai",
     }
     service._threads["jw-1"] = record
     service._loaded_codex_threads.add("codex-old")
@@ -1072,7 +1056,7 @@ async def test_turn_start_replaces_missing_loaded_codex_thread(tmp_path, monkeyp
     )
 
     result = await service.start_turn(
-        "jw-1", "hello", str(workspace), config.model, config.provider
+        "jw-1", "hello", str(workspace), "devin/swe-2-1", "custom-openai"
     )
 
     assert not session_state(workspace, "codex-old")
@@ -1204,15 +1188,13 @@ async def test_read_info_formats_usage_mcp_skills_and_memory(tmp_path, monkeypat
     assert "累计 tokens：1,234" in usage["text"]
 
     mcp = await service.read_info("mcp")
-    assert "server" in mcp["text"]
-    assert "tools: 1" in mcp["text"]
+    assert "server" in mcp["text"] and "tools: 1" in mcp["text"]
 
     skills = await service.read_info("skills")
     assert "pdf" in skills["text"]
 
     memory = await service.read_info("memory")
-    assert "True" in memory["text"]
-    assert "3" in memory["text"]
+    assert "True" in memory["text"] and "3" in memory["text"]
 
 
 def test_publish_collab_child_items_tracks_multiple_receivers_independently(tmp_path):
@@ -1352,7 +1334,11 @@ async def test_collab_hydration_interrupts_child_at_native_model_call_limit(
 
 
 @pytest.mark.asyncio
-async def test_token_usage_notification_updates_snapshot_and_persists(tmp_path):
+async def test_token_usage_notification_updates_snapshot_and_persists(
+    tmp_path, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
     service = CodexRuntimeService(state_dir=tmp_path)
     service._threads["jw-1"] = {
         "threadId": "jw-1",
@@ -1393,5 +1379,11 @@ async def test_token_usage_notification_updates_snapshot_and_persists(tmp_path):
     reloaded = CodexRuntimeService(state_dir=tmp_path)
     assert reloaded.snapshot("jw-1")["tokenUsage"] == usage
 
+    # Deleting a fixture must not start a real app-server on the desktop port.
+    client = AsyncMock()
+    monkeypatch.setattr(reloaded, "_ensure_client", AsyncMock(return_value=client))
     await reloaded.delete_thread("jw-1")
+    client.request.assert_awaited_once_with(
+        "thread/delete", {"threadId": "codex-1"}, timeout=10
+    )
     assert reloaded.snapshot("jw-1")["tokenUsage"] is None

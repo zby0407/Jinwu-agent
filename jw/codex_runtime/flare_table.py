@@ -431,19 +431,16 @@ def _save_report(workspace, text):
 
     data = text.encode()
     name = "flare-audit-" + hashlib.sha256(data).hexdigest()[:16] + ".md"
-    folder = workspace / "deliverables"
-    folder.mkdir(exist_ok=True)
+    (workspace / "deliverables").mkdir(exist_ok=True)
     try:
-        output = create_run_file(workspace, "deliverables", name)
+        with create_run_file(workspace, "deliverables", name) as output:
+            output.write(data)
     except FileExistsError:
         with os.fdopen(
             open_beneath(workspace, ("deliverables", name)), "rb"
         ) as existing:
             if existing.read(len(data) + 1) != data:
                 raise ValueError("同名复核报告已变更，保留原件")
-    else:
-        with output:
-            output.write(data)
     return "deliverables/" + name
 
 

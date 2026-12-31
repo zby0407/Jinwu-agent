@@ -179,6 +179,43 @@ def test_isolated_home_seeds_custom_provider_once(tmp_path, monkeypatch):
     assert (home / "config.toml").read_text(encoding="utf-8") == "# user modified\n"
 
 
+def test_isolated_home_syncs_openai_api_key_auth_json(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "jw.config.get_effective_config",
+        lambda: SimpleNamespace(
+            custom_openai_base_url="",
+            custom_openai_api_key="",
+            openai_api_key="openai-secret",
+            openai_auth_mode="api_key",
+        ),
+    )
+    home = tmp_path / "codex-home"
+
+    ensure_isolated_codex_home(home)
+
+    auth = json.loads((home / "auth.json").read_text(encoding="utf-8"))
+    assert auth == {"OPENAI_API_KEY": "openai-secret"}
+    if sys.platform != "win32":
+        assert oct((home / "auth.json").stat().st_mode & 0o777) == "0o600"
+
+
+def test_isolated_home_preserves_auth_json_in_oauth_mode(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "jw.config.get_effective_config",
+        lambda: SimpleNamespace(
+            custom_openai_base_url="",
+            custom_openai_api_key="",
+            openai_api_key="openai-secret",
+            openai_auth_mode="oauth",
+        ),
+    )
+    home = tmp_path / "codex-home"
+
+    ensure_isolated_codex_home(home)
+
+    assert not (home / "auth.json").exists()
+
+
 def test_codex_process_environment_injects_home_and_provider_keys(
     tmp_path, monkeypatch
 ):

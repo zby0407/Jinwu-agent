@@ -129,7 +129,7 @@ const SUBAGENT_CODEX_ITEMS = [
   },
 ];
 
-async function installMockCodexBackend(page, baseURL) {
+async function installMockCodexBackend(page, baseURL, items = SUBAGENT_CODEX_ITEMS) {
   const origin = new URL(baseURL).origin;
   const backendPrefix = "/be";
   await page.route("**/*", async (route) => {
@@ -164,11 +164,17 @@ async function installMockCodexBackend(page, baseURL) {
       if (apiPath === "/api/codex/status") {
         return json({ ready: true, running: true });
       }
+      if (apiPath === "/api/codex/subagents/mentions") {
+        return json({ mentions: [
+          { name: "文献", alias: "literature", description: "检索文献" },
+          { name: "数据", alias: "data", description: "分析数据" },
+        ] });
+      }
       if (apiPath === `/api/codex/threads/${THREAD_ID}`) {
         return json({
           thread: { reasoningEffort: "medium" },
           messages: [],
-          items: SUBAGENT_CODEX_ITEMS,
+          items,
           turnStatuses: { "turn-sub-1": "completed" },
           activeTurnId: null,
           tokenUsage: null,
@@ -256,6 +262,125 @@ async function installMockCodexBackend(page, baseURL) {
     return route.continue();
   });
 }
+
+async function expectPortraitsAtBubbleBottom(page) {
+  const speakers = page.locator("[data-jw-chat-scroll-root] .group-speaker");
+  await expect.poll(() => speakers.evaluateAll(nodes => nodes.length > 0 && nodes.every(node => {
+    const portrait = node.querySelector(".group-portrait");
+    if (portrait instanceof HTMLImageElement && !portrait.naturalWidth) return false;
+    const avatar = portrait.getBoundingClientRect();
+    const bubble = node.querySelector('[data-testid="group-chat-bubble"]').getBoundingClientRect();
+    return avatar.height > 0 && avatar.right <= bubble.left && Math.abs(avatar.bottom - bubble.bottom) < 1;
+  }))).toBe(true);
+}
+
+test("群聊按发言人展示，点回复能在原草稿继续点名", async ({ page, baseURL }) => {
+  const items = structuredClone(SUBAGENT_CODEX_ITEMS);
+  const turn = { turnId: "turn-sub-1", status: "completed" };
+  items[0].content[0].text = "这几篇耀斑预测论文，哪种方法的效果最好？";
+  items[1] = { ...turn, type: "agentMessage", id: "lead", phase: "commentary", text: "我请文献和数据专家一起看，先确认这些结果能不能直接比较。" };
+  items[2].prompt = "JINWU_SPECIALIST:research-agent\n金乌邀请 @文献\n核对论文中的预测目标";
+  items[3].agentsStates["child-lit-01"].message = "这几篇论文的预测目标不一样。有的预测未来 24 小时内的 M 级及以上耀斑，有的只看 X 级耀斑。";
+  items[4].prompt = "JINWU_SPECIALIST:data-analysis-agent\n金乌邀请 @数据\n检查样本划分方式";
+  items[4].status = "completed";
+  items[4].childItemsByThreadId["child-data-02"].at(-1).status = "completed";
+  items.splice(5, 0, {
+    ...turn, type: "collabAgentToolCall", id: "wait-data", tool: "wait", receiverThreadIds: ["child-data-02"],
+    agentsStates: { "child-data-02": { status: "completed", message: "我核对了测试集。随机划分时，同一个活动区的样本可能同时出现在训练集和测试集里，会高估预测效果。" } },
+  });
+  items.at(-1).text = "这几篇论文暂时不能直接排名。建议先统一为 **未来 24 小时内的 M 级及以上耀斑**，再用同一批未参与训练的活动区做对比。";
+  await installMockCodexBackend(page, baseURL, items);
+  await page.setViewportSize({ width: 1240, height: 820 });
+  await page.goto(`/?threadId=${THREAD_ID}`);
+  const chat = page.locator("[data-jw-chat-scroll-root]");
+  const bubbles = chat.getByTestId("group-chat-bubble");
+  await expect(bubbles).toHaveCount(4);
+  const speakers = () => chat.locator("[data-speaker]").evaluateAll(nodes => nodes.map(n => n.dataset.speaker));
+  await expect.poll(speakers).toEqual(["金乌", "文献", "数据", "金乌"]);
+  await expect(chat.locator(".group-invitation")).toHaveCount(1);
+  await expect(chat.getByText("任务指令")).toHaveCount(0);
+  await expect(chat.getByText(/随机划分时/)).toHaveCount(1);
+  await expect(chat.getByText(/JINWU_SPECIALIST/)).toHaveCount(0);
+  await expect(chat.locator(".group-outgoing")).toBeVisible();
+  await expectPortraitsAtBubbleBottom(page);
+  const capture = async file => {
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForTimeout(350);
+    await page.screenshot({ path: path.join(process.env.PREVIEW_OUT_DIR, file), animations: "disabled" });
+  };
+  if (process.env.PREVIEW_OUT_DIR) await capture("group-chat.png");
+  const input = page.getByRole("textbox", { name: "消息", exact: true });
+  await input.fill("再帮我确认一下");
+  await chat.getByRole("button", { name: "回复 @数据" }).click();
+  await expect(input).toHaveValue("再帮我确认一下 @数据 ");
+  await expect(input).toBeFocused();
+  await input.fill("");
+  await page.setViewportSize({ width: 390, height: 1070 });
+  await page.reload();
+  await expect.poll(speakers).toEqual(["金乌", "文献", "数据", "金乌"]);
+  await page.evaluate(() => document.documentElement.classList.add("dark"));
+  await expect(bubbles.first()).toBeInViewport();
+  await expectPortraitsAtBubbleBottom(page);
+  expect(await chat.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+  if (process.env.PREVIEW_OUT_DIR) await capture("group-chat-mobile.png");
+});
+
+test("长报告在专家气泡里展开，失败回执不会被当成专家结论", async ({ page, baseURL }) => {
+  const items = structuredClone(SUBAGENT_CODEX_ITEMS);
+  items[2].prompt = "JINWU_SPECIALIST:research-agent\n金乌邀请 @文献\n核对指标";
+  items[3].agentsStates["child-lit-01"].message = [
+    "## 样本说明", ...Array.from({ length: 16 }, (_, i) => "第 " + (i + 1) + " 组数据需要独立验证。"),
+    "|指标|含义|\n|---|---|\n|TP|真阳性|",
+  ].join("\n\n");
+  items[4].prompt = "JINWU_SPECIALIST:custom-1234567890abcdef\n课题专家 @统计顾问\n检查样本";
+  items[4].agentsStates["child-data-02"] = { status: "errored", message: "数据文件不存在" };
+  items[4].status = "completed";
+  await installMockCodexBackend(page, baseURL, items);
+  await page.goto(`/?threadId=${THREAD_ID}`);
+  const paper = page.locator('[data-speaker="文献"]');
+  await paper.getByRole("button", { name: "展开完整回复" }).click();
+  await expect(paper.getByRole("table")).toContainText("真阳性");
+  await expectPortraitsAtBubbleBottom(page);
+  await paper.getByRole("button", { name: "收起回复" }).click();
+  await expect(paper.getByRole("button", { name: "展开完整回复" })).toBeVisible();
+  const custom = page.locator('[data-speaker="统计顾问"]');
+  await expect(custom).toContainText("任务未完成");
+  await expect(custom.getByText(/数据文件不存在/)).toHaveCount(1);
+  await expect(custom.getByRole("button", { name: /回复/ })).toHaveCount(0);
+});
+
+test("课题专家在原会话里署名展示结果，保留可展开的执行过程", async ({ page, baseURL }) => {
+  const items = structuredClone(SUBAGENT_CODEX_ITEMS.slice(0, 4));
+  items[0].content[0].text = "@文献 整理预测基线";
+  items[2].prompt = "JINWU_SPECIALIST:research-agent\n课题专家 @文献\n整理预测基线";
+  await installMockCodexBackend(page, baseURL, items);
+  await page.goto(`/?threadId=${THREAD_ID}`);
+  const card = page.getByTestId("subagent-call-card");
+  await expect(card.getByText("@文献", { exact: true })).toBeVisible();
+  await expect(card.getByText("金乌邀请")).toHaveCount(0);
+  await expect(card.getByText(/已整理 2024/)).toBeVisible();
+  await card.getByText("@文献", { exact: true }).click();
+  await expect(card.getByText("整理预测基线", { exact: true })).toBeVisible();
+  await expect(card.getByText("返回结果")).toBeVisible();
+  await expectPortraitsAtBubbleBottom(page);
+});
+
+test("没有点名时，会话和活动栏标明金乌邀请的专家和真实任务", async ({ page, baseURL }) => {
+  const items = structuredClone(SUBAGENT_CODEX_ITEMS.slice(0, 4));
+  items[0].content[0].text = "整理预测基线，对比评估方法";
+  items[2].prompt = "JINWU_SPECIALIST:research-agent\n金乌邀请 @文献\n整理预测基线";
+  await installMockCodexBackend(page, baseURL, items);
+  await page.goto(`/?threadId=${THREAD_ID}&inspector=1&inspectorTab=activity`);
+  const card = page.getByTestId("subagent-call-card");
+  await expect(card.getByText("金乌邀请", { exact: true })).toBeVisible();
+  await expect(card.getByText("@文献", { exact: true })).toBeVisible();
+  await expect(card.getByText(/已整理 2024/)).toBeVisible();
+  const row = page.getByTestId("inspector-subagent-item");
+  await expect(row).toContainText("@文献 · 金乌邀请");
+  await expect(row.getByText("整理预测基线", { exact: true })).toBeVisible();
+  await row.click();
+  await expect(page.getByRole("tabpanel", { name: /子 Agent 活动/ }).getByText("@文献 · 金乌邀请")).toBeVisible();
+});
 
 test("surfaces sub-agent cards in chat output and links with the Sub-Agent Activity sidebar tab", async ({
   page,

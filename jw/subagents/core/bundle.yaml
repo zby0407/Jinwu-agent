@@ -22,6 +22,7 @@ agents:
   - data-analysis-agent
   - writing-agent
   - critic-agent
+  - excalidraw-agent
   - scheduler
 
 # Skills (under jw/skills/) that this bundle depends on. The
@@ -34,6 +35,7 @@ skills:
   # bundle so every sub-agent that mounts /skills/ can discover the same
   # versioned workflows for figures, reports, and final-output QA.
   - scientific-visualization
+  - excalidraw-whiteboard
   - scientific-writing
   - writing-reader-facing-content
   - verification-before-completion

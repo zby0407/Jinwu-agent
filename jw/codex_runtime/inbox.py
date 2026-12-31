@@ -32,6 +32,7 @@ def record_event(inbox, record, event, items, active_turn):
         record.get("kind") == "cron"
         or thread.startswith("cronjob-")
         or scope.get("mode") == "notification"
+        or event.get("researchPending")
     ):
         return
     history = inbox.setdefault(thread, [])
@@ -43,7 +44,14 @@ def record_event(inbox, record, event, items, active_turn):
     status = "blocked"
     feedback = ""
     approval_id = None
-    if kind == "approval.requested":
+    if kind == "research.settled":
+        key = "research:" + event["batch"]
+        if any(row["runId"] == f"agent:{thread}:{key}" for row in history):
+            return
+        title = scope.get("goal") or title
+        feedback = event["feedback"]
+        status = event["status"]
+    elif kind == "approval.requested":
         approval = event["approval"]
         approval_id = approval["approvalId"]
         params = approval.get("params") or {}

@@ -1,5 +1,6 @@
 "use client";
 
+import { stripSwarmPrefix } from "@/lib/taskLink";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ExternalLink, X } from "@/components/kubai-icons";
 import { useWorkspaceTasks } from "@/app/hooks/useWorkspaceTasks";
@@ -58,13 +59,13 @@ function ConversationTasks({ config, threadId, onOpenTask }: TaskProps & { threa
   }}>
     <div className="task-chip-row">
       {swarms.map(({ id, status, title, swarm }) => (
-        <button key={id} type="button" title={title} aria-expanded={id === expanded} onClick={() => setExpanded(id === expanded ? null : id)}>
+        <button key={id} type="button" title={stripSwarmPrefix(title)} aria-expanded={id === expanded} onClick={() => setExpanded(id === expanded ? null : id)}>
           <StatusMark status={status} />
           <span className="task-chip-title"><span className="task-chip-code">{swarm.code}</span> · {stage(swarm)}{swarm.progress.total > 0 && ` ${swarm.progress.settled}/${swarm.progress.total}`}</span>
           <ChevronDown size={13} />
         </button>
       ))}
-      {assigned.map(task => <button key={task.id} type="button" onClick={() => onOpenTask(task.id)}><StatusMark status={task.status} /><span className="task-chip-code">{task.code}</span><span className="task-chip-title">{task.title}</span></button>)}
+      {assigned.map(task => <button key={task.id} type="button" onClick={() => onOpenTask(task.id)}><StatusMark status={task.status} /><span className="task-chip-code">{task.code}</span><span className="task-chip-title">{stripSwarmPrefix(task.title)}</span></button>)}
     </div>
     {current && <SwarmProgress key={current.swarm.id} task={current} client={client} onOpenTask={onOpenTask} onClose={close} error={error} refresh={refresh} />}
   </div>;
@@ -96,7 +97,7 @@ function SwarmProgress({ task, client, onOpenTask, onClose, error, refresh }: {
 
   return <section className="task-swarm-progress" aria-label="并行研究进度">
     <header>
-      <h3>{swarm.title || task.title}</h3>
+      <h3>{stripSwarmPrefix(swarm.title || task.title)}</h3>
       <button type="button" className="task-icon-button" aria-label="收起并行研究" onClick={onClose}><X size={15} /></button>
     </header>
     <p className="task-swarm-meta" aria-live="polite">

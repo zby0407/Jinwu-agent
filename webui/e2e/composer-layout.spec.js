@@ -5,9 +5,10 @@ import {
   normalThreadId,
 } from "./helpers/bot-backend.js";
 
-for (const [name, width, url] of [
-  ["new chat", 1440, "/"],
-  ["existing chat", 390, `/?threadId=${normalThreadId}`],
+for (const [name, width, url, emptyHeight] of [
+  ["new chat", 1440, "/", "44px"],
+  // The expert invitation placeholder wraps to two lines on narrow screens.
+  ["existing chat", 390, `/?threadId=${normalThreadId}`, "68px"],
 ]) {
   test(`${name} shares the Bot input row without floating over the message list`, async ({
     page,
@@ -20,7 +21,7 @@ for (const [name, width, url] of [
     const send = page.getByRole("button", { name: "发送消息" });
     const context = page.getByRole("button", { name: /^上下文占用/ });
     await expect(input).toHaveCSS("font-size", "16px");
-    await expect(input).toHaveCSS("height", "44px");
+    await expect(input).toHaveCSS("height", emptyHeight);
     await expect(send).toBeDisabled();
     await expect(page.locator(".bot-head, .bot-composer-dock")).toHaveCount(0);
     const viewport = await page
@@ -31,6 +32,7 @@ for (const [name, width, url] of [
     );
 
     await input.fill("整理观测记录");
+    await expect(input).toHaveCSS("height", "44px");
     await input.press("Shift+Enter");
     await input.pressSequentially("A");
     await expect(input).toHaveValue("整理观测记录\nA");
@@ -54,7 +56,7 @@ for (const [name, width, url] of [
     ).toBeInViewport({ ratio: 1 });
     await page.keyboard.press("Escape");
     await input.clear();
-    await expect(input).toHaveCSS("height", "44px");
+    await expect(input).toHaveCSS("height", emptyHeight);
     await expect(send).toBeDisabled();
   });
 }
@@ -81,10 +83,39 @@ test("resizing a draft follows the latest reply but not a reader who scrolled up
   const root = page.locator("[data-jw-chat-scroll-root]");
   const latest = root.getByText(items.at(-1).text, { exact: true });
   const input = page.getByRole("textbox", { name: "消息", exact: true });
-  await expect(latest).toBeInViewport({ ratio: 1 });
+  const dock = page.locator(".chat-composer-dock");
+  const expectClearReply = async () => {
+    await expect(latest).toBeInViewport({ ratio: 1 });
+    // The dock's ResizeObserver follows the draft height on the next frame.
+    await expect.poll(() => root.evaluate(node =>
+      node.scrollHeight - node.clientHeight - node.scrollTop
+    )).toBeLessThanOrEqual(1);
+    const viewport = await root.boundingBox();
+    const edge = viewport.y + viewport.height;
+    const layers = await dock.evaluate(node =>
+      ["::before", "::after"].map(pseudo => {
+        const style = getComputedStyle(node, pseudo);
+        return {
+          top: node.getBoundingClientRect().top + parseFloat(style.top),
+          mask: style.maskImage,
+          blur: style.backdropFilter,
+          pointer: style.pointerEvents,
+        };
+      })
+    );
+    const reply = await latest.boundingBox();
+    for (const layer of layers) {
+      expect(layer.top).toBeLessThan(edge);
+      expect(layer.top).toBeGreaterThanOrEqual(reply.y + reply.height);
+      expect(layer.mask).toContain("linear-gradient(to top");
+      expect(layer.blur).toContain("blur(");
+      expect(layer.pointer).toBe("none");
+    }
+  };
+  await expectClearReply();
   await input.fill(draft(6));
   expect((await input.boundingBox()).height).toBeGreaterThan(44);
-  await expect(latest).toBeInViewport({ ratio: 1 });
+  await expectClearReply();
   await root.hover();
   await page.mouse.wheel(0, -5000);
   const first = root.getByText(items[0].text, { exact: true });

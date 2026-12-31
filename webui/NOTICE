@@ -3,8 +3,15 @@ JW WebUI third-party notices
 
 JW WebUI's original code is licensed under the Apache License, Version 2.0,
 as described in LICENSE. Portions of this package include or are adapted from
-the project below and remain subject to its license.
+the projects below and remain subject to the MIT license below.
 
+
+Excalidraw
+----------
+
+Source: https://github.com/excalidraw/excalidraw
+License: MIT
+Copyright (c) 2020 Excalidraw
 
 Deep Agents UI
 --------------

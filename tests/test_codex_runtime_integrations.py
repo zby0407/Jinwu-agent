@@ -71,28 +71,42 @@ def test_sync_jw_agents_generates_native_roles_and_registration_overrides(tmp_pa
 
     result = sync_jw_agents(home)
 
-    assert result["count"] == 15
-    assert "scientific-data" in result["agents"]
-    role_path = home / "agents" / "scientific-data.toml"
-    role = tomllib.loads(role_path.read_text(encoding="utf-8"))
-    assert role["name"] == "scientific-data"
-    assert role["features"]["shell_tool"] is False
-    assert "sci_data_run" in role["developer_instructions"]
-    assert "jw_specialist_tool_call" in role["developer_instructions"]
-    assert "within 24 model inference calls" in role["developer_instructions"]
-    assert result["roles"]["scientific-data"]["modelCallLimit"] == 24
-    assert result["roles"]["solar-planner"]["modelCallLimit"] == 48
-    assert role["skills"]["config"]
+    from jw.codex_runtime import agent_settings
+    from jw.codex_runtime.jw_integrations import specialist_instructions
 
+    assert result["count"] == 7
+    assert set(result["agents"]) == set(agent_settings.MODES)
+    assert not (home / "agents/scientific-data.toml").exists()
+    role = tomllib.loads(
+        (home / "agents/data-analysis-agent.toml").read_text(encoding="utf-8")
+    )
+    assert role["name"] == "data-analysis-agent"
+    assert "jw_specialist_tool_call" in role["developer_instructions"]
+    assert role["skills"]["config"]
+    profiles = agent_settings.active_specs(agent_settings.read_settings(tmp_path))
+    scientific = profiles["scientific-data"]
+    assert scientific["_restrict_tools"] is True
+    assert "sci_data_run" in specialist_instructions(scientific)
+    assert "within 24 model inference calls" in specialist_instructions(scientific)
+    assert (
+        result["roles"]["data-analysis-agent"]["profiles"]["scientific-data"][
+            "modelCallLimit"
+        ]
+        == 24
+    )
+    assert (
+        result["roles"]["planner-agent"]["profiles"]["solar-planner"]["modelCallLimit"]
+        == 48
+    )
     research = tomllib.loads(
-        (home / "agents" / "research-agent.toml").read_text(encoding="utf-8")
+        (home / "agents/research-agent.toml").read_text(encoding="utf-8")
     )
     assert "features" not in research
-    assert "tavily_search" in research["developer_instructions"]
-
+    assert "tavily_search" in specialist_instructions(profiles["research-agent"])
     overrides = "\n".join(jw_custom_agent_config_overrides(home))
-    assert "agents.scientific-data.config_file=" in overrides
+    assert "agents.data-analysis-agent.config_file=" in overrides
     assert "agents.research-agent.description=" in overrides
+    assert "agents.scientific-data." not in overrides
 
 
 def test_sync_jw_agents_excludes_scheduler(tmp_path):
@@ -104,15 +118,23 @@ def test_sync_jw_agents_excludes_scheduler(tmp_path):
     assert not (home / "agents" / "scheduler.toml").exists()
 
 
-def test_jw_mcp_overrides_point_to_bridge_without_user_config():
+def test_jw_mcp_overrides_point_to_bridge_without_user_config(monkeypatch):
+    monkeypatch.delenv("JW_CODEX_APPSERVER_PORT", raising=False)
     overrides = jw_mcp_config_overrides()
     joined = "\n".join(overrides)
 
     assert "mcp_servers={}" not in joined
     assert "mcp_servers.jw.command=" in joined
     assert 'mcp_servers.jw.args=["-m","jw.codex_runtime.mcp_bridge"]' in joined
+    assert "mcp_servers.jw.transport=" not in joined
     assert "mcp_servers.jw.cwd=" in joined
     assert 'mcp_servers.jw.default_tools_approval_mode="approve"' in joined
+    assert "mcp_servers.jw.tool_timeout_sec=600" in overrides
+    assert "JW_CODEX_APPSERVER_PORT" not in joined
+    monkeypatch.setenv("JW_CODEX_APPSERVER_PORT", "5931")
+    assert (
+        'mcp_servers.jw.env.JW_CODEX_APPSERVER_PORT="5931"' in jw_mcp_config_overrides()
+    )
 
 
 def test_developer_instructions_route_research_work_to_builtin_subagents():
@@ -127,7 +149,10 @@ def test_developer_instructions_route_research_work_to_builtin_subagents():
     assert "bounded direct-dispatch compatibility path" in joined
     assert "Do not call the legacy jw_subagent_start" not in joined
     assert "Do not delegate trivial shell commands" in joined
-    assert "pass `agent_type` exactly" in joined
+    assert (
+        "agent_type=data-analysis-agent" in joined
+        and "JINWU_SPECIALIST:scientific-data" in joined
+    )
 
 
 def test_mcp_bridge_lists_builtin_workflow_and_domain_subagents():
@@ -137,26 +162,27 @@ def test_mcp_bridge_lists_builtin_workflow_and_domain_subagents():
 
     assert payload["status"] == "ok"
     names = [agent["name"] for agent in payload["agents"]]
-    assert names[:7] == [
+    assert names == [
         "planner-agent",
         "research-agent",
-        "code-agent",
-        "debug-agent",
         "data-analysis-agent",
-        "writing-agent",
+        "solar-hypothesis",
+        "code-agent",
         "critic-agent",
+        "excalidraw-agent",
     ]
-    assert "scientific-data" in names
-    assert "research-influence" in names
-    for name in (
+    assert {mode for item in payload["agents"] for mode in item["profiles"]} == {
+        *names,
+        "writing-agent",
+        "debug-agent",
+        "scientific-data",
+        "research-influence",
         "solar-planner",
         "solar-data",
-        "solar-hypothesis",
         "solar-experiment",
         "solar-evidence",
         "solar-knowledge",
-    ):
-        assert name in names
+    }
     assert "scheduler" not in names
     assert all(agent["available"] for agent in payload["agents"])
 
@@ -1058,7 +1084,7 @@ def test_posttool_hook_marks_automatic_experiment_terminal_state(tmp_path, monke
     assert followup["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
-def test_all_six_solar_native_roles_carry_prompt_skills_and_contracts(tmp_path):
+def test_all_six_solar_profiles_carry_prompt_skills_and_contracts(tmp_path):
     from jw.tools import get_builtin_tool_registry, get_tool_bundles
     from jw.utils import load_subagents
 
@@ -1082,11 +1108,14 @@ def test_all_six_solar_native_roles_carry_prompt_skills_and_contracts(tmp_path):
         "solar-evidence",
         "solar-knowledge",
     }
+    from jw.codex_runtime.agent_settings import OWNER
+    from jw.codex_runtime.jw_integrations import specialist_instructions
+
     for role, spec in solar_specs.items():
-        path = home / "agents" / f"{role}.toml"
+        path = home / "agents" / f"{OWNER[role]}.toml"
         assert path.is_file(), role
         parsed = tomllib.loads(path.read_text(encoding="utf-8"))
-        instructions = parsed["developer_instructions"]
+        instructions = specialist_instructions(spec)
         assert str(spec.get("system_prompt") or "").strip() in instructions
         assert "Jinwu native specialist adaptation contract" in instructions
         assert "jw_specialist_tool_call" in instructions
@@ -1098,15 +1127,11 @@ def test_all_six_solar_native_roles_carry_prompt_skills_and_contracts(tmp_path):
         assigned = {entry.removeprefix("/skills/") for entry in spec.get("skills", [])}
         assert not (assigned & disabled)
         if spec.get("_restrict_tools"):
+            assert "capability-restricted" in instructions
+        if OWNER[role] in ("critic-agent", "solar-hypothesis"):
             assert parsed["features"]["shell_tool"] is False
-    planner = tomllib.loads(
-        (home / "agents" / "solar-planner.toml").read_text(encoding="utf-8")
-    )
-    hypothesis = tomllib.loads(
-        (home / "agents" / "solar-hypothesis.toml").read_text(encoding="utf-8")
-    )
-    assert "48 model inference calls" in planner["developer_instructions"]
-    assert "48 model inference calls" in hypothesis["developer_instructions"]
+    for key in ("solar-planner", "solar-hypothesis"):
+        assert "48 model inference calls" in specialist_instructions(solar_specs[key])
 
 
 def test_spawn_rewrite_injects_research_orchestration_contract(tmp_path):
