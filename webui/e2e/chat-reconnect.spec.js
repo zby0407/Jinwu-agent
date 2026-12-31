@@ -414,6 +414,8 @@ async function installBackend(
         expect(request.postDataJSON()).toEqual({ action: "status" });
         return json({ state: "disconnected" });
       }
+      if (method === "GET" && apiPath === "/api/codex/subagents/mentions")
+        return json({ mentions: [] });
       if (method === "GET" && apiPath === "/api/background-processes")
         return json({ processes: [] });
       if (method === "GET" && apiPath === "/api/cron/runs")

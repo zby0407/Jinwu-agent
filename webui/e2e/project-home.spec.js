@@ -689,7 +689,8 @@ test("课题首条消息可以按顺序点名多位专家，直接在当前会�
   await expect(home.getByText(/作战室/)).toHaveCount(0);
   const input = home.getByLabel("课题新会话");
   await input.fill("@");
-  await expect(home.getByRole("option")).toHaveCount(6);
+  await expect(home.getByRole("option")).toHaveCount(7);
+  await expect(home.getByRole("option", { name: /@Excelidraw/ })).toBeVisible();
   await input.press("Escape");
   await expect(home.getByRole("listbox")).toBeHidden({ timeout: 1500 });
   await expect(input).toHaveValue("@");
