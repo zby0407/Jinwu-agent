@@ -1,4 +1,4 @@
-"""Acquisition: fetch local files or allowlisted URLs, once, with a budget.
+"""Acquisition: fetch local files or allowlisted URLs with a request budget.
 
 Every fetch is bounded by the run policy and by the contract budget, is stored
 under a content-addressed name, and leaves either an acquired source or an
@@ -14,6 +14,8 @@ import re
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import unquote, urljoin, urlsplit
@@ -62,6 +64,7 @@ class FetchResult:
     from_cache: bool = False
     final_url: str = ""
     fetched_at: str = ""
+    requests: tuple[Mapping[str, Any], ...] = ()
     object_ref: str = ""
 
     @property
@@ -83,6 +86,7 @@ class FetchResult:
             "from_cache": self.from_cache,
             "final_url": self.final_url,
             "fetched_at": self.fetched_at,
+            "requests": [dict(request) for request in self.requests],
         }
 
 
@@ -107,19 +111,26 @@ class LocalFileFetcher:
 
 
 class HttpFetcher:
-    """Fetch over HTTP(S) with the run's user agent and timeout."""
+    """Stream HTTP originals with bounded retries and validator-checked resume."""
 
     def __init__(self, *, client: Any = None) -> None:
         self._client = client
         self.last_url = ""
+        self.requests: list[dict[str, Any]] = []
 
     def fetch(self, url: str, *, policy: AcquisitionPolicy) -> tuple[int, bytes, str]:
         import httpx  # imported lazily so offline runs never need the transport
 
         client = self._client or httpx.Client(headers={"user-agent": policy.user_agent})
         started = time.monotonic()
+        self.last_url = ""
+        self.requests = []
+        body = bytearray()
+        validator = ""
+        redirects = 0
+        retries = 0
         try:
-            for _ in range(6):
+            while True:
                 decision = policy.allows(url)
                 if not decision.allowed or policy.scheme_of(url) not in {
                     "http",
@@ -131,32 +142,146 @@ class HttpFetcher:
                 remaining = policy.timeout_seconds - (time.monotonic() - started)
                 if remaining <= 0:
                     raise TimeoutError("download total deadline reached")
-                with client.stream(
-                    "GET", url, timeout=remaining, follow_redirects=False
-                ) as response:
-                    self.last_url = str(response.url)
-                    if response.is_redirect:
-                        location = response.headers.get("location", "")
-                        if not location:
-                            raise ValueError("redirect has no Location")
-                        url = urljoin(url, location)
-                        continue
-                    body = bytearray()
-                    for chunk in response.iter_bytes():
+                if len(self.requests) >= policy.max_fetches:
+                    raise ValueError("HTTP request budget reached")
+                offset = len(body) if validator else 0
+                headers = {"accept-encoding": "identity"}
+                if offset:
+                    headers.update(Range=f"bytes={offset}-", **{"If-Range": validator})
+                request = {
+                    "url": url,
+                    "http_status": 0,
+                    "resume_offset": offset,
+                    "received_bytes": 0,
+                    "error": "",
+                }
+                self.requests.append(request)
+                retry_after = ""
+                try:
+                    with client.stream(
+                        "GET",
+                        url,
+                        headers=headers,
+                        timeout=httpx.Timeout(
+                            min(policy.read_timeout_seconds, remaining),
+                            connect=min(policy.connect_timeout_seconds, remaining),
+                        ),
+                        follow_redirects=False,
+                    ) as response:
+                        self.last_url = str(response.url)
+                        request["http_status"] = response.status_code
                         if time.monotonic() - started >= policy.timeout_seconds:
                             raise TimeoutError("download total deadline reached")
-                        if len(body) + len(chunk) > policy.max_bytes:
+                        if response.is_redirect:
+                            location = response.headers.get("location", "")
+                            if not location:
+                                raise ValueError("redirect has no Location")
+                            redirects += 1
+                            if redirects > 5:
+                                raise ValueError("too many redirects")
+                            url = urljoin(url, location)
+                            body.clear()
+                            validator = ""
+                            continue
+                        if response.status_code == 206:
+                            content_range = re.fullmatch(
+                                r"bytes (\d+)-(\d+)/(\d+)",
+                                response.headers.get("content-range", ""),
+                            )
+                            if (
+                                not offset
+                                or content_range is None
+                                or int(content_range[1]) != offset
+                                or int(content_range[2]) != int(content_range[3]) - 1
+                                or response.headers.get("etag") != validator
+                                or response.headers.get("content-encoding", "identity")
+                                != "identity"
+                            ):
+                                raise ValueError("invalid resumed response")
+                            expected_size = int(content_range[3])
+                        else:
+                            body.clear()
+                            expected_size = None
+                            if response.headers.get(
+                                "content-encoding", "identity"
+                            ) == "identity" and response.headers.get("content-length"):
+                                expected_size = int(response.headers["content-length"])
+                        if (
+                            expected_size is not None
+                            and expected_size > policy.max_bytes
+                        ):
                             raise ValueError("download body exceeds byte limit")
-                        body.extend(chunk)
-                    return (
-                        int(response.status_code),
-                        bytes(body),
-                        response.headers.get("content-type", ""),
-                    )
-            raise ValueError("too many redirects")
+                        validator = response.headers.get("etag", "")
+                        if (
+                            response.status_code not in {200, 206}
+                            or re.fullmatch(r'"[^"]*"', validator) is None
+                            or response.headers.get("content-encoding", "identity")
+                            != "identity"
+                        ):
+                            validator = ""
+                        for chunk in response.iter_bytes():
+                            if time.monotonic() - started >= policy.timeout_seconds:
+                                raise TimeoutError("download total deadline reached")
+                            if len(body) + len(chunk) > policy.max_bytes:
+                                raise ValueError("download body exceeds byte limit")
+                            body.extend(chunk)
+                            request["received_bytes"] += len(chunk)
+                        if expected_size is not None and len(body) != expected_size:
+                            raise httpx.ReadError("incomplete response body")
+                        if time.monotonic() - started >= policy.timeout_seconds:
+                            raise TimeoutError("download total deadline reached")
+                        result = (
+                            200
+                            if response.status_code == 206
+                            else response.status_code,
+                            bytes(body),
+                            response.headers.get("content-type", ""),
+                        )
+                        retry_after = response.headers.get("retry-after", "")
+                    if (
+                        result[0] not in {408, 429, 500, 502, 503, 504}
+                        or retries >= policy.max_retries
+                        or len(self.requests) >= policy.max_fetches
+                    ):
+                        return result
+                    body.clear()
+                    validator = ""
+                except (
+                    httpx.TimeoutException,
+                    httpx.NetworkError,
+                    httpx.RemoteProtocolError,
+                ) as error:
+                    request["error"] = f"{type(error).__name__}: {error}"
+                    if (
+                        retries >= policy.max_retries
+                        or len(self.requests) >= policy.max_fetches
+                    ):
+                        raise
+                except Exception as error:
+                    request["error"] = f"{type(error).__name__}: {error}"
+                    raise
+                delay = max(
+                    policy.retry_backoff_seconds * (2**retries),
+                    _retry_after_seconds(retry_after),
+                )
+                if delay >= policy.timeout_seconds - (time.monotonic() - started):
+                    raise TimeoutError("download retry exceeds total deadline")
+                time.sleep(delay)
+                retries += 1
         finally:
             if self._client is None:
                 client.close()
+
+
+def _retry_after_seconds(value: str) -> float:
+    try:
+        return max(0.0, float(int(value)))
+    except (ValueError, OverflowError):
+        try:
+            deadline = parsedate_to_datetime(value)
+            return max(0.0, (deadline - datetime.now(timezone.utc)).total_seconds())
+        except (TypeError, ValueError, OverflowError):
+            return 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -248,15 +373,25 @@ def acquire(
             )
             issues.append(_policy_issue(record, decision))
             continue
-        attempts += int(cached is None)
         result = cached or _fetch_one(
             record,
-            policy=policy,
+            policy=replace(policy, max_fetches=budget - attempts),
             directory=directory,
             fetcher=resolved_fetcher,
             seen_digests=seen_digests,
             objects=objects,
         )
+        if cached is None:
+            if isinstance(resolved_fetcher, HttpFetcher):
+                requests = tuple(dict(item) for item in resolved_fetcher.requests)
+                attempts += len(requests)
+                result = replace(
+                    result,
+                    requests=requests,
+                    final_url=result.final_url or resolved_fetcher.last_url,
+                )
+            else:
+                attempts += 1
         if result.ok and objects and Path(result.path).is_relative_to(objects.root):
             result = replace(
                 result,

@@ -1289,6 +1289,10 @@ def sci_data_acquire_only(
     Useful when the agent has already found candidate URLs and wants to show
     the user what would be downloaded, what was refused by policy, and what
     failed, before committing to a full run.
+    The request budget accepts timeout_seconds (total per source),
+    connect_timeout_seconds, read_timeout_seconds, max_retries,
+    retry_backoff_seconds, and max_bytes. Redirects and retries consume
+    max_fetches; per-request outcomes are retained in the receipt.
 
     Args:
         request_id: Saved request from sci_data_contract in this workspace.
