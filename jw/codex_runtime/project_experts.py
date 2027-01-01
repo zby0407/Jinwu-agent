@@ -365,6 +365,7 @@ def before_direct_work(workspace: Path, state: dict, payload: dict, tool: str) -
         "tool_search",
         "tool_search_tool_regex",
         "jw_load_tools",
+        "jw_reference_read",
         "jw_subagents_list",
         "jw_subagent_spec",
         "request_user_input",

@@ -225,7 +225,11 @@ class RuntimeAdapter:
         return await self._start_codex(dispatch)
 
     async def _start_codex(self, dispatch):
-        from jw.codex_runtime.service import CodexRuntimeError
+        from jw.codex_runtime.service import (
+            CodexRuntimeError,
+            DatasetReadError,
+            ReferenceReadError,
+        )
         from jw.config import get_effective_config
 
         service = self._codex()
@@ -255,6 +259,10 @@ class RuntimeAdapter:
                 provider,
                 "manual",
             )
+        except ReferenceReadError as exc:
+            raise TaskError("reference_unavailable", str(exc), 422) from None
+        except DatasetReadError as exc:
+            raise TaskError("dataset_unavailable", str(exc), 422) from None
         except CodexRuntimeError as exc:
             if "stale_dispatch" in str(exc):
                 raise TaskError("stale_dispatch", "本次派发已失效", 409) from None
@@ -407,6 +415,20 @@ class Dispatcher:
                 ):
                     raise TaskError("workspace_mismatch", "派发会话身份不符", 403)
                 selection["network"] = bool(bot_turn.get("network"))
+                if refs := bot_turn.get("references"):
+                    # Forward only validated selectors and required reads. The
+                    # worker must independently resolve and read its originals.
+                    selection["reference_sources"] = {
+                        source: refs["required"].get(source, [])
+                        for source in refs["sources"]
+                    }
+                if bot_turn.get("dataset_files"):
+                    # Pass only server-verified IDs and hashes. The worker resolves
+                    # the current local originals again before starting its turn.
+                    selection["dataset_versions"] = {
+                        key: info["sha256"]
+                        for key, info in bot_turn["dataset_files"].items()
+                    }
                 if research and "model" not in selection and bot_turn.get("model"):
                     selection.update(
                         source_model=bot_turn["model"],

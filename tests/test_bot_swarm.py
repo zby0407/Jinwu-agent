@@ -1126,6 +1126,7 @@ async def test_research_swarm_from_chat_to_report(
             if bot:
                 assert "jinwu_bot_role" in params["developerInstructions"]
                 assert "/swarm 确认启动" in params["developerInstructions"]
+                assert "执行中默认静默" in params["developerInstructions"]
             else:
                 assert "developerInstructions" not in params
             return {"thread": {"id": _key()}, "modelProvider": "openai"}
@@ -1285,6 +1286,7 @@ async def test_research_swarm_from_chat_to_report(
                 )
             assert "独立会话" in context and "task_code" in context
             assert "swarm.code" in context
+            assert "不单独预告派发计划" in context
             launch = await call(
                 owner, "jw_bot_swarm_launch", swarm_id=sid, mutation_id=_key()
             )

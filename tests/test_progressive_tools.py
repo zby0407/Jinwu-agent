@@ -38,11 +38,15 @@ async def test_every_research_tool_reachable_without_management():
     assert not set(menu.WORKER + menu.SWARM).intersection(
         visible.union(*groups.values())
     )
-    assert visible.union(*groups.values()) - {"jw_load_tools"} == (
+    selected, _ = menu.turn_menu({}, bot=False, subscription=False, references=True)
+    assert selected == visible | {"jw_reference_read"}
+    assert selected.union(*groups.values()) - {"jw_load_tools"} == (
         raw - set(menu.COMPAT + menu.MANAGEMENT + menu.WORKER + menu.SWARM)
     )
     bot, options = menu.turn_menu({}, bot=True, subscription=False)
     assert bot == {"jw_load_tools", *menu.BOT}
+    selected, _ = menu.turn_menu({}, bot=True, subscription=False, references=True)
+    assert selected == bot | {"jw_reference_read"}
     assert all(n.startswith("jw_bot_") for names in options.values() for n in names)
 
 

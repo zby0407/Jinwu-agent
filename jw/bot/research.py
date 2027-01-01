@@ -111,7 +111,7 @@ def swarm_context(scope: dict) -> str:
         )
         if bot:
             parts.append(
-                "派发前用一句话说明准备怎么拆分，尚未派发时用将来时。"
+                "无需用户确认时，不单独预告派发计划。"
                 "工具成功后立即用自己的话回复，首句写出返回的 swarm.code（SWARM-数字），"
                 "说明拆成了哪几项、已分别派给哪些独立会话。"
                 "以返回的 branches 为准，每项用原 task_code（TASK-数字）和 title 简称对应会话，"

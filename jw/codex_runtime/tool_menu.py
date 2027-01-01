@@ -87,7 +87,7 @@ def thread_tools(
             ),
         }
     if bot:
-        names = [*MANAGEMENT, *SWARM, "jw_bot_swarm_status"]
+        names = [*MANAGEMENT, *SWARM, "jw_bot_swarm_status", "jw_reference_read"]
         if config:
             names.append("jw_load_tools")
         return {**config, "mcp_servers.jw.enabled_tools": names}
@@ -170,7 +170,13 @@ RESEARCH_GROUPS = {
 
 
 def turn_menu(
-    scope: dict, *, bot: bool, subscription: bool, prompt: str = "", live: bool = False
+    scope: dict,
+    *,
+    bot: bool,
+    subscription: bool,
+    prompt: str = "",
+    live: bool = False,
+    references: bool = False,
 ) -> tuple[set[str], dict[str, tuple[str, ...]]]:
     preferred = preferred_tools(scope, bot=bot, prompt=prompt, live=live)
     if scope.get("mode") == "followup":
@@ -204,6 +210,12 @@ def turn_menu(
     if bot:
         preferred = tuple(name for name in preferred if name.startswith("jw_bot_"))
     visible = {"jw_load_tools", *preferred}
+    if (
+        references
+        and scope.get("mode") in (None, "execute", "review")
+        and not scope.get("flare_investigate")
+    ):
+        visible.add("jw_reference_read")
     if subscription:
         visible.difference_update(SUBSCRIPTION_BLOCKED)
         groups = {

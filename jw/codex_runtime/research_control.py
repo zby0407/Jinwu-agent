@@ -57,6 +57,8 @@ def dispatch_for(workspace: Path, thread_id: str, dispatch_id: str = "") -> dict
         "goal": task["title"] + "\n" + task.get("description", ""),
         "dedicated": dispatch.get("new_thread", False),
         "inputs": [item["path"] for item in dispatch.get("uploads", [])],
+        "dataset_versions": dispatch.get("dataset_versions", {}),
+        "reference_sources": dispatch.get("reference_sources", {}),
     }
 
 
@@ -85,6 +87,8 @@ def save_scope(
     question: str = "",
     request: str = "",
     uploads: list[str] | None = None,
+    dataset_files: dict | None = None,
+    references: dict | None = None,
     experts: dict | None = None,
 ) -> None:
     """Store turn authority outside the writable run. Never key it on cwd alone."""
@@ -110,6 +114,10 @@ def save_scope(
     )
     if experts:
         state["experts"] = experts
+    if references:
+        state["references"] = references
+    if dataset_files:
+        state["dataset_files"] = dataset_files
     _atomic_write_json(_control_path(root, workspace, "thread", thread_id), state)
     if session_id:
         _atomic_write_json(
@@ -385,6 +393,15 @@ def turn_scope(
         inputs = list(dict.fromkeys(inputs + previous.get("inputs", [])))
     return {
         "scope_id": uuid.uuid4().hex,
+        **(
+            {
+                k: binding[k]
+                for k in ("dataset_versions", "reference_sources")
+                if binding.get(k)
+            }
+            if dispatch_prompt
+            else {}
+        ),
         **({"solar_selection": True} if solar else {}),
         **({"swarm_action": action} if action else {}),
         **({"swarm_command": True, "bot": bot} if command and action else {}),
@@ -567,6 +584,7 @@ def tool_denial(scope: dict, workspace: Path, tool: str) -> str:
                 "write_stdin",
                 "view_image",
                 "jw_evidence_review",
+                "jw_reference_read",
                 "jw_flare_table_audit",
                 "jw_flare_replay",
             }
