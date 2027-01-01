@@ -186,7 +186,8 @@ test("swarm results stay with their task across drawer sizes and a new comment i
       { branch_key: key, task_code: child.code, task_id: child.id, title: child.title, branch_state: "done" },
       { branch_key: "temporal_physics_fe", task_id: null, title: "前周物理特征回测", branch_state: "done" },
     ],
-    synthesis: { comparison_table: [
+    papers: [{ id: "R1", title: "回测设计", year: 2025, url: "https://example.org/study" }],
+    synthesis: { recommended_branch: "temporal_physics_fe", comparison_table: [
       { branch_key: "temporal_physics_fe", outcome: "neutral", verdict: "需要更多样本" },
       { branch_key: key, outcome: "negative", verdict: "H3 未成立", key_metrics: metrics, vs_baseline: "降 3.87%，未达 5% 门槛", statistical_note: "8/14 胜" },
     ] },
@@ -196,7 +197,16 @@ test("swarm results stay with their task across drawer sizes and a new comment i
   await page.goto(`/?view=tasks&taskId=${parent.id}`);
   const drawer = detail(page);
   const branch = drawer.getByRole("listitem").filter({ has: page.getByRole("button", { name: /稳健损失与区间校准/ }) });
-  for (const value of [key, "negative", "H3 未成立", metrics, "降 3.87%，未达 5% 门槛", "8/14 胜"]) {
+  await expect(branch).toHaveAttribute("data-branch-key", key);
+  await expect(branch).not.toContainText(/robust_loss|negative|推荐/);
+  const overview = drawer.getByRole("region", { name: "并行研究集群" });
+  const other = overview.getByRole("button", { name: /前周物理特征回测/ });
+  await expect(other).toBeDisabled();
+  await expect(other).toContainText("推荐");
+  await overview.getByText("参考文献").click();
+  await expect(overview.getByRole("link", { name: "回测设计" })).toHaveAttribute("href", "https://example.org/study");
+  await overview.getByText("参考文献").click();
+  for (const value of ["负向", "H3 未成立", metrics, "降 3.87%，未达 5% 门槛", "8/14 胜"]) {
     await expect(branch).toContainText(value);
   }
   await expect(branch).not.toContainText("需要更多样本");
@@ -210,6 +220,7 @@ test("swarm results stay with their task across drawer sizes and a new comment i
       .filter(node => node.clientWidth && (node.scrollWidth > node.clientWidth + 1 || node.scrollHeight > node.clientHeight + 1))
       .map(node => [node.tagName, node.className, node.scrollWidth - node.clientWidth, node.scrollHeight - node.clientHeight]));
     expect(clipped, `Branch overflow at ${width}px`).toEqual([]);
+    await screenshot(page, `swarm-metrics-${width}`);
   }
   const input = drawer.getByRole("textbox", { name: "添加评论" });
   await input.fill("保留 **38.771** 的完整精度。");
@@ -224,6 +235,25 @@ test("swarm results stay with their task across drawer sizes and a new comment i
   await expect(drawer).toBeInViewport({ ratio: 0.99 });
   await branch.getByRole("button").click();
   await expect(drawer.getByRole("heading", { name: child.title })).toBeVisible();
+});
+
+test("settled branches with an interruption are not reported as all completed", async ({ page }) => {
+  const backend = await mockTaskBackend(page);
+  const parent = taskFixture(4, "in_review");
+  parent.swarm = {
+    code: "SWARM-3", role: "parent", status: "awaiting_synthesis",
+    progress: { settled: 2, total: 2, done: 1, interrupted: 1 },
+    branches: [
+      { branch_key: "base", title: "基准模型", branch_state: "done" },
+      { branch_key: "other", title: "交叉验证", branch_state: "interrupted" },
+    ],
+  };
+  backend.tasks.push(parent);
+  await page.goto(`/?view=tasks&taskId=${parent.id}`);
+  const overview = detail(page).getByRole("region", { name: "并行研究集群" });
+  await expect(overview).toContainText("2/2 已结束");
+  await expect(overview.getByRole("button", { name: /交叉验证/ })).toContainText("已中断");
+  await expect(overview).not.toContainText(/推荐|2\/2 已完成/);
 });
 
 test("comment attachments follow the selected conversation", async ({ page }) => {

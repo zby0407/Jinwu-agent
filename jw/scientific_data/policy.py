@@ -7,10 +7,10 @@ so, no host outside the allowlist, no fetch beyond the budget.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from ipaddress import ip_address
+from math import isfinite
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -55,8 +55,39 @@ class AcquisitionPolicy:
     max_bytes: int = 50_000_000
     max_table_rows: int = 200_000
     user_agent: str = "jw-scientific-data/1.0"
-    timeout_seconds: float = 30.0
+    timeout_seconds: float = 300.0
     notes: Mapping[str, str] = field(default_factory=dict)
+    connect_timeout_seconds: float = 10.0
+    read_timeout_seconds: float = 30.0
+    max_retries: int = 2
+    retry_backoff_seconds: float = 0.5
+
+    def __post_init__(self) -> None:
+        for name in (
+            "max_sources",
+            "max_fetches",
+            "max_bytes",
+            "max_table_rows",
+            "max_retries",
+        ):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"{name} must be a nonnegative integer")
+        for name in (
+            "timeout_seconds",
+            "connect_timeout_seconds",
+            "read_timeout_seconds",
+            "retry_backoff_seconds",
+        ):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not isfinite(value)
+                or value < 0
+                or (value == 0 and name != "retry_backoff_seconds")
+            ):
+                raise ValueError(f"invalid {name}")
 
     @classmethod
     def from_contract(
@@ -66,12 +97,8 @@ class AcquisitionPolicy:
     ) -> AcquisitionPolicy:
         """Start from the contract budget so a run cannot exceed what was asked."""
         budget = (contract.budget if contract is not None else {}) or {}
-        timeout = budget.get("timeout_seconds", 30.0)
-        if (
-            type(timeout) not in (int, float)
-            or not math.isfinite(timeout)
-            or timeout <= 0
-        ):
+        timeout = budget.get("timeout_seconds", 300.0)
+        if type(timeout) not in (int, float) or not isfinite(timeout) or timeout <= 0:
             raise ValueError("timeout_seconds must be a positive finite number")
         max_bytes = budget.get("max_bytes", 50_000_000)
         if type(max_bytes) is not int or max_bytes < 0:
@@ -85,6 +112,14 @@ class AcquisitionPolicy:
             "timeout_seconds": timeout,
             "max_bytes": max_bytes,
         }
+        for name in (
+            "connect_timeout_seconds",
+            "read_timeout_seconds",
+            "max_retries",
+            "retry_backoff_seconds",
+        ):
+            if name in budget:
+                defaults[name] = budget[name]
         defaults.update(overrides)
         return cls(**defaults)
 
@@ -163,6 +198,10 @@ class AcquisitionPolicy:
             "max_table_rows": self.max_table_rows,
             "user_agent": self.user_agent,
             "timeout_seconds": self.timeout_seconds,
+            "connect_timeout_seconds": self.connect_timeout_seconds,
+            "read_timeout_seconds": self.read_timeout_seconds,
+            "max_retries": self.max_retries,
+            "retry_backoff_seconds": self.retry_backoff_seconds,
             "notes": dict(self.notes),
         }
 

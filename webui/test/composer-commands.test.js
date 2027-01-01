@@ -92,3 +92,16 @@ test("configured experts replace the default menu, including an empty list", asy
   assert.equal(hasExpertMention("@文献", roster), false);
   assert.deepEqual(projectExpertItems("", []), []);
 });
+
+test("object mentions work after Chinese text without matching mail or completed file quotes", async () => {
+  const { getComposerTrigger } = await loadComposerCommands();
+  for (const query of ["会话", "项目", "数据集", "SILSO", "solar-flares"]) {
+    const prefix = "请参考＠" + query;
+    assert.deepEqual(getComposerTrigger(prefix + " 之后", prefix.length), {
+      trigger: "@", start: 3, end: prefix.length, query,
+    });
+  }
+  for (const value of ["a@flares.org", "a＠project", '@"数据.csv"', "请参考@项目 "]) {
+    assert.equal(getComposerTrigger(value, value.length), null);
+  }
+});

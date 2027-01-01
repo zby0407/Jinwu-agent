@@ -51,23 +51,25 @@ export function SpeakerAvatar({ name }: { name: string }) {
 }
 
 export function ConversationSpeaker({
-  id, expert, label, children, actions,
+  id, expert, label, dispatch, children, actions,
 }: {
   id: string;
   expert?: string;
   label?: ReactNode;
+  dispatch?: ReactNode;
   children: ReactNode;
   actions?: ReactNode;
 }) {
-  const title = expert ? identity(expert)?.[0] ?? "协作专家" : "科研助手";
+  const name = expert ?? (dispatch ? "金乌 bot" : "金乌");
+  const title = expert ? identity(expert)?.[0] ?? "协作专家" : dispatch ?? "科研助手";
   return (
-    <div className="group-speaker" data-speaker={expert ?? "金乌"}>
+    <div className="group-speaker" data-speaker={name}>
       {expert
         ? <SpeakerAvatar name={expert} />
-        : <Image src="/jw-logo.jpg" width={36} height={36} className="group-portrait" alt="" />}
+        : <Image src="/jw-logo.jpg" width={36} height={36} className="group-portrait" alt="" unoptimized />}
       <div className="group-speech">
         <div className="group-byline">
-          <strong>{label ?? "金乌"}</strong>
+          <strong>{label ?? name}</strong>
           <span>{title}</span>
         </div>
         <ChatBubble id={id} group actionable={Boolean(actions)}>{children}</ChatBubble>

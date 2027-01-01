@@ -168,7 +168,9 @@ function sameActivityState(
   );
 }
 
-export function RealtimeActivityBridge() {
+export function RealtimeActivityBridge({ onTaskPresenceChange }: {
+  onTaskPresenceChange: (hasTasks: boolean) => void;
+}) {
   const {
     isLoading,
     interrupt,
@@ -199,6 +201,11 @@ export function RealtimeActivityBridge() {
     () => extractCodexSubAgentRuns(Array.isArray(codexItems) ? codexItems : []),
     [codexItems]
   );
+
+  const hasTasks = subAgentRuns.length > 0 || subAgents.length > 0;
+  useEffect(() => {
+    onTaskPresenceChange(hasTasks);
+  }, [hasTasks, onTaskPresenceChange]);
 
   const progressOperations = useMemo(
     () => (isLoading ? activeRunProgressList(runProgress) : []),

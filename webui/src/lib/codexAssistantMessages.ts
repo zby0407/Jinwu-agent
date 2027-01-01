@@ -1,5 +1,6 @@
 import type { ChatMessage as Message } from "@/lib/chatMessage";
 import type { ThreadMessageLike } from "@assistant-ui/react";
+import { parseTaskDispatch, taskDispatchText } from "./taskDispatch.ts";
 
 type CodexItem = Record<string, unknown>;
 type JsonObject = Record<string, unknown>;
@@ -569,10 +570,25 @@ export function codexItemsToThreadMessages(
     if (type === "userMessage") {
       flushTrace();
       groupChat = groupTurns.has(id);
+      const text = textFromUnknownContent(raw.content);
+      const dispatch = !botTrace && parseTaskDispatch(text);
+      if (dispatch) {
+        out.push({
+          id,
+          role: "assistant",
+          content: [{ type: "text", id, text: taskDispatchText(dispatch) }],
+          status: { type: "complete", reason: "stop" },
+          metadata: {
+            runId: typeof raw.turnId === "string" ? raw.turnId : undefined,
+            custom: { jwKind: "task-dispatch", dispatch },
+          },
+        });
+        continue;
+      }
       out.push({
         id,
         role: "user",
-        content: [{ type: "text", id, text: textFromUnknownContent(raw.content) }],
+        content: [{ type: "text", id, text }],
         ...(botTrace && typeof raw.turnId === "string" && { metadata: { runId: raw.turnId } }),
         ...(groupChat && { metadata: { custom: { groupChat: true } } }),
       });
@@ -596,8 +612,8 @@ export function codexItemsToThreadMessages(
           Boolean(activeRunId) &&
           typeof raw.turnId === "string" &&
           raw.turnId === activeRunId;
-        // Bot renders utterances from the ordered trace so tool boundaries
-        // stay intact both while streaming and when reloading a finished turn.
+        // Bot projects the latest progress from the same ordered trace used
+        // for its expandable history, both live and on reload.
         if (!botTrace && (inActiveTurn || (groupChat && raw.phase === "commentary"))) {
           flushTrace();
           out.push({

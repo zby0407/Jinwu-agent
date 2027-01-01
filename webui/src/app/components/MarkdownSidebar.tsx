@@ -34,7 +34,7 @@ export function SidebarBody({ children }: { children: ReactNode }) {
   const preview = useContext(MarkdownSidebar)?.preview;
   return <>
     <div className={preview ? "hidden" : "contents"}>{children}</div>
-    {preview && <div key={preview.id} data-markdown-preview className="min-h-0 flex-1">{preview.content}</div>}
+    {preview && <div key={preview.key} data-markdown-preview className="min-h-0 flex-1">{preview.content}</div>}
   </>;
 }
 

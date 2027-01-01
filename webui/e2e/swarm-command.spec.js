@@ -7,6 +7,19 @@ const highlight = page => page.locator("[data-jw-composer-command]");
 const send = page => page.getByRole("button", { name: "发送消息", exact: true });
 const quote = "/swarm 确认启动";
 
+const userCommand = page => page.locator("[data-jw-user-command]");
+
+async function expectCommand(page, text, command) {
+  const bubble = page.locator(".chat-user-message");
+  await expect(bubble).toHaveCount(1);
+  const mark = bubble.locator("[data-jw-user-command]");
+  await expect(mark).toBeVisible({ timeout: 5000 });
+  expect(await mark.textContent()).toBe(command);
+  expect(await bubble.locator("p").textContent()).toBe(text);
+  await expect(mark).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(mark).not.toHaveCSS("box-shadow", "none");
+}
+
 async function setup(page, bot) {
   const backend = await mockBotBackend(page, { messages: [{ role: "assistant", content: "可以先拟定方案，等你审核。" }] });
   await page.route(`**/be/api/codex/threads/${normalThreadId}`, route => route.fulfill({ json: {
@@ -52,6 +65,7 @@ for (const bot of [false, true]) {
     await input.press("Enter");
     await expect.poll(turns).toEqual([expect.objectContaining({ threadId: bot ? botThreadId : normalThreadId, text })]);
     await expect(mark).toHaveCount(0);
+    await expectCommand(page, text, "/swarm");
   });
 
   test(`${view} offers /swarm and completes without submitting until a task is entered`, async ({ page }) => {
@@ -89,8 +103,61 @@ for (const bot of [false, true]) {
     else await input.press("Enter");
     await expect.poll(turns).toEqual([expect.objectContaining({ threadId: bot ? botThreadId : normalThreadId, text })]);
     await expect(highlight(page)).toHaveCount(0);
+    await expectCommand(page, text, bot ? "/ swarm" : "/swarm");
+  });
+
+  test(`${view} keeps one highlighted command through acknowledgement and reload`, async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", { value: { writeText: text => { window.copied = text; } } });
+    });
+    await setup(page, bot);
+    await page.setViewportSize({ width: 390, height: 740 });
+    const threadId = bot ? botThreadId : normalThreadId;
+    const text = "/SWARM 确认启动\n  对比两种方法的误差，分别列出每种方法的适用条件和局限。";
+    const items = [];
+    await page.route(`**/be/api/codex/threads/${threadId}`, route => route.fulfill({
+      json: { thread: { threadId, kind: bot ? "bot" : "chat" }, items, messages: [], events: [], activeTurnId: null },
+    }));
+    let acknowledge;
+    const pending = new Promise(resolve => { acknowledge = resolve; });
+    const request = page.waitForRequest("**/be/api/codex/turns");
+    await page.route("**/be/api/codex/turns", async route => {
+      await pending;
+      items.push({ id: "user", type: "userMessage", turnId: "turn", content: [{ type: "text", text }] });
+      await route.fulfill({ json: { threadId, turnId: "turn" } });
+    });
+    await composer(page).fill(text);
+    await composer(page).press("Enter");
+    const waiting = page.getByText("等待确认…", { exact: true });
+    try {
+      expect((await request).postDataJSON()).toMatchObject({ threadId, text });
+      await expect(waiting).toBeVisible();
+      await expectCommand(page, text, "/SWARM");
+    } finally {
+      acknowledge();
+    }
+    await expect(waiting).toHaveCount(0);
+    await expectCommand(page, text, "/SWARM");
+    await page.reload();
+    await expectCommand(page, text, "/SWARM");
+    await page.locator(".chat-user-message").hover();
+    await page.getByRole("button", { name: "复制消息", exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.copied)).toBe(text);
   });
 }
+
+test("history preserves spaces and highlights only the first command", async ({ page }) => {
+  await setup(page, false);
+  const text = "  /  SwArM  对比两种方法\n  示例：/swarm 确认启动";
+  await page.route(`**/be/api/codex/threads/${normalThreadId}`, route => route.fulfill({
+    json: {
+      items: [{ id: "user", type: "userMessage", turnId: "turn", content: [{ type: "text", text }] }],
+      messages: [], events: [], activeTurnId: null,
+    },
+  }));
+  await page.reload();
+  await expectCommand(page, text, "/  SwArM");
+});
 
 test("editing a goal highlights just the command and sends only the committed objective", async ({ page }) => {
   const turns = await setup(page, false);
@@ -160,7 +227,7 @@ test("ordinary language, embedded examples and explicit confirmation keep their 
     items.push({ id: turnId, type: "userMessage", turnId, content: [{ type: "text", text }] });
     return route.fulfill({ json: { threadId: normalThreadId, turnId } });
   });
-  const messages = ["请提出两个创新点并行验证", "引用内容：\n> 普通段落\n\n/swarm 确认启动", "/swarm.md", "/swarm 确认启动"];
+  const messages = ["请提出两个创新点并行验证", "引用内容：\n> 普通段落\n\n/swarm 确认启动", "/swarm.md", "解释 /swarm", "/swarmX", "/swarm任务", "/inputs/swarm 文件", "/swarm 确认启动"];
   for (const [index, text] of messages.entries()) {
     await composer(page).fill(text);
     await composer(page).press("Enter");
@@ -170,6 +237,7 @@ test("ordinary language, embedded examples and explicit confirmation keep their 
       window.events.onmessage({ data: JSON.stringify({ seq: seq + 1, type: "turn.completed", turnId: item.turnId, status: "completed" }) });
     }, { item: items[index], seq: 2 * index + 1 });
     await expect(page.locator(".chat-user-message")).toHaveCount(index + 1);
+    await expect(userCommand(page)).toHaveCount(text === quote ? 1 : 0);
     await expect(page.getByText("等待确认…", { exact: true })).toHaveCount(0);
   }
 });
@@ -212,5 +280,7 @@ for (const command of [true, false]) {
     await expect(bubble.locator("blockquote")).toHaveText(quote);
     await expect(bubble.getByLabel("已发送附件")).toContainText(filename);
     await expect(bubble.locator("p")).toHaveText(text);
+    await expect(userCommand(page)).toHaveCount(command ? 1 : 0);
+    if (command) await expectCommand(page, text, "/ swarm");
   });
 }

@@ -18,6 +18,7 @@ import { MarkdownContent } from "@/app/components/MarkdownContent";
 import { FileOriginContext, MarkdownSidebar } from "@/app/hooks/useMarkdownSidebar";
 import { useMarkdownReading } from "@/app/hooks/useMarkdownReading";
 import { MarkdownReadingButton } from "./MarkdownSidebar";
+import { stripSwarmPrefix } from "@/lib/taskLink";
 import { isMarkdownFile } from "@/lib/fileLink";
 import { SelectionActionMenu } from "@/app/components/SelectionActionMenu";
 import { useQueryState } from "nuqs";
@@ -116,6 +117,7 @@ export const WorkspaceFileDialog = React.memo<{
   /** Render inside the current file browser instead of opening a modal. */
   inline?: boolean;
   linked?: boolean;
+  keepAfterAnnotation?: boolean;
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
 }>(({
@@ -129,11 +131,13 @@ export const WorkspaceFileDialog = React.memo<{
   sourceLabel,
   inline = false,
   linked = false,
+  keepAfterAnnotation = !linked,
   expanded = false,
   onExpandedChange,
 }) => {
   const [activeThreadId] = useQueryState("threadId");
   const threadId = previewThreadId ?? activeThreadId;
+  const previewId = React.useId();
   const previewRef = useRef<HTMLDivElement | null>(null);
   const [content, setContent] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -326,7 +330,7 @@ export const WorkspaceFileDialog = React.memo<{
       <PreviewSurface
         {...(inline
           ? {
-              id: linked ? "linked-file-preview" : "workspace-file-preview",
+              id: previewId,
               "data-markdown-fullscreen": reading.fullscreen || undefined,
               tabIndex: -1,
               "aria-label": `文件预览 ${path}`,
@@ -383,7 +387,7 @@ export const WorkspaceFileDialog = React.memo<{
                 aria-hidden="true"
               />
               <span className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-sm font-medium text-primary" title={path}>
-                {sourceLabel ? `${sourceLabel} · ${path}` : path}
+                {sourceLabel ? `${stripSwarmPrefix(sourceLabel)} · ${path}` : path}
               </span>
             </div>
             <div className="flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1">
@@ -591,7 +595,7 @@ export const WorkspaceFileDialog = React.memo<{
                 key={`${threadId}:${path}:${reloadKey}`}
                 containerRef={previewRef}
                 fileSource={{ threadId, path }}
-                onStaged={inline && !linked ? (reading.fullscreen ? reading.toggle : undefined) : onClose}
+                onStaged={inline && keepAfterAnnotation ? (reading.fullscreen ? reading.toggle : undefined) : onClose}
               />
             )}
             {showEditing ? (

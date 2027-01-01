@@ -236,7 +236,7 @@ export function SolarFullDiskViewer({
               type="button"
               onClick={() => onOpenAnnotation(effectiveType)}
               className="sm-key text-xs"
-              title={`批注与标签 ${meta.labelZh}`}
+              title={`批注 ${meta.labelZh}`}
             >
               <PencilLine className="size-3.5" aria-hidden="true" />
               <span>批注</span>

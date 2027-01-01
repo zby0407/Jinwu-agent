@@ -29,11 +29,9 @@ import {
   X,
 } from "@/components/kubai-icons";
 import {
-  ANNOTATION_CATEGORY_LABELS_ZH,
   RECORD_TYPE_LABELS_ZH,
   datasetExportUrl,
   fetchSolarDatasetDetail,
-  type SolarAnnotationCategory,
   type SolarObservationBookmark,
   type SolarRecordType,
   type SolarResearchDataset,
@@ -66,19 +64,6 @@ const RECORD_TYPE_OPTIONS: SolarRecordType[] = [
   "telemetry",
   "daily_snapshot",
 ];
-
-const CATEGORY_BADGE_CLASS: Record<SolarAnnotationCategory, string> = {
-  observation:
-    "border-sky-500/30 bg-sky-500/10 text-sky-700 dark:border-sky-400/30 dark:bg-sky-400/15 dark:text-sky-300",
-  hypothesis:
-    "border-violet-500/30 bg-violet-500/10 text-violet-700 dark:border-violet-400/30 dark:bg-violet-400/15 dark:text-violet-300",
-  anomaly:
-    "border-amber-500/35 bg-amber-500/12 text-amber-800 dark:border-amber-400/30 dark:bg-amber-400/15 dark:text-amber-300",
-  measurement:
-    "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-400/15 dark:text-emerald-300",
-  todo:
-    "border-rose-500/30 bg-rose-500/10 text-rose-700 dark:border-rose-400/30 dark:bg-rose-400/15 dark:text-rose-300",
-};
 
 const PRESET_RESEARCH_PROMPTS: string[] = [
   "综合分析该数据集的磁场复杂度演化与耀斑触发前兆特征",
@@ -533,14 +518,11 @@ export function SolarCollectionsView({
 
                           {b.annotations.length > 0 && (
                             <div className="space-y-1 border-l-2 border-amber-500/35 pl-2.5 pt-0.5">
-                              {b.annotations.slice(0, 2).map((ann) => (
+                              {b.annotations.slice(-2).reverse().map((ann) => (
                                 <p
                                   key={ann.id}
                                   className="line-clamp-1 text-[11px] text-muted-foreground"
                                 >
-                                  <span className="font-semibold text-foreground">
-                                    【{ANNOTATION_CATEGORY_LABELS_ZH[ann.category] ?? ann.category}】
-                                  </span>
                                   {ann.text}
                                 </p>
                               ))}
@@ -570,7 +552,7 @@ export function SolarCollectionsView({
                           className="sm-key text-xs"
                         >
                           <PencilLine className="size-3.5" aria-hidden="true" />
-                          批注与标签
+                          批注
                         </button>
                         <button
                           type="button"
@@ -602,7 +584,7 @@ export function SolarCollectionsView({
               <p className="max-w-md">
                 {bookmarks.length === 0
                   ? "可在多波段总览、全日面检视、活动区表格、日冕洞、SWPC 事件或遥测曲线中点击星标收藏并添加批注。"
-                  : "尝试清除搜索词或切换类型、标签筛选条件。"}
+                  : "试试其他关键词，或清除筛选条件。"}
               </p>
               {bookmarks.length === 0 ? (
                 <button type="button" onClick={onBackToGrid} className="sm-key mt-1">
@@ -878,7 +860,7 @@ export function SolarCollectionsView({
                     </div>
                   </div>
                   <div className="sm-chassis sm-kpi-card">
-                    <div className="text-[11px] text-muted-foreground">结构化批注</div>
+                    <div className="text-[11px] text-muted-foreground">批注</div>
                     <div className="mt-0.5 font-mono text-base font-bold text-foreground">
                       {datasetDetail.annotation_count}
                     </div>
@@ -938,7 +920,7 @@ export function SolarCollectionsView({
                     金乌科研对话联动分析
                   </h4>
                   <span className="text-[11px] text-muted-foreground">
-                    自动注入数据集目录、样本清单与结构化批注上下文
+                    将数据集、观测记录和批注带到新对话
                   </span>
                 </div>
 
@@ -1067,16 +1049,6 @@ export function SolarCollectionsView({
                                   {rec.annotations.map((ann) => (
                                     <li key={ann.id} className="space-y-0.5">
                                       <div className="flex flex-wrap items-center gap-1.5">
-                                        <span
-                                          className={cn(
-                                            "rounded border px-1.5 py-0.5 text-[10px] font-semibold",
-                                            CATEGORY_BADGE_CLASS[ann.category] ??
-                                              CATEGORY_BADGE_CLASS.observation
-                                          )}
-                                        >
-                                          {ANNOTATION_CATEGORY_LABELS_ZH[ann.category] ??
-                                            ann.category}
-                                        </span>
                                         {ann.tags.map((t) => (
                                           <span
                                             key={t}

@@ -296,6 +296,8 @@ async function installProjectHomeBackend(page, { configured = false, empty = fal
           threadId: threads[0].id,
           thread: { projectId: "flare-lab" },
           items: empty ? [] : [
+            { id: "dispatch", type: "userMessage", content: "请处理以下任务，并把进度和最终结果写回任务卡片。\n\n任务上下文 JSON\n" +
+              JSON.stringify({ task_id: "task", dispatch_id: "dispatch", code: "TASK-6", title: "核对评估协议", description: "检查时间窗口。", instructions: "" }) },
             { id: "m1", type: "userMessage", content: [{ type: "text", text: "如何选择评估窗口？" }] },
             { id: "m2", type: "commandExecution", command: "工具调用详情" },
             { id: "m3", type: "agentMessage", phase: "final_answer", text: "统一使用 24 小时窗口" },
@@ -393,6 +395,59 @@ async function openProject(page) {
   await expect(home.getByLabel("课题新会话")).toBeVisible();
   return home;
 }
+
+test("会话标题前的项目名指向会话所属课题，忽略地址里上次选过的项目", async ({ page }) => {
+  await installProjectHomeBackend(page);
+  const threadId = "00000000-0000-4000-8000-000000000101";
+  await page.goto(`/?projectId=default&threadId=${threadId}`);
+  const title = page.locator(".chat-thread-title");
+  const project = title.getByRole("link", { name: "耀斑预报" });
+  await expect(title).toHaveText(/耀斑预报\s*\/\s*AR 13842 统计分析/);
+  await expect(title.getByRole("heading")).toHaveText("AR 13842 统计分析");
+  await expect(title.getByRole("heading")).toHaveCSS("font-size", await project.evaluate(el => getComputedStyle(el).fontSize));
+  await expect(project).toHaveAttribute("href", "/?view=project&projectId=flare-lab");
+  await project.click();
+  await expect(page).toHaveURL(/view=project/);
+  await expect(page).toHaveURL(/projectId=flare-lab/);
+  await expect(page.getByRole("main", { name: "课题主页" }).getByRole("heading", { name: "耀斑预报" })).toBeVisible();
+});
+
+test("会话标题与左栏一致，保留任务编号并隐藏分支标记", async ({ page }) => {
+  await installProjectHomeBackend(page);
+  const id = "00000000-0000-4000-8000-000000000101";
+  const title = "TASK-12 [SWARM-2·median_branch] 中位数分支：末项改值后的稳健性检验";
+  const expected = "TASK-12 中位数分支：末项改值后的稳健性检验";
+  await page.route("**/be/api/codex/threads/list*", route => route.fulfill({ json: {
+    threads: [{ id, title, cwd: "/workspace/projects/flare-lab/runs/test" }],
+  } }));
+  await page.goto(`/?threadId=${id}`);
+  await expect(page.locator('.thread-list-open[aria-current="true"] .thread-list-title')).toHaveText(expected);
+  const header = page.locator(".chat-thread-title");
+  await expect(header.getByRole("link", { name: "耀斑预报" })).toBeVisible();
+  await expect(header.getByRole("heading")).toHaveText(expected);
+  await expect(header.getByRole("heading")).toHaveAttribute("title", expected);
+});
+
+test("窄屏长项目名和长标题各自截断，工作区开关仍可用", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 760 });
+  await installProjectHomeBackend(page);
+  const id = "00000000-0000-4000-8000-000000000101";
+  const name = "太阳物理跨年度多波段耀斑观测与预报评估";
+  const title = "跨年度活动区多波段观测结果和预报模型误差对比分析";
+  await page.route("**/api/projects", route => route.fulfill({ json: { projects: [{ id: "flare-lab", name }] } }));
+  await page.route("**/be/api/codex/threads/list*", route => route.fulfill({ json: { threads: [{ id, title }] } }));
+  await page.route("**/api/workspace?*", route => route.fulfill({ json: { dir: "/workspace/projects/flare-lab/runs/test" } }));
+  await page.goto(`/?threadId=${id}`);
+  const header = page.locator(".chat-thread-title");
+  for (const item of [header.getByRole("link", { name }), header.getByRole("heading", { name: title })]) {
+    await expect(item).toBeInViewport();
+    expect(await item.evaluate(el => el.clientWidth > 0 && el.scrollWidth > el.clientWidth)).toBe(true);
+  }
+  await page.getByTestId("workspace-sidebar-toggle").click();
+  await expect(page.getByRole("tab", { name: "新标签页" })).toBeVisible();
+  await page.getByRole("tabpanel", { name: "新标签页" }).getByRole("button", { name: "任务", exact: true }).click();
+  await expect(page.getByRole("tab", { name: "任务" })).toBeVisible();
+});
 
 test("右侧课题资源保持原位，左栏输入框上滑吸顶后仍能滚动最近会话", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 700 });
@@ -580,7 +635,9 @@ test("连续拖入成果和已有会话，去重、删除、再拖入后发送�
   expect(bindings.every(binding => binding.projectId === "flare-lab" && binding.threadId === turns[0].threadId)).toBe(true);
   expect(uploads[0].files).toHaveLength(2);
   const [transcript, original] = uploads[0].files;
-  expect(transcript.text).toContain("如何选择评估窗口？");
+  expect(transcript.text).toContain("## 金乌 bot\n\nTASK-6 核对评估协议");
+  expect(transcript.text).not.toContain("任务上下文 JSON");
+  expect(transcript.text).toContain("## 用户\n\n如何选择评估窗口？");
   expect(transcript.text).toContain("统一使用 24 小时窗口");
   expect(transcript.text).not.toContain("工具调用详情");
   expect(original.text).toContain("0.782");
@@ -689,6 +746,7 @@ test("课题首条消息可以按顺序点名多位专家，直接在当前会�
   await expect(home.getByText(/作战室/)).toHaveCount(0);
   const input = home.getByLabel("课题新会话");
   await input.fill("@");
+  await home.getByRole("group", { name: "引用类型" }).getByRole("button", { name: "专家" }).click();
   await expect(home.getByRole("option")).toHaveCount(7);
   await expect(home.getByRole("option", { name: /@Excelidraw/ })).toBeVisible();
   await input.press("Escape");
@@ -716,7 +774,7 @@ test("课题首条消息可以按顺序点名多位专家，直接在当前会�
 test("未绑定课题的历史对话默认支持点名，直接在原对话发送", async ({ page }) => {
   const { turns } = await installProjectHomeBackend(page, { configured: true });
   const threadId = "00000000-0000-4000-8000-000000000101";
-  await page.route("**/be/api/codex/threads/list", route => route.fulfill({ json: {
+  await page.route("**/be/api/codex/threads/list*", route => route.fulfill({ json: {
     threads: [{ id: threadId, title: "历史对话", status: "idle", cwd: "/workspace/legacy" }],
   } }));
   await page.route("**/be/api/codex/threads/" + threadId, route => route.fulfill({ json: {
@@ -733,6 +791,8 @@ test("未绑定课题的历史对话默认支持点名，直接在原对话发�
     mentions: [{ name: "统计顾问", alias: "custom-1", description: "核对样本统计" }],
   } }));
   await page.goto("/?threadId=" + threadId);
+  await expect(page.locator(".chat-thread-title")).toHaveText("历史对话");
+  await expect(page.locator(".chat-thread-title").getByRole("link")).toHaveCount(0);
   const input = page.getByRole("textbox", { name: "消息", exact: true });
   await expect(input).toHaveAttribute("placeholder", /邀请专家/);
   await input.fill("@");
@@ -778,6 +838,7 @@ test("课题首条消息按设置中启用的名单点名", async ({ page }) => 
   const home = await openProject(page);
   const input = home.getByLabel("课题新会话");
   await input.fill("@");
+  await home.getByRole("group", { name: "引用类型" }).getByRole("button", { name: "专家" }).click();
   await expect(home.getByRole("option")).toHaveCount(1);
   await home.getByRole("option", { name: /@统计顾问/ }).click();
   await expect(input).toHaveValue("@统计顾问 ");
@@ -791,4 +852,19 @@ test("课题白板入口与选区草稿都跟随当前课题，草稿不会自�
   await expect(home.getByLabel("课题新会话")).toHaveValue(/白板.*peak,stroke-1/);
   await expect(page).not.toHaveURL(/board=/);
   expect(turns).toHaveLength(0);
+});
+
+test("课题首页通过 @ 引用已有会话，首条消息保留原项目和所选会话", async ({ page }) => {
+  const { bindings, turns } = await installProjectHomeBackend(page, { configured: true });
+  const home = await openProject(page);
+  const input = home.getByLabel("课题新会话");
+  await input.fill("复核@13842");
+  await home.getByRole("option", { name: /AR 13842/ }).click();
+  await expect(input).toHaveValue("复核");
+  await expect(home.getByRole("list", { name: "引用对象" })).toContainText("AR 13842");
+  await input.press("Enter");
+  await expect.poll(() => turns.length).toBe(1);
+  expect(bindings[0].projectId).toBe("flare-lab");
+  expect(turns[0].text).toContain("复核\n\n引用内容：\n> 对象引用：");
+  expect(turns[0].text).toContain('"id":"00000000-0000-4000-8000-000000000101"');
 });

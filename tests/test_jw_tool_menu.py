@@ -37,11 +37,13 @@ async def test_effective_catalog(monkeypatch, compat, subscription):
     agent_visible = raw - set(agent[key])
     bot_visible = set(bot["mcp_servers.jw.enabled_tools"]) - set(disabled)
     assert agent_visible == raw - hidden - set(menu.MANAGEMENT)
-    assert bot_visible == {n for n in raw - hidden if n.startswith("jw_bot_")}
+    assert bot_visible == {n for n in raw - hidden if n.startswith("jw_bot_")} | {
+        "jw_reference_read"
+    }
     assert set(menu.RESEARCH + menu.WORKER) <= agent_visible
     assert (
         agent_visible & bot_visible
-        == (set(menu.SWARM) | {"jw_bot_swarm_status"}) - hidden
+        == (set(menu.SWARM) | {"jw_bot_swarm_status", "jw_reference_read"}) - hidden
     )
 
 
@@ -125,6 +127,8 @@ async def test_session_role_preserves_workspace_permissions(monkeypatch, tmp_pat
             and "jw_bot_task_create" not in context
         )
         assert ("jw_bot_swarm_synthesize" in context) == bool(notice)
+        assert "执行中默认静默" in context and "需要用户决策" in context
+        assert ("以上操作不逐步播报" in context) == bool(notice)
 
 
 async def test_combined_task_and_swarm_queries_keep_caller_checks(

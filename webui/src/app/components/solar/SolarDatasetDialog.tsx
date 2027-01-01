@@ -15,7 +15,6 @@ import {
 } from "@/components/kubai-icons";
 import {
   RECORD_TYPE_LABELS_ZH,
-  SOLAR_PRESET_TAGS,
   createSolarDataset,
   updateSolarDataset,
   type SolarObservationBookmark,
@@ -37,28 +36,24 @@ const RESEARCH_TEMPLATES: {
   label: string;
   goal: string;
   description: string;
-  tags: string[];
 }[] = [
   {
     label: "耀斑前兆磁场演化对比",
     goal: "对比分析目标活动区在强耀斑爆发前后的光球磁场复杂度（βγδ 演化、磁通浮现与磁剪切增强）与极紫外增亮前兆特征。",
     description:
       "收录爆发前兆阶段与峰值阶段的多波段磁图、AIA 高温通道图像及 SWPC X 射线事件记录，用于强耀斑触发机制与前兆判据研究。",
-    tags: ["强耀斑候选", "βγδ复杂磁场", "磁剪切演化"],
   },
   {
     label: "多波段活动区演化分析",
     goal: "追踪活动区从光球（HMI/MDI 连续谱与磁图）经色球（Hα/304 Å）至日冕（AIA 171/193/94 Å）的跨大气层耦合演化过程。",
     description:
       "整合同一活动区跨日期的多波段观测图像与定量批注，梳理黑子群面积、黑子数与日冕环系重构之间的时序演化。",
-    tags: ["磁通浮现", "暗条活动", "事件对比样本"],
   },
   {
     label: "冕洞与高速太阳风关联分析",
     goal: "评估日冕洞面积、磁通密度及中心位置与随后到达地球轨道的 ACE 高速太阳风流及地磁扰动之间的定量对应关系。",
     description:
       "汇总 CHIMERA 日冕洞分割参数与 ACE 等离子体/行星际磁场遥测样本，支持重现性高速流与共转相互作用区分析。",
-    tags: ["日冕洞高速流", "事件对比样本"],
   },
 ];
 
@@ -149,6 +144,7 @@ export function SolarDatasetDialog({
         b.coronal_hole ?? "",
         b.event_id ?? "",
         b.note,
+        b.annotations.map((ann) => ann.text).join(" "),
         b.tags.join(" "),
         RECORD_TYPE_LABELS_ZH[b.record_type] ?? "",
       ]
@@ -185,14 +181,7 @@ export function SolarDatasetDialog({
   const handleApplyTemplate = (tpl: (typeof RESEARCH_TEMPLATES)[number]) => {
     setResearchGoal(tpl.goal);
     if (!description.trim()) setDescription(tpl.description);
-    setTags((prev) => uniqueTags([...prev, ...tpl.tags]));
     if (!name.trim()) setName(tpl.label);
-  };
-
-  const handleToggleTag = (tag: string) => {
-    setTags((prev) =>
-      prev.includes(tag) ? prev.filter((item) => item !== tag) : [...prev, tag]
-    );
   };
 
   const handleAddCustomTags = () => {
@@ -372,7 +361,7 @@ export function SolarDatasetDialog({
                       #{t}
                       <button
                         type="button"
-                        onClick={() => handleToggleTag(t)}
+                        onClick={() => setTags((prev) => prev.filter((item) => item !== t))}
                         aria-label={`移除标签 ${t}`}
                         className="rounded p-0.5 hover:bg-sky-500/20"
                       >
@@ -382,29 +371,6 @@ export function SolarDatasetDialog({
                   ))}
                 </div>
               )}
-
-              <div className="flex flex-wrap gap-1">
-                {SOLAR_PRESET_TAGS.map((preset) => {
-                  const active = tags.includes(preset);
-                  return (
-                    <button
-                      key={preset}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => handleToggleTag(preset)}
-                      className={cn(
-                        "rounded-md border px-2 py-0.5 text-[11px] transition-colors",
-                        active
-                          ? "border-sky-600/45 bg-sky-600/15 font-semibold text-sky-800 dark:border-sky-400/45 dark:bg-sky-400/20 dark:text-sky-200"
-                          : "border-border/70 bg-background/70 text-muted-foreground hover:text-foreground"
-                      )}
-                    >
-                      {active ? "✓ " : "+ "}
-                      {preset}
-                    </button>
-                  );
-                })}
-              </div>
 
               <div className="flex items-center gap-1.5">
                 <input
@@ -463,7 +429,7 @@ export function SolarDatasetDialog({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="按标题、日期、NOAA 活动区号、波段或标签筛选收藏记录…"
+                  placeholder="搜索标题、日期、活动区、波段、备注或批注…"
                   aria-label="筛选收藏记录"
                   className="sm-input w-full pl-8 pr-3 text-xs"
                 />

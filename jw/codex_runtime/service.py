@@ -29,6 +29,8 @@ from .chatgpt import CHATGPT, ChatGPTSession, require_local_chat
 from .client import CodexAppServerClient, CodexRpcError
 from .hook import _bot_instructions, _update_research_question
 from .network import requested_network as _user_requested_network_access
+from .object_mentions import prepare_datasets, resolve_mentions, split_mentions
+from .reference_reader import missing_reads, new_access
 from . import agent_settings, expert_dispatch
 from .project_experts import collaboration, network_request
 from .tool_menu import progressive_enabled, thread_tools
@@ -47,6 +49,14 @@ from .research_control import save_scope, turn_scope
 
 class CodexRuntimeError(RuntimeError):
     pass
+
+
+class ReferenceReadError(CodexRuntimeError):
+    """A selected conversation or project cannot supply original material."""
+
+
+class DatasetReadError(CodexRuntimeError):
+    """A selected dataset could not be verified before the model started."""
 
 
 MIN_AUTO_COMPACT_TOKENS = 32_000
@@ -204,6 +214,7 @@ class CodexRuntimeService:
         self._subscribers: dict[str, set[asyncio.Queue[dict[str, Any]]]] = {}
         self._active_turns: dict[str, str] = {}
         self._starting_turns: set[str] = set()
+        self._reference_checks: dict[str, dict] = {}
         self.configuring = False
         self._opening_threads: set[str] = set()
         self._turn_completion_waiters: dict[tuple[str, str], asyncio.Event] = {}
@@ -821,7 +832,20 @@ class CodexRuntimeService:
                 "金乌运行代码已更新，请先重启后端以加载最新研究指令。"
             )
         workspace = Path(cwd).expanduser().resolve()
-        previous = self._threads.get(thread_id, {}).get("researchScope", {})
+        # Keep the compact selection for display/replay. Scope and consent must
+        # depend on the question alone, never a title or a previous conversation.
+        display_text = text
+        current = self._threads.get(thread_id, {})
+        # An edit or a regenerated answer replays a user message as the first
+        # turn of its fork. Scheduled tasks and agent wakeups cannot attach chats.
+        replay = not current.get("turnInputs") and (
+            (current.get("branch") or {}).get("kind") == "edit"
+            or current.get("regeneration")
+        )
+        mentions = []
+        if user_input or (replay and not research_followup):
+            text, mentions = split_mentions(text)
+        previous = current.get("researchScope", {})
         try:
             command = swarm_command(text) if user_input else None
             if research_followup:
@@ -868,6 +892,54 @@ class CodexRuntimeService:
                     scope["flare_study"] = study.name if study else None
         except (ValueError, OSError, sqlite3.Error) as exc:
             raise CodexRuntimeError(f"无法确认当前任务授权：{exc}") from exc
+        versions = {} if research_followup else scope.get("dataset_versions") or {}
+        if versions:
+            # Only a validated task dispatch can supply these version pins.
+            mentions = [
+                {"kind": "dataset", "id": key, "title": key} for key in versions
+            ]
+        sources = {} if research_followup else scope.get("reference_sources") or {}
+        for source in sources:
+            kind, _, key = source.partition(":")
+            mentions.append({"kind": kind, "id": key, "title": key})
+        datasets = {}
+        references = None
+        if mentions:
+            try:
+                datasets = await asyncio.to_thread(
+                    prepare_datasets, mentions, text, versions
+                )
+            except (ValueError, OSError) as exc:
+                raise DatasetReadError(str(exc)) from exc
+            if any(r["kind"] != "dataset" for r in mentions):
+                from .research_control import tool_denial
+
+                if scope.get("retired") or tool_denial(
+                    scope, workspace, "jw_reference_read"
+                ):
+                    raise ReferenceReadError(
+                        "当前任务模式不允许读取会话或项目资料，请在普通对话中引用。"
+                    )
+                references = new_access(text)
+            try:
+                evidence, warnings = await asyncio.to_thread(
+                    resolve_mentions,
+                    mentions,
+                    thread_id,
+                    dict(self._threads),
+                    dict(self._items),
+                    datasets=datasets,
+                    access=references,
+                    question=scope.get("goal", text) if sources else text,
+                )
+            except (ValueError, OSError, sqlite3.Error) as exc:
+                raise ReferenceReadError(str(exc)) from exc
+            if references and sources:
+                for source, required in sources.items():
+                    targets = references["required"][source]
+                    references["required"][source] = list(
+                        dict.fromkeys([*required, *targets])
+                    )
         if thread_id in self._active_turns:
             raise CodexRuntimeError("This thread already has an active turn.")
         record = await self.ensure_thread(
@@ -930,9 +1002,12 @@ class CodexRuntimeService:
             else None
         )
         names = experts["names"] if experts else []
-        display_text, prompt_text, mention_warnings = resolve_file_mentions(
+        _, prompt_text, mention_warnings = resolve_file_mentions(
             text, cwd, **({"experts": names} if names else {})
         )
+        if mentions:
+            prompt_text += evidence
+            mention_warnings.extend(warnings)
         request = network_request(text, experts["roles"]) if names else command or text
         try:
             # UserPromptSubmit performs the full runtime/memory/Wiki context
@@ -995,6 +1070,12 @@ class CodexRuntimeService:
                 question=scope.get("goal") or text,
                 request=command or text,
                 uploads=scope.get("inputs") or uploaded_paths(text),
+                references=references,
+                dataset_files={
+                    key: row["raw_data"]
+                    for key, row in datasets.items()
+                    if "raw_data" in row
+                },
                 experts=experts,
             )
 
@@ -1008,6 +1089,9 @@ class CodexRuntimeService:
             return await client.request("turn/start", params, timeout=30)
 
         await asyncio.to_thread(bind_turn)
+        self._reference_checks.pop(thread_id, None)
+        if references and references["required"]:
+            self._reference_checks[thread_id] = references
         if (scope or previous) and not (
             scope.get("swarm_action") and scope.get("mode") == "notification"
         ):
@@ -1035,6 +1119,7 @@ class CodexRuntimeService:
                 response = await start_bound_turn()
         except (CodexRpcError, CodexRuntimeError) as exc:
             record.pop("pendingTurnInput", None)
+            self._reference_checks.pop(thread_id, None)
             write_review(
                 cwd,
                 {
@@ -1073,7 +1158,7 @@ class CodexRuntimeService:
         record.pop("pendingTurnInput", None)
         self._append_event(thread_id, {"type": "turn.started", "turnId": turn_id})
         self._save_state()
-        if scope.get("mode") == "schedule" and self._save_dirty:
+        if (references or scope.get("mode") == "schedule") and self._save_dirty:
             await asyncio.to_thread(
                 self._write_state_payload, self._build_state_payload()
             )
@@ -3127,6 +3212,15 @@ class CodexRuntimeService:
                 },
             )
 
+    def _pending_references(self, thread_id: str) -> list[str]:
+        access = self._reference_checks.get(thread_id)
+        if not access:
+            return []
+        pending = missing_reads(self.state_dir, thread_id, access)
+        if not pending:
+            self._reference_checks.pop(thread_id, None)
+        return pending
+
     async def _handle_notification(self, method: str, params: dict[str, Any]) -> None:
         codex_thread_id = params.get("threadId")
         if not isinstance(codex_thread_id, str):
@@ -3137,6 +3231,21 @@ class CodexRuntimeService:
         turn_id = (
             params.get("turnId") if isinstance(params.get("turnId"), str) else None
         )
+
+        # Stop hooks run after the model has already streamed its answer. Keep
+        # unverified text out of the live chat, replay log and future references.
+        if jw_thread_id in self._reference_checks and (
+            method == "item/agentMessage/delta"
+            or (
+                method in {"item/started", "item/completed"}
+                and isinstance(params.get("item"), dict)
+                and params["item"].get("type") == "agentMessage"
+            )
+        ):
+            if method == "item/agentMessage/delta":
+                return
+            if self._pending_references(jw_thread_id):
+                return
 
         if method in {"item/started", "item/completed"}:
             item = params.get("item")
@@ -3439,6 +3548,19 @@ class CodexRuntimeService:
                         )
             turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
             completed_turn = str(turn.get("id") or turn_id or "")
+            if turn.get("status") == "completed" and (
+                missing := self._pending_references(jw_thread_id)
+            ):
+                turn = {
+                    **turn,
+                    "status": "failed",
+                    "error": {
+                        "message": "未能读取所需原文或原始文件，已停止作答。请检查"
+                        + "、".join(missing)
+                        + "。"
+                    },
+                }
+            self._reference_checks.pop(jw_thread_id, None)
             if self._active_turns.get(jw_thread_id) == completed_turn:
                 self._active_turns.pop(jw_thread_id, None)
             record = self._threads.get(jw_thread_id)

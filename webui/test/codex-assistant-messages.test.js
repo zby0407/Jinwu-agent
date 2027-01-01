@@ -1,21 +1,66 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
 import test from "node:test";
-import ts from "typescript";
 
 async function loadConverter() {
-  const source = fs.readFileSync(
-    new URL("../src/lib/codexAssistantMessages.ts", import.meta.url),
-    "utf8"
-  );
-  const output = ts.transpileModule(source, {
-    compilerOptions: {
-      module: ts.ModuleKind.ESNext,
-      target: ts.ScriptTarget.ES2022,
-    },
-  }).outputText;
-  return import(`data:text/javascript;base64,${Buffer.from(output).toString("base64")}`);
+  return import("../src/lib/codexAssistantMessages.ts");
 }
+
+const taskHeader = "请处理以下任务，并把进度和最终结果写回任务卡片。\n\n任务上下文 JSON\n";
+const dispatch = {
+  task_id: "task-id", code: "TASK-12", dispatch_id: "run-id", workspace: "/private/run",
+  title: "[SWARM-2·median] 计算中位数",
+  description: [
+    "# 并行研究集群 SWARM-2 — 分支 `median`", "",
+    "**研究总目标**：比较 {2, 4, 6} 的统计量。", "**本分支题目**：计算中位数",
+    "**所属课题**：`default`（完整课题章程与置顶基准由运行环境按会话冻结前缀自动注入）",
+    "**探索角度**：只算中位数。", "", "## 交付", "- 说明差值方向。",
+  ].join("\n"),
+  instructions: "本任务是并行研究集群 SWARM-2 的分支 `median`。请附上计算过程。",
+  network: false, inputs: ["inputs/数据.csv"], project_context_digest: "internal-digest",
+};
+
+test("a dispatch opens a turn as 金乌 bot and keeps only the readable task in copies and references", async () => {
+  const { codexItemsToThreadMessages } = await loadConverter();
+  const prompt = taskHeader + JSON.stringify(dispatch, null, 2) + "\n\n请先调用 jw_task_get 读取最新任务。";
+  const items = [
+    { type: "userMessage", id: "u", turnId: "run", content: [{ type: "text", text: prompt }] },
+    { type: "commandExecution", id: "c", command: "check" },
+    { type: "agentMessage", id: "a", phase: "final_answer", text: "已完成" },
+    { type: "userMessage", id: "next", content: "再核对一次" },
+  ];
+  for (const runId of ["run", null]) {
+    const [first, trace, answer, next] = codexItemsToThreadMessages(items, [], runId);
+    assert.equal(first.role, "assistant");
+    assert.equal(first.metadata.custom.jwKind, "task-dispatch");
+    assert.equal(first.metadata.custom.dispatch.taskId, "task-id");
+    assert.equal(first.status.type, "complete");
+    const text = first.content[0].text;
+    assert.match(text, /^TASK-12 计算中位数\n\nSWARM-2 · 课题 default · 离线执行/);
+    assert.match(text, /数据\.csv/);
+    assert.match(text, /\{2, 4, 6\} 的统计量。\n\n\*\*探索角度/);
+    assert.match(text, /说明差值方向。\n\n## 派发要求\n\n请附上计算过程。/);
+    assert.doesNotMatch(text, /task-id|run-id|private|digest|任务上下文|jw_task|本分支题目|median|自动注入/);
+    assert.equal(trace.metadata.custom.jwKind, "codex-trace");
+    assert.equal(answer.content[0].text, "已完成");
+    assert.equal(next.role, "user");
+    assert.equal(items[0].content[0].text, prompt);
+  }
+});
+
+test("only valid dispatch envelopes change speaker, leaving ordinary JSON and examples editable", async () => {
+  const { codexItemsToThreadMessages } = await loadConverter();
+  const ordinary = { ...dispatch, title: "核对数据", description: "原样保留\n\n## 实验", instructions: "", network: true };
+  const json = JSON.stringify(ordinary);
+  const convert = text => codexItemsToThreadMessages([{ type: "userMessage", id: "u", content: text }])[0];
+  const task = convert((taskHeader + json).replaceAll("\n", "\r\n")).metadata.custom.dispatch;
+  assert.equal(task.body, ordinary.description);
+  assert.equal(task.context, "允许联网");
+  for (const text of [json, "看看这个示例\n" + taskHeader + json, taskHeader + "{", taskHeader + "null",
+    taskHeader + JSON.stringify({ ...ordinary, dispatch_id: null }), taskHeader + json + "\n我想改一下"]) {
+    assert.equal(convert(text).role, "user");
+    assert.equal(convert(text).content[0].text, text);
+  }
+});
 
 test("groups consecutive Codex execution items into one assistant trace message", async () => {
   const { codexItemsToThreadMessages } = await loadConverter();

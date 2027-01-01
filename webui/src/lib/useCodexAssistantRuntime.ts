@@ -58,7 +58,7 @@ export function useCodexAssistantRuntime({
     },
   ] : history, [history, outgoing]);
 
-  return useExternalStoreRuntime<ThreadMessageLike>({
+  const runtime = useExternalStoreRuntime<ThreadMessageLike>({
     messages: threadMessages,
     convertMessage,
     isRunning: isLoading,
@@ -71,4 +71,5 @@ export function useCodexAssistantRuntime({
     },
     onCancel: onCancel ? async () => { await onCancel(); } : undefined,
   });
+  return { runtime, history, threadMessages };
 }

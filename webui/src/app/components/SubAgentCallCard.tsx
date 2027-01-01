@@ -1,5 +1,6 @@
 "use client";
 
+import { ArtifactLinks } from "./artifacts/ConversationArtifacts";
 import React, { useEffect, useId, useRef, useState } from "react";
 import { ArrowUpRight, ChevronDown, CircleAlert, CornerUpLeft } from "@/components/kubai-icons";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
@@ -167,6 +168,7 @@ function ExpertMessage({
       >
         {expanded && content && !running && <div className="mb-1 text-xs text-muted-foreground">返回结果</div>}
         {content && <ExpertReply text={content} threadId={threadId} />}
+        <ArtifactLinks anchor={run.id} />
         {running && <LiveProgress run={run} />}
         {failed && <div className="flex items-start gap-2 text-sm text-red-700 dark:text-red-300">
           <CircleAlert className="mt-1 size-4 shrink-0" aria-hidden />

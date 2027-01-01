@@ -4,11 +4,11 @@ import { useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft,
   ArrowUpRight,
-  Bot,
-  Check,
   ChevronDown,
   ChevronRight,
   CircleAlert,
+  CircleCheck,
+  ClipboardCheck,
   LoaderCircle as Loader2,
 } from "@/components/kubai-icons";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
@@ -50,6 +50,12 @@ function useLiveElapsedLabel(
   return null;
 }
 
+function StatusIcon({ status }: { status: CodexSubAgentRun["status"] }) {
+  if (status === "running") return <Loader2 className="size-3.5 animate-spin text-amber-600 dark:text-amber-400" aria-hidden />;
+  if (status === "failed") return <CircleAlert className="size-3.5 text-destructive" aria-hidden />;
+  return <CircleCheck className="size-3.5 text-muted-foreground" aria-hidden />;
+}
+
 function StatusText({
   status,
   elapsedLabel,
@@ -70,13 +76,6 @@ function StatusText({
             : "text-muted-foreground"
       )}
     >
-      {running ? (
-        <Loader2 className="size-3 animate-spin" aria-hidden="true" />
-      ) : failed ? (
-        <CircleAlert className="size-3" aria-hidden="true" />
-      ) : (
-        <Check className="size-3 opacity-75" aria-hidden="true" />
-      )}
       <span>{running ? "运行中" : failed ? "失败" : "已完成"}</span>
       {elapsedLabel && (
         <span className="font-mono tabular-nums opacity-75">· {elapsedLabel}</span>
@@ -146,22 +145,24 @@ function SubAgentListRow({
       type="button"
       onClick={onSelect}
       data-testid="inspector-subagent-item"
-      className="group flex w-full flex-col gap-1.5 rounded-lg border border-border/60 bg-card/70 p-2.5 text-left transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="group relative flex w-full flex-col gap-1 rounded-lg py-2.5 pr-2.5 pl-8 text-left transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
-      <div className="flex items-center justify-between gap-2">
-        <span className="truncate text-[13px] font-medium text-foreground">
-          {expert || expertDisplayName(run.agent)}{automatic && " · 金乌邀请"}
+      <span className="absolute top-3.5 left-2.5"><StatusIcon status={run.status} /></span>
+      <span className="flex items-center justify-between gap-2">
+        <span className="truncate text-sm font-medium text-foreground">
+          {expert || expertDisplayName(run.agent)}
+          {automatic && <span className="text-xs font-normal text-muted-foreground"> · 金乌邀请</span>}
         </span>
         <StatusText status={run.status} elapsedLabel={elapsedLabel} />
-      </div>
+      </span>
 
       {task && (
-        <p className="line-clamp-2 text-xs leading-5 text-muted-foreground">
+        <span className="line-clamp-2 text-[13px] leading-5 text-muted-foreground [overflow-wrap:anywhere]">
           {task}
-        </p>
+        </span>
       )}
 
-      <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px] text-muted-foreground/75">
+      <span className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
         <span className="truncate font-mono tabular-nums">
           {[
             run.toolCount > 0 ? `${run.toolCount} 工具` : null,
@@ -180,7 +181,7 @@ function SubAgentListRow({
             aria-hidden="true"
           />
         )}
-      </div>
+      </span>
     </button>
   );
 }
@@ -230,7 +231,10 @@ function SubAgentDetailView({
             <span className="truncate text-sm font-semibold text-foreground">
               {expert || expertDisplayName(run.agent)}{automatic && " · 金乌邀请"}
             </span>
-            <StatusText status={run.status} elapsedLabel={elapsedLabel} />
+            <span className="inline-flex items-center gap-1">
+              <StatusIcon status={run.status} />
+              <StatusText status={run.status} elapsedLabel={elapsedLabel} />
+            </span>
           </div>
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] text-muted-foreground/80">
             <span>{run.native ? "原生子 Agent" : "金乌子 Agent"}</span>
@@ -393,24 +397,7 @@ export function RealtimeActivityPanel() {
   }, [allRuns, filter]);
 
   return (
-    <div className="flex h-full flex-col bg-sidebar">
-      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
-        <div className="flex min-w-0 items-center gap-2">
-          <Bot className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <h3 className="truncate text-sm font-semibold">子 Agent 活动</h3>
-        </div>
-        {counts.running > 0 ? (
-          <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-foreground/80">
-            <Loader2 className="size-3 animate-spin" aria-hidden="true" />
-            {counts.running} 运行中
-          </span>
-        ) : counts.all > 0 ? (
-          <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
-            共 {counts.all} 个
-          </span>
-        ) : null}
-      </div>
-
+    <div className="flex h-full flex-col bg-[var(--canvas-bg)]">
       {selectedRun ? (
         <div className="min-h-0 flex-1 overflow-hidden">
           <SubAgentDetailView
@@ -422,7 +409,7 @@ export function RealtimeActivityPanel() {
       ) : (
         <div className="flex min-h-0 flex-1 flex-col">
           {counts.all > 0 && (
-            <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border/70 px-3 py-2">
+            <div role="group" aria-label="按任务状态筛选" className="flex shrink-0 flex-wrap items-center gap-1 px-3 pt-3 pb-1">
               {(
                 [
                   { id: "all", label: "全部", count: counts.all },
@@ -437,6 +424,7 @@ export function RealtimeActivityPanel() {
                   <button
                     key={chip.id}
                     type="button"
+                    aria-pressed={active}
                     onClick={() => setFilter(chip.id)}
                     className={cn(
                       "inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors",
@@ -453,7 +441,7 @@ export function RealtimeActivityPanel() {
             </div>
           )}
 
-          <div className="flex-1 space-y-2 overflow-y-auto p-3">
+          <div className="flex-1 space-y-0.5 overflow-y-auto p-2">
             {filteredRuns.length > 0 ? (
               filteredRuns.map((run) => (
                 <SubAgentListRow
@@ -464,19 +452,19 @@ export function RealtimeActivityPanel() {
               ))
             ) : (
               <div className="flex h-full min-h-48 flex-col items-center justify-center gap-2 px-4 text-center">
-                <Bot
+                <ClipboardCheck
                   className="size-5 text-muted-foreground/60"
                   aria-hidden="true"
                 />
                 <p className="text-xs font-medium text-foreground/90">
                   {counts.all === 0
-                    ? "当前会话暂无子 Agent 活动"
-                    : "该筛选条件下暂无子 Agent"}
+                    ? "当前会话暂无任务"
+                    : "该状态下暂无任务"}
                 </p>
                 <p className="max-w-60 text-[11px] leading-relaxed text-muted-foreground">
                   {counts.all === 0
-                    ? "当主 Agent 调用子 Agent 执行任务时，可在此查看执行进度、工具调用与返回结果。"
-                    : "切换上方筛选条件可查看其他状态的子 Agent 记录。"}
+                    ? "金乌分派任务后，你可以在这里查看各位专家的进度和结果。"
+                    : "切换上方筛选条件可查看其他任务。"}
                 </p>
               </div>
             )}

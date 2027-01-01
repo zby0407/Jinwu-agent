@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { ChevronRight, FileText } from "@/components/kubai-icons";
 import { WorkspacePanel } from "@/app/components/WorkspacePanel";
 import type { BotDeliverable } from "@/lib/bot";
@@ -12,7 +12,6 @@ export function BotFilesTab({
   deliveries: BotDeliverable[];
   onSelectTask: (taskId: string) => void;
 }) {
-  const [previewExpanded, setPreviewExpanded] = useState(false);
 
   const deliveryArtifacts = useMemo(() => {
     const items: Array<{
@@ -40,7 +39,7 @@ export function BotFilesTab({
 
   return (
     <div className="bot-files-tab" data-testid="bot-files-tab">
-      {!previewExpanded && deliveryArtifacts.length > 0 && (
+      {deliveryArtifacts.length > 0 && (
         <section className="bot-rail-section bot-files-deliveries" aria-label="交付文件">
           <div className="bot-rail-section-head">
             <h2>交付产物</h2>
@@ -71,10 +70,7 @@ export function BotFilesTab({
         </section>
       )}
       <div className="bot-files-workspace">
-        <WorkspacePanel
-          previewExpanded={previewExpanded}
-          onPreviewExpandedChange={setPreviewExpanded}
-        />
+        <WorkspacePanel />
       </div>
     </div>
   );

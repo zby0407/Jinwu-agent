@@ -60,6 +60,7 @@ for (const viewport of [
     if (viewport.width < 768) {
       await page.getByRole("button", { name: "展开右侧栏" }).click();
     }
+    await page.locator("#bot-rail-drawer").getByRole("button", { name: /^任务/ }).click();
     await page.getByTestId("bot-task-TASK-1").click();
     const detail = page.getByRole("complementary", { name: "任务详情" });
     const markdown = detail.locator(".task-description .task-markdown");

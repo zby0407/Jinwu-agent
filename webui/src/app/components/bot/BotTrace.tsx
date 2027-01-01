@@ -52,30 +52,26 @@ export function BotTrace({ message, status, hasAnswer, isFailed, Text, children 
   Text: ComponentType<{ text: string }>;
   children: ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
+  // Fold the live trace when the first visible answer arrives, even if the
+  // user had opened it while waiting. Later answer deltas keep it stable.
+  const phase = hasAnswer ? "answer" : "progress";
+  const [expanded, setExpanded] = useState<typeof phase | null>(null);
+  const open = expanded === phase;
   const stepsId = useId();
   const times = message.metadata.custom.stepTimes as Record<string, number | undefined>;
   const steps: { id: string; label: string; failed: boolean }[] = [];
-  const bubbles: { id: string; text: string }[] = [];
-  let current: { id: string; text: string } | undefined;
+  const updates: { id: string; text: string }[] = [];
   let failure = "";
 
-  // A tool ends the current utterance, not the turn. Keep the full ordered
-  // record below, without turning individual deltas or reasoning into bubbles.
+  // Each text part already includes its streamed deltas. Tool boundaries
+  // don't start new bubbles or clear the latest meaningful update.
   for (const part of message.content) {
     if (part.type === "text" && part.id && part.text.trim()) {
-      if (current) {
-        current.text += `\n\n${part.text}`;
-      } else {
-        current = { id: part.id, text: part.text };
-        bubbles.push(current);
-      }
+      updates.push({ id: part.id, text: part.text });
     } else if (part.type === "data" && part.name === "jw-image") {
       // The imageView tool arrives as an image rather than a tool-call.
-      current = undefined;
       if (part.id) steps.push({ id: part.id, label: "查看图片", failed: false });
     } else if (part.type === "tool-call") {
-      current = undefined;
       const item = part.artifact as { tool?: string } | undefined;
       const name = part.toolName === "mcpToolCall" ? item?.tool : part.toolName;
       const action = actions[name ?? ""] || (name === "commandExecution" ? "运行命令" : "处理任务");
@@ -86,38 +82,39 @@ export function BotTrace({ message, status, hasAnswer, isFailed, Text, children 
     }
   }
 
-  const running = status === "running";
+  const running = !hasAnswer && status === "running";
+  const latest = hasAnswer ? undefined : updates.at(-1);
+  const history = latest ? updates.slice(0, -1) : updates;
   const failed = status === "failed" || status === "error";
   const state = (failed && failure) || states[status] || "已结束";
-  const compact = !open && !failure && (running || (status === "completed" && hasAnswer));
+  const compact = !open && (running || (status === "completed" && hasAnswer));
 
   return (
     <MessagePrimitive.Root className={cn("min-w-0", compact ? "bot-trace-compact" : "mb-2")}>
-      <div className="bot-updates space-y-1">
-        {bubbles.map((bubble, index) => (
-          <ChatBubble key={bubble.id} id={bubble.id} live={running && index === bubbles.length - 1}>
-            <Text text={bubble.text} />
+      {message.role === "assistant" && (running || latest) && (
+        <div className="bot-updates">
+          <ChatBubble id={`progress:${message.metadata.runId ?? message.id}`} live={running}>
+            {latest ? <Text text={latest.text} /> : (
+              <>
+                <span className="sr-only">金乌正在输入</span>
+                <span className="flex h-5 items-center text-muted-foreground"><TypingDots /></span>
+              </>
+            )}
           </ChatBubble>
-        ))}
-        {running && !bubbles.length && message.role === "assistant" && (
-          <ChatBubble id={`progress:${message.metadata.runId}`} live>
-            <span className="sr-only">金乌正在输入</span>
-            <span className="flex h-5 items-center text-muted-foreground"><TypingDots /></span>
-          </ChatBubble>
-        )}
-      </div>
+        </div>
+      )}
       <button
         type="button"
         aria-expanded={open}
         title={open ? "收起过程" : "展开过程"}
         aria-controls={open ? stepsId : undefined}
-        onClick={() => setOpen(value => !value)}
+        onClick={() => setExpanded(open ? null : phase)}
         className="inline-flex min-h-10 items-center gap-1.5 rounded-md text-[13px] font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-9"
       >
         {compact ? (
           <>
             <span className="sr-only">展开过程</span>
-            {running && bubbles.length ? <TypingDots /> : <MoreHorizontal className="size-4" aria-hidden="true" />}
+            {running && latest ? <TypingDots /> : <MoreHorizontal className="size-4" aria-hidden="true" />}
           </>
         ) : (
           <>
@@ -131,6 +128,13 @@ export function BotTrace({ message, status, hasAnswer, isFailed, Text, children 
       </button>
       {open && (
         <div id={stepsId} className="my-1 ml-1 border-l-2 border-border pl-3.5 text-sm leading-5">
+          {history.length > 0 && (
+            <ol aria-label="进度记录" className="m-0 mb-2 list-none space-y-1.5 p-0 text-muted-foreground [overflow-wrap:anywhere] [&_.prose]:text-sm">
+              {history.map(update => (
+                <li key={update.id}><Text text={update.text} /></li>
+              ))}
+            </ol>
+          )}
           <ol aria-label="关键步骤" className="m-0 list-none p-0">
             {steps.slice(-6).map(step => {
               const time = times[step.id];
@@ -139,7 +143,7 @@ export function BotTrace({ message, status, hasAnswer, isFailed, Text, children 
                 <span className={cn("[overflow-wrap:anywhere]", step.failed && "text-destructive")}>{step.label}</span>
               </li>;
             })}
-            {!steps.length && <li className="py-1">分析问题</li>}
+            {!steps.length && !updates.length && <li className="py-1">分析问题</li>}
           </ol>
           <Dialog>
             <DialogTrigger className="inline-flex min-h-9 items-center gap-1 rounded text-blue-600 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:text-blue-400">

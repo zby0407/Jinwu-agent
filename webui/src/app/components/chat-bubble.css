@@ -32,6 +32,12 @@
     --color-user-message: white;
     transform-origin: bottom right;
 
+    &:has(.art-review-message) {
+      --bubble-fill: light-dark(#e7f1ff, #18314d);
+      --color-user-message: var(--text-primary);
+      color: var(--text-primary);
+    }
+
     &::after { left: auto; right: 0; transform: scaleX(-1); }
 
     :is(blockquote, li > span) {
@@ -42,7 +48,6 @@
   }
 }
 
-.bot-updates .bot-incoming:not(:last-child)::after { content: none; }
 .bot-message { margin-bottom: 4px; }
 .bot-message-actions {
   width: fit-content;

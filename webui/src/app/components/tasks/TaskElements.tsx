@@ -4,9 +4,9 @@ import { useContext, useEffect, useRef, useState } from "react";
 import { ReadOnlyMarkdown } from "../MarkdownSidebar";
 import { MarkdownSidebar } from "@/app/hooks/useMarkdownSidebar";
 import { isMarkdownFile } from "@/lib/fileLink";
-import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, CircleAlert, Download, Eye, FileText, Plus, ChartBar, Search, Trash } from "@/components/kubai-icons";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, CircleAlert, CircleCheck, CircleDashed, CircleDot, CircleX, Download, Eye, FileText, Plus, ChartBar, Search, Trash } from "@/components/kubai-icons";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import type { TaskActor, TaskArtifact, TaskArtifactInput, TaskClient, TaskConversation, TaskPriority, TaskResult, TaskStatus, TaskSwarmBranch, TaskSwarmComparisonRow } from "@/lib/tasks";
+import type { TaskActor, TaskArtifact, TaskArtifactInput, TaskClient, TaskConversation, TaskPriority, TaskResult, TaskStatus, TaskSwarmBranch } from "@/lib/tasks";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
 import type { WorkspaceEntry } from "@/app/api/workspace/route";
 
@@ -105,29 +105,29 @@ const branchStates: Record<string, string> = {
   failed: "失败", interrupted: "已中断", canceled: "已取消", superseded: "已失效", unknown: "状态未知",
 };
 
-export function SwarmBranches({ branches = [], comparisons = [], onSelectTask, hideKeys }: {
-  branches?: TaskSwarmBranch[]; comparisons?: TaskSwarmComparisonRow[]; onSelectTask?: (id: string) => void; hideKeys?: boolean;
+export function BranchState({ state }: { state: string }) {
+  const Icon = state === "done" ? CircleCheck
+    : state === "failed" || state === "interrupted" ? CircleAlert
+    : state === "canceled" || state === "superseded" ? CircleX
+    : state === "running" ? CircleDot : CircleDashed;
+  const label = branchStates[state] ?? "状态未知";
+  return <span className="swarm-branch-state" data-state={state} title={label} role="img" aria-label={label}>
+    <Icon size={15} aria-hidden="true" />
+    {state !== "done" && <span>{label}</span>}
+  </span>;
+}
+
+export function SwarmBranches({ branches = [], onSelectTask, hideKeys }: {
+  branches?: TaskSwarmBranch[]; onSelectTask?: (id: string) => void; hideKeys?: boolean;
 }) {
-  // The report can order branches differently or cover only part of the task list.
-  const rows = [
-    ...comparisons.map(result => ({ result, branch: branches.find(b => b.branch_key === result.branch_key) })),
-    ...branches.filter(b => !comparisons.some(row => row.branch_key === b.branch_key)).map(branch => ({ branch, result: null })),
-  ];
-  if (!rows.length) return null;
+  if (!branches.length) return null;
   return <ul className="task-swarm-branches" aria-label="验证分支">
-    {rows.map(({ branch, result }, index) => <li key={`${result?.branch_key ?? branch?.branch_key}-${index}`}>
-      {branch ? <button type="button" disabled={!branch.task_id || !onSelectTask} onClick={() => branch.task_id && onSelectTask?.(branch.task_id)}>
+    {branches.map(branch => <li key={branch.branch_key}>
+      <button type="button" disabled={!branch.task_id || !onSelectTask} onClick={() => branch.task_id && onSelectTask?.(branch.task_id)}>
         {!hideKeys && <span className="task-code" title={branch.branch_key}>{branch.branch_key}</span>}
         <span>{branch.task_code && <span className="task-code">{branch.task_code} · </span>}{branch.title}</span>
         <span data-state={branch.branch_state}>{branchStates[branch.branch_state] ?? branch.branch_state}</span>
-      </button> : <code>{result?.branch_key}</code>}
-      {result && <dl className="task-swarm-comparison">
-        <dt>{result.verdict ? "判定" : "结果"}</dt>
-        <dd className="task-swarm-verdict"><span data-outcome={result.outcome}>{result.outcome}</span>{result.verdict && <strong>{result.verdict}</strong>}</dd>
-        {result.key_metrics && <><dt>核心指标</dt><dd>{result.key_metrics}</dd></>}
-        {result.vs_baseline && <><dt>相对基线</dt><dd>{result.vs_baseline}</dd></>}
-        {result.statistical_note && <><dt>统计说明</dt><dd>{result.statistical_note}</dd></>}
-      </dl>}
+      </button>
     </li>)}
   </ul>;
 }
@@ -235,7 +235,7 @@ export function ArtifactList({ artifacts, client }: { artifacts: TaskArtifact[];
         truncated={artifact.size_bytes > 2_000_000}
         download={<button type="button" className="task-text-button" onClick={() => void open(artifact, true)}>下载</button>}
         onClose={close}
-      />);
+      />, { key: "snapshot:" + artifact.id, title: artifact.label || artifact.filename, kind: "file" });
       return;
     }
     setBusy(artifact.id);

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -105,6 +106,325 @@ def test_stream_size_limit_and_redirect_final_url():
         with pytest.raises(ValueError, match="byte limit"):
             fetcher.fetch("https://data.example/start", policy=policy)
         assert fetcher.last_url == "https://data.example/data.csv"
+
+
+@pytest.mark.parametrize("status", [408, 429, 500, 502, 503, 504])
+def test_transient_http_failures_are_retried_and_receipted(tmp_path, status):
+    calls = []
+
+    def respond(request):
+        calls.append(str(request.url))
+        return httpx.Response(status if len(calls) == 1 else 200, content=b"data")
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        report = acquire(
+            catalog("https://data.example/data.csv"),
+            policy=AcquisitionPolicy(
+                allow_network=True,
+                allowed_hosts=("data.example",),
+                retry_backoff_seconds=0,
+            ),
+            workdir=tmp_path,
+            fetcher=HttpFetcher(client=client),
+        )
+    assert report.stats["attempts"] == 2
+    assert report.results[0].ok
+    assert [
+        item["http_status"] for item in report.to_dict()["results"][0]["requests"]
+    ] == [
+        status,
+        200,
+    ]
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 404])
+def test_permanent_http_failures_are_returned_once(status):
+    calls = []
+
+    def respond(request):
+        calls.append(str(request.url))
+        return httpx.Response(status, content=b"unavailable")
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        fetcher = HttpFetcher(client=client)
+        result = fetcher.fetch(
+            "https://data.example/data.csv",
+            policy=AcquisitionPolicy(
+                allow_network=True, allowed_hosts=("data.example",)
+            ),
+        )
+    assert result[0] == status
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("redirect", [False, True])
+def test_redirects_and_retries_share_the_run_request_budget(tmp_path, redirect):
+    calls = []
+
+    def respond(request):
+        calls.append(str(request.url))
+        if redirect and request.url.path == "/first":
+            return httpx.Response(302, headers={"location": "/target"})
+        return httpx.Response(503, content=b"busy")
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        report = acquire(
+            catalog("https://data.example/first", "https://data.example/second"),
+            policy=AcquisitionPolicy(
+                allow_network=True,
+                allowed_hosts=("data.example",),
+                max_fetches=2,
+                retry_backoff_seconds=0,
+            ),
+            workdir=tmp_path,
+            fetcher=HttpFetcher(client=client),
+        )
+    assert len(calls) == report.stats["attempts"] == 2
+    assert report.results[0].http_status == 503
+    assert report.results[1].status == "skipped_budget"
+
+
+class InterruptedStream(httpx.SyncByteStream):
+    def __iter__(self):
+        yield b"abc"
+        raise httpx.ReadError("connection interrupted")
+
+
+@pytest.mark.parametrize("response_mode", ["resume", "restart", "invalid"])
+def test_interrupted_download_resumes_only_with_matching_range(response_mode):
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        headers = {"etag": '"version-1"', "content-type": "text/csv"}
+        if len(calls) == 1:
+            return httpx.Response(200, headers=headers, stream=InterruptedStream())
+        assert request.headers["range"] == "bytes=3-"
+        assert request.headers["if-range"] == '"version-1"'
+        if response_mode == "restart":
+            return httpx.Response(
+                200, headers={"etag": '"version-2"'}, content=b"uvwxyz"
+            )
+        headers["content-range"] = "bytes 3-5/6"
+        if response_mode == "invalid":
+            headers["etag"] = '"version-2"'
+        return httpx.Response(206, headers=headers, content=b"def")
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        fetcher = HttpFetcher(client=client)
+        policy = AcquisitionPolicy(
+            allow_network=True,
+            allowed_hosts=("data.example",),
+            retry_backoff_seconds=0,
+        )
+        if response_mode == "invalid":
+            with pytest.raises(ValueError, match="invalid resumed response"):
+                fetcher.fetch("https://data.example/data.csv", policy=policy)
+        else:
+            status, body, _ = fetcher.fetch(
+                "https://data.example/data.csv", policy=policy
+            )
+            assert status == 200
+            assert body == (b"uvwxyz" if response_mode == "restart" else b"abcdef")
+        assert "ReadError" in fetcher.requests[0]["error"]
+        assert fetcher.requests[1]["resume_offset"] == 3
+
+
+@pytest.mark.parametrize("etag", [None, 'W/"weak-version"'])
+def test_interrupted_download_without_strong_validator_restarts(etag):
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        if len(calls) == 1:
+            headers = {"etag": etag} if etag else {}
+            return httpx.Response(200, headers=headers, stream=InterruptedStream())
+        assert "range" not in request.headers
+        return httpx.Response(200, content=b"new-data")
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        fetcher = HttpFetcher(client=client)
+        result = fetcher.fetch(
+            "https://data.example/data.csv",
+            policy=AcquisitionPolicy(
+                allow_network=True,
+                allowed_hosts=("data.example",),
+                retry_backoff_seconds=0,
+            ),
+        )
+    assert result[1] == b"new-data"
+
+
+def test_retry_after_is_honored_within_total_deadline(monkeypatch):
+    from jw.scientific_data import acquisition
+
+    calls = []
+    waits = []
+    monkeypatch.setattr(acquisition.time, "sleep", waits.append)
+
+    def respond(request):
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(429, headers={"retry-after": "3"})
+        return httpx.Response(200, content=b"data")
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        fetcher = HttpFetcher(client=client)
+        policy = AcquisitionPolicy(allow_network=True, allowed_hosts=("data.example",))
+        assert fetcher.fetch("https://data.example/data.csv", policy=policy)[0] == 200
+        assert waits == [3.0]
+        calls.clear()
+        with pytest.raises(TimeoutError, match="retry exceeds total deadline"):
+            fetcher.fetch(
+                "https://data.example/data.csv",
+                policy=replace(policy, timeout_seconds=2),
+            )
+        assert len(calls) == 1
+
+
+def test_healthy_download_can_exceed_read_timeout_total(monkeypatch):
+    from jw.scientific_data import acquisition
+
+    clock = [0.0]
+    monkeypatch.setattr(acquisition.time, "monotonic", lambda: clock[0])
+
+    class SlowStream(httpx.SyncByteStream):
+        def __iter__(self):
+            for chunk in (b"abc", b"def"):
+                clock[0] += 20
+                yield chunk
+
+    def respond(request):
+        assert request.extensions["timeout"]["read"] == 30
+        assert request.extensions["timeout"]["connect"] == 10
+        return httpx.Response(200, stream=SlowStream())
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        fetcher = HttpFetcher(client=client)
+        policy = AcquisitionPolicy(allow_network=True, allowed_hosts=("data.example",))
+        assert (
+            fetcher.fetch("https://data.example/data.csv", policy=policy)[1]
+            == b"abcdef"
+        )
+        clock[0] = 0
+        with pytest.raises(TimeoutError, match="total deadline reached"):
+            fetcher.fetch(
+                "https://data.example/data.csv",
+                policy=replace(policy, timeout_seconds=30),
+            )
+
+
+def test_acquisition_tool_applies_download_budget(tmp_path, monkeypatch):
+    monkeypatch.setattr(tools, "_workspace", lambda config: tmp_path)
+    original = tmp_path / "data.csv"
+    original.write_text("time,value\n1,2\n", encoding="utf-8")
+    budget = {
+        "max_fetches": 4,
+        "max_bytes": 12345,
+        "timeout_seconds": 180,
+        "connect_timeout_seconds": 9,
+        "read_timeout_seconds": 25,
+        "max_retries": 1,
+        "retry_backoff_seconds": 0,
+    }
+    payload = json.loads(
+        tools.sci_data_acquire_only.invoke(
+            {
+                "request_json": json.dumps(
+                    {"research_goal": "inspect a table", "budget": budget}
+                ),
+                "urls_json": json.dumps([{"url": original.as_uri()}]),
+                "run_id": "configured-download",
+            }
+        )
+    )
+    assert payload["status"] == "ok"
+    assert all(
+        payload["stats"]["policy"][name] == value for name, value in budget.items()
+    )
+
+
+@pytest.mark.parametrize(
+    "budget",
+    [{"timeout_seconds": 0}, {"max_retries": -1}, {"read_timeout_seconds": "slow"}],
+)
+def test_invalid_download_configuration_is_reported_by_tool(
+    tmp_path, monkeypatch, budget
+):
+    monkeypatch.setattr(tools, "_workspace", lambda config: tmp_path)
+    payload = json.loads(
+        tools.sci_data_acquire_only.invoke(
+            {
+                "request_json": json.dumps(
+                    {"research_goal": "inspect", "budget": budget}
+                ),
+                "urls_json": "[]",
+            }
+        )
+    )
+    assert payload["status"] == "error"
+
+
+@pytest.mark.parametrize("content_range", ["bytes 2-5/6", "bytes 3-4/6", "bytes 3-5/*"])
+def test_resume_rejects_inconsistent_content_ranges(content_range):
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(
+                200, headers={"etag": '"v1"'}, stream=InterruptedStream()
+            )
+        return httpx.Response(
+            206,
+            headers={"etag": '"v1"', "content-range": content_range},
+            content=b"def",
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        with pytest.raises(ValueError, match="invalid resumed response"):
+            HttpFetcher(client=client).fetch(
+                "https://data.example/data.csv",
+                policy=AcquisitionPolicy(
+                    allow_network=True,
+                    allowed_hosts=("data.example",),
+                    retry_backoff_seconds=0,
+                ),
+            )
+    assert len(calls) == 2
+
+
+def test_incomplete_body_is_failed_and_excluded_from_cache(tmp_path):
+    def respond(request):
+        return httpx.Response(200, headers={"content-length": "6"}, content=b"abc")
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        report = acquire(
+            catalog("https://data.example/data.csv"),
+            policy=AcquisitionPolicy(
+                allow_network=True,
+                allowed_hosts=("data.example",),
+                max_retries=1,
+                retry_backoff_seconds=0,
+            ),
+            workdir=tmp_path,
+            fetcher=HttpFetcher(client=client),
+        )
+    assert report.stats["attempts"] == 2
+    assert report.results[0].status == "failed"
+    assert "incomplete response body" in report.results[0].error
+    assert not (tmp_path / "acquisition_cache.json").exists()
+    assert list((tmp_path / "sources").iterdir()) == []
+
+
+def test_http_date_retry_after_is_supported():
+    from datetime import datetime, timedelta, timezone
+    from email.utils import format_datetime
+    from jw.scientific_data.acquisition import _retry_after_seconds
+
+    deadline = datetime.now(timezone.utc) + timedelta(seconds=30)
+    assert 28 <= _retry_after_seconds(format_datetime(deadline)) <= 30
+    assert _retry_after_seconds("invalid-date") == 0
 
 
 def test_verified_remote_cache_survives_offline_and_detects_tampering(tmp_path):

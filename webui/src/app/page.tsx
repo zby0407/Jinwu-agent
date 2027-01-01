@@ -76,7 +76,6 @@ function HomePageInner({
   const [view, setView] = useQueryState("view");
   const [taskId, setTaskId] = useQueryState("taskId");
   const [projectId, setProjectId] = useQueryState("projectId");
-  const markdown = useMarkdownSidebar(JSON.stringify([view, threadId, taskId, projectId]));
   const [solarTab, setSolarTab] = useQueryState("solarTab", parseAsStringLiteral<SolarTab>(["live", "cycle"]).withDefault("live"));
   const [solarTarget, setSolarTarget] = useQueryStates({
     solarSection: parseAsStringLiteral(liveSolarSections),
@@ -99,7 +98,8 @@ function HomePageInner({
   const navigationView = showChat && !botView ? null : view;
   const compactNavigation = showChat || Boolean(settingsSection) || navigationView === "tasks" || navigationView === "project" || navigationView === "bot" || navigationView === "solar" || navigationView === "wiki" || navigationView === "papers";
   const sessionsSidebarVisible = showChat || view === "tasks" || view === "project";
-  const inspectorOpen = showChat && !botView && (inspector === "1" || legacyInspectorTab !== null);
+  const [hasAgentTasks, setHasAgentTasks] = useState(false);
+  const [dismissedInspectorThread, setDismissedInspectorThread] = useState<string | null>(null);
   const bot = useBotInfo(config);
   const botThreadId = bot.info?.thread_id ?? null;
   const [viewedBotThreadId, setViewedBotThreadId] = useState<string | null>(null);
@@ -112,7 +112,7 @@ function HomePageInner({
   }, []);
   const activeInspectorTab: InspectorTab = legacyInspectorTab ?? (
     inspectorTab === "artifacts" ? "git" :
-      inspectorTab === "git" || inspectorTab === "activity" || inspectorTab === "resources" ? inspectorTab : "workspace"
+      inspectorTab === "git" || inspectorTab === "workspace" || inspectorTab === "resources" ? inspectorTab : "activity"
   );
   const [memoryTab, setMemoryTab] = useQueryState("memoryTab");
   const [memoryObs, setMemoryObs] = useQueryState("memoryObs");
@@ -148,6 +148,40 @@ function HomePageInner({
   const [historyCollapsed, setHistoryCollapsed] = useState(false);
   const [preferredWorkspaceWidth, setPreferredWorkspaceWidth] = useState<number | null>(null);
   const isDesktopLayout = viewportWidth >= 768;
+  // Only auto-open alongside the chat. A mobile drawer would cover the messages.
+  const showTasksByDefault = isDesktopLayout && hasAgentTasks && inspector === null &&
+    activeInspectorTab === "activity" && dismissedInspectorThread !== threadId;
+  const inspectorOpen = showChat && !botView && (inspector === "1" || legacyInspectorTab !== null || showTasksByDefault);
+  const markdown = useMarkdownSidebar(JSON.stringify([view, threadId, botView ? null : taskId, projectId]), showChat ? {
+    initial: botView ? (taskId ? "task:" + taskId : undefined) :
+      legacyInspectorTab || (inspectorTab ? activeInspectorTab : undefined),
+    defaultTool: !botView && hasAgentTasks && inspector === null && dismissedInspectorThread !== threadId ? "activity" : undefined,
+    onSelect: key => {
+      if (botView) {
+        setBotRailOpen(true);
+        void setTaskId(key.startsWith("task:") ? key.slice(5) : null);
+      } else {
+        void setInspector("1");
+        // A preview is transient. Keep the underlying tool as the reload target.
+        if (key === "new") void setInspectorTab(null);
+        else if (["activity", "workspace", "git", "resources"].includes(key)) void setInspectorTab(key);
+      }
+    },
+    onEmpty: () => {
+      if (botView) {
+        setBotRailOpen(false);
+        void setTaskId(null);
+      } else {
+        setDismissedInspectorThread(threadId);
+        void setInspector(null);
+        void setInspectorTab(null);
+      }
+    },
+  } : undefined);
+  const { openTool } = markdown;
+  useEffect(() => {
+    if (botView && taskId) setBotRailOpen(true);
+  }, [botView, taskId]);
   const historyMaxWidth = Math.max(historyMinWidth,
     Math.min(448, viewportWidth - compactNavigationWidth - 360));
   const historyDefault = fitWidth(Math.round(viewportWidth * 0.22), historyMinWidth, 272);
@@ -205,21 +239,22 @@ function HomePageInner({
     setChatSessionRevision((revision) => revision + 1);
   }, [activeBotThreadId, botView, setThreadId, threadId]);
 
-  const openWorkspace = useCallback(() => {
-    void setInspectorTab("workspace");
-    void setInspector("1");
-  }, [setInspector, setInspectorTab]);
-  const openSubAgentActivity = useCallback(() => {
-    void setInspectorTab("activity");
-    void setInspector("1");
-  }, [setInspector, setInspectorTab]);
+  const openInspectorTab = useCallback((tab: InspectorTab) => {
+    if (showChat && !botView) openTool(tab);
+    else {
+      void setInspectorTab(tab);
+      void setInspector("1");
+    }
+  }, [showChat, botView, openTool, setInspector, setInspectorTab]);
+  const openSubAgentActivity = useCallback(() => openInspectorTab("activity"), [openInspectorTab]);
   const toggleInspector = useCallback(() => {
-    if (markdown.preview) {
+    if (!markdown.tabbed && markdown.preview) {
       markdown.requestClose();
       return;
     }
+    if (inspectorOpen) setDismissedInspectorThread(threadId);
     void setInspector(inspectorOpen ? null : "1");
-  }, [inspectorOpen, setInspector, markdown]);
+  }, [inspectorOpen, setInspector, markdown, threadId]);
 
   const showResearch = useCallback(() => navigate("chat"), [navigate]);
   const startNewChat = useCallback(() => {
@@ -267,9 +302,11 @@ function HomePageInner({
       const { code, taskId } = (event as CustomEvent<TaskLinkDetail>).detail ?? {};
       if (!code) return;
       const open = (id: string) => {
-        void setTaskId(id);
-        if (view === "bot") setBotRailOpen(true);
-        else void setView("tasks");
+        if (view === "bot") openTool("task:" + id);
+        else {
+          void setTaskId(id);
+          void setView("tasks");
+        }
       };
       if (taskId) return open(taskId);
       const targetUpper = code.toUpperCase();
@@ -297,7 +334,7 @@ function HomePageInner({
       cancelled = true;
       window.removeEventListener(TASK_LINK_EVENT, onOpenTaskLink);
     };
-  }, [config, setBotRailOpen, setTaskId, setView, view]);
+  }, [config, openTool, setTaskId, setView, view]);
   const openResearchDraft = useCallback((draft: ChatDraft) => {
     if (typeof draft !== "string" && "paper" in draft) {
       // Keep the mounted composer and its uploads. When leaving the bot, let
@@ -338,10 +375,10 @@ function HomePageInner({
       } else if (target.view === "projects") {
         setView("projects");
       } else {
-        openWorkspace();
+        openInspectorTab("workspace");
       }
     },
-    [openWorkspace, setMemoryExec, setMemoryObs, setMemoryTab, setView]
+    [openInspectorTab, setMemoryExec, setMemoryObs, setMemoryTab, setView]
   );
   const selectThread = useCallback(
     async (id: string) => {
@@ -555,9 +592,9 @@ function HomePageInner({
                       activeThreadId={activeBotThreadId}
                       conversations={bot.conversations}
                       conversationsLoading={bot.conversationsLoading}
-                      railOpen={botRailOpen || !!markdown.preview}
-                      railLabel={markdown.preview ? "关闭预览" : botRailOpen ? "收起右侧栏" : "展开右侧栏"}
-                      onToggleRail={markdown.preview ? markdown.requestClose : () => setBotRailOpen(open => !open)}
+                      railOpen={botRailOpen}
+                      railLabel={botRailOpen ? "收起右侧栏" : "展开右侧栏"}
+                      onToggleRail={() => setBotRailOpen(open => !open)}
                       resuming={bot.resuming}
                       mutatingConversation={bot.mutatingConversation}
                       onResume={() => { void bot.resume(); }}
@@ -586,11 +623,12 @@ function HomePageInner({
                         onComposerReady={botView ? registerBotComposer : undefined}
                         onNavigate={handleDashboardNav}
                         onOpenThread={selectThread}
+                        onOpenProjectHome={openProjectHome}
                         onToggleWorkspace={botView ? undefined : toggleInspector}
-                        workspaceOpen={!botView && (inspectorOpen || !!markdown.preview)}
+                        workspaceOpen={!botView && inspectorOpen}
                         visible={showChat}
                       />
-                      <RealtimeActivityBridge />
+                      <RealtimeActivityBridge onTaskPresenceChange={setHasAgentTasks} />
                     </ChatProvider> : <div className="bot-connecting" role="status">
                       <span>{bot.error ? `无法连接金乌 bot：${bot.error}` : "正在连接金乌 bot…"}</span>
                       {bot.error && <button type="button" className="bot-text-button" onClick={() => { void bot.refresh(); }}>重试</button>}
@@ -602,9 +640,9 @@ function HomePageInner({
                     key={projectId || getActiveProjectId()}
                     projectId={projectId || getActiveProjectId()}
                     onSelectProject={openProjectHome}
-                    onStartChatInProject={(pid, text, files) => {
+                    onStartChatInProject={(pid, text, files, mentions) => {
                       startNewChatInProject(pid);
-                      if (text) setChatDraft({ projectId: pid, text, files, onConsumed: () => setChatDraft("") });
+                      if (text) setChatDraft({ projectId: pid, text, files, mentions, onConsumed: () => setChatDraft("") });
                     }}
                     onOpenThread={selectThread}
                     onOpenTask={(id) => {
@@ -615,7 +653,7 @@ function HomePageInner({
                     onManageProjects={() => navigate("projects")}
                   />
                 )}
-                {view === "bot" && <BotWorkspace config={config} open={botRailOpen || !!markdown.preview} onClose={() => setBotRailOpen(false)} panelSize={isDesktopLayout ? { width: workspaceWidth, minWidth: workspaceMin, maxWidth: workspaceMaxWidth, onResize: setPreferredWorkspaceWidth } : undefined} onOpenThread={selectThread} onOpenFullMemory={() => navigate("memory")} />}
+                {view === "bot" && <BotWorkspace config={config} open={botRailOpen} onClose={() => setBotRailOpen(false)} panelSize={isDesktopLayout ? { width: workspaceWidth, minWidth: workspaceMin, maxWidth: workspaceMaxWidth, onResize: setPreferredWorkspaceWidth } : undefined} onOpenThread={selectThread} onOpenFullMemory={() => navigate("memory")} />}
                 {view === "home" && <ResearchWorkbench onView={navigate} onNewResearch={startNewChat} onOpenThread={selectThread}
                   onOpenSolar={openSolarTarget} onOpenDraft={openResearchDraft} />}
                 {view === "observatories" && <PlatformPlaceholder title="观测设施" description="仪器实时遥测与设施控制尚未接入。可在数据中心查看已配置的科学数据接口。" image="/platform/huairou-telescope.jpg" onChat={showResearch} />}
@@ -657,13 +695,11 @@ function HomePageInner({
               </ResizablePanelGroup>
               {!botView && view !== "tasks" && (showChat || markdown.preview) && (
                 <InspectorPanel
-                  open={inspectorOpen || !!markdown.preview}
+                  open={inspectorOpen || (!showChat && !!markdown.preview)}
                   toolsOpen={inspectorOpen}
-                  tab={activeInspectorTab}
                   deploymentUrl={config.deploymentUrl}
                   apiKey={config.langsmithApiKey || process.env.NEXT_PUBLIC_LANGSMITH_API_KEY}
                   size={isDesktopLayout ? { width: workspaceWidth, minWidth: workspaceMin, maxWidth: workspaceMaxWidth, onResize: setPreferredWorkspaceWidth } : undefined}
-                  onTabChange={setInspectorTab}
                   onToggle={toggleInspector}
                 />
               )}

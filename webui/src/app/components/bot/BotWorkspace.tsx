@@ -1,16 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useQueryState } from "nuqs";
+import { MarkdownSidebar } from "../../hooks/useMarkdownSidebar";
 import type { DeploymentConfig } from "@/lib/config";
 import { createTaskClient, isTaskClosed, type TaskResponse, type TaskStatus, type WorkspaceTask } from "@/lib/tasks";
 import { useBotOverview } from "@/app/hooks/useBotOverview";
-import { useBotTaskDetail } from "@/app/hooks/useBotTaskDetail";
 import type { SidebarSize } from "@/app/components/SidebarResizeHandle";
 import { CreateTaskDialog, TaskActionDialog, type TaskAction } from "@/app/components/tasks/TaskDialogs";
 import "@/app/components/tasks/tasks.css";
-import { BotRail, type BotRailTab } from "./BotRail";
+import { BotRail } from "./BotRail";
 import "./bot.css";
 
 export const botRailSlotId = "bot-rail-slot";
@@ -25,10 +24,7 @@ export function BotWorkspace({ config, open, onClose, panelSize, onOpenThread, o
 }) {
   const taskClient = useMemo(() => createTaskClient(config), [config]);
   const overview = useBotOverview(config);
-  const [selectedId, setSelectedId] = useQueryState("taskId");
-  const detail = useBotTaskDetail(taskClient, selectedId, overview.revision);
-  const [tab, setTab] = useState<BotRailTab>("tasks");
-  const [worklogOpen, setWorklogOpen] = useState(false);
+  const { openTool } = useContext(MarkdownSidebar)!;
   const [creating, setCreating] = useState(false);
   const [action, setAction] = useState<{ kind: TaskAction; task: WorkspaceTask } | null>(null);
   const [mutationError, setMutationError] = useState("");
@@ -41,14 +37,8 @@ export function BotWorkspace({ config, open, onClose, panelSize, onOpenThread, o
 
   const openTask = useCallback((id: string) => {
     focusPanel.current = true;
-    void setSelectedId(id);
-  }, [setSelectedId]);
-
-  const closeTask = useCallback(() => {
-    focusPanel.current = false;
-    void setSelectedId(null);
-    window.requestAnimationFrame(() => (document.querySelector<HTMLElement>("[data-bot-task-open]") ?? document.querySelector<HTMLElement>("[data-bot-create-task]"))?.focus());
-  }, [setSelectedId]);
+    openTool("task:" + id);
+  }, [openTool]);
 
   function accept(_response: TaskResponse) {
     setMutationError("");
@@ -92,25 +82,18 @@ export function BotWorkspace({ config, open, onClose, panelSize, onOpenThread, o
     {panelSlot && createPortal(<BotRail
       open={open}
       size={panelSize}
-      tab={tab}
-      onTab={(nextTab) => { setWorklogOpen(false); setTab(nextTab); }}
-      worklogOpen={worklogOpen}
-      onOpenWorklog={() => setWorklogOpen(true)}
-      onCloseWorklog={() => setWorklogOpen(false)}
+      revision={overview.revision}
       botInfo={botInfo}
       tasks={tasks}
       deliveries={deliveries}
       swarms={swarms}
       conversations={overview.conversations}
-      selectedId={selectedId}
-      detail={detail.detail}
-      loading={overview.loading || detail.loading}
-      error={error || detail.error}
+      loading={overview.loading}
+      error={error}
       client={taskClient}
       claimFocus={claimFocus}
       onClose={onClose}
       onSelectTask={openTask}
-      onBack={closeTask}
       onCreateTask={() => setCreating(true)}
       onAction={(kind, task) => setAction({ kind, task })}
       onStatus={(task, status) => void changeStatus(task, status)}

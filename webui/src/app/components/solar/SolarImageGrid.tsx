@@ -203,7 +203,7 @@ function SolarPlateTile({
               type="button"
               onClick={onOpenAnnotation}
               aria-label={`批注 ${actionTarget}`}
-              title={`批注与标签 ${meta.labelZh}`}
+              title={`批注 ${meta.labelZh}`}
               className="sm-icon-action"
             >
               <PencilLine className="size-3" aria-hidden="true" />

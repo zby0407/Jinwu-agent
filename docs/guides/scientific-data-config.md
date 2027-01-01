@@ -62,3 +62,31 @@
 
 
 科研工具不附加维护者隔离实验的模型次数、时长或流量额度；正常工具审批、工作区保护和采集策略继续生效。模型原有请求超时仍保留，达到本地请求总时限时准确报告超时，不伪装成网络故障并自动重试。
+
+## 下载超时与故障恢复
+
+sci_data_acquire_only 和完整 sci_data_run 共用 AcquisitionPolicy，request_json 中的 budget 接入以下配置。
+
+
+```json
+{
+  "budget": {
+    "max_sources": 40,
+    "max_fetches": 60,
+    "max_bytes": 50000000,
+    "timeout_seconds": 300,
+    "connect_timeout_seconds": 10,
+    "read_timeout_seconds": 30,
+    "max_retries": 2,
+    "retry_backoff_seconds": 0.5
+  }
+}
+```
+
+timeout_seconds 覆盖单个来源的全部请求、重试与退避，connect_timeout_seconds 限制连接等待，read_timeout_seconds 限制一次读取的等待。持续传输可跨越读取等待时长。配置值会保存到回执的 stats.policy。
+
+连接、读取和远端协议的瞬时故障，以及 HTTP 408、429、500、502、503、504，可在剩余预算内重试，退避同时考虑 Retry-After。HTTP 404 等响应保留为失败。每次跳转和重试都消耗 max_fetches，结果的 requests 保留 URL、HTTP 状态、错误、收到字节及 resume_offset。
+
+同次获取内，服务端提供强 ETag 时，断流重试携带 Range 和 If-Range。匹配的 206 响应续接已有字节，200 响应重新读取完整版本。原件只在完整获取后参与哈希与缓存登记。完整原件可按既有缓存校验复用，片段续传的范围限于当前获取调用。
+
+人工接力提示词见 [科研迭代与人工接力提示词](research-iteration-prompts.md)。

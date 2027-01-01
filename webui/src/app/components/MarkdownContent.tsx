@@ -25,7 +25,7 @@ import {
   parseTaskLinkHref,
   rehypeTaskLinks,
 } from "@/lib/taskLink";
-import { TaskLink } from "./tasks/TaskLink";
+import { inlineReferenceClass, TaskLink } from "./tasks/TaskLink";
 import { resolveWorkspaceImage } from "@/lib/workspaceImage";
 import { FileOriginContext } from "@/app/hooks/useMarkdownSidebar";
 import {
@@ -321,7 +321,7 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
                 return (
                   <TaskLink
                     code={taskCode}
-                    className="-mx-0.5 inline-flex items-baseline whitespace-nowrap rounded px-1 font-medium text-primary underline decoration-primary/45 underline-offset-2 transition-colors hover:bg-primary/10 hover:decoration-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className={inlineReferenceClass}
                   >
                     <FileLinkLabelContext.Provider value={true}>{children}</FileLinkLabelContext.Provider>
                   </TaskLink>
