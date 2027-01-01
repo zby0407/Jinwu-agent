@@ -2,37 +2,16 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Code as Code2, Database, Download, File as FileIcon, FileText, Folder, GitBranch, Image as ImageIcon, LoaderCircle as Loader2, RotateCw as RefreshCw } from "@/components/kubai-icons";
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { cn } from "@/lib/utils";
-import { WorkspaceFileDialog } from "@/app/components/WorkspaceFileDialog";
-import { usePreviewReturnFocus } from "@/app/hooks/usePreviewReturnFocus";
+import { MarkdownSidebar } from "@/app/hooks/useMarkdownSidebar";
+import { listProject, openProjectFile, useProjectFilesAnchor, visibleEntry } from "../hooks/useSidebarFiles";
 import type { WorkspaceEntry } from "@/app/api/workspace/route";
 import type { WorkspaceGitStatus } from "@/lib/server/workspaceGit";
 import { useQueryState } from "nuqs";
-import useSWR from "swr";
-import { fetchProjectThreads, useActiveProjectId, useProjects } from "@/app/hooks/useProjects";
+import { useProjects } from "@/app/hooks/useProjects";
 
 function entryKey(entry: WorkspaceEntry) {
   return entry.sourceRun ? `${entry.sourceRun}:${entry.path}` : entry.path;
-}
-
-async function listProject(threadId: string, path: string, recursive = false): Promise<{
-  entries: WorkspaceEntry[];
-  truncated: boolean;
-  incomplete: boolean;
-  projectId?: string;
-}> {
-  const params = new URLSearchParams({ path, threadId, scope: "project" });
-  if (recursive) params.set("recursive", "1");
-  const res = await fetch(`/api/workspace?${params}`);
-  const body = await res.json().catch(() => null);
-  if (!res.ok) throw new Error(body?.error || "无法加载工作区。");
-  return {
-    entries: (body?.entries ?? []) as WorkspaceEntry[],
-    truncated: !!body?.truncated,
-    incomplete: !!body?.incomplete,
-    projectId: body?.projectId,
-  };
 }
 
 // Research-artifact categories for the "by type" view. Order here is render order.
@@ -133,35 +112,9 @@ for (const cat of CATEGORIES) {
 type ViewMode = "tree" | "type";
 type ProjectView = { projectId: string; view: ViewMode; expanded: Set<string> };
 
-const SYSTEM_METADATA_FILES = new Set([
-  "task.json",
-  "input_manifest.json",
-  "context_snapshot.json",
-]);
-
-function visibleEntry(entry: WorkspaceEntry): boolean {
-  return !(
-    !entry.path.includes("/") &&
-    entry.type === "file" &&
-    SYSTEM_METADATA_FILES.has(entry.name)
-  );
-}
-
-type WorkspacePanelProps = {
-  previewExpanded?: boolean;
-  onPreviewExpandedChange?: (expanded: boolean) => void;
-};
-
-export function WorkspacePanel(props: WorkspacePanelProps) {
-  const [threadId] = useQueryState("threadId");
-  const [activeProject] = useActiveProjectId();
+export function WorkspacePanel() {
   const lastView = useRef<ProjectView | null>(null);
-  const draft = useSWR(threadId ? null : ["project-files", activeProject],
-    async ([, id]) => {
-      const { threads } = await fetchProjectThreads(id);
-      return threads[0]?.id ?? null;
-    }, { revalidateOnFocus: false, shouldRetryOnError: false });
-  const anchor = threadId || draft.data;
+  const { threadId, activeProject, anchor, draft } = useProjectFilesAnchor();
   if (!anchor) {
     return (
       <p className="px-2 py-6 text-center text-xs text-muted-foreground">
@@ -170,7 +123,7 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
       </p>
     );
   }
-  return <ProjectFiles key={threadId || `draft:${activeProject}:${anchor}`} {...props}
+  return <ProjectFiles key={threadId || `draft:${activeProject}:${anchor}`}
     threadId={anchor} draftProject={threadId ? undefined : activeProject} lastView={lastView} />;
 }
 
@@ -178,14 +131,11 @@ function ProjectFiles({
   threadId,
   draftProject,
   lastView,
-  previewExpanded = false,
-  onPreviewExpandedChange,
-}: WorkspacePanelProps & {
+}: {
   threadId: string;
   draftProject?: string;
   lastView: React.RefObject<ProjectView | null>;
 }) {
-  const reduceMotion = useReducedMotion();
   const { projects } = useProjects();
   const [projectId, setProjectId] = useState<string>();
   const [incomplete, setIncomplete] = useState(false);
@@ -207,10 +157,8 @@ function ProjectFiles({
 
   const [error, setError] = useState<string | null>(null);
   const [gitStatus, setGitStatus] = useState<WorkspaceGitStatus | null>(null);
-  const [selected, setSelected] = useState<WorkspaceEntry | null>(null);
   const [highlightedPath, setHighlightedPath] = useState<string | null>(null);
   const restored = useRef(false);
-  usePreviewReturnFocus(selected ? entryKey(selected) : null, "data-workspace-path");
 
   const load = useCallback(async (path: string, recursive = false) => {
     const data = await listProject(threadId, path, recursive);
@@ -279,13 +227,12 @@ function ProjectFiles({
   // Initial tree load. loadDir surfaces root failures via `error`; catch the
   // rejection here so it doesn't become an unhandled promise rejection.
   useEffect(() => {
-    onPreviewExpandedChange?.(false);
     setRootLoading(true);
     void loadGitStatus();
     void loadDir("")
       .catch(() => {})
       .finally(() => setRootLoading(false));
-  }, [threadId, loadDir, loadGitStatus, onPreviewExpandedChange]);
+  }, [threadId, loadDir, loadGitStatus]);
 
   useEffect(() => {
     if (!projectId) return;
@@ -410,6 +357,11 @@ function ProjectFiles({
     return map;
   }, [allFiles]);
 
+  const sidebar = React.useContext(MarkdownSidebar)!;
+  function openEntry(entry: WorkspaceEntry) {
+    openProjectFile(sidebar, threadId, entry, !!draftProject, refresh);
+  }
+
   const refreshing = view === "type" ? typeLoading : rootLoading;
 
   const renderEntries = (path: string, depth: number): React.ReactNode => {
@@ -433,7 +385,7 @@ function ProjectFiles({
             onClick={() =>
               entry.type === "dir"
                 ? toggleDir(entry.path)
-                : setSelected(entry)
+                : openEntry(entry)
             }
             className={cn(
               "flex w-full items-center gap-1.5 rounded-md py-1 pr-2 text-left text-sm text-foreground transition-colors hover:bg-muted",
@@ -510,7 +462,7 @@ function ProjectFiles({
                     key={entryKey(f)}
                     type="button"
                     data-workspace-path={entryKey(f)}
-                    onClick={() => setSelected(f)}
+                    onClick={() => openEntry(f)}
                     className="flex w-full items-center gap-1.5 rounded-md px-1 py-1 text-left text-sm text-foreground transition-colors hover:bg-muted"
                     title={[f.path, f.sourceLabel].filter(Boolean).join(" · ")}
                   >
@@ -533,42 +485,6 @@ function ProjectFiles({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <AnimatePresence initial={false} mode="wait">
-        {selected ? (
-          <motion.div
-            key={entryKey(selected)}
-            initial={reduceMotion ? { opacity: 0 } : { opacity: 0, x: 12 }}
-            animate={{ opacity: 1, x: 0 }}
-            exit={reduceMotion ? { opacity: 0 } : { opacity: 0, x: -8 }}
-            transition={{ duration: reduceMotion ? 0.12 : 0.2, ease: "easeOut" }}
-            className="min-h-0 flex-1"
-          >
-            <WorkspaceFileDialog
-              inline
-              path={selected.path}
-              size={selected.size}
-              previewThreadId={threadId}
-              sourceRun={selected.sourceRun}
-              sourceLabel={selected.sourceLabel}
-              readOnly={!!draftProject || selected.readOnly}
-              onClose={() => {
-                onPreviewExpandedChange?.(false);
-                setSelected(null);
-              }}
-              onChanged={refresh}
-              expanded={previewExpanded}
-              onExpandedChange={onPreviewExpandedChange}
-            />
-          </motion.div>
-        ) : (
-          <motion.div
-            key="workspace-file-list"
-            initial={reduceMotion ? { opacity: 0 } : { opacity: 0, x: -8 }}
-            animate={{ opacity: 1, x: 0 }}
-            exit={reduceMotion ? { opacity: 0 } : { opacity: 0, x: 8 }}
-            transition={{ duration: reduceMotion ? 0.12 : 0.18, ease: "easeOut" }}
-            className="flex min-h-0 flex-1 flex-col"
-          >
       {projectId && (
         <div className="truncate px-1 pb-2 text-xs text-muted-foreground">
           项目文件 · {projects.find((p) => p.id === projectId)?.name ?? projectId}
@@ -671,9 +587,6 @@ function ProjectFiles({
           renderByType()
         )}
       </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
     </div>
   );
 }

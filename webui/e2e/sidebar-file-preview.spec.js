@@ -296,15 +296,15 @@ test("project files survive a session switch and preview the chosen source only"
     const query = new URL(route.request().url()).searchParams;
     return route.fulfill({ body: `${query.get("threadId")} / ${query.get("sourceRun")}\n\n[附录](appendix.MARKDOWN)` });
   });
-  await page.goto(`/?threadId=${THREAD_ID}&inspector=1`);
+  await page.goto(`/?threadId=${THREAD_ID}&inspector=1&inspectorTab=workspace`);
   const panel = page.getByRole("tabpanel", { name: "工作区" });
   await panel.getByText("deliverables", { exact: true }).click();
   await expect(panel.getByText("report.md")).toHaveCount(2);
   await navigate(second);
   await panel.getByText("历史记录", { exact: true }).click();
-  await expect(panel.getByText(`${second} / old`)).toBeVisible();
-  await expect(panel.getByRole("button", { name: "删除" })).toHaveCount(0);
-  await panel.getByRole("button", { name: "附录" }).click();
+  await expect(drawer(page).getByRole("tabpanel").getByText(`${second} / old`)).toBeVisible();
+  await expect(drawer(page).getByRole("button", { name: "删除" })).toHaveCount(0);
+  await drawer(page).getByRole("button", { name: "附录" }).click();
   const appendix = drawer(page).getByRole("region", { name: "文件预览 deliverables/appendix.MARKDOWN" });
   await expect(appendix.getByText(`${second} / old`)).toBeVisible();
   await expect(appendix.getByRole("button", { name: "编辑文件" })).toHaveCount(0);
@@ -316,11 +316,11 @@ test("project files survive a session switch and preview the chosen source only"
   });
   await page.keyboard.press("Escape");
   await appendix.getByRole("button", { name: "关闭预览" }).click();
-  await expect(panel.getByText(`${second} / old`)).toBeVisible();
-  await panel.getByRole("button", { name: "返回文件列表" }).click();
+  await expect(drawer(page).getByRole("tabpanel").getByText(`${second} / old`)).toBeVisible();
+  await drawer(page).getByRole("button", { name: "关闭预览" }).click();
   await panel.getByRole("button", { name: "按类型" }).click();
   await panel.getByText(/项目共享 \/ deliverables/).click();
-  await expect(panel.getByText(`${second} / shared`)).toBeVisible();
+  await expect(drawer(page).getByRole("tabpanel").getByText(`${second} / shared`)).toBeVisible();
   await navigate(other);
   await expect(panel.getByText("项目文件 · beta")).toBeVisible();
   await expect(panel.getByText("工作区中暂无文件")).toBeVisible();
@@ -356,9 +356,11 @@ test("file links switch in place, returning to the active inspector without open
   await expect(page.getByRole("dialog")).toHaveCount(0);
   expect(page.context().pages()).toHaveLength(1);
   await page.keyboard.press("Escape");
+  await expect(drawer(page).getByRole("tab", { name: "report.md", exact: true })).toHaveAttribute("aria-selected", "true");
+  await tab.click();
   await expect(tab).toHaveAttribute("aria-selected", "true");
   await page.getByTitle("打开 ./analysis.py").click();
-  await expect(page.getByRole("dialog")).toContainText("import numpy");
+  await expect(drawer(page).getByRole("tabpanel")).toContainText("import numpy");
 });
 
 test("workbench banner and inbox preview the same cron run without exposing the chat workspace", async ({ page }) => {
@@ -370,7 +372,7 @@ test("workbench banner and inbox preview the same cron run without exposing the 
   }] } }));
   await page.route("**/be/api/cron/runs/run-42/file?**", route => route.fulfill({ body: "# 周报内容" }));
   await page.goto("/?view=home");
-  for (const feed of ["会话记录", "定时消息"]) {
+  for (const feed of ["会话记录", "消息"]) {
     await page.getByRole("tab", { name: new RegExp(feed) }).click();
     await page.getByRole("button", { name: /summary.MD/ }).click();
     await expect(drawer(page).getByRole("heading", { name: "周报内容" })).toBeVisible();
@@ -411,9 +413,15 @@ test("switching links or toggling the sidebar protects an unsaved Markdown edit"
   await expect(editor).toHaveValue("未保存的报告修改");
   await expect(preview.getByRole("button", { name: "全屏", exact: true })).toBeVisible();
   await page.locator("#workspace-sidebar-toggle").click();
-  await page.getByRole("button", { name: "继续编辑" }).click();
+  await expect(drawer(page)).toBeHidden();
+  await page.locator("#workspace-sidebar-toggle").click();
   await expect(editor).toHaveValue("未保存的报告修改");
   await page.getByTitle("打开 work/broken.MD").click();
+  await expect(drawer(page).getByRole("tab", { name: "broken.MD" })).toHaveAttribute("aria-selected", "true");
+  await drawer(page).getByRole("button", { name: "关闭 report.md" }).click();
+  await page.getByRole("button", { name: "继续编辑" }).click();
+  await expect(editor).toHaveValue("未保存的报告修改");
+  await drawer(page).getByRole("button", { name: "关闭 report.md" }).click();
   await page.getByRole("button", { name: "放弃更改" }).click();
   await expect(drawer(page).getByRole("region", { name: "文件预览 work/broken.MD" })).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -540,6 +548,7 @@ test("workspace files preview inside the sidebar and return to the list", async 
   const close = page.getByRole("button", { name: "关闭工作区侧栏" });
   await expect(close).toHaveAttribute("aria-expanded", "true");
 
+  await chooseWorkspace(page);
   const tree = page.getByRole("tabpanel", { name: "工作区" });
   await expect(tree.getByRole("button", { name: "目录树", exact: true })).toBeVisible();
   await expect(tree.getByText("目录树")).toBeVisible();
@@ -557,33 +566,34 @@ test("workspace files preview inside the sidebar and return to the list", async 
   const canvas = page.locator(".platform-canvas-frame");
   const canvasBox = await canvas.boundingBox();
   await expect(chatPanel).toBeVisible();
-  await preview.getByRole("button", { name: "放大预览" }).click();
+  await drawer(page).getByRole("button", { name: "放大右侧栏" }).click();
   await expect(drawer(page)).toHaveAttribute("data-preview-expanded", "true");
-  await expect(preview.getByRole("button", { name: "还原预览" })).toBeVisible();
+  await expect(drawer(page).getByRole("button", { name: "还原右侧栏" })).toBeVisible();
   await expect(chatPanel).toBeVisible();
   await expect.poll(async () => Math.round((await drawer(page).boundingBox()).width)).toBe(Math.round(canvasBox.width));
 
-  await preview.getByRole("button", { name: "还原预览" }).click();
+  await drawer(page).getByRole("button", { name: "还原右侧栏" }).click();
   await expect(drawer(page)).not.toHaveAttribute("data-preview-expanded", "true");
-  await expect(preview.getByRole("button", { name: "放大预览" })).toBeVisible();
+  await expect(drawer(page).getByRole("button", { name: "放大右侧栏" })).toBeVisible();
 
-  await preview.getByRole("button", { name: "放大预览" }).click();
+  await drawer(page).getByRole("button", { name: "放大右侧栏" }).click();
   await expect(drawer(page)).toHaveAttribute("data-preview-expanded", "true");
   await page.keyboard.press("Escape");
   await expect(drawer(page)).not.toHaveAttribute("data-preview-expanded", "true");
   await expect(preview).toBeVisible();
 
   const workspaceTab = drawer(page).getByRole("tab", { name: "工作区" });
-  await preview.getByRole("button", { name: "放大预览" }).click();
+  await drawer(page).getByRole("button", { name: "放大右侧栏" }).click();
   await workspaceTab.focus();
   await page.keyboard.press("Escape");
   await expect(drawer(page)).not.toHaveAttribute("data-preview-expanded", "true");
   await expect(drawer(page)).toHaveAttribute("data-open", "true");
 
-  await preview.getByRole("button", { name: "放大预览" }).click();
+  await drawer(page).getByRole("button", { name: "放大右侧栏" }).click();
   await workspaceTab.focus();
   await workspaceTab.press("ArrowRight");
-  await expect(drawer(page).getByRole("tab", { name: "git" })).toHaveAttribute("aria-selected", "true");
+  await expect(drawer(page).getByRole("tab", { name: "analysis.py" })).toHaveAttribute("aria-selected", "true");
+  await drawer(page).getByRole("button", { name: "还原右侧栏" }).click();
   await expect(drawer(page)).not.toHaveAttribute("data-preview-expanded", "true");
   await workspaceTab.click();
   await expect(tree.getByRole("button", { name: "目录树", exact: true })).toBeVisible();
@@ -602,7 +612,7 @@ test("workspace files preview inside the sidebar and return to the list", async 
     await page.screenshot({ path: `${SHOTS}/workspace-preview-light.png`, animations: "disabled" });
   }
 
-  await preview.getByRole("button", { name: "返回文件列表" }).click();
+  await preview.getByRole("button", { name: "关闭预览" }).click();
   await expect(tree.getByText("目录树")).toBeVisible();
   await expect(tree.getByRole("button", { name: "analysis.py" })).toBeFocused();
   await expect(page.getByRole("region", { name: /文件预览/ })).toHaveCount(0);
@@ -622,17 +632,17 @@ test("workspace files preview inside the sidebar and return to the list", async 
     await expect(report).toBeVisible();
     await page.screenshot({ path: `${SHOTS}/workspace-preview-dark.png`, animations: "disabled" });
     await page.evaluate(() => document.documentElement.classList.remove("dark"));
-    await report.getByRole("button", { name: "返回文件列表" }).click();
+    await report.getByRole("button", { name: "关闭预览" }).click();
   }
 
   // Empty and error states stay inside the preview surface.
   await tree.getByRole("button", { name: "empty.txt" }).click();
   await expect(page.getByText("文件为空")).toBeVisible();
-  await page.getByRole("button", { name: "返回文件列表" }).click();
+  await page.getByRole("button", { name: "关闭预览" }).click();
   await tree.getByRole("button", { name: "broken.md" }).click();
   await expect(page.getByRole("alert").filter({ hasText: BROKEN_ERROR })).toBeVisible();
-  await expect(page.getByRole("button", { name: "返回文件列表" })).toBeVisible();
-  await page.getByRole("button", { name: "返回文件列表" }).click();
+  await expect(page.getByRole("button", { name: "关闭预览" })).toBeVisible();
+  await page.getByRole("button", { name: "关闭预览" }).click();
 
   await close.click();
   await expect(drawer(page)).toHaveCSS("width", "0px");
@@ -643,6 +653,7 @@ test("mobile sidebar keeps the preview inside the drawer", async ({ page }) => {
   await page.goto(`/?threadId=${THREAD_ID}`);
 
   await page.getByRole("button", { name: "打开工作区侧栏" }).click();
+  await chooseWorkspace(page);
   const tree = page.getByRole("tabpanel", { name: "工作区" });
   await tree.getByRole("button", { name: "analysis.py" }).click();
   const preview = page.getByRole("region", { name: "文件预览 analysis.py" });
@@ -653,20 +664,20 @@ test("mobile sidebar keeps the preview inside the drawer", async ({ page }) => {
   expect(previewBox.x).toBeGreaterThanOrEqual(drawerBox.x - 1);
   expect(previewBox.x + previewBox.width).toBeLessThanOrEqual(drawerBox.x + drawerBox.width + 1);
 
-  await preview.getByRole("button", { name: "放大预览" }).click();
+  await drawer(page).getByRole("button", { name: "放大右侧栏" }).click();
   await expect(drawer(page)).toHaveAttribute("data-preview-expanded", "true");
-  await expect(preview.getByRole("button", { name: "还原预览" })).toBeVisible();
+  await expect(drawer(page).getByRole("button", { name: "还原右侧栏" })).toBeVisible();
   await expect.poll(async () => Math.round((await drawer(page).boundingBox()).width)).toBe(Math.round((await page.locator(".platform-canvas-frame").boundingBox()).width));
-  await preview.getByRole("button", { name: "还原预览" }).click();
+  await drawer(page).getByRole("button", { name: "还原右侧栏" }).click();
   await expect(drawer(page)).not.toHaveAttribute("data-preview-expanded", "true");
 
   if (SHOTS) {
     await page.screenshot({ path: `${SHOTS}/workspace-preview-mobile.png`, animations: "disabled" });
   }
 
-  await preview.getByRole("button", { name: "返回文件列表" }).click();
+  await preview.getByRole("button", { name: "关闭预览" }).click();
   await expect(tree.getByText("目录树")).toBeVisible();
-  await page.getByRole("button", { name: "收起右侧工作区" }).click();
+  await page.getByRole("button", { name: "返回对话", exact: true }).click();
   await expect(page.getByRole("button", { name: "打开工作区侧栏" })).toBeVisible();
 });
 
@@ -677,15 +688,23 @@ test("sidebar motion respects the reduced-motion preference", async ({ page }) =
   await expect(drawer(page)).toHaveAttribute("data-open", "true");
   expect(await drawer(page).evaluate((node) => getComputedStyle(node).transitionDuration)).toBe("0s");
 
+  await chooseWorkspace(page);
   const tree = page.getByRole("tabpanel", { name: "工作区" });
   await tree.getByRole("button", { name: "analysis.py" }).click();
   await expect(page.getByRole("region", { name: "文件预览 analysis.py" })).toBeVisible();
 });
 
+async function chooseWorkspace(page) {
+  const tab = drawer(page).getByRole("tab", { name: "工作区" });
+  if (await tab.isVisible()) await tab.click();
+  else await drawer(page).getByRole("button", { name: "工作区", exact: true }).click();
+}
+
 async function openMarkdown(page) {
   await expect(page.locator("#workspace-sidebar-toggle")).toBeVisible();
   const open = page.getByRole("button", { name: "打开工作区侧栏" });
   if (await open.isVisible()) await open.click();
+  await chooseWorkspace(page);
   const tree = page.getByRole("tabpanel", { name: "工作区" });
   await expect(tree.getByRole("button", { name: "目录树", exact: true })).toBeVisible();
   if (!(await tree.getByRole("button", { name: "report.md", exact: true }).isVisible())) {
@@ -795,7 +814,7 @@ for (const runtime of ["deepagents", "codex"]) {
         await page.screenshot({ path: `${SHOTS}/markdown-composer-light.png`, animations: "disabled" });
       }
 
-      await preview.getByRole("button", { name: "返回文件列表" }).click();
+      await preview.getByRole("button", { name: "关闭预览" }).click();
       await openMarkdown(page);
       const secondQuote = "梯度提升树 + 残差校正";
       const secondComment = "请补充交叉验证方法。";
@@ -850,7 +869,7 @@ for (const width of [1440, 900, 390]) {
           await handle.focus();
           await handle.press("ArrowLeft");
         }
-        await page.getByRole("button", { name: "收起右侧工作区" }).click();
+        await page.getByRole("button", { name: width >= 768 ? "关闭工作区侧栏" : "返回对话", exact: true }).click();
         await expect(dock).toHaveCSS("width", "0px");
         await expect(dock).toHaveCSS("visibility", "hidden");
         await expect(surface).toBeHidden();
@@ -911,8 +930,8 @@ test("interrupted drawer transitions finish fully hidden and reopen cleanly", as
   await expect(dock).toHaveCSS("visibility", "hidden");
   await toggle.click();
   await expect(dock).toHaveCSS("visibility", "visible");
-  await expect(page.getByRole("tabpanel", { name: "工作区" })).toBeVisible();
-  await page.getByRole("button", { name: "收起右侧工作区" }).click();
+  await expect(page.getByRole("tabpanel", { name: "新标签页" })).toBeVisible();
+  await toggle.click();
   await expect(dock).toHaveCSS("visibility", "hidden");
 });
 
@@ -923,7 +942,7 @@ test("file selection cancels cleanly and rejects feedback from another conversat
   await dialog.getByRole("textbox", { name: "批注内容" }).press("Escape");
   await expect(dialog).toHaveCount(0);
   await expect(preview).toBeVisible();
-  await preview.getByRole("button", { name: "返回文件列表" }).click();
+  await preview.getByRole("button", { name: "关闭预览" }).click();
   await expect(page.getByRole("dialog", { name: "选中文本操作" })).toHaveCount(0);
   const composer = page.locator("textarea").first();
   await expect(composer).toHaveValue("");
@@ -957,7 +976,8 @@ test("file selection follows sidebar scrolling, preview navigation, and annotati
   await expect(dialog.getByRole("textbox", { name: "批注内容" })).toHaveValue("保留尚未提交的意见。");
   await dialog.getByRole("button", { name: "取消", exact: true }).click();
   await selectFileText(page, "太阳周期 25 峰值报告");
-  await page.getByRole("tab", { name: "git", exact: true }).click();
+  await drawer(page).getByRole("button", { name: "新建标签页" }).click();
+  await drawer(page).getByRole("button", { name: "git", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "选中文本操作" })).toHaveCount(0);
   await expect(page.locator("textarea").first()).toHaveValue("");
 });

@@ -56,6 +56,22 @@
 .group-speech .prose :is(ul,ol,p):last-child { margin-bottom: 0; }
 .group-speech .prose :is(pre,table,.katex-display) { max-width: 100%; overflow-x: auto; }
 .group-speech .prose a { color: light-dark(#1b58b0, #91c2ff); }
+/* Keep the sender visible at the start of a multi-screen assignment. */
+.task-dispatch .group-speaker > .group-portrait { align-self: start; }
+.task-dispatch .bot-incoming::after { top: 0; bottom: auto; transform: scaleY(-1); }
+.task-dispatch .group-byline a {
+  margin-left: 2px;
+  color: light-dark(#005abf, #80bcff);
+  font-weight: 550;
+  text-underline-offset: 3px;
+}
+.task-dispatch .group-byline a:hover { text-decoration: underline; }
+.task-dispatch .prose p { white-space: pre-line; }
+.task-dispatch .prose :is(h1, h2, h3, h4, h5, h6) {
+  font-size: 1em;
+  margin-block: 1em .35em;
+}
+.task-dispatch .prose :is(h1, h2, h3, h4, h5, h6) + :is(p, ul, ol) { margin-top: 0; }
 .group-invitation {
   display: flex;
   align-items: center;

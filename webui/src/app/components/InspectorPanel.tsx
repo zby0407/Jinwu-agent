@@ -1,21 +1,23 @@
 "use client";
 
-import { useEffect, useState, type CSSProperties } from "react";
+import { useContext, useEffect, useState, type CSSProperties } from "react";
 import { useReducedMotion } from "framer-motion";
-import { Bot, ChevronRight, FolderOpen, Gauge, GitBranch } from "@/components/kubai-icons";
+import { ClipboardCheck, FolderOpen, Gauge, GitBranch } from "@/components/kubai-icons";
 import { GitGraphPanel } from "@/app/components/GitGraphPanel";
 import { useQueryState } from "nuqs";
 import { RealtimeActivityPanel } from "@/app/components/RealtimeActivityPanel";
 import { ResourceMonitorPanel } from "@/app/components/ResourceMonitorPanel";
 import { SidebarResizeHandle, type SidebarSize } from "@/app/components/SidebarResizeHandle";
 import { WorkspacePanel } from "@/app/components/WorkspacePanel";
+import { MarkdownSidebar } from "../hooks/useMarkdownSidebar";
+import { SidebarTabs } from "./SidebarTabs";
 import { SidebarBody } from "./MarkdownSidebar";
 import { useOptionalRealtimeActivity } from "@/providers/RealtimeActivityProvider";
 
 const tabs = [
+  { id: "activity", label: "任务", Icon: ClipboardCheck },
   { id: "workspace", label: "工作区", Icon: FolderOpen },
   { id: "git", label: "git", Icon: GitBranch },
-  { id: "activity", label: "子 Agent 活动", Icon: Bot },
   { id: "resources", label: "资源监控", Icon: Gauge },
 ] as const;
 
@@ -25,15 +27,13 @@ export type InspectorTab = (typeof tabs)[number]["id"];
 interface InspectorPanelProps {
   open: boolean;
   toolsOpen: boolean;
-  tab: InspectorTab;
   deploymentUrl: string;
   apiKey?: string;
   size?: SidebarSize;
-  onTabChange: (tab: InspectorTab) => void;
   onToggle: () => void;
 }
 
-export function InspectorPanel({ open, toolsOpen, tab, deploymentUrl, apiKey, size, onTabChange, onToggle }: InspectorPanelProps) {
+export function InspectorPanel({ open, toolsOpen, deploymentUrl, apiKey, size, onToggle }: InspectorPanelProps) {
   const [threadId] = useQueryState("threadId");
   const activity = useOptionalRealtimeActivity();
   const runningSubAgents =
@@ -41,21 +41,14 @@ export function InspectorPanel({ open, toolsOpen, tab, deploymentUrl, apiKey, si
     (activity?.state.subAgents.length ?? 0);
   const reduceMotion = useReducedMotion();
   const slideDuration = reduceMotion ? 0 : 240;
-  const [keepContent, setKeepContent] = useState(toolsOpen);
+  const sidebar = useContext(MarkdownSidebar);
   const [dragging, setDragging] = useState(false);
   const [previewExpanded, setPreviewExpanded] = useState(false);
   const canResize = open && !!size;
 
   useEffect(() => {
-    if (toolsOpen) {
-      setKeepContent(true);
-      return;
-    }
-    setPreviewExpanded(false);
-    // Keep the selected tab visible while the drawer slides out.
-    const timer = window.setTimeout(() => setKeepContent(false), slideDuration);
-    return () => window.clearTimeout(timer);
-  }, [toolsOpen, slideDuration]);
+    if (!open) setPreviewExpanded(false);
+  }, [open]);
 
   useEffect(() => {
     if (!canResize) setDragging(false);
@@ -97,6 +90,15 @@ export function InspectorPanel({ open, toolsOpen, tab, deploymentUrl, apiKey, si
         close();
       }}
     >
+      {toolsOpen && !size && !previewExpanded && (
+        <button
+          type="button"
+          aria-label="返回对话"
+          aria-controls={panelId}
+          onClick={close}
+          className="absolute inset-y-0 right-full w-[calc(100vw-var(--workspace-drawer-width))] bg-black/20 md:hidden"
+        />
+      )}
       {open && size && !previewExpanded && (
         <SidebarResizeHandle
           side="right"
@@ -107,74 +109,19 @@ export function InspectorPanel({ open, toolsOpen, tab, deploymentUrl, apiKey, si
         />
       )}
       <div id={panelId} className="chat-workspace-drawer" inert={!open} aria-hidden={!open}>
-        <SidebarBody>
-        {(toolsOpen || keepContent) && (
-          <>
-            <div className="flex shrink-0 items-center gap-1 border-b border-[var(--canvas-border)] bg-[var(--surface-subtle)] p-1.5">
-              <div role="tablist" aria-label="研究工作区" className="chat-inspector-tabs flex min-w-0 flex-1 items-center gap-1">
-                {tabs.map(({ id, label, Icon }, index) => (
-                  <button
-                    key={id}
-                    id={`${panelId}-${id}`}
-                    type="button"
-                    role="tab"
-                    aria-selected={tab === id}
-                    aria-controls={`${panelId}-content`}
-                    tabIndex={tab === id ? 0 : -1}
-                    onClick={() => {
-                      if (id !== "workspace") setPreviewExpanded(false);
-                      onTabChange(id);
-                    }}
-                    onKeyDown={event => {
-                      const next = ({
-                        ArrowLeft: (index + tabs.length - 1) % tabs.length,
-                        ArrowRight: (index + 1) % tabs.length,
-                        Home: 0,
-                        End: tabs.length - 1,
-                      } as Record<string, number>)[event.key];
-                      if (typeof next !== "number") return;
-                      event.preventDefault();
-                      if (tabs[next].id !== "workspace") setPreviewExpanded(false);
-                      onTabChange(tabs[next].id);
-                      event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>("[role=tab]")[next]?.focus();
-                    }}
-                    className="flex min-h-8 min-w-0 flex-auto items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-medium text-muted-foreground transition-all hover:bg-[var(--surface-hover)] hover:text-foreground aria-selected:bg-[var(--canvas-bg)] aria-selected:text-foreground aria-selected:shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                  >
-                    <Icon className="size-3.5 shrink-0 opacity-75" aria-hidden="true" />
-                    <span className="truncate">{label}</span>
-                    {id === "activity" && runningSubAgents > 0 && (
-                      <span
-                        className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-foreground/12 px-1 text-[10px] font-semibold leading-none text-foreground tabular-nums"
-                        aria-label={`${runningSubAgents} 个子 Agent 运行中`}
-                      >
-                        {runningSubAgents}
-                      </span>
-                    )}
-                  </button>
-                ))}
-              </div>
-              <button
-                type="button"
-                onClick={close}
-                aria-label="收起右侧工作区"
-                aria-controls={panelId}
-                title="收起右侧工作区"
-                className="flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-[var(--surface-hover)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <ChevronRight className="size-4" aria-hidden="true" />
-              </button>
-            </div>
-            <div id={`${panelId}-content`} role="tabpanel" aria-labelledby={`${panelId}-${tab}`} className="min-h-0 flex-1 overflow-hidden">
-              {tab === "workspace" && <div className="h-full min-h-0 p-3"><WorkspacePanel previewExpanded={previewExpanded} onPreviewExpandedChange={setPreviewExpanded} /></div>}
-              {tab === "git" && <GitGraphPanel threadId={threadId} deploymentUrl={deploymentUrl} apiKey={apiKey} />}
-              {tab === "activity" && <RealtimeActivityPanel />}
-              {tab === "resources" && (
-                <ResourceMonitorPanel key={deploymentUrl} active={open} deploymentUrl={deploymentUrl} apiKey={apiKey} />
-              )}
-            </div>
-          </>
-        )}
-        </SidebarBody>
+        {sidebar?.tabbed ? (
+          <SidebarTabs label="研究工作区" open={open} expanded={previewExpanded} onExpand={setPreviewExpanded}
+            tools={tabs.map(tool => tool.id === "activity" ? { ...tool, count: runningSubAgents, countLabel: runningSubAgents + " 个运行中" } : tool)}>
+            {(tab, active) => {
+              switch (tab) {
+                case "workspace": return <div className="h-full min-h-0 p-3"><WorkspacePanel /></div>;
+                case "git": return <GitGraphPanel threadId={threadId} deploymentUrl={deploymentUrl} apiKey={apiKey} />;
+                case "activity": return <RealtimeActivityPanel />;
+                case "resources": return <ResourceMonitorPanel key={deploymentUrl} active={active} deploymentUrl={deploymentUrl} apiKey={apiKey} />;
+              }
+            }}
+          </SidebarTabs>
+        ) : <SidebarBody>{null}</SidebarBody>}
       </div>
     </aside>
   );

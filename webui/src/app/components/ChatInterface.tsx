@@ -9,6 +9,8 @@ import React, {
   Fragment,
   type ReactNode,
 } from "react";
+import Link from "next/link";
+import { ConversationArtifacts } from "./artifacts/ConversationArtifacts";
 import {
   AssistantRuntimeProvider,
   ComposerPrimitive,
@@ -17,7 +19,7 @@ import {
 } from "@assistant-ui/react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Button } from "@/components/ui/button";
-import { ArrowUp, Check, ChevronDown, ChevronUp, Circle, CircleCheck as CheckCircle, Clock, CornerDownRight, File as FileIcon, FolderOpen, GripVertical, ListX, LoaderCircle, MoreHorizontal as Ellipsis, Paperclip, Pencil, Plus, Settings, ShieldCheck, Sparkles, Square, Trash as Trash2, TriangleAlert, X } from "@/components/kubai-icons";
+import { ArrowUp, Check, ChevronDown, ChevronUp, Circle, CircleCheck as CheckCircle, Clock, CornerDownRight, File as FileIcon, FolderOpen, GripVertical, ListX, LoaderCircle, MoreHorizontal as Ellipsis, PanelRightClose, PanelRightOpen, Paperclip, Pencil, Plus, Settings, ShieldCheck, Sparkles, Square, Trash as Trash2, TriangleAlert, X } from "@/components/kubai-icons";
 import { CodexAssistantThread } from "@/app/components/CodexAssistantThread";
 import {
   getAppendMessageText,
@@ -35,16 +37,10 @@ import {
   hasExpertMention,
   infoCommandPattern,
   parseSwarmCommand,
-  projectExpertItems,
   replaceComposerRange,
   swarmCommandPrefix,
 } from "@/lib/composerCommands";
-import {
-  filterWorkspaceMentionFiles,
-  formatFileSize,
-  formatWorkspaceFileMention,
-  type WorkspaceMentionFile,
-} from "@/lib/workspaceFileMentions";
+import type { WorkspaceMentionFile } from "@/lib/workspaceFileMentions";
 import { hasFileTransfer, transferredFiles } from "@/lib/composerFiles";
 import { useProjectExperts } from "@/app/hooks/useProjectExperts";
 import { useComposerUploads, type UploadedWorkspaceFile } from "@/app/hooks/useComposerUploads";
@@ -70,12 +66,14 @@ import {
   getActiveProjectId,
   projectIdFromWorkspacePath,
 } from "@/lib/projectSelection";
-import { useActiveProjectId, useProjects } from "@/app/hooks/useProjects";
+import { type ProjectItem, useActiveProjectId, useProjects } from "@/app/hooks/useProjects";
 import { generateAutomaticThreadTitle, useThreads } from "@/app/hooks/useThreads";
+import { stripSwarmPrefix } from "@/lib/taskLink";
 import { useStickToBottom } from "use-stick-to-bottom";
 import { FilesPopover } from "@/app/components/TasksFilesSidebar";
 import { useQueryState } from "nuqs";
 import { toast } from "sonner";
+import { fileTab } from "../hooks/useSidebarFiles";
 import { WorkspaceFileDialog } from "@/app/components/WorkspaceFileDialog";
 import { MemoryFileDialog, MemoryMarkdownPreview } from "@/app/components/MemoryFileDialog";
 import { MarkdownSidebar } from "@/app/hooks/useMarkdownSidebar";
@@ -110,7 +108,9 @@ import { ChatAttachment } from "@/app/components/ChatAttachment";
 import { PaperReferenceCard } from "@/app/components/PaperReferenceCard";
 import { SolarDataReference } from "@/app/components/solar/SolarDataReference";
 import type { DailyPaper } from "@/lib/dailyPapers";
-import { formatResearchMessage, splitResearchMessage, type ChatDraft } from "@/lib/researchMessage";
+import { formatResearchMessage, splitResearchMessage, type ChatDraft, type ObjectMention } from "@/lib/researchMessage";
+import { ObjectMentions } from "./ObjectMentions";
+import { useComposerMentions, useObjectMentions } from "@/app/hooks/useComposerMentions";
 import { solarFile, solarQuestions, type SolarReference } from "@/lib/solarData";
 import { ImageLightbox } from "@/app/components/ImageLightbox";
 import { BackgroundCommandFloat } from "@/components/trace/BackgroundCommandFloat";
@@ -153,6 +153,7 @@ export interface ProjectPrompt {
   projectId: string;
   text: string;
   files?: File[];
+  mentions?: ObjectMention[];
   onConsumed: () => void;
 }
 
@@ -164,6 +165,7 @@ interface ChatInterfaceProps {
   onNavigate?: (target: DashboardNavTarget) => void;
   // Open a pinned thread from the empty-state dashboard.
   onOpenThread?: (id: string) => void;
+  onOpenProjectHome: (projectId: string) => void;
   // Toggle the file browser in the right workspace drawer.
   onToggleWorkspace?: () => void;
   workspaceOpen?: boolean;
@@ -353,6 +355,7 @@ interface QueuedMessage {
   files: UploadedWorkspaceFile[];
   solar?: SolarReference;
   paper?: DailyPaper;
+  mentions?: ObjectMention[];
   threadId: string | null;
 }
 
@@ -382,15 +385,50 @@ const getStatusIcon = (status: TodoItem["status"], className?: string) => {
   }
 };
 
-const ChatThreadTitle = React.memo(function ChatThreadTitle({ threadId }: { threadId: string }) {
+const ChatThreadTitle = React.memo(function ChatThreadTitle({
+  threadId,
+  projects,
+  boundProjectId,
+  onOpenProjectHome,
+}: {
+  threadId: string;
+  projects: ProjectItem[];
+  boundProjectId: string | null;
+  onOpenProjectHome: (projectId: string) => void;
+}) {
   const { data } = useThreads({ loadAll: true, untilThreadId: threadId, watchTitles: true });
-  const title = data?.flat().find(thread => thread.id === threadId && thread.kind === "chat")?.title;
+  const thread = data?.flat().find(item => item.id === threadId && item.kind === "chat");
+  if (!thread?.title) return null;
+  const displayTitle = stripSwarmPrefix(thread.title);
 
-  return title ? (
-    <h2 className="chat-thread-title mr-auto min-w-0 truncate text-sm font-medium text-foreground/85" title={title}>
-      {title}
-    </h2>
-  ) : null;
+  // The URL may still name a previously visited project. Match the history sidebar.
+  const projectId = projectIdFromWorkspacePath(thread.cwd) ?? boundProjectId;
+  const projectName = projects.find(project => project.id === projectId)?.name ?? projectId;
+
+  return (
+    <div className="chat-thread-title flex min-w-0 flex-1 items-center gap-1.5 text-sm font-medium">
+      {projectId && (
+        <>
+          <Link
+            href={`/?view=project&projectId=${encodeURIComponent(projectId)}`}
+            prefetch={false}
+            onNavigate={event => {
+              event.preventDefault();
+              onOpenProjectHome(projectId);
+            }}
+            title={`打开课题主页：${projectName}`}
+            className="max-w-[40%] shrink-0 truncate rounded-sm py-1 text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            {projectName}
+          </Link>
+          <span aria-hidden="true" className="shrink-0 text-muted-foreground/60">/</span>
+        </>
+      )}
+      <h2 className="min-w-0 truncate text-sm font-medium text-foreground/85" title={displayTitle}>
+        {displayTitle}
+      </h2>
+    </div>
+  );
 });
 
 export const CodexChatInterface = React.memo<ChatInterfaceProps>(
@@ -399,6 +437,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     onShowAgents,
     onNavigate,
     onOpenThread,
+    onOpenProjectHome,
     onToggleWorkspace,
     workspaceOpen,
     visible,
@@ -433,6 +472,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     const [input, setInput] = useState("");
     const [solar, setSolar] = useState<SolarReference>();
     const [paper, setPaper] = useState<DailyPaper>();
+    const { mentions, setMentions, addMention } = useObjectMentions();
     const emptySwarm = parseSwarmCommand(input) === "empty";
     const composerThreadRef = useRef(threadId);
     useEffect(() => {
@@ -444,8 +484,9 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       if (previousThreadId !== threadId) {
         setSolar(undefined);
         setPaper(undefined);
+        setMentions([]);
       }
-    }, [setComposerText, threadId]);
+    }, [setComposerText, setMentions, threadId]);
     const [composerHeight, setComposerHeight] = useState<number>();
     const [composerCaret, setComposerCaret] = useState(0);
     const [commandMenuIndex, setCommandMenuIndex] = useState(0);
@@ -468,7 +509,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     const [workspaceMentionFiles, setWorkspaceMentionFiles] = useState<WorkspaceMentionFile[]>([]);
     const [workspaceMentionLoading, setWorkspaceMentionLoading] = useState(false);
     const [activeProjectId, selectActiveProject] = useActiveProjectId();
-    const { projects, error: projectsError } = useProjects(true);
+    const { projects, error: projectsError, isLoading: projectsLoading } = useProjects(true);
     const [projectMenuOpen, setProjectMenuOpen] = useState(false);
     const projectMenuRef = useRef<HTMLDivElement | null>(null);
     const boundProjectId = projectIdFromWorkspacePath(workspaceDir);
@@ -602,7 +643,9 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       // Items leaving the queue do NOT advance the cursor here — only the head
       // draining into the thread does (manual removal is not progress).
     }, [queuedMessages.length]);
-    const openMarkdown = React.useContext(MarkdownSidebar)?.open;
+    const sidebar = React.useContext(MarkdownSidebar);
+    const openMarkdown = sidebar?.open;
+    const tabbed = sidebar?.tabbed;
     const [workspaceFilePath, setWorkspaceFilePath] = useState<string | null>(
       null
     );
@@ -611,11 +654,12 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       const onOpenFile = (e: Event) => {
         const detail = (e as CustomEvent<FileLinkEventDetail>).detail;
         if (!detail) return;
-        if (isMarkdownFile(detail.path) && openMarkdown) {
+        if (openMarkdown && (isMarkdownFile(detail.path) || (tabbed && detail.kind !== "memory"))) {
           setWorkspaceFilePath(null);
           setMemoryFilePath(null);
           if (detail.kind === "memory") {
-            openMarkdown(close => <MemoryMarkdownPreview path={detail.path} onClose={close} />);
+            openMarkdown(close => <MemoryMarkdownPreview path={detail.path} onClose={close} />,
+              { key: "memory:" + detail.path, title: detail.path.split("/").pop() || detail.path, kind: "file" });
           } else {
             const source = detail.origin;
             if (source && !source.threadId) {
@@ -627,7 +671,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
               previewThreadId={source?.threadId ?? undefined}
               sourceRun={source?.sourceRun} sourceLabel={source?.sourceLabel}
               readOnly={source?.readOnly || visible === false}
-            />);
+            />, fileTab(source?.threadId ?? threadId, detail.path, source?.readOnly === false ? undefined : source?.sourceRun));
           }
         } else if (detail.kind === "memory") {
           setMemoryFilePath(detail.path);
@@ -637,7 +681,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       };
       window.addEventListener(FILE_LINK_EVENT, onOpenFile);
       return () => window.removeEventListener(FILE_LINK_EVENT, onOpenFile);
-    }, [openMarkdown, visible]);
+    }, [openMarkdown, tabbed, threadId, visible]);
     // Auto-approve is per-thread and persisted (see lib/autoApprove): it follows
     // the conversation across view switches (Skills/Memory unmount this), thread
     // switches, and reloads. Seed from storage for whatever thread is active on
@@ -842,7 +886,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     const { pendingFiles, setPendingFiles, isUploadingFiles, uploadWorkspaceFiles, boundThreadId } =
       useComposerUploads(threadId, reserveWorkspaceThreadId, displayedProjectId, setWorkspaceDir);
 
-    const sendComposed = useCallback((message: Pick<QueuedMessage, "text" | "files" | "solar" | "paper">) => {
+    const sendComposed = useCallback((message: Pick<QueuedMessage, "text" | "files" | "solar" | "paper" | "mentions">) => {
       return sendMessage(formatResearchMessage(message.text, message), message.solar && solarFile(message.solar));
     }, [sendMessage]);
 
@@ -1269,6 +1313,8 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       return executeGoalAction("set", argument);
     }, [executeGoalAction]);
 
+    const sendBlocked = !canSend || hasPendingInterrupt || isUploadingFiles || isThreadLoading || Boolean(sendError);
+
     const submitMessageText = useCallback(
       (
         rawText: string,
@@ -1334,19 +1380,12 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
 
         // Can't compose with no assistant, a pending interrupt, or files still
         // uploading. (Unlike before, isLoading is NOT a blocker — see below.)
-        if (
-          !canSend ||
-          hasPendingInterrupt ||
-          isUploadingFiles ||
-          isThreadLoading ||
-          sendError
-        )
-          return { accepted: false, reason: "blocked" } as const;
+        if (sendBlocked) return { accepted: false, reason: "blocked" } as const;
         if (!threadId && !modelOverride && !modelRegistry.defaultEntry && pickerModels.some(m => m.model_provider === CHATGPT)) {
           setModelPickerOpen(true);
           return { accepted: false, reason: "blocked" } as const;
         }
-        const composed = { text: messageText, files: pendingFiles, solar, paper };
+        const composed = { text: messageText, files: pendingFiles, solar, paper, mentions };
         // Agent busy → queue it. The queue drains and sends
         // automatically once this turn finishes (or is stopped); the message is
         // appended as the next turn — it never replaces what's already running.
@@ -1372,6 +1411,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         setPendingFiles([]);
         setSolar(undefined);
         setPaper(undefined);
+        setMentions([]);
         feedbackRef.current.clearAll();
         return { accepted: true, queued: isLoading } as const;
       },
@@ -1379,13 +1419,9 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         applyModelCommand,
         executeCodexInfoCommand,
         executeGoalSlashCommand,
-            canSend,
-        hasPendingInterrupt,
+        sendBlocked,
         autoApprove,
         isLoading,
-        isThreadLoading,
-        sendError,
-        isUploadingFiles,
         pendingFiles,
         setPendingFiles,
         supportsExperts,
@@ -1395,6 +1431,8 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         pickerModels,
         runtime.agentRuntime,
         sendComposed,
+        mentions,
+        setMentions,
         solar,
         paper,
         setComposerText,
@@ -1456,6 +1494,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       setPendingFiles(target.files);
       setSolar(target.solar);
       setPaper(target.paper);
+      setMentions(target.mentions ?? []);
       requestAnimationFrame(() => {
         const el = textareaRef.current;
         if (el) {
@@ -1463,7 +1502,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
           el.setSelectionRange(target.text.length, target.text.length);
         }
       });
-    }, [setComposerText, setPendingFiles]);
+    }, [setComposerText, setPendingFiles, setMentions]);
 
     // "Steer": prioritize this instruction without interrupting the
     // active run. It remains in our visible queue and drains in the next idle
@@ -1514,11 +1553,11 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
 
     const activeComposerTrigger = useMemo(() => {
       if (!input) return null;
-      const trigger = getComposerTrigger(input, composerCaret, roster);
+      const trigger = getComposerTrigger(input, composerCaret);
       if (!trigger) return null;
       const tokenKey = `${trigger.trigger}:${trigger.start}:${trigger.query}`;
       return commandMenuClosedToken === tokenKey ? null : trigger;
-    }, [commandMenuClosedToken, composerCaret, input, roster]);
+    }, [commandMenuClosedToken, composerCaret, input]);
     const showSwarmHint = emptySwarm && (!activeComposerTrigger || activeComposerTrigger.query.toLowerCase() === "swarm");
 
     const slashCommandItems = useMemo<ComposerMenuItem[]>(() => {
@@ -1538,7 +1577,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         { id: "/status", label: "/status", group: "Codex 命令", description: "查看当前会话状态" },
         { id: "/agents", label: "/agents", group: "Codex 命令", description: "打开 Agent 面板", disabled: !onShowAgents },
         { id: "/new", label: "/new", group: "Codex 命令", description: "在同一工作区开始新会话" },
-        { id: "/mention", label: "/mention", group: "Codex 命令", description: supportsExperts ? "邀请专家或引用工作区文件" : "引用工作区文件" },
+        { id: "/mention", label: "/mention", group: "Codex 命令", description: supportsExperts ? "邀请专家，引用文件、会话、项目或数据集" : "引用文件、会话、项目或数据集" },
         { id: "/stop", label: "/stop", group: "Codex 命令", description: "停止当前轮次", disabled: !running },
       ];
       const webCommandCandidates = [
@@ -1603,33 +1642,17 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       return [...usable, ...webCommandCandidates, ...terminalOnly];
     }, [running, onShowAgents, threadId, supportsExperts]);
 
-    const commandItems = useMemo<ComposerMenuItem[]>(() => {
-      if (!activeComposerTrigger) return [];
+    const mentionMenu = useComposerMentions({
+      trigger: activeComposerTrigger, threadId, projects, projectsLoading, projectsError,
+      experts: supportsExperts && !parseSwarmCommand(input), roster,
+      workspace: { files: workspaceMentionFiles, loading: workspaceMentionLoading },
+    });
+    const commandItems = activeComposerTrigger?.trigger === "/" ? slashCommandItems.filter((item) => {
       const query = activeComposerTrigger.query.toLowerCase();
-      if (activeComposerTrigger.trigger === "/") {
-        return slashCommandItems.filter((item) => {
-          if (activeComposerTrigger.swarmAlias) return item.id === "/swarm";
-          if (item.id === "/swarm" && input.slice(0, activeComposerTrigger.start).trim()) return false;
-          return !query || item.label.toLowerCase().includes(query) || item.description.toLowerCase().includes(query);
-        });
-      }
-      const experts = supportsExperts && !parseSwarmCommand(input) ? projectExpertItems(query, roster) : [];
-      if (workspaceMentionLoading) {
-        return [...experts, {
-          id: "loading",
-          label: "@…",
-          group: "工作区文件",
-          description: "正在加载工作区文件…",
-          disabled: true,
-        }];
-      }
-      return [...experts, ...filterWorkspaceMentionFiles(workspaceMentionFiles, activeComposerTrigger.query).map((file) => ({
-        id: `file:${file.path}`,
-        label: formatWorkspaceFileMention(file.path),
-        group: "工作区文件",
-        description: `${file.ext || "file"} · ${formatFileSize(file.size)}`,
-      }))];
-    }, [activeComposerTrigger, input, slashCommandItems, supportsExperts, roster, workspaceMentionFiles, workspaceMentionLoading]);
+      if (activeComposerTrigger.swarmAlias) return item.id === "/swarm";
+      if (item.id === "/swarm" && input.slice(0, activeComposerTrigger.start).trim()) return false;
+      return !query || item.label.toLowerCase().includes(query) || item.description.toLowerCase().includes(query);
+    }) : mentionMenu.items;
 
     useEffect(() => {
       setCommandMenuIndex(0);
@@ -1690,9 +1713,8 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
     const selectComposerCommand = useCallback((item: ComposerMenuItem, options?: { submit?: boolean }) => {
       if (item.disabled || !activeComposerTrigger) return;
       if (activeComposerTrigger.trigger === "@") {
-        if (item.id.startsWith("expert:") || item.id.startsWith("file:")) {
-          replaceActiveComposerToken(`${item.label} `);
-        }
+        if (item.mention) addMention(item.mention);
+        replaceActiveComposerToken(item.mention ? "" : `${item.label} `);
         return;
       }
 
@@ -1759,6 +1781,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
           setComposerText("");
           setSolar(undefined);
           setPaper(undefined);
+          setMentions([]);
           void setThreadId(null);
           return;
         case "/mention":
@@ -1773,6 +1796,8 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       }
     }, [
       activeComposerTrigger,
+      addMention,
+      setMentions,
       compactThread,
       currentModel?.name,
       executeCodexInfoCommand,
@@ -1817,7 +1842,10 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
           }
           if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
             const item = commandItems[Math.min(commandMenuIndex, commandItems.length - 1)];
-            if (activeComposerTrigger.trigger === "@" && (!item || item.disabled)) return;
+            if (activeComposerTrigger.trigger === "@" && (!item || item.disabled)) {
+              if (mentionMenu.loading && e.key === "Enter") e.preventDefault();
+              return;
+            }
             e.preventDefault();
             if (item) selectComposerCommand(item, { submit: e.key === "Enter" });
             return;
@@ -1826,7 +1854,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         // ↑ on an empty composer pulls the most recent queued message back to edit.
         if (
           e.key === "ArrowUp" &&
-          input.length === 0 && !solar && !paper &&
+          input.length === 0 && !solar && !paper && !mentions.length &&
           queuedMessagesRef.current.length > 0
         ) {
           e.preventDefault();
@@ -1855,6 +1883,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         activeComposerTrigger,
         commandItems,
         commandMenuIndex,
+        mentionMenu.loading,
         editQueuedMessage,
         canSend,
         isThreadLoading,
@@ -1864,6 +1893,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         input,
         solar,
         paper,
+        mentions.length,
         emptySwarm,
         showSwarmHint,
         selectComposerCommand,
@@ -1932,10 +1962,11 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       if (!projectPrompt) return;
       if (!threadId && visible && !botView && !input) {
         pendingProjectSend.current = { ...projectPrompt };
+        setMentions(projectPrompt.mentions ?? []);
         handleSuggestedPrompt(projectPrompt.text);
       }
       projectPrompt.onConsumed();
-    }, [projectPrompt, threadId, visible, botView, input, handleSuggestedPrompt]);
+    }, [projectPrompt, threadId, visible, botView, input, handleSuggestedPrompt, setMentions]);
 
     // Only send an unchanged draft in the original, still-empty chat. Disarm
     // before dispatch so a re-render cannot submit the same message twice.
@@ -2133,6 +2164,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         const restored = splitResearchMessage(original);
         setSolar(restored?.solar);
         setPaper(restored?.paper);
+        setMentions(restored?.mentions ?? []);
         if (restored) setPendingFiles(restored.files);
         setComposerText(restored?.text ?? original);
         requestAnimationFrame(() => textareaRef.current?.focus());
@@ -2140,7 +2172,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       } catch (error) {
         toast.error(error instanceof Error ? error.message : "无法撤回消息。");
       }
-    }, [runtime.agentRuntime, setComposerText, setPendingFiles, withdrawMessage]);
+    }, [runtime.agentRuntime, setComposerText, setPendingFiles, setMentions, withdrawMessage]);
 
     const composerQueue = useMemo(() => ({
       items: queuedMessages.map((message) => ({
@@ -2192,7 +2224,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
       () => botView ? { turnStatuses: codexTurnStatuses, waiting: hasPendingInterrupt } : undefined,
       [botView, codexTurnStatuses, hasPendingInterrupt]
     );
-    const assistantRuntime = useCodexAssistantRuntime({
+    const { runtime: assistantRuntime, threadMessages } = useCodexAssistantRuntime({
       items: codexItems ?? [],
       backendMessages: messages,
       botTrace,
@@ -2305,7 +2337,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
             ? "关于这篇论文，你想问什么？"
             : isLoading
             ? botView ? "本轮结束后发送…" : "输入后续消息，将在当前轮次完成后发送…"
-            : supportsExperts ? "金乌会按需邀请专家，也可用 @ 指定专家或引用文件" : "向金乌提问……"
+            : supportsExperts ? "金乌会按需邀请专家，输入 @ 指定专家或引用资料" : "向金乌提问……"
         }
         className="font-inherit max-h-[45vh] min-h-11 w-full resize-none overflow-y-auto border-0 bg-transparent text-foreground outline-none placeholder:text-secondary focus:border-transparent focus:shadow-none focus:outline-none focus:ring-0 focus:ring-offset-0 disabled:cursor-not-allowed"
         rows={1}
@@ -2342,7 +2374,8 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
             onTextChange={setInput}
             registerSetText={registerComposerSetText}
           />
-        <div className="relative flex flex-1 flex-col overflow-hidden" data-jw-queued-count={queuedMessages.length}>
+        {/* Only the message list should scroll when opening the preview reflows a long thread. */}
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-clip" data-jw-queued-count={queuedMessages.length}>
         {codexCommandResult && (
           <div
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-sm"
@@ -2384,12 +2417,19 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
         <ImageLightbox />
         {onToggleWorkspace && (
           <div className="chat-workspace-controls relative z-10 flex shrink-0 items-center justify-end gap-3 px-4 pt-2 sm:px-5">
-            {threadId && <ChatThreadTitle threadId={threadId} />}
+            {threadId && (
+              <ChatThreadTitle
+                threadId={threadId}
+                projects={projects}
+                boundProjectId={boundProjectId}
+                onOpenProjectHome={onOpenProjectHome}
+              />
+            )}
             <button
               id="workspace-sidebar-toggle"
               type="button"
               onClick={onToggleWorkspace}
-              title={`${workspaceOpen ? "关闭" : "打开"}项目文件：${displayedProjectLabel}`}
+              title={workspaceOpen ? "关闭工作区侧栏" : "打开工作区侧栏"}
               aria-label={workspaceOpen ? "关闭工作区侧栏" : "打开工作区侧栏"}
               aria-controls="chat-workspace-drawer"
               aria-expanded={Boolean(workspaceOpen)}
@@ -2402,7 +2442,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                   : "border-border/70 bg-background/80 text-muted-foreground hover:bg-accent/80 hover:text-foreground"
               )}
             >
-              <FolderOpen className="size-4" aria-hidden="true" />
+              {workspaceOpen ? <PanelRightClose size={19} aria-hidden /> : <PanelRightOpen size={19} aria-hidden />}
             </button>
           </div>
         )}
@@ -2439,21 +2479,46 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                   </div>
                   )
                 )}
-                  <CodexAssistantThread
+                  <ConversationArtifacts
+                    key={threadId}
                     threadId={threadId}
-                    botView={botView}
-                    mentionNames={mentionNames}
-                    onMention={replyToExpert}
-                    onSolarQuestion={stageSolarQuestion}
-                    getMessageBranches={getMessageBranches}
-                    onSelectBranch={selectBranch}
-                    onEditUserMessage={handleEditUserMessage}
-                    onWithdrawUserMessage={handleWithdrawUserMessage}
-                    onForkAssistantMessage={forkMessage}
-                    onRegenerateAssistantMessage={regenerateMessage}
-                    getRegenerationBlockReason={getRegenerationBlockReason}
-                    messageActionsDisabled={isLoading || isThreadLoading}
-                  />
+                    history={threadMessages}
+                    queue={queuedMessages}
+                    onSendComments={text => {
+                      // Send the reviewed excerpts separately from the main
+                      // composer's draft, pending attachments and references.
+                      if (!threadId || sendBlocked) {
+                        return { accepted: false, reason: "blocked" };
+                      }
+                      if (isLoading || queuedMessagesRef.current.length) {
+                        const id = ++queueIdRef.current;
+                        setQueuedMessages(previous => [...previous, { id, text, files: [], threadId }]);
+                        return { accepted: true, queued: true };
+                      }
+                      void sendComposed({ text, files: [] });
+                      return { accepted: true };
+                    }}
+                    onCompose={text => {
+                      const draft = textareaRef.current?.value ?? "";
+                      handleSuggestedPrompt(draft.trim() ? draft + "\n\n" + text : text);
+                    }}
+                  >
+                    <CodexAssistantThread
+                      threadId={threadId}
+                      botView={botView}
+                      mentionNames={mentionNames}
+                      onMention={replyToExpert}
+                      onSolarQuestion={stageSolarQuestion}
+                      getMessageBranches={getMessageBranches}
+                      onSelectBranch={selectBranch}
+                      onEditUserMessage={handleEditUserMessage}
+                      onWithdrawUserMessage={handleWithdrawUserMessage}
+                      onForkAssistantMessage={forkMessage}
+                      onRegenerateAssistantMessage={regenerateMessage}
+                      getRegenerationBlockReason={getRegenerationBlockReason}
+                      messageActionsDisabled={isLoading || isThreadLoading}
+                    />
+                  </ConversationArtifacts>
                 {outgoing && sendError && (
                   <div role="alert" className={cn("mb-5 flex flex-wrap items-center justify-end gap-3 text-xs", !botView && "-mt-4")}>
                     <span className="text-destructive">发送未确认：{sendError}</span>
@@ -2555,7 +2620,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                 <AnimatePresence initial={false}>
                 {queuedListExpanded && queuedMessages.map((q, index) => {
                   const editBlocked =
-                    input.trim().length > 0 || pendingFiles.length > 0 || Boolean(solar || paper);
+                    input.trim().length > 0 || pendingFiles.length > 0 || Boolean(solar || paper || mentions.length);
                   return (
                     <motion.div
                       key={q.id}
@@ -2622,6 +2687,7 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                         <span className="line-clamp-2 whitespace-pre-wrap break-words pt-0.5 text-foreground">
                           {q.text}
                         </span>
+                        <ObjectMentions items={q.mentions} />
                         {q.solar && <span className="text-xs text-muted-foreground">{q.solar.meta.label}</span>}
                         {q.paper && <span className="truncate text-xs text-muted-foreground">{q.paper.title_zh || q.paper.title}</span>}
                         {q.files.length > 0 && (
@@ -3041,9 +3107,10 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
               </div>
             )}
             <ComposerPrimitive.Root className="relative flex flex-col [container-type:inline-size]">
-              {!showSwarmHint && activeComposerTrigger && (activeComposerTrigger.trigger !== "@" || commandItems.length > 0) && (
+              {!showSwarmHint && activeComposerTrigger && (
                 <ComposerCommandMenu
                   items={commandItems}
+                  mentions={activeComposerTrigger.trigger === "@" ? mentionMenu : undefined}
                   activeIndex={Math.min(commandMenuIndex, Math.max(commandItems.length - 1, 0))}
                   onActiveIndexChange={setCommandMenuIndex}
                   onSelect={selectComposerCommand}
@@ -3058,6 +3125,10 @@ export const CodexChatInterface = React.memo<ChatInterfaceProps>(
                 sendDisabled={!canSend || submitDisabled || isUploadingFiles}
                 composerText={input}
               />
+              <ObjectMentions items={mentions} className="mx-3 mt-2.5" onChange={next => {
+                setMentions(next);
+                focusComposerTextarea();
+              }} />
               {solar && <SolarDataReference solar={solar} threadId={threadId} onQuestion={stageSolarQuestion} onRemove={() => {
                 setSolar(undefined);
                 focusComposerTextarea();

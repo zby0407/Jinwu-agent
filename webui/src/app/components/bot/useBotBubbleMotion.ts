@@ -10,8 +10,10 @@ export function useBotBubbleMotion() {
   const seen = useRef<Set<string> | null>(null);
   if (!seen.current) {
     seen.current = new Set(codexItems.map(item => String(item.id)));
-    // One persisted spawn can represent several speaker bubbles.
     for (const item of codexItems) {
+      // An interrupted turn can still show its last progress bubble on reload.
+      if (item.turnId) seen.current.add(`progress:${item.turnId}`);
+      // One persisted spawn can represent several speaker bubbles.
       if (item.type === "collabAgentToolCall" && Array.isArray(item.receiverThreadIds)) {
         for (const child of item.receiverThreadIds) seen.current.add(`native-subagent-${child}`);
       }

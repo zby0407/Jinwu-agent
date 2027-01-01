@@ -49,7 +49,7 @@ export function parseSwarmCommand(text: string): "empty" | "task" | null {
 }
 
 /** Return the slash/at token currently being typed at the caret. */
-export function getComposerTrigger(text: string, caret: number, roster = projectExperts): ComposerTrigger | null {
+export function getComposerTrigger(text: string, caret: number): ComposerTrigger | null {
   const end = Math.max(0, Math.min(caret, text.length));
   const alias = /^(\s*)\/[ \t]+([a-z]+)$/i.exec(text.slice(0, end));
   if (alias && "swarm".startsWith(alias[2].toLowerCase())) {
@@ -57,7 +57,7 @@ export function getComposerTrigger(text: string, caret: number, roster = project
   }
   // Chinese questions and lists often omit whitespace around a mention.
   const at = /(?:^|[^a-zA-Z0-9_./+%\\@-])[@＠]([^\s@＠]*)$/.exec(text.slice(0, end));
-  if (at && projectExpertItems(at[1], roster).length) {
+  if (at && !/^["'「]/.test(at[1])) {
     return { trigger: "@", start: end - at[1].length - 1, end, query: at[1] };
   }
   let start = end;
@@ -65,12 +65,9 @@ export function getComposerTrigger(text: string, caret: number, roster = project
   if (start === end) return null;
   const token = text.slice(start, end);
   const trigger = token[0];
-  if ((trigger !== "/" && trigger !== "@") || token.length < 1) return null;
-  if (trigger === "/") {
-    const swarm = parseSwarmCommand(text);
-    if (swarm === "task" || (!swarm && /^\/swarm/i.test(token))) return null;
-  }
-  if (start > 0 && !/\s/.test(text[start - 1])) return null;
+  if (trigger !== "/") return null;
+  const swarm = parseSwarmCommand(text);
+  if (swarm === "task" || (!swarm && /^\/swarm/i.test(token))) return null;
   return { trigger, start, end, query: token.slice(1) };
 }
 

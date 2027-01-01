@@ -13,6 +13,7 @@ interface SelectionActionMenuProps {
   containerRef: React.RefObject<HTMLElement | null>;
   fileSource?: FileFeedbackSource;
   onStaged?: () => void;
+  onAnnotate?: (quote: string, range: Range) => void;
 }
 
 function getContainerElement(
@@ -27,6 +28,7 @@ function getContainerElement(
 }
 
 interface ActiveSelectionState {
+  range?: Range;
   text: string;
   messageId?: string;
   top: number;
@@ -56,7 +58,9 @@ export function SelectionActionMenu({
   containerRef,
   fileSource,
   onStaged,
+  onAnnotate,
 }: SelectionActionMenuProps) {
+  const bounded = Boolean(fileSource || onAnnotate);
   const feedback = useChatFeedback();
   const [selectionState, setSelectionState] =
     useState<ActiveSelectionState | null>(null);
@@ -97,13 +101,18 @@ export function SelectionActionMenu({
     }
 
     const range = sel.getRangeAt(0);
-    const selector = fileSource
+    const selector = onAnnotate ? "[data-jw-artifact-selectable]" : fileSource
       ? "[data-jw-file-selectable='true']"
       : "[data-jw-assistant-selectable='true']";
     const startScope = findSelectionScope(range.startContainer, selector);
     const endScope = findSelectionScope(range.endContainer, selector);
     const commonScope = findSelectionScope(range.commonAncestorContainer, selector);
     const scope = commonScope || (startScope && endScope ? startScope : null);
+    if (onAnnotate && (!startScope || startScope !== endScope || !container.contains(startScope) ||
+      Array.from(startScope.querySelectorAll("button, .art-files, [role=status]")).some(node => range.intersectsNode(node)))) {
+      setSelectionState(null);
+      return;
+    }
     if (!scope || !container.contains(scope)) {
       setSelectionState(null);
       return;
@@ -123,7 +132,7 @@ export function SelectionActionMenu({
       140,
       Math.min(Math.max(140, viewportW - 140), desiredLeft)
     );
-    const containerTop = fileSource ? Math.max(0, container.getBoundingClientRect().top) : 0;
+    const containerTop = bounded ? Math.max(0, container.getBoundingClientRect().top) : 0;
     const showAbove = rect.top > containerTop + 68 && rect.top <= viewportH;
     const rawTop = showAbove ? rect.top - margin : rect.bottom + margin;
     const top = showAbove
@@ -137,13 +146,14 @@ export function SelectionActionMenu({
     openScrollTopRef.current = container.scrollTop;
     openedAtRef.current = Date.now();
     setSelectionState({
+      range: onAnnotate ? range.cloneRange() : undefined,
       text,
       messageId,
       top,
       left: clampedLeft,
       placement: showAbove ? "above" : "below",
     });
-  }, [containerRef, fileSource]);
+  }, [containerRef, fileSource, bounded, onAnnotate]);
 
   useEffect(() => {
     let rafId = 0;
@@ -180,7 +190,7 @@ export function SelectionActionMenu({
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed) {
         setSelectionState(null);
-      } else if (fileSource) {
+      } else if (bounded) {
         scheduleRead();
       }
     };
@@ -200,7 +210,7 @@ export function SelectionActionMenu({
     };
 
     const container = getContainerElement(containerRef);
-    const observer = fileSource && container ? new ResizeObserver(() => {
+    const observer = bounded && container ? new ResizeObserver(() => {
       if (modeRef.current === "annotate") setSelectionState(previous => previous ? { ...previous } : previous);
     }) : null;
     if (container) observer?.observe(container);
@@ -212,7 +222,7 @@ export function SelectionActionMenu({
         }
         return;
       }
-      if (fileSource) {
+      if (bounded) {
         dismiss();
         return;
       }
@@ -255,7 +265,7 @@ export function SelectionActionMenu({
       container?.removeEventListener("scroll", handleScroll, true);
       window.removeEventListener("resize", handleScroll);
     };
-  }, [containerRef, dismiss, fileSource, readCurrentSelection]);
+  }, [containerRef, dismiss, bounded, fileSource, readCurrentSelection]);
 
   useEffect(() => {
     if (mode === "annotate") {
@@ -296,9 +306,18 @@ export function SelectionActionMenu({
 
   const handleStartAnnotate = useCallback(() => {
     if (!selectionState) return;
+    if (onAnnotate && selectionState.range) {
+      // This toolbar closes immediately. Allow a new selection even within
+      // the pointer-down grace period used to keep the toolbar open.
+      interactingWithPopoverRef.current = false;
+      onAnnotate(selectionState.text, selectionState.range);
+      window.getSelection()?.removeAllRanges();
+      dismiss();
+      return;
+    }
     setMode("annotate");
     setComment("");
-  }, [selectionState]);
+  }, [dismiss, onAnnotate, selectionState]);
 
   const handleSubmitAnnotation = useCallback(() => {
     if (!selectionState) return;
@@ -319,7 +338,7 @@ export function SelectionActionMenu({
     dismiss();
   }, [comment, dismiss, feedback, fileSource, onStaged, selectionState]);
 
-  if (!selectionState || (!feedback && !fileSource) || typeof document === "undefined") {
+  if (!selectionState || (!feedback && !bounded) || typeof document === "undefined") {
     return null;
   }
 
@@ -327,7 +346,7 @@ export function SelectionActionMenu({
     mode !== "annotate" && selectionState.placement === "above"
       ? "translate(-50%, -100%)"
       : "translate(-50%, 0)";
-  const fileBounds = fileSource ? containerRef.current?.getBoundingClientRect() : null;
+  const fileBounds = bounded ? containerRef.current?.getBoundingClientRect() : null;
   const bounds = {
     left: Math.max(0, fileBounds?.left ?? 0),
     right: Math.min(window.innerWidth, fileBounds?.right ?? window.innerWidth),
@@ -335,7 +354,7 @@ export function SelectionActionMenu({
     bottom: Math.min(window.innerHeight, fileBounds?.bottom ?? window.innerHeight),
   };
   const annotationWidth = Math.min(352, bounds.right - bounds.left - 32);
-  const toolbarWidth = Math.min(280, bounds.right - bounds.left - 32);
+  const toolbarWidth = Math.min(onAnnotate ? 184 : 280, bounds.right - bounds.left - 32);
   const compactFileToolbar = Boolean(fileBounds && bounds.right - bounds.left < 240);
   const halfWidth = mode === "annotate" ? annotationWidth / 2 : toolbarWidth / 2;
   const left = Math.max(bounds.left + halfWidth + 16, Math.min(bounds.right - halfWidth - 16, selectionState.left));
@@ -401,16 +420,18 @@ export function SelectionActionMenu({
             )}
             <span className={compactFileToolbar ? "sr-only" : undefined}>{copied ? "已复制" : "复制"}</span>
           </button>
-          <span className="h-3.5 w-px bg-border" aria-hidden="true" />
-          <button
-            type="button"
-            onClick={handleQuote}
-            data-jw-selection-action="quote"
-            className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-medium transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <Quote className="size-3.5" aria-hidden="true" />
-            <span className={compactFileToolbar ? "sr-only" : undefined}>引用</span>
-          </button>
+          {!onAnnotate && <>
+            <span className="h-3.5 w-px bg-border" aria-hidden="true" />
+            <button
+              type="button"
+              onClick={handleQuote}
+              data-jw-selection-action="quote"
+              className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-medium transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <Quote className="size-3.5" aria-hidden="true" />
+              <span className={compactFileToolbar ? "sr-only" : undefined}>引用</span>
+            </button>
+          </>}
           <span className="h-3.5 w-px bg-border" aria-hidden="true" />
           <button
             type="button"
@@ -499,6 +520,6 @@ export function SelectionActionMenu({
         </div>
       )}
     </div>,
-    fileSource ? containerRef.current ?? document.body : document.body
+    bounded ? containerRef.current ?? document.body : document.body
   );
 }

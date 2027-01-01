@@ -59,7 +59,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
 import { ComposerCommandMenu, type ComposerMenuItem } from "@/app/components/ComposerCommandMenu";
 import { useProjectExperts } from "@/app/hooks/useProjectExperts";
-import { getComposerTrigger, parseSwarmCommand, projectExpertItems, replaceComposerRange } from "@/lib/composerCommands";
+import { useComposerMentions, useObjectMentions } from "@/app/hooks/useComposerMentions";
+import { ObjectMentions } from "./ObjectMentions";
+import type { ObjectMention } from "@/lib/researchMessage";
+import { getComposerTrigger, parseSwarmCommand, replaceComposerRange } from "@/lib/composerCommands";
 import { DeleteProjectDialog, ProjectEditorDialog } from "@/app/components/ProjectDialogs";
 import {
   PinnedGroundTruthEditor,
@@ -492,13 +495,13 @@ export function ProjectHome({
 }: {
   projectId: string;
   onSelectProject: (projectId: string) => void;
-  onStartChatInProject: (projectId: string, text?: string, files?: File[]) => void;
+  onStartChatInProject: (projectId: string, text?: string, files?: File[], mentions?: ObjectMention[]) => void;
   onOpenThread: (threadId: string) => void;
   onOpenTask: (taskId: string) => void;
   onOpenTasksBoard: () => void;
   onManageProjects: () => void;
 }) {
-  const { projects, mutate: mutateProjects } = useProjects(true);
+  const { projects, mutate: mutateProjects, error: projectsError, isLoading: projectsLoading } = useProjects(true);
   const [activeProjectId, selectActiveProject] = useActiveProjectId();
 
   const swrKey = projectId ? ["project-home", projectId] : null;
@@ -783,12 +786,17 @@ export function ProjectHome({
   const [caret, setCaret] = useState(0);
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
   const roster = useProjectExperts();
-  const [expertIndex, setExpertIndex] = useState(0);
-  const token = dismissedAt === caret ? null : getComposerTrigger(prompt, caret, roster);
-  const experts = token?.trigger === "@" && !parseSwarmCommand(prompt) ? projectExpertItems(token.query, roster) : [];
-  const selectExpert = (item: ComposerMenuItem) => {
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const token = dismissedAt === caret ? null : getComposerTrigger(prompt, caret);
+  const { mentions, addMention, setMentions } = useObjectMentions();
+  const mentionMenu = useComposerMentions({
+    trigger: token, projects, projectsLoading, projectsError, roster, experts: !parseSwarmCommand(prompt),
+  });
+  const options = mentionMenu.items;
+  const selectMention = (item: ComposerMenuItem) => {
     if (!token) return;
-    const replacement = `${item.label} `;
+    if (item.mention) addMention(item.mention);
+    const replacement = item.mention ? "" : `${item.label} `;
     const next = token.start + replacement.length;
     const value = replaceComposerRange(prompt, token.start, token.end, replacement);
     setPrompt(value);
@@ -932,7 +940,7 @@ export function ProjectHome({
     const text = prompt.trim();
     if (!text || preparation.current) return;
     if (!references.length) {
-      onStartChatInProject(projectId, text);
+      onStartChatInProject(projectId, text, undefined, mentions);
       return;
     }
     const request = new AbortController();
@@ -947,7 +955,7 @@ export function ProjectHome({
         if (bytes > 100 * 1024 * 1024) throw new Error("引用内容超过 100 MB，请移除部分文件。");
         files.push(file);
       }
-      if (!request.signal.aborted) onStartChatInProject(projectId, text, files);
+      if (!request.signal.aborted) onStartChatInProject(projectId, text, files, mentions);
     } catch (error) {
       if (!request.signal.aborted) {
         toast.error(error instanceof Error ? error.message : "无法读取引用内容，请重试。");
@@ -1197,12 +1205,17 @@ export function ProjectHome({
                           : "拖到这里作为上下文"}
                       </div>
                     )}
-                    {experts.length > 0 && (
+                    <ObjectMentions items={mentions} className="mb-2" onChange={next => {
+                      setMentions(next);
+                      input.current?.focus();
+                    }} />
+                    {token?.trigger === "@" && (
                       <ComposerCommandMenu
-                        items={experts}
-                        activeIndex={expertIndex}
-                        onActiveIndexChange={setExpertIndex}
-                        onSelect={selectExpert}
+                        items={options}
+                        mentions={mentionMenu}
+                        activeIndex={Math.min(mentionIndex, options.length - 1)}
+                        onActiveIndexChange={setMentionIndex}
+                        onSelect={selectMention}
                         placement="below"
                       />
                     )}
@@ -1217,14 +1230,14 @@ export function ProjectHome({
                         setPrompt(event.target.value);
                         setDismissedAt(null);
                         setCaret(event.target.selectionStart);
-                        setExpertIndex(0);
+                        setMentionIndex(0);
                       }}
                       onClick={() => setDismissedAt(null)}
                       onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
                       onBlur={() => setCaret(0)}
                       onKeyDown={(event) => {
                         if (event.nativeEvent.isComposing || event.keyCode === 229 || event.shiftKey) return;
-                        if (experts.length) {
+                        if (token?.trigger === "@") {
                           if (event.key === "Escape") {
                             event.preventDefault();
                             event.stopPropagation();
@@ -1232,15 +1245,16 @@ export function ProjectHome({
                             setDismissedAt(caret);
                             return;
                           }
+                          if (!options.length) return;
                           if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                             event.preventDefault();
                             const delta = event.key === "ArrowDown" ? 1 : -1;
-                            setExpertIndex((index) => (index + delta + experts.length) % experts.length);
+                            setMentionIndex((index) => (index + delta + options.length) % options.length);
                             return;
                           }
                           if (event.key === "Enter" || event.key === "Tab") {
                             event.preventDefault();
-                            if (!event.repeat) selectExpert(experts[expertIndex] ?? experts[0]);
+                            if (!event.repeat) selectMention(options[Math.min(mentionIndex, options.length - 1)]);
                             return;
                           }
                         }
@@ -1272,7 +1286,7 @@ export function ProjectHome({
                           <Menu.Separator />
                           <Menu.Item
                             onSelect={() => onStartChatInProject(projectId)}
-                            disabled={!!prompt.trim() || !!references.length}
+                            disabled={!!prompt.trim() || !!references.length || !!mentions.length}
                           >
                             <MessageSquarePlus size={16} variant="outline" />
                             在此课题新建会话

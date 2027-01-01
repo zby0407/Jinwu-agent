@@ -514,12 +514,14 @@ export async function projectContextFile(
   const turns: string[] = [];
   for (const message of codexItemsToThreadMessages(snapshot.items ?? [], snapshot.messages ?? [])) {
     if (message.role !== "assistant" && message.role !== "user") continue;
-    if (message.role === "assistant" && message.metadata?.custom?.jwKind) continue;
+    const kind = message.metadata?.custom?.jwKind;
+    if (message.role === "assistant" && kind && kind !== "task-dispatch") continue;
     const text =
       typeof message.content === "string"
         ? message.content
         : message.content.map((part) => (part.type === "text" ? part.text : "")).join("");
-    if (text.trim()) turns.push((message.role === "user" ? "## 用户" : "## 金乌") + "\n\n" + text);
+    const speaker = kind === "task-dispatch" ? "金乌 bot" : message.role === "user" ? "用户" : "金乌";
+    if (text.trim()) turns.push(`## ${speaker}\n\n${text}`);
   }
   if (!turns.length) throw new Error("「" + thread.title + "」还没有可引用的对话。");
   const name = Array.from(thread.title.replace(/[\\/:"*?<>|\p{Cc}\u2028\u2029]/gu, "_"))

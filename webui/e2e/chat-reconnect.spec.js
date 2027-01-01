@@ -1547,7 +1547,7 @@ test("thread menu disables title regeneration while the session is busy", async 
 });
 
 test("research workspace slides both ways and stays in the current conversation", async ({ page, baseURL }) => {
-  await installBackend(page, baseURL, { projectPreview: true });
+  await installBackend(page, baseURL, { codex: true, projectPreview: true });
   await page.goto(`/?threadId=${THREAD_ID}`);
   const open = page.getByRole("button", { name: "打开工作区侧栏" });
   const close = page.getByRole("button", { name: "关闭工作区侧栏" });
@@ -1568,12 +1568,23 @@ test("research workspace slides both ways and stays in the current conversation"
   await expect(drawer).toHaveAttribute("data-last-slide", "out");
   await expect(close).toHaveAttribute("aria-expanded", "true");
   expect((await close.boundingBox()).x).toBeLessThan(closedButton.x - 200);
-  await expect(tabs.getByRole("tab")).toHaveText(["工作区", "git", "子 Agent 活动", "资源监控"]);
+  await expect(tabs.getByRole("tab")).toHaveText(["新标签页"]);
+  await drawer.getByRole("button", { name: "任务", exact: true }).click();
+  await expect(drawer.getByRole("button", { name: "收起右侧工作区" })).toHaveCount(0);
+  const tasks = tabs.getByRole("tab", { name: "任务", exact: true });
+  await expect(tasks).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tabpanel", { name: "任务" }).getByText("当前会话暂无任务")).toBeVisible();
+  await drawer.getByRole("button", { name: "新建标签页" }).click();
+  await drawer.getByRole("button", { name: "工作区", exact: true }).click();
   await expect(page.getByRole("tabpanel", { name: "工作区" }).getByText("目录树")).toBeVisible();
-  await tabs.getByRole("tab", { name: "git", exact: true }).click();
+  await drawer.getByRole("button", { name: "新建标签页" }).click();
+  await drawer.getByRole("button", { name: "git", exact: true }).click();
+  await expect(tabs.getByRole("tab")).toHaveText(["任务", "工作区", "git"]);
   await expect(page.getByRole("tabpanel", { name: "git", exact: true }).getByTestId("git-graph-panel")).toBeVisible();
-  await tabs.getByRole("tab", { name: "git", exact: true }).press("ArrowRight");
-  await expect(page.getByRole("tabpanel", { name: "子 Agent 活动" }).getByText("当前会话暂无子 Agent 活动")).toBeVisible();
+  await tabs.getByRole("tab", { name: "git", exact: true }).press("Home");
+  await expect(tasks).toBeFocused();
+  await expect(page.getByRole("tabpanel", { name: "任务" })).toBeVisible();
+  await tabs.getByRole("tab", { name: "工作区" }).click();
   await expect(page.getByText(HUMAN.content, { exact: true })).toBeVisible();
   await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_ID}`));
 
@@ -1586,8 +1597,34 @@ test("research workspace slides both ways and stays in the current conversation"
   await conversationWorkspace.click();
   await expect(tabs).toBeVisible();
   // The conversation toggle reopens on the tab the user last had selected.
-  await expect(page.getByRole("tabpanel", { name: "子 Agent 活动" })).toBeVisible();
+  await expect(page.getByRole("tabpanel", { name: "工作区" })).toBeVisible();
   await expect(page).not.toHaveURL(/view=workspace/);
+});
+
+test("首个子任务到达时展开任务，保留正在查看的工作区", async ({ page, baseURL }) => {
+  const backend = await installBackend(page, baseURL, {
+    codex: true,
+    codexItems: [CODEX_STREAMING_ITEMS[0]],
+    codexActiveTurnId: "codex-turn-live",
+    codexEvents: [{
+      type: "item.started",
+      item: {
+        id: "spawn-data", type: "collabAgentToolCall", tool: "spawnAgent", turnId: "codex-turn-live",
+        receiverThreadIds: ["child-data"], prompt: "核对观测时间", status: "inProgress",
+      },
+    }],
+  });
+  await page.goto(`/?threadId=${THREAD_ID}`);
+  await expect(page.getByText("检查两项数据。", { exact: true })).toBeVisible();
+  await expect(page.getByRole("tablist", { name: "研究工作区" })).toBeHidden();
+  backend.releaseCodexEvents();
+  await expect(page.getByRole("tabpanel", { name: /^任务/ })).toContainText("核对观测时间");
+  await page.getByRole("button", { name: "新建标签页" }).click();
+  await page.getByRole("button", { name: "工作区", exact: true }).click();
+  await expect(page).toHaveURL(/inspectorTab=workspace/);
+  await page.reload();
+  await expect(page.getByTestId("subagent-call-card")).toBeVisible();
+  await expect(page.getByRole("tabpanel", { name: "工作区" }).getByText("目录树")).toBeVisible();
 });
 
 test("resource monitor is opt-in, fits the mobile drawer, and handles unavailable GPUs", async ({ page, baseURL }) => {
@@ -1607,12 +1644,14 @@ test("resource monitor is opt-in, fits the mobile drawer, and handles unavailabl
     } });
   });
 
-  await page.goto("/?inspector=1");
+  await page.goto("/?inspector=1&inspectorTab=activity");
   const tabs = page.getByRole("tablist", { name: "研究工作区" });
-  const workspace = tabs.getByRole("tab", { name: "工作区" });
-  await expect(workspace).toBeVisible();
+  const tasks = tabs.getByRole("tab", { name: "任务", exact: true });
+  await expect(tasks).toHaveAttribute("aria-selected", "true");
   expect(samples).toBe(0);
-  await workspace.press("End");
+  await page.getByRole("button", { name: "新建标签页" }).click();
+  await page.getByRole("button", { name: "资源监控", exact: true }).click();
+  await tasks.press("End");
   const resourceTab = tabs.getByRole("tab", { name: "资源监控" });
   await expect(resourceTab).toBeFocused();
   await expect(page).toHaveURL(/inspectorTab=resources/);
@@ -1622,23 +1661,22 @@ test("resource monitor is opt-in, fits the mobile drawer, and handles unavailabl
   await expect(panel.getByText("50 GiB 可用 / 100 GiB")).toBeVisible();
   await expect(panel.getByText("当前环境没有可用的 GPU 采集接口。")).toBeVisible();
   expect(await tabs.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
-  await page.getByRole("button", { name: "收起右侧工作区" }).click();
+  await page.getByRole("button", { name: "返回对话", exact: true }).click();
   await expect(panel).toBeHidden();
   const stoppedAt = samples;
   await page.clock.fastForward(6_000);
   expect(samples).toBe(stoppedAt);
 });
 
-test("mobile keeps the workspace arrow reachable and can open an old artifacts link", async ({ page, baseURL }) => {
+test("mobile dismisses the workspace outside the drawer and can open an old artifacts link", async ({ page, baseURL }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await installBackend(page, baseURL, { projectPreview: true });
   await page.goto(`/?view=artifacts&threadId=${THREAD_ID}`);
   await expect(page.getByRole("tabpanel", { name: "git", exact: true })).toBeVisible();
   await expect(page.getByRole("separator", { name: "调整右侧工作区宽度" })).toBeHidden();
   await expect(page).not.toHaveURL(/view=artifacts/);
-  // On phones the drawer covers the conversation, so it carries its own close
-  // control; the top-right toggle is the way back in.
-  await page.getByRole("button", { name: "收起右侧工作区" }).click();
+  await expect(page.getByRole("button", { name: "收起右侧工作区" })).toHaveCount(0);
+  await page.getByRole("button", { name: "返回对话", exact: true }).click();
   const open = page.getByRole("button", { name: "打开工作区侧栏" });
   await expect(open).toBeInViewport();
   const background = page.locator(".chat-workspace-background");
@@ -1646,14 +1684,14 @@ test("mobile keeps the workspace arrow reachable and can open an old artifacts l
   await open.click();
   await expect(page.getByRole("tablist", { name: "研究工作区" })).toBeInViewport();
   expect(await background.boundingBox()).toEqual(backgroundBefore);
-  await page.getByRole("tab", { name: "子 Agent 活动" }).press("Escape");
+  await page.getByRole("tablist", { name: "研究工作区" }).getByRole("tab", { selected: true }).press("Escape");
   await expect(open).toBeFocused();
   await expect(page.getByRole("tablist", { name: "研究工作区" })).toBeHidden();
 });
 
 test("desktop sidebar widths follow the mouse and keep room for the conversation", async ({ page, baseURL }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
-  await installBackend(page, baseURL, { projectPreview: true });
+  await installBackend(page, baseURL, { codex: true, projectPreview: true });
   await page.goto(`/?threadId=${THREAD_ID}`);
   const open = page.getByRole("button", { name: "打开工作区侧栏" });
   const close = page.getByRole("button", { name: "关闭工作区侧栏" });

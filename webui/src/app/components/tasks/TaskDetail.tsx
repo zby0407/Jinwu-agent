@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { useId, useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { SidebarBody } from "../MarkdownSidebar";
 import { FileOriginContext } from "@/app/hooks/useMarkdownSidebar";
 import Image from "next/image";
@@ -13,6 +13,7 @@ import type { TaskDetailData } from "@/app/hooks/useWorkspaceTasks";
 import { stripSwarmPrefix } from "@/lib/taskLink";
 import { actorName, ArtifactFields, ArtifactList, CollapsibleTaskMarkdown, PriorityMark, priorityNames, relativeTime, ResultCard, StatusMark, statusNames, SwarmBranches, TaskMarkdown } from "./TaskElements";
 import type { TaskAction } from "./TaskDialogs";
+import { TaskSwarmOverview } from "./TaskSwarmOverview";
 
 const activityNames: Record<string, string> = { created: "创建了任务", updated: "更新了任务", dispatched: "派发了任务", dispatch_updated: "更新了派发状态", completed: "提交了交付结果", canceled: "取消了任务", reopened: "重开了任务" };
 const fieldNames: Record<string, string> = { title: "标题", description: "描述", priority: "优先级", status: "状态" };
@@ -103,6 +104,7 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
   onStatus: (task: WorkspaceTask, status: TaskStatus) => void; onSaved: (response: TaskResponse) => void;
   onRefresh: () => void; onOpenThread: (id: string) => void; onSelectTask?: (id: string) => void;
 }) {
+  const prefix = useId();
   const [editor, setEditor] = useState<TaskEditor | null>(null);
   const [comment, setComment] = useState("");
   const [artifacts, setArtifacts] = useState<TaskArtifactInput[]>([]);
@@ -219,9 +221,9 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
       </div>
 
       {editor && <form className="task-form task-inline-editor" onSubmit={saveEdit}>
-        <label htmlFor="task-edit-title">标题</label><input id="task-edit-title" autoFocus required maxLength={240} value={editor.title} onChange={event => setEditor({ ...editor, title: event.target.value })} />
+        <label htmlFor={prefix + "task-edit-title"}>标题</label><input id={prefix + "task-edit-title"} autoFocus required maxLength={240} value={editor.title} onChange={event => setEditor({ ...editor, title: event.target.value })} />
         {editor.remote.title !== undefined && <p className="task-hint task-remote-value">最新标题：{editor.remote.title}</p>}
-        <label htmlFor="task-edit-description">描述</label><textarea id="task-edit-description" rows={6} maxLength={100000} value={editor.description} onChange={event => setEditor({ ...editor, description: event.target.value })} />
+        <label htmlFor={prefix + "task-edit-description"}>描述</label><textarea id={prefix + "task-edit-description"} rows={6} maxLength={100000} value={editor.description} onChange={event => setEditor({ ...editor, description: event.target.value })} />
         {editor.remote.description !== undefined && <div className="task-hint task-remote-value"><p>最新描述：</p><pre>{editor.remote.description || "（空）"}</pre></div>}
         <div className="task-dialog-actions"><button type="button" className="task-button" disabled={busy} onClick={() => setEditor(null)}>放弃编辑</button><button type="submit" className="task-button task-button-primary" disabled={busy || !editor.title.trim()}>保存修改</button></div>
       </form>}
@@ -248,24 +250,7 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
 
       {!editor && <div className="task-description">{task.description ? <TaskDescription task={task} /> : <button type="button" className="task-text-button" onClick={() => setEditor(editorFor(task))}>添加描述…</button>}</div>}
 
-      {task.swarm?.role === "parent" && <section className="task-swarm-section" aria-label="并行研究集群">
-        <header>
-          <h3>{task.swarm.code} · 并行研究集群</h3>
-          <span>{task.swarm.progress.settled}/{task.swarm.progress.total} 收敛 · 文献 {task.swarm.paper_count}</span>
-        </header>
-        {task.swarm.synthesis?.recommended_branch && task.swarm.synthesis.recommended_branch !== "none" && <p>推荐分支：<strong>{task.swarm.synthesis.recommended_branch}</strong></p>}
-        <SwarmBranches branches={task.swarm.branches} comparisons={task.swarm.synthesis?.comparison_table} onSelectTask={onSelectTask} />
-        {task.swarm.papers && task.swarm.papers.length > 0 && <details><summary>检索文献依据 · {task.swarm.papers.length}</summary>
-          <ul>{task.swarm.papers.map(paper => (
-            <li key={paper.id}><strong>[{paper.id}]</strong> {paper.url ? <a href={paper.url} target="_blank" rel="noreferrer">{paper.title}</a> : paper.title} {paper.year ? `(${paper.year})` : ""}</li>
-          ))}</ul>
-        </details>}
-        {task.swarm.deferred_ideas && task.swarm.deferred_ideas.length > 0 && <details><summary>暂缓方向（超边界） · {task.swarm.deferred_ideas.length}</summary>
-          <ul>{task.swarm.deferred_ideas.map((idea, idx) => (
-            <li key={idx}><strong>{idea.title}</strong>：{idea.reason}</li>
-          ))}</ul>
-        </details>}
-      </section>}
+      {task.swarm?.role === "parent" && <TaskSwarmOverview swarm={task.swarm} onSelectTask={onSelectTask} />}
 
       {task.swarm?.role === "branch" && <section className="task-swarm-section" aria-label="所属研究集群">
         <header>
@@ -309,8 +294,8 @@ export function TaskDetail({ data, loading, error, client, conversations, claimF
     </div>
 
     <form className="task-composer" onSubmit={submitComment}>
-      <label className="sr-only" htmlFor="task-comment-body">添加评论</label>
-      <textarea id="task-comment-body" rows={2} maxLength={100000} placeholder="添加评论… 支持 Markdown" value={comment} onChange={event => setComment(event.target.value)} onKeyDown={event => { if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); submitComment(); } }} />
+      <label className="sr-only" htmlFor={prefix + "task-comment-body"}>添加评论</label>
+      <textarea id={prefix + "task-comment-body"} rows={2} maxLength={100000} placeholder="添加评论… 支持 Markdown" value={comment} onChange={event => setComment(event.target.value)} onKeyDown={event => { if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); submitComment(); } }} />
       {artifacts.length > 0 && <div className="task-composer-artifacts"><ArtifactFields value={artifacts} onChange={setArtifacts} conversations={conversations} defaultThread={task.assigned_thread_id} showAdd={false} /></div>}
       <div className="task-composer-actions">
         <button type="button" className="task-icon-button" aria-label="附加会话文件" title="附加会话文件" disabled={artifacts.length >= 50} onClick={() => setArtifacts([...artifacts, { thread_id: task.assigned_thread_id ?? "", path: "" }])}><Paperclip size={16} /></button>

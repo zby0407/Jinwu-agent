@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
-import { SidebarBody } from "../MarkdownSidebar";
+import { useContext, useEffect, useMemo, useState, type CSSProperties } from "react";
+import { SidebarTabs } from "../SidebarTabs";
+import { MarkdownSidebar } from "../../hooks/useMarkdownSidebar";
+import { useBotTaskDetail } from "../../hooks/useBotTaskDetail";
 import {
   Check,
   ChevronDown,
@@ -15,7 +17,7 @@ import {
   Loader2,
   MessageSquare,
   Plus,
-  X,
+  Clock,
 } from "@/components/kubai-icons";
 import { BotMemorySidebar } from "./BotMemorySidebar";
 import { BotFilesTab } from "./BotFilesTab";
@@ -33,7 +35,6 @@ import type { BotDeliverable, BotInfo, BotSwarmSummary } from "@/lib/bot";
 import { DISPATCH_STATE_LABELS, swarmBranchTone } from "@/lib/taskActivity";
 import { stripSwarmPrefix } from "@/lib/taskLink";
 import { TaskDetail } from "@/app/components/tasks/TaskDetail";
-import type { TaskDetailData } from "@/app/hooks/useWorkspaceTasks";
 import type { TaskAction } from "@/app/components/tasks/TaskDialogs";
 import { relativeTime, StatusMark } from "@/app/components/tasks/TaskElements";
 
@@ -408,8 +409,13 @@ function RailSwarmRow({
   );
 }
 
-const RAIL_TAB_ORDER = ["tasks", "memory", "files"] as const;
-export type BotRailTab = (typeof RAIL_TAB_ORDER)[number];
+function BotTaskPane({ id, revision, error, ...props }: Omit<React.ComponentProps<typeof TaskDetail>, "data" | "loading"> & {
+  id: string;
+  revision: number;
+}) {
+  const detail = useBotTaskDetail(props.client, id, revision);
+  return <TaskDetail {...props} data={detail.detail} loading={detail.loading} error={error || detail.error} />;
+}
 
 function isSameLocalDay(iso: string | null | undefined, refDate: Date): boolean {
   if (!iso) return false;
@@ -425,26 +431,19 @@ function isSameLocalDay(iso: string | null | undefined, refDate: Date): boolean 
 export function BotRail({
   open,
   size,
-  tab,
-  onTab,
+  revision,
   botInfo,
   onOpenFullMemory,
-  worklogOpen,
-  onOpenWorklog,
-  onCloseWorklog,
   tasks,
   deliveries,
   swarms = [],
   conversations,
-  selectedId,
-  detail,
   loading,
   error,
   client,
   claimFocus,
   onClose,
   onSelectTask,
-  onBack,
   onCreateTask,
   onAction,
   onStatus,
@@ -454,26 +453,19 @@ export function BotRail({
 }: {
   open: boolean;
   size?: SidebarSize;
-  tab: BotRailTab;
-  onTab: (tab: BotRailTab) => void;
+  revision: number;
   botInfo?: BotInfo | null;
   onOpenFullMemory?: () => void;
-  worklogOpen: boolean;
-  onOpenWorklog: () => void;
-  onCloseWorklog: () => void;
   tasks: WorkspaceTask[];
   deliveries: BotDeliverable[];
   swarms?: BotSwarmSummary[];
   conversations: TaskConversation[];
-  selectedId: string | null;
-  detail: TaskDetailData | null;
   loading: boolean;
   error: string;
   client: TaskClient;
   claimFocus: () => boolean;
   onClose: () => void;
   onSelectTask: (id: string) => void;
-  onBack: () => void;
   onCreateTask: () => void;
   onAction: (action: TaskAction, task: WorkspaceTask) => void;
   onStatus: (task: WorkspaceTask, status: TaskStatus) => void;
@@ -481,6 +473,8 @@ export function BotRail({
   onRefresh: () => void;
   onOpenThread: (id: string) => void;
 }) {
+  const sidebar = useContext(MarkdownSidebar)!;
+  const [expanded, setExpanded] = useState(false);
   const [shown, setShown] = useState(open);
   const [keepContent, setKeepContent] = useState(open);
   const [dragging, setDragging] = useState(false);
@@ -502,6 +496,7 @@ export function BotRail({
       const frame = window.requestAnimationFrame(() => setShown(true));
       return () => window.cancelAnimationFrame(frame);
     }
+    setExpanded(false);
     setShown(false);
     const timer = window.setTimeout(() => setKeepContent(false), 240);
     return () => window.clearTimeout(timer);
@@ -510,10 +505,10 @@ export function BotRail({
   const style = {
     "--workspace-drawer-width": size ? `${size.width}px` : undefined,
     transitionDuration: dragging ? "0ms" : "240ms",
+    ...(expanded && { position: "absolute", inset: 0, zIndex: 30, width: "100%", marginLeft: 0 }),
   } as CSSProperties;
 
   const { openTasks, closedTasks } = useMemo(() => groupRailTasks(tasks, swarms), [tasks, swarms]);
-  const selected = selectedId ? tasks.find(task => task.id === selectedId) : null;
 
   const todayCount = useMemo(() => {
     const today = new Date();
@@ -525,16 +520,6 @@ export function BotRail({
     ).length;
   }, [tasks]);
 
-  const handleTabKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-    event.preventDefault();
-    const delta = event.key === "ArrowRight" ? 1 : -1;
-    const next = (RAIL_TAB_ORDER.indexOf(tab) + delta + RAIL_TAB_ORDER.length) % RAIL_TAB_ORDER.length;
-    onTab(RAIL_TAB_ORDER[next]);
-    event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
-  };
-
-  const backLabel = worklogOpen ? "← 工作记录" : "← 任务";
   const footerSummary = openTasks.length === 0
     ? `今天 ${todayCount} · 没有在做的`
     : `今天 ${todayCount} · ${openTasks.length} 个进行中`;
@@ -543,16 +528,18 @@ export function BotRail({
     <aside
       className="chat-workspace-dock task-detail-dock bot-rail-dock"
       data-open={shown}
+      data-preview-expanded={expanded || undefined}
       style={style}
-      aria-label={selectedId ? "任务详情" : worklogOpen ? "工作记录" : "交付与任务"}
+      aria-label={sidebar.active.startsWith("task:") ? "任务详情" : sidebar.active === "worklog" ? "工作记录" : "交付与任务"}
       hidden={!keepContent}
       onKeyDown={event => {
         if (event.key !== "Escape" || event.defaultPrevented || !open || !event.currentTarget.contains(event.target as Node)) return;
         event.preventDefault();
-        onClose();
+        if (expanded) setExpanded(false);
+        else onClose();
       }}
     >
-      {shown && size && (
+      {shown && size && !expanded && (
         <SidebarResizeHandle
           side="right"
           label="调整右侧栏宽度"
@@ -562,32 +549,16 @@ export function BotRail({
         />
       )}
       <div id={railId} className="chat-workspace-drawer task-detail-drawer bot-rail-drawer" inert={!open} aria-hidden={!open}>
-        <SidebarBody>
-        {selectedId ? (
-          <>
-            <div className="task-panel-bar bot-rail-bar bot-rail-subbar">
-              <button type="button" className="bot-text-button bot-rail-back" onClick={onBack}>
-                {backLabel}
-              </button>
-              <div className="bot-rail-bar-title">
-                <span>{selected?.code ?? detail?.task.code ?? "任务"}</span>
-              </div>
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="收起右侧栏"
-                title="收起"
-                className="task-icon-button bot-rail-mobile-close"
-              >
-                <X size={16} />
-              </button>
-            </div>
-            {keepContent && (
-              <TaskDetail
-                key={selectedId}
-                data={detail}
-                loading={loading}
-                error={error}
+        <SidebarTabs label="金乌右侧栏" open={open} expanded={expanded} onExpand={setExpanded}
+          taskTitle={id => tasks.find(task => task.id === id)?.code}
+          tools={[
+            { id: "tasks", label: "任务", Icon: ClipboardCheck, count: openTasks.length },
+            { id: "memory", label: "记忆", Icon: Lightbulb },
+            { id: "files", label: "文件", Icon: Folder },
+            { id: "worklog", label: "工作记录", Icon: Clock },
+          ]}>
+          {tab => tab.startsWith("task:") ? (
+              <BotTaskPane id={tab.slice(5)} revision={revision} error={error}
                 client={client}
                 conversations={conversations}
                 claimFocus={claimFocus}
@@ -598,27 +569,7 @@ export function BotRail({
                 onOpenThread={onOpenThread}
                 onSelectTask={onSelectTask}
               />
-            )}
-          </>
-        ) : worklogOpen ? (
-          <>
-            <div className="task-panel-bar bot-rail-bar bot-rail-subbar">
-              <button type="button" className="bot-text-button bot-rail-back" onClick={onCloseWorklog}>
-                ← 返回
-              </button>
-              <div className="bot-rail-bar-title">
-                <span>工作记录</span>
-              </div>
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="收起右侧栏"
-                title="收起"
-                className="task-icon-button bot-rail-mobile-close"
-              >
-                <X size={16} />
-              </button>
-            </div>
+          ) : tab === "worklog" ? (
             <div className="bot-rail-body" data-testid="bot-worklog-view">
               <div className="bot-worklog-filters" role="tablist" aria-label="工作记录筛选">
                 <button
@@ -708,54 +659,9 @@ export function BotRail({
                 </>
               )}
             </div>
-          </>
-        ) : (
+          ) : (
           <>
-            <div className="bot-rail-bar bot-rail-bar-muse">
-              <div className="bot-rail-pill-tabs" role="tablist" aria-label="金乌右侧栏" onKeyDown={handleTabKeyDown}>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === "tasks"}
-                  data-testid="bot-rail-tab-tasks"
-                  onClick={() => onTab("tasks")}
-                >
-                  <ClipboardCheck size={15} aria-hidden="true" />
-                  <span>任务</span>
-                  <span className="bot-rail-tab-count" title="进行中的任务，每组实验计一次">{openTasks.length}</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === "memory"}
-                  data-testid="bot-rail-tab-memory"
-                  onClick={() => onTab("memory")}
-                >
-                  <Lightbulb size={15} aria-hidden="true" />
-                  <span>记忆</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === "files"}
-                  data-testid="bot-rail-tab-files"
-                  onClick={() => onTab("files")}
-                >
-                  <Folder size={15} aria-hidden="true" />
-                  <span>文件</span>
-                </button>
-              </div>
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="收起右侧栏"
-                title="收起"
-                className="task-icon-button bot-rail-mobile-close"
-              >
-                <X size={16} />
-              </button>
-            </div>
-            <div className={`bot-rail-body${tab === "files" ? " bot-rail-body-files" : ""}`} role="tabpanel">
+            <div className={`bot-rail-body${tab === "files" ? " bot-rail-body-files" : ""}`}>
               {tab === "tasks" && (
                 <>
                   {loading && !tasks.length && (
@@ -821,7 +727,7 @@ export function BotRail({
                 <BotFilesTab deliveries={deliveries} onSelectTask={onSelectTask} />
               )}
             </div>
-            <footer className="bot-rail-footer">
+            {tab === "tasks" && <footer className="bot-rail-footer">
               <span className="bot-rail-footer-summary" data-testid="bot-rail-footer-summary">
                 {footerSummary}
               </span>
@@ -829,15 +735,15 @@ export function BotRail({
                 type="button"
                 className="bot-rail-worklog-btn"
                 data-testid="bot-rail-worklog-btn"
-                onClick={onOpenWorklog}
+                onClick={() => sidebar.openTool("worklog")}
               >
                 <span>工作记录</span>
                 <ChevronRight size={14} aria-hidden="true" />
               </button>
-            </footer>
+            </footer>}
           </>
-        )}
-        </SidebarBody>
+          )}
+        </SidebarTabs>
       </div>
     </aside>
   );

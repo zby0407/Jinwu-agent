@@ -1,5 +1,6 @@
 "use client";
 
+import { ArtifactLinks, ArtifactReviewBubble } from "./artifacts/ConversationArtifacts";
 import { expertDisplayName } from "@/lib/codexAssistantMessages";
 
 import React, { createContext, useContext, useEffect, useId, useRef, useState, type PropsWithChildren } from "react";
@@ -20,13 +21,14 @@ import {
 import { Archive, Bot, Brain, Check, ChevronLeft, ChevronRight, Copy, ExternalLink, Globe, ListChecks, LoaderCircle as Loader2, MessageSquareText, Pencil, PencilLine as FilePenLine, Quote, RotateCcw, Terminal, Undo2, Wrench } from "@/components/kubai-icons";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
 import { GenuiProvider, useGenuiAction } from "@/app/components/GenuiProvider";
+import { ObjectMentions } from "./ObjectMentions";
 import { ChatAttachment } from "@/app/components/ChatAttachment";
 import { PaperReferenceCard } from "@/app/components/PaperReferenceCard";
 import { SolarDataReference } from "@/app/components/solar/SolarDataReference";
 import { formatResearchMessage, splitResearchMessage } from "@/lib/researchMessage";
 import { splitSolarMessage, type SolarReference } from "@/lib/solarData";
 import { splitFeedbackQuotes, splitMessageFiles } from "@/lib/chatFeedback";
-import { parseSwarmCommand } from "@/lib/composerCommands";
+import { parseSwarmCommand, swarmCommandPrefix } from "@/lib/composerCommands";
 import { dispatchFileLink } from "@/lib/fileLink";
 import { cn } from "@/lib/utils";
 import { copyText } from "@/lib/clipboard";
@@ -42,6 +44,8 @@ import { BotTrace } from "@/app/components/bot/BotTrace";
 import { BotBubbleRef } from "@/app/components/bot/useBotBubbleMotion";
 import { TaskActivityCard } from "@/app/components/bot/TaskActivityCard";
 import { TASK_ACTIVITY_PREFIX } from "@/lib/taskActivity";
+import { dispatchFooter, type TaskDispatch } from "@/lib/taskDispatch";
+import { TaskLink } from "./tasks/TaskLink";
 import { SubAgentCallGroup } from "@/app/components/SubAgentCallCard";
 import { ConversationSpeaker } from "@/app/components/ConversationSpeaker";
 import type {
@@ -113,11 +117,16 @@ function UserTextPart({ text }: TextMessagePartProps) {
   const { body: prompt, names } = selection
     ? { body: selection.text, names: selection.files.map(file => file.name) }
     : splitMessageFiles(text);
+  // Removing a leading quote can make a later example look like a command.
+  const isSwarmTask = parseSwarmCommand(prompt) === "task";
   const feedback = splitFeedbackQuotes(prompt);
   const body = feedback?.body ?? prompt;
+  const command = isSwarmTask && swarmCommandPrefix.exec(body.trimStart())?.[0];
+  const start = command ? body.indexOf(command) : 0;
   return (
     <>
       {selection?.solar && <SolarDataReference solar={selection.solar} threadId={threadId} onQuestion={onSolarQuestion} />}
+      <ObjectMentions items={selection?.mentions} className="mb-2" />
       {selection?.paper && <div className="mb-2"><PaperReferenceCard paper={selection.paper} /></div>}
       {feedback?.quotes.map((quote, index) => (
         <blockquote
@@ -137,7 +146,22 @@ function UserTextPart({ text }: TextMessagePartProps) {
           ))}
         </ul>
       )}
-      {body && <p className="whitespace-pre-wrap break-words text-sm leading-6">{body}</p>}
+      {body && (
+        <p className="whitespace-pre-wrap break-words text-sm leading-6">
+          {command ? (
+            <>
+              {body.slice(0, start)}
+              <span
+                data-jw-user-command
+                className="rounded-[5px] bg-blue-500/20 px-0.5 py-px ring-1 ring-blue-500/50 dark:bg-blue-500/40 dark:ring-blue-300/70 [.bot-message_&]:bg-black/25 [.bot-message_&]:ring-white/70"
+              >
+                {command}
+              </span>
+              {body.slice(start + command.length)}
+            </>
+          ) : body}
+        </p>
+      )}
     </>
   );
 }
@@ -152,6 +176,7 @@ function AssistantTextPart({ text, status }: { text: string; status?: TextMessag
     if (parseSwarmCommand(question)) return send?.(question);
     const { messages } = aui.thread().getState();
     for (let i = aui.message().getState().index - 1; i >= 0; i--) {
+      if (messages[i].metadata.custom.jwKind === "task-dispatch") break;
       if (messages[i].role !== "user") continue;
       const selection = splitSolarMessage(userText(messages[i]));
       if (selection && onSolarQuestion) return onSolarQuestion(question, selection.solar);
@@ -1062,6 +1087,38 @@ function TaskActivityMessage({ text }: { text: string }) {
   );
 }
 
+function TaskDispatchMessage({ message }: { message: ThreadMessage }) {
+  const task = message.metadata.custom.dispatch as TaskDispatch;
+  return (
+    <MessagePrimitive.Root className="task-dispatch mb-5 min-w-0">
+      <ConversationSpeaker
+        id={message.id}
+        dispatch={<>派发任务 <TaskLink code={task.code} taskId={task.taskId}>{task.code}</TaskLink></>}
+        actions={
+          <ActionBarPrimitive.Root className="group-message-actions">
+            <MessageBranchSwitcher messageId={message.id} kind="消息" />
+            <ActionBarPrimitive.Copy copiedDuration={1600} aria-label="复制任务说明" className="data-[copied]:text-[var(--color-success)]">
+              <Copy className="size-3.5" aria-hidden />复制
+            </ActionBarPrimitive.Copy>
+          </ActionBarPrimitive.Root>
+        }
+      >
+        <h3 className="text-base font-semibold leading-snug">{task.title}</h3>
+        {task.context && <div className="mt-1 text-[13px] leading-5 text-muted-foreground">{task.context}</div>}
+        {task.inputs.length > 0 && (
+          <ul aria-label="任务附件" className="mt-2 flex flex-wrap gap-1.5">
+            {task.inputs.map((name, index) => (
+              <li key={index} className="flex min-w-0 max-w-full"><ChatAttachment name={name} /></li>
+            ))}
+          </ul>
+        )}
+        {task.body && <MarkdownContent content={task.body} className="mt-3" />}
+        <div className="mt-3 text-sm text-muted-foreground">{dispatchFooter}</div>
+      </ConversationSpeaker>
+    </MessagePrimitive.Root>
+  );
+}
+
 function UserMessage({ message }: { message: ThreadMessage }) {
   const {
     threadId,
@@ -1079,6 +1136,7 @@ function UserMessage({ message }: { message: ThreadMessage }) {
 
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(editable);
+  const [editMentions, setEditMentions] = useState(selection?.mentions);
   const [editPaper, setEditPaper] = useState(selection?.paper);
   const [submitting, setSubmitting] = useState(false);
 
@@ -1087,7 +1145,7 @@ function UserMessage({ message }: { message: ThreadMessage }) {
     if (!next || submitting || !onEditUserMessage) return;
     setSubmitting(true);
     try {
-      await onEditUserMessage(message.id, selection ? formatResearchMessage(next, { ...selection, paper: editPaper }) : next);
+      await onEditUserMessage(message.id, selection ? formatResearchMessage(next, { ...selection, paper: editPaper, mentions: editMentions }) : next);
       setEditing(false);
     } catch {
       // The parent reports the transport/runtime error; keep the editor open so
@@ -1116,6 +1174,7 @@ function UserMessage({ message }: { message: ThreadMessage }) {
           {editing ? (
             <div>
               {selection?.solar && <SolarDataReference solar={selection.solar} threadId={threadId} />}
+              <ObjectMentions items={editMentions} onChange={setEditMentions} className="mb-2" />
               {editPaper && <div className="mb-2"><PaperReferenceCard paper={editPaper} onRemove={() => setEditPaper(undefined)} /></div>}
               {selection?.paper && selection.files.length > 0 && (
                 <div className="mb-2 flex flex-wrap gap-1.5">
@@ -1163,7 +1222,9 @@ function UserMessage({ message }: { message: ThreadMessage }) {
               </div>
             </div>
           ) : (
-            <MessagePrimitive.Parts components={{ Text: UserTextPart }} />
+            <ArtifactReviewBubble messageId={message.id}>
+              <MessagePrimitive.Parts components={{ Text: UserTextPart }} />
+            </ArtifactReviewBubble>
           )}
         </div>
         {local === "sending" ? (
@@ -1190,6 +1251,7 @@ function UserMessage({ message }: { message: ThreadMessage }) {
               onClick={() => {
                 setDraft(editable);
                 setEditPaper(selection?.paper);
+                setEditMentions(selection?.mentions);
                 setEditing(true);
               }}
               className="inline-flex h-7 items-center gap-1 rounded-full px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
@@ -1382,6 +1444,7 @@ function AssistantMessage({ message }: { message: ThreadMessage }) {
     />
   );
 
+  const links = showActions && <ArtifactLinks anchor={message.id} />;
   const actions = showActions && message.id && (
     <AssistantReplyActionBar
       key={`codex-actions:${threadId ?? "new"}:${message.id}`}
@@ -1392,7 +1455,7 @@ function AssistantMessage({ message }: { message: ThreadMessage }) {
   if (message.metadata.custom.groupChat && fullText) {
     return (
       <MessagePrimitive.Root className="mb-5 min-w-0">
-        <ConversationSpeaker id={message.id} actions={actions}>{parts}</ConversationSpeaker>
+        <ConversationSpeaker id={message.id} actions={actions}>{parts}{links}</ConversationSpeaker>
       </MessagePrimitive.Root>
     );
   }
@@ -1407,8 +1470,9 @@ function AssistantMessage({ message }: { message: ThreadMessage }) {
             streaming={isStreaming}
           >
             {parts}
+            {links}
           </BotReply>
-        ) : parts}
+        ) : <>{parts}{links}</>}
         {actions}
       </div>
     </MessagePrimitive.Root>
@@ -1656,6 +1720,7 @@ export const CodexAssistantThread = React.memo(function CodexAssistantThread({
   const messages = (
     <ThreadPrimitive.Messages>
       {({ message }) => {
+        if (message.metadata.custom.jwKind === "task-dispatch") return <TaskDispatchMessage message={message} />;
         if (message.role === "user") return <UserMessage message={message} />;
         if (message.metadata.custom.jwKind === "codex-experts") return <ExpertMessages message={message} />;
         return message.metadata.custom.jwKind === "codex-trace" ? <TraceMessage message={message} /> : <AssistantMessage message={message} />;

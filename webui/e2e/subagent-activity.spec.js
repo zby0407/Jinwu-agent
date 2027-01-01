@@ -274,6 +274,52 @@ async function expectPortraitsAtBubbleBottom(page) {
   }))).toBe(true);
 }
 
+test("派发由金乌 bot 署名，任务全文直接展开，只有后续用户发言能编辑撤回", async ({ page, baseURL }) => {
+  const task = {
+    task_id: "assigned-task", dispatch_id: "internal-id", code: "TASK-12", workspace: "/private/run",
+    title: "中位数的稳健性", network: false, inputs: ["inputs/样本.csv"],
+    description: "## 研究目标\n\n**对照**：原始序列\n\n" + "请保留每组的计算方法。\n\n".repeat(24) + "- 核查第三项",
+    instructions: "交付修改前后的差值。",
+  };
+  const prompt = "请处理以下任务，并把进度和最终结果写回任务卡片。\n\n任务上下文 JSON\n" +
+    JSON.stringify(task, null, 2) + "\n\n请先调用 jw_task_get 读取最新任务。";
+  await installMockCodexBackend(page, baseURL, [
+    { type: "userMessage", id: "dispatch", content: [{ type: "text", text: prompt }] },
+    { type: "agentMessage", id: "result", phase: "final_answer", text: "计算完成。" },
+    { type: "userMessage", id: "followup", content: "帮我再算一组。" },
+  ]);
+  await page.setViewportSize({ width: 830, height: 665 });
+  await page.goto(`/?threadId=${THREAD_ID}`);
+  const chat = page.locator("[data-jw-chat-scroll-root]");
+  const bot = chat.locator('[data-speaker="金乌 bot"]');
+  await expect(bot.locator(".group-byline")).toContainText("金乌 bot");
+  await expect(bot.getByRole("link", { name: "TASK-12" })).toHaveAttribute("href", "?view=tasks&taskId=assigned-task");
+  const bubble = bot.locator(".bot-incoming");
+  const portrait = bot.locator("img.group-portrait");
+  await portrait.scrollIntoViewIfNeeded();
+  await expect.poll(() => portrait.evaluate(node => node.naturalWidth)).toBeGreaterThan(0);
+  const [photo, incoming] = await Promise.all([portrait.boundingBox(), bubble.boundingBox()]);
+  expect(photo.x + photo.width).toBeLessThan(incoming.x);
+  expect(Math.abs(photo.y - incoming.y)).toBeLessThan(1);
+  await expect(bubble.getByRole("heading", { name: task.title })).toBeVisible();
+  await expect(bubble.getByRole("heading", { name: "研究目标" })).toBeVisible();
+  await expect(bubble.getByRole("list", { name: "任务附件" })).toContainText("样本.csv");
+  await expect(bubble.locator("strong")).toHaveText("对照");
+  await expect(bubble.getByText("核查第三项")).toBeVisible();
+  await expect(bubble.getByText(task.instructions)).toBeVisible();
+  await expect(bot).not.toContainText(/任务上下文 JSON|internal-id|workspace|jw_task_get|\/private\/run/);
+  await expect(bot.getByRole("button", { name: "复制任务说明" })).toBeVisible();
+  await expect(chat.locator(".chat-user-message")).toHaveText("帮我再算一组。");
+  for (const name of ["编辑消息", "撤回消息"]) {
+    await expect(bot.getByRole("button", { name })).toHaveCount(0);
+    await expect(chat.getByRole("button", { name })).toHaveCount(1);
+  }
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.reload();
+  await expect(bubble.getByText(task.instructions)).toBeVisible();
+  expect(await chat.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+});
+
 test("群聊按发言人展示，点回复能在原草稿继续点名", async ({ page, baseURL }) => {
   const items = structuredClone(SUBAGENT_CODEX_ITEMS);
   const turn = { turnId: "turn-sub-1", status: "completed" };
@@ -302,6 +348,10 @@ test("群聊按发言人展示，点回复能在原草稿继续点名", async ({
   await expect(chat.getByText(/随机划分时/)).toHaveCount(1);
   await expect(chat.getByText(/JINWU_SPECIALIST/)).toHaveCount(0);
   await expect(chat.locator(".group-outgoing")).toBeVisible();
+  const taskTab = page.getByRole("tablist", { name: "研究工作区" }).getByRole("tab").first();
+  await expect(taskTab).toHaveAccessibleName("任务");
+  await expect(taskTab).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByTestId("inspector-subagent-item")).toHaveCount(2);
   await expectPortraitsAtBubbleBottom(page);
   const capture = async file => {
     await page.evaluate(() => document.fonts.ready);
@@ -318,11 +368,17 @@ test("群聊按发言人展示，点回复能在原草稿继续点名", async ({
   await page.setViewportSize({ width: 390, height: 1070 });
   await page.reload();
   await expect.poll(speakers).toEqual(["金乌", "文献", "数据", "金乌"]);
+  await expect(page.getByRole("button", { name: "打开工作区侧栏" })).toHaveAttribute("aria-expanded", "false");
   await page.evaluate(() => document.documentElement.classList.add("dark"));
   await expect(bubbles.first()).toBeInViewport();
   await expectPortraitsAtBubbleBottom(page);
   expect(await chat.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
   if (process.env.PREVIEW_OUT_DIR) await capture("group-chat-mobile.png");
+  await page.getByRole("button", { name: "打开工作区侧栏" }).click();
+  await expect(taskTab).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByTestId("inspector-subagent-item")).toHaveCount(2);
+  await expect(taskTab).toBeInViewport();
+  if (process.env.PREVIEW_OUT_DIR) await capture("tasks-mobile.png");
 });
 
 test("长报告在专家气泡里展开，失败回执不会被当成专家结论", async ({ page, baseURL }) => {
@@ -379,35 +435,46 @@ test("没有点名时，会话和活动栏标明金乌邀请的专家和真实�
   await expect(row).toContainText("@文献 · 金乌邀请");
   await expect(row.getByText("整理预测基线", { exact: true })).toBeVisible();
   await row.click();
-  await expect(page.getByRole("tabpanel", { name: /子 Agent 活动/ }).getByText("@文献 · 金乌邀请")).toBeVisible();
+  await expect(page.getByRole("tabpanel", { name: "任务" }).getByText("@文献 · 金乌邀请")).toBeVisible();
 });
 
-test("surfaces sub-agent cards in chat output and links with the Sub-Agent Activity sidebar tab", async ({
+test("多智能体对话默认展开任务，收起后仍可从对话打开任务详情", async ({
   page,
   baseURL,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await installMockCodexBackend(page, baseURL);
 
-  await page.goto(`/?threadId=${THREAD_ID}&inspector=1&inspectorTab=activity`);
+  await page.goto(`/?threadId=${THREAD_ID}`);
 
   const cards = page.getByTestId("subagent-call-card");
   await expect(cards).toHaveCount(2);
   await expect(page.getByTestId("subagent-call-group")).toBeVisible();
 
-  const activityPanel = page.getByRole("tabpanel", { name: /子 Agent 活动/ });
+  const activityPanel = page.getByRole("tabpanel", { name: /^任务/ });
   await expect(activityPanel).toBeVisible();
+  await expect(page.getByRole("tab", { name: /任务.*1 个运行中/ })).toHaveAttribute("aria-selected", "true");
   await expect(activityPanel.getByTestId("inspector-subagent-item")).toHaveCount(2);
 
   const outDir = process.env.PREVIEW_OUT_DIR;
   if (outDir) {
     await page.screenshot({
       path: path.join(outDir, "subagent-ui-overview.png"),
+      animations: "disabled",
       fullPage: false,
     });
   }
 
+  const running = activityPanel.getByRole("button", { name: /^运行中/ });
+  await running.click();
+  await expect(running).toHaveAttribute("aria-pressed", "true");
+  await expect(activityPanel.getByTestId("inspector-subagent-item")).toHaveCount(1);
+  await expect(activityPanel.getByTestId("inspector-subagent-item")).toContainText("solar-data-analyst");
+
   // Click "查看详情" on the completed sub-agent card to jump straight to its detail view.
+  await page.getByRole("button", { name: "关闭工作区侧栏" }).click();
+  await expect(activityPanel).toBeHidden();
+  await expect(page.getByRole("button", { name: "打开工作区侧栏" })).toHaveAttribute("aria-expanded", "false");
   await cards.first().getByRole("button", { name: "查看详情", exact: true }).click();
   await expect(activityPanel.getByRole("button", { name: "返回列表" })).toBeVisible();
   await expect(activityPanel.getByText("SolarFormer")).toBeVisible();
@@ -419,6 +486,7 @@ test("surfaces sub-agent cards in chat output and links with the Sub-Agent Activ
   if (outDir) {
     await page.screenshot({
       path: path.join(outDir, "subagent-ui-detail.png"),
+      animations: "disabled",
       fullPage: false,
     });
   }
