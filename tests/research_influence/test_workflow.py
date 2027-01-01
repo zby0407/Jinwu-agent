@@ -390,7 +390,13 @@ def test_verify_distinguishes_a_rewritten_timestamp_from_a_changed_finding(
     )
     path = Path(result.package_dir) / "report.md"
     text = path.read_text(encoding="utf-8")
-    stamped = text.replace("2026-", "2027-", 1)
+    # Change only the seconds of the first ISO timestamp, in any calendar year.
+    stamped = re.sub(
+        r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:)(\d{2})",
+        lambda match: match[1] + ("01" if match[2] == "00" else "00"),
+        text,
+        count=1,
+    )
     assert stamped != text, "the report must contain an instant to rewrite"
     path.write_text(stamped, encoding="utf-8")
 
