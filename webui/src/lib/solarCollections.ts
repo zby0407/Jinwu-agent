@@ -158,16 +158,6 @@ export const ANNOTATION_CATEGORY_LABELS_ZH: Record<SolarAnnotationCategory, stri
   todo: "待跟进验证",
 };
 
-export const SOLAR_PRESET_TAGS: string[] = [
-  "强耀斑候选",
-  "βγδ复杂磁场",
-  "磁通浮现",
-  "日冕洞高速流",
-  "暗条活动",
-  "磁剪切演化",
-  "事件对比样本",
-];
-
 /* ---------- Record Key & Input Builders ---------- */
 
 export type TelemetryRange = { start: number; end: number };
@@ -177,6 +167,7 @@ export function makeRecordKey(params: {
   date: string;
   region?: string | null;
   instrument?: string | null;
+  probability?: boolean;
   coronal_hole?: string | null;
   event_id?: string | null;
   range?: TelemetryRange | null;
@@ -186,7 +177,7 @@ export function makeRecordKey(params: {
     case "full_disk":
       return `full_disk:${date}:${params.instrument ?? ""}`;
     case "active_region":
-      return `active_region:${date}:${params.region ?? ""}:${params.instrument || "summary"}`;
+      return `active_region:${date}:${params.region ?? ""}:${params.instrument || "summary"}${params.probability ? ":ap" : ""}`;
     case "coronal_hole":
       return `coronal_hole:${date}:${params.coronal_hole ?? ""}`;
     case "swpc_event":
@@ -214,7 +205,7 @@ export function buildFullDiskBookmarkInput(params: {
   const { date, instrument, manifest, panel } = params;
   const meta = instrumentMeta(instrument);
   const key = typeKey(instrument);
-  const fdFile = manifest?.fd[key] ?? manifest?.fd[instrument] ?? panel?.file;
+  const fdFile = panel?.file ?? manifest?.fd[key] ?? manifest?.fd[instrument] ?? manifest?.ch?.[key];
   const fitsFile = manifest?.fits[key] ?? manifest?.fits[instrument] ?? null;
   const sub = panel?.inst ?? key.slice(0, 4);
 
@@ -258,6 +249,7 @@ export function buildActiveRegionBookmarkInput(params: {
   region: string;
   instrument?: string | null;
   row?: SolarActiveRegionRow | null;
+  probability?: boolean;
   manifest?: SolarMonitorManifest | null;
   panel?: SolarPanelItem | null;
   asset?: SolarBookmarkAsset | null;
@@ -277,10 +269,11 @@ export function buildActiveRegionBookmarkInput(params: {
   const meta = instrument ? instrumentMeta(instrument) : null;
   const key = instrument ? typeKey(instrument) : null;
   const regionAssets = manifest?.regions?.[regionKey];
+  const cutouts = params.probability ? regionAssets?.ap : regionAssets?.ar;
   const arFile =
     panel?.file ??
-    (key ? regionAssets?.ar?.[key] : undefined) ??
-    (instrument ? regionAssets?.ar?.[instrument] : undefined);
+    (key ? cutouts?.[key] : undefined) ??
+    (instrument ? cutouts?.[instrument] : undefined);
   const sub = panel?.inst ?? (key ? key.slice(0, 4) : undefined);
 
   const derivedAsset: SolarBookmarkAsset | null =
@@ -296,22 +289,20 @@ export function buildActiveRegionBookmarkInput(params: {
           }
         : null;
 
-  const hale = row ? row.hale[0] || row.hale[1] || null : null;
-  const mcintosh = row ? row.mcintosh[0] || row.mcintosh[1] || null : null;
-
   return {
     record_key: makeRecordKey({
       record_type: "active_region",
       date,
       region,
       instrument,
+      probability: params.probability,
     }),
     record_type: "active_region",
     date,
     title:
       params.title ??
       (meta
-        ? `${formatChineseDate(date)} · NOAA ${region} · ${meta.labelZh}`
+        ? `${formatChineseDate(date)} · NOAA ${region} · ${meta.labelZh}${params.probability ? "（概率图）" : ""}`
         : `${formatChineseDate(date)} · NOAA ${region} 活动区`),
     region,
     instrument,
@@ -321,14 +312,19 @@ export function buildActiveRegionBookmarkInput(params: {
     metadata: {
       ar_title: manifest?.ar_titles?.[regionKey] ?? null,
       pos: row?.pos ?? null,
-      hale,
-      mcintosh,
-      area: row ? row.area[0] || row.area[1] || null : null,
-      nspots: row ? row.nspots[0] || row.nspots[1] || null : null,
+      hale: row?.hale[0] || null,
+      mcintosh: row?.mcintosh[0] || null,
+      area: row?.area[0] || null,
+      nspots: row?.nspots[0] || null,
       events: row?.events ?? null,
       instrument_en: meta?.en ?? null,
       layer: meta?.layer ?? null,
       caption: panel?.caption ?? null,
+      previous_hale: row?.hale[1] || null,
+      previous_mcintosh: row?.mcintosh[1] || null,
+      previous_area: row?.area[1] || null,
+      previous_nspots: row?.nspots[1] || null,
+      ...(params.probability ? { probability: true } : {}),
       ...(params.metadata ?? {}),
     },
     note: params.note,
@@ -817,7 +813,43 @@ export function datasetExportUrl(
   return `${base}/api/solarmonitor/datasets/${encodeURIComponent(datasetId)}/export?format=${encodeURIComponent(format)}`;
 }
 
-/* ---------- Research Prompt Builders ---------- */
+export type SolarInterpretation = {
+  observation: string;
+  change: string;
+  uncertainty: string;
+  sources: { label: string; time: string; detail: string; url: string; image: boolean }[];
+};
+
+export async function interpretSolarRecord(
+  target: CreateBookmarkInput,
+  question: string,
+  notes: string,
+  history: string,
+  signal: AbortSignal
+): Promise<SolarInterpretation> {
+  const { base, headers } = backend();
+  const response = await fetch(`${base}/api/solarmonitor/interpretation`, {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    signal,
+    body: JSON.stringify({
+      record_type: target.record_type,
+      date: target.date.replaceAll("-", ""),
+      region: target.region || null,
+      instrument: target.instrument || null,
+      coronal_hole: target.coronal_hole || null,
+      event_id: target.event_id || null,
+      event_type: target.record_type === "swpc_event" ? target.metadata?.type : undefined,
+      filename: target.asset?.filename,
+      question,
+      notes: notes.slice(-4000),
+      history: history.slice(-6000),
+    }),
+  });
+  if (response.status === 404) throw new Error("当前后端尚未提供观测解读，请更新后端。");
+  if (!response.ok) throw new Error(await parseErrorMessage(response));
+  return response.json();
+}
 
 function formatBookmarkSummaryBlock(
   bookmark: SolarObservationBookmark,
@@ -835,30 +867,25 @@ function formatBookmarkSummaryBlock(
   if (bookmark.instrument) parts.push(`- 观测仪器/波段：${bookmark.instrument}`);
   if (bookmark.coronal_hole) parts.push(`- 冕洞编号：${bookmark.coronal_hole}`);
   if (bookmark.event_id) parts.push(`- SWPC 事件编号：${bookmark.event_id}`);
-  if (bookmark.tags.length > 0) parts.push(`- 标签：${bookmark.tags.join("、")}`);
-  if (bookmark.note.trim()) parts.push(`- 研究备注：${bookmark.note.trim()}`);
+  if (bookmark.tags?.length) parts.push(`- 标签：${bookmark.tags.join("、")}`);
+  if (bookmark.note?.trim()) parts.push(`- 备注：${bookmark.note.trim()}`);
   if (bookmark.asset?.filename) {
     parts.push(
-      `- 图像资产：${bookmark.asset.folder ?? "pngs"}/${bookmark.asset.sub ?? ""}/${bookmark.asset.filename}` +
+      `- 图像：${bookmark.asset.folder ?? "pngs"}/${bookmark.asset.sub ?? ""}/${bookmark.asset.filename}` +
         (bookmark.asset.fits_filename ? `（FITS: ${bookmark.asset.fits_filename}）` : "")
     );
   }
-  const metaEntries = Object.entries(bookmark.metadata ?? {}).filter(
-    ([, v]) => v !== null && v !== undefined && v !== ""
-  );
-  if (metaEntries.length > 0) {
-    const compactMeta = metaEntries
-      .slice(0, 10)
-      .map(([k, v]) => `${k}=${typeof v === "object" ? JSON.stringify(v) : String(v)}`)
-      .join("；");
-    parts.push(`- 观测元数据：${compactMeta}`);
-  }
-  if (bookmark.annotations.length > 0) {
-    parts.push("- 研究者批注：");
+  const facts = Object.entries(bookmark.metadata ?? {})
+    .filter(([, value]) => value != null && value !== "")
+    .slice(0, 10)
+    .map(([key, value]) => `${key}=${typeof value === "object" ? JSON.stringify(value) : String(value)}`);
+  if (facts.length) parts.push(`- 观测元数据：${facts.join("；")}`);
+  if (bookmark.annotations?.length) {
+    parts.push("- 我的批注：");
     for (const ann of bookmark.annotations) {
-      const catLabel = ANNOTATION_CATEGORY_LABELS_ZH[ann.category] ?? ann.category;
+      const label = ann.category === "observation" ? "" : `【${ANNOTATION_CATEGORY_LABELS_ZH[ann.category]}】`;
       const tagStr = ann.tags.length > 0 ? ` [${ann.tags.join(", ")}]` : "";
-      parts.push(`  * 【${catLabel}】${ann.text}${tagStr}`);
+      parts.push(`  * ${label}${ann.text}${tagStr}`);
     }
   }
   return parts.join("\n");
@@ -892,7 +919,7 @@ export function buildDatasetResearchPrompt(
     ...(dataset.tags.length > 0 ? [`- **主题标签**：${dataset.tags.join("、")}`] : []),
     `- **观测日期范围**：${dateRangeText}`,
     `- **涵盖 NOAA 活动区**：${regionsText}`,
-    `- **样本与批注规模**：共 ${dataset.record_count} 条观测记录、${dataset.annotation_count} 条结构化批注${typeCountsText ? `（${typeCountsText}）` : ""}`,
+    `- **样本与批注规模**：共 ${dataset.record_count} 条观测记录、${dataset.annotation_count} 条批注${typeCountsText ? `（${typeCountsText}）` : ""}`,
     ``,
     `## 已收录观测记录与科研批注`,
     ...(dataset.records.length > 0
@@ -902,7 +929,7 @@ export function buildDatasetResearchPrompt(
     `## 分析要求与工具调用指引`,
     `1. 请优先检查本地数据集目录 \`${dataset.dataset_dir}\` 下的 \`${dataset.files.manifest}\`（dataset.json）、\`${dataset.files.records_csv}\`、\`${dataset.files.records_jsonl}\`、\`${dataset.files.annotations}\` 与 \`${dataset.files.readme}\`，或调用 \`jw_solar_list_user_datasets\`（\`dataset_id="${dataset.id}"\`）获取结构化全量数据。`,
     `2. 针对上述时间范围与 NOAA 活动区，按需调用 \`jw_solarmonitor_build_bundle\`、\`jw_solarmonitor_analyze_bundle\` 或 \`jw_solarmonitor_snapshot\` 补充拉取多波段极紫外/磁场图像、Hale/McIntosh 分类演化、SWPC 耀斑/CME 事件列表及 GOES/ACE 遥测数据以做交叉验证。`,
-    `3. 逐条回应我在样本中记录的“观测现象 / 物理假设 / 异常特征 / 定量测量 / 待跟进验证”批注，给出基于观测证据的严谨分析结论、物理机制解释及下一步定量验证建议。`,
+    `3. 结合研究目标，逐条回应我的备注与批注。用观测证据核对我的推测，区分已有证据和待验证的解释。`,
   ];
 
   if (customQuestion && customQuestion.trim()) {

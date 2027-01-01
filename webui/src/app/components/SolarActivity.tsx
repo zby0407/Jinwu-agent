@@ -152,33 +152,6 @@ export function SolarActivity({
     return map;
   }, [bookmarks]);
 
-  const handleToggleBookmark = useCallback(
-    async (input: CreateBookmarkInput) => {
-      const key = input.record_key || makeRecordKey(input);
-      const existing = bookmarksByKey.get(key);
-      try {
-        if (existing) {
-          await deleteSolarBookmark(existing.id);
-          await mutateBookmarks(
-            (prev) => (prev ?? []).filter((b) => b.id !== existing.id),
-            { revalidate: true }
-          );
-          toast.success("已取消收藏");
-        } else {
-          const saved = await upsertSolarBookmark(input);
-          await mutateBookmarks(
-            (prev) => [saved, ...(prev ?? []).filter((b) => b.id !== saved.id)],
-            { revalidate: true }
-          );
-          toast.success(`已收藏：${saved.title}`);
-        }
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : "收藏操作失败");
-      }
-    },
-    [bookmarksByKey, mutateBookmarks]
-  );
-
   const handleOpenAnnotation = useCallback(
     (inputOrBookmark: CreateBookmarkInput | SolarObservationBookmark, live?: SolarTelemetryResponse["live"]) => {
       const input = isObservationBookmark(inputOrBookmark)
@@ -204,6 +177,11 @@ export function SolarActivity({
 
   const handleDeleteBookmarkById = useCallback(
     async (bookmarkId: string) => {
+      const bookmark = bookmarks.find((item) => item.id === bookmarkId);
+      if (
+        (bookmark?.note || bookmark?.annotations.length) &&
+        !window.confirm("取消收藏也会删除这条观测的备注和批注，确定继续？")
+      ) return;
       try {
         await deleteSolarBookmark(bookmarkId);
         await mutateBookmarks(
@@ -215,7 +193,26 @@ export function SolarActivity({
         toast.error(err instanceof Error ? err.message : "取消收藏失败");
       }
     },
-    [mutateBookmarks]
+    [bookmarks, mutateBookmarks]
+  );
+
+  const handleToggleBookmark = useCallback(
+    async (input: CreateBookmarkInput) => {
+      const key = input.record_key || makeRecordKey(input);
+      const existing = bookmarksByKey.get(key);
+      if (existing) return handleDeleteBookmarkById(existing.id);
+      try {
+        const saved = await upsertSolarBookmark(input);
+        await mutateBookmarks(
+          (prev) => [saved, ...(prev ?? []).filter((b) => b.id !== saved.id)],
+          { revalidate: true }
+        );
+        toast.success(`已收藏：${saved.title}`);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "收藏操作失败");
+      }
+    },
+    [bookmarksByKey, handleDeleteBookmarkById, mutateBookmarks]
   );
 
   const handleAddBookmarkToDataset = useCallback(
@@ -260,10 +257,11 @@ export function SolarActivity({
       case "full_disk":
         setSelectedRegion(null);
         setSelectedType(bookmark.instrument || "shmi_maglc");
-        setMode("full_disk");
+        setMode(bookmark.instrument === "saia_chimr" ? "chimera" : "full_disk");
         break;
       case "active_region":
         setSelectedRegion(bookmark.region);
+        setRegionProbMode(bookmark.metadata.probability === true);
         if (bookmark.instrument) {
           setSelectedType(bookmark.instrument);
           setMode("region");
@@ -470,15 +468,6 @@ export function SolarActivity({
     instrument: mode === "chimera" ? "saia_chimr" : selectedType || "shmi_maglc",
   });
   const fdBookmark = bookmarksByKey.get(fdKey);
-  const regionKeyForBookmark = selectedRegion
-    ? makeRecordKey({
-        record_type: "active_region",
-        date: manifest?.date ?? activeDate,
-        region: selectedRegion,
-        instrument: selectedType,
-      })
-    : null;
-  const regionBookmark = regionKeyForBookmark ? bookmarksByKey.get(regionKeyForBookmark) : undefined;
   const activeAnnotationKey = annotationTarget
     ? annotationTarget.record_key || makeRecordKey(annotationTarget)
     : "";
@@ -559,7 +548,7 @@ export function SolarActivity({
                 initialSubTab={collectionsSubTab}
                 selectedDatasetId={selectedDatasetId}
                 onSelectDatasetId={setSelectedDatasetId}
-                onOpenAnnotation={(bm) => handleOpenAnnotation(bm)}
+                onOpenAnnotation={handleOpenAnnotation}
                 onDeleteBookmark={handleDeleteBookmarkById}
                 onJumpToObservation={handleJumpToObservation}
                 onOpenCreateDataset={(preselectedBookmarkIds) =>
@@ -780,15 +769,14 @@ export function SolarActivity({
                     type={selectedType}
                     probMode={regionProbMode}
                     zoomOn={zoomOn}
-                    isBookmarked={Boolean(regionBookmark)}
-                    annotationCount={regionBookmark?.annotations.length ?? 0}
-                    getBookmark={(effectiveType) => {
+                    getBookmark={(effectiveType, probability) => {
                       const bm = bookmarksByKey.get(
                         makeRecordKey({
                           record_type: "active_region",
                           date: manifest.date,
                           region: selectedRegion,
                           instrument: effectiveType,
+                          probability,
                         })
                       );
                       return bm
@@ -808,22 +796,24 @@ export function SolarActivity({
                       setMode("index");
                       setZoomOn(false);
                     }}
-                    onToggleBookmark={(effectiveType) =>
+                    onToggleBookmark={(effectiveType, probability) =>
                       void handleToggleBookmark(
                         buildActiveRegionBookmarkInput({
                           date: manifest.date,
                           region: selectedRegion,
                           instrument: effectiveType,
+                          probability,
                           manifest,
                         })
                       )
                     }
-                    onOpenAnnotation={(effectiveType) =>
+                    onOpenAnnotation={(effectiveType, probability) =>
                       handleOpenAnnotation(
                         buildActiveRegionBookmarkInput({
                           date: manifest.date,
                           region: selectedRegion,
                           instrument: effectiveType,
+                          probability,
                           manifest,
                         })
                       )
@@ -1033,43 +1023,35 @@ export function SolarActivity({
 
       {modal?.kind === "help" && <SolarHelpModal onClose={() => setModal(null)} />}
 
-      <SolarAnnotationDrawer
-        open={Boolean(annotationTarget)}
-        target={annotationTarget}
-        live={annotation?.live}
-        existingBookmark={activeAnnotationBookmark}
-        datasets={datasets}
-        onClose={() => setAnnotation(null)}
-        onSaved={(saved) => {
-          void mutateBookmarks(
-            (prev) => [saved, ...(prev ?? []).filter((b) => b.id !== saved.id)],
-            { revalidate: true }
-          );
-        }}
-        onDeleted={(bookmarkId) => {
-          void mutateBookmarks(
-            (prev) => (prev ?? []).filter((b) => b.id !== bookmarkId),
-            { revalidate: true }
-          );
-        }}
-        onAddToDataset={handleAddBookmarkToDataset}
-        onCreateDatasetFromBookmark={(bookmarkId) => {
-          setAnnotation(null);
-          setDatasetDialog({
-            open: true,
-            initialSelectedIds: [bookmarkId],
-          });
-        }}
-        onAskJinwu={
-          onAskJinwu
-            ? (prompt) => {
-                setAnnotation(null);
-                onAskJinwu(prompt);
-                toast.success("已将观测记录载入科研对话工作台");
-              }
-            : undefined
-        }
-      />
+      {annotationTarget && (
+        <SolarAnnotationDrawer
+          key={activeAnnotationKey}
+          target={annotationTarget}
+          live={annotation?.live}
+          onAskJinwu={onAskJinwu ? (prompt) => {
+            setAnnotation(null);
+            onAskJinwu(prompt);
+            toast.success("已将观测记录载入科研对话工作台");
+          } : undefined}
+          existingBookmark={activeAnnotationBookmark}
+          datasets={datasets}
+          onClose={() => setAnnotation(null)}
+          onSaved={(saved) => {
+            void mutateBookmarks(
+              (prev) => [saved, ...(prev ?? []).filter((b) => b.id !== saved.id)],
+              { revalidate: true }
+            );
+          }}
+          onAddToDataset={handleAddBookmarkToDataset}
+          onCreateDatasetFromBookmark={(bookmarkId) => {
+            setAnnotation(null);
+            setDatasetDialog({
+              open: true,
+              initialSelectedIds: [bookmarkId],
+            });
+          }}
+        />
+      )}
 
       <SolarDatasetDialog
         open={datasetDialog.open}

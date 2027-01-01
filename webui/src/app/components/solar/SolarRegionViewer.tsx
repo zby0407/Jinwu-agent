@@ -41,14 +41,14 @@ export function SolarRegionViewer({
   zoomOn: boolean;
   isBookmarked?: boolean;
   annotationCount?: number;
-  getBookmark?: (effectiveType: string) => { bookmarked: boolean; annotationCount: number } | undefined;
+  getBookmark?: (effectiveType: string, probability: boolean) => { bookmarked: boolean; annotationCount: number } | undefined;
   onToggleZoom: () => void;
   onChangeType: (nextType: string) => void;
   onToggleProbMode: (prob: boolean) => void;
   onBackToRegionGrid: () => void;
   onBackToFullDisk: () => void;
-  onToggleBookmark?: (effectiveType: string) => void;
-  onOpenAnnotation?: (effectiveType: string) => void;
+  onToggleBookmark?: (effectiveType: string, probability: boolean) => void;
+  onOpenAnnotation?: (effectiveType: string, probability: boolean) => void;
 }) {
   const [zoomAmount, setZoomAmount] = useState(3.0);
   const [stripReady, setStripReady] = useState(false);
@@ -66,7 +66,7 @@ export function SolarRegionViewer({
 
   const hasProbCutout = Boolean(assets?.ap && Object.keys(assets.ap).length > 0);
   const activeProb = probMode && hasProbCutout;
-  const cutoutMap = (activeProb ? assets?.ap : assets?.ar) ?? {};
+  const cutoutMap = useMemo(() => (activeProb ? assets?.ap : assets?.ar) ?? {}, [activeProb, assets]);
   const thumbMap = (activeProb ? assets?.ap_small : assets?.ar_small) ?? {};
 
   const availableTypes = useMemo(() => {
@@ -94,7 +94,7 @@ export function SolarRegionViewer({
       : null;
   const downloadHref = file ? assetUrl(date, "pngs", inst, file, true) : null;
   const meta = instrumentMeta(effectiveType);
-  const resolvedBm = getBookmark?.(effectiveType);
+  const resolvedBm = getBookmark?.(effectiveType, activeProb);
   const activeBookmarked = resolvedBm?.bookmarked ?? isBookmarked;
   const activeAnnotationCount = resolvedBm?.annotationCount ?? annotationCount;
 
@@ -182,7 +182,7 @@ export function SolarRegionViewer({
           {onToggleBookmark && (
             <button
               type="button"
-              onClick={() => onToggleBookmark(effectiveType)}
+              onClick={() => onToggleBookmark(effectiveType, activeProb)}
               aria-pressed={activeBookmarked}
               data-active={activeBookmarked ? "true" : undefined}
               className={cn(
@@ -202,7 +202,7 @@ export function SolarRegionViewer({
           {onOpenAnnotation && (
             <button
               type="button"
-              onClick={() => onOpenAnnotation(effectiveType)}
+              onClick={() => onOpenAnnotation(effectiveType, activeProb)}
               className="sm-key text-xs"
               title={`批注活动区 NOAA ${region}`}
             >
