@@ -139,7 +139,8 @@ async def test_start_turn_resolves_canonical_selected_objects_only(
     context = hook._context(
         {"session_id": "codex-1", "cwd": str(workspace)}, prompt=prompt
     )
-    assert DATASET_RULE in context and str(original_file) in context
+    assert DATASET_RULE in context
+    assert json.dumps(str(original_file), ensure_ascii=False) in context
     assert not any(word in prompt for word in ["excluded", "客户端标题", "never"])
     assert not params["sandboxPolicy"]["networkAccess"]
     assert not result["mentionWarnings"]

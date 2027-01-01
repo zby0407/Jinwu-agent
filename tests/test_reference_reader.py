@@ -28,8 +28,8 @@ def runtime(tmp_path, monkeypatch):
     project = tmp_path / "projects" / "archive"
     shared = project / "shared"
     shared.mkdir(parents=True)
-    (shared / "notes.md").write_text("来自项目共享文件的原文")
-    (shared / "data.csv").write_text("date,count\n2026,5")
+    (shared / "notes.md").write_text("来自项目共享文件的原文", encoding="utf-8")
+    (shared / "data.csv").write_bytes(b"date,count\n2026,5")
     (shared / ".hidden").write_text("hidden!")
     (shared / "leak.txt").symlink_to(shared / "notes.md")
     (shared / "link").symlink_to(tmp_path, target_is_directory=True)
@@ -38,10 +38,10 @@ def runtime(tmp_path, monkeypatch):
     )
     run = project / "runs" / "run_old"
     (run / "deliverables").mkdir(parents=True)
-    (run / "deliverables" / "report.md").write_text("原始交付")
+    (run / "deliverables" / "report.md").write_text("原始交付", encoding="utf-8")
     (run / "inputs").mkdir()
-    (run / "inputs" / "count.csv").write_text("a,b\n1,2")
-    (run / "inputs" / "other.csv").write_text("不属于该会话")
+    (run / "inputs" / "count.csv").write_bytes(b"a,b\n1,2")
+    (run / "inputs" / "other.csv").write_text("不属于该会话", encoding="utf-8")
     (run / "input_manifest.json").write_text(
         json.dumps(
             {
